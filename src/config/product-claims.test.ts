@@ -256,20 +256,20 @@ describe('product-claims: C1 integratedSourcesFor(chainId)', () => {
 })
 
 describe('product-claims: C2 verification checks', () => {
-  // [fix/remove-post-execution-claim, owner 2026-11-28] FIVE checks, all applied before a swap.
-  it('lists exactly the five checks and counts that list', () => {
+  // [fix/remove-post-execution-claim, owners 2026-11-28] FOUR checks: no post-execution check, no Permit2 caps (nothing
+  // applies them). Each one's path to the swap screens is pinned by verification-checks-applied.test.ts.
+  it('lists exactly the four checks and counts that list', () => {
     expect(VERIFICATION_CHECKS.map((c) => c.id)).toEqual([
       'chainlink-deviation',
       'chainlink-staleness',
       'lst-depeg',
       'unverified-swap-gate',
-      'permit2-caps',
     ])
-    expect(VERIFICATION_CHECK_COUNT).toBe(5)
+    expect(VERIFICATION_CHECK_COUNT).toBe(4)
     expect(VERIFICATION_CHECK_COUNT).toBe(VERIFICATION_CHECKS.length)
   })
 
-  it('exports no stage figure and no post-execution number', async () => {
+  it('exports no stage figure, no post-execution number and no Permit2 cap figure', async () => {
     const claims = await import('./product-claims')
     for (const name of [
       'VERIFICATION_STAGES',
@@ -277,6 +277,8 @@ describe('product-claims: C2 verification checks', () => {
       'VERIFICATION_SUMMARY',
       'POST_EXECUTION_SHORTFALL_WARN',
       'POST_EXECUTION_SHORTFALL_WARN_PCT',
+      'PERMIT2_MAX_DEADLINE_MIN',
+      'PERMIT2_MAX_EXPIRATION_HOURS',
     ]) {
       expect(Object.keys(claims), name).not.toContain(name)
     }

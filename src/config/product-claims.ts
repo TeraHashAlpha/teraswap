@@ -26,8 +26,6 @@ import {
   FEE_BPS,
   FEE_PERCENT,
   MEV_PREFERENCE_THRESHOLD,
-  PERMIT2_MAX_DEADLINE_SEC,
-  PERMIT2_MAX_EXPIRATION_SEC,
   PRICE_DEVIATION_BLOCK,
   PRICE_DEVIATION_WARN,
   QUOTE_TIMEOUT_MS,
@@ -301,17 +299,19 @@ export interface VerificationCheck {
 }
 
 /**
- * The checks the in-repo constants prove, all applied before a swap. Each is a declared threshold, so the list
- * and its count cannot outgrow what the code defines; a check with no `provedBy` does not belong here.
+ * The checks the in-repo constants prove. Each is a declared threshold, so the list and its count cannot outgrow what
+ * the code defines; a check with no `provedBy` does not belong here. Each one gates the v1 and v2 swap screens before
+ * the wallet is asked to sign; verification-checks-applied.test.ts pins that path per check and fails on a check
+ * without one.
  * [owner 2026-11-28] Nothing that runs after a swap is listed or claimed until something calls it
- * (no-post-execution-claim.test.tsx).
+ * (no-post-execution-claim.test.tsx). The Permit2 deadline / expiry caps are not listed: nothing calls
+ * getPermit2Deadline / getPermit2Expiration and the swap path signs no Permit2 message (same guard file).
  */
 export const VERIFICATION_CHECKS: readonly VerificationCheck[] = [
   { id: 'chainlink-deviation', label: 'Chainlink price deviation (warn / block)', provedBy: 'src/lib/constants.ts' },
   { id: 'chainlink-staleness', label: 'Chainlink feed staleness limit', provedBy: 'src/lib/constants.ts' },
   { id: 'lst-depeg', label: 'Liquid-staking depeg divergence (warn / block)', provedBy: 'src/lib/constants.ts' },
   { id: 'unverified-swap-gate', label: 'Size gate on swaps without an independent price', provedBy: 'src/lib/constants.ts' },
-  { id: 'permit2-caps', label: 'Permit2 signature deadline and allowance expiry caps', provedBy: 'src/lib/constants.ts' },
 ]
 
 export const VERIFICATION_CHECK_COUNT = VERIFICATION_CHECKS.length
@@ -325,8 +325,6 @@ export const DEPEG_DIVERGENCE_BLOCK_PCT = formatPercent(DEPEG_DIVERGENCE_BLOCK)
 export const CHAINLINK_MAX_STALENESS_MIN = CHAINLINK_MAX_STALENESS_SEC / 60
 export const UNVERIFIED_SWAP_WARN_USD_LABEL = `$${UNVERIFIED_SWAP_WARN_USD.toLocaleString('en-US')}`
 export const UNVERIFIED_SWAP_BLOCK_USD_LABEL = `$${UNVERIFIED_SWAP_BLOCK_USD.toLocaleString('en-US')}`
-export const PERMIT2_MAX_DEADLINE_MIN = PERMIT2_MAX_DEADLINE_SEC / 60
-export const PERMIT2_MAX_EXPIRATION_HOURS = PERMIT2_MAX_EXPIRATION_SEC / 3600
 
 /**
  * [feat/retire-force-mev, owner 2026-11-06] Landing §3 "What Makes TeraSwap Different" item 03 (replaces the retired MEV item).
