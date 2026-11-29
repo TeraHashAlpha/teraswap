@@ -37,12 +37,12 @@
 ### Checklist
 - [x] Merge origin/main (`de09eb75`, ordinary merge `0fdf7d5c`), `npm ci`; state block current
 - [x] Item 1: differences vs the CI `build` job; 5 + 5 clean builds; cause; asked once
-- [ ] Item 1: `@config` in globals.css + one-instance order test; 10 clean green builds on the branch
-- [ ] Item 2: `permit2-caps` off (5 -> 4) and its two unused copy slots; screenshots v1/v2, desktop/phone
-- [ ] S-1: guard reads src/hooks, src/lib, src/config; broader after-swap wording; Permit2 guard
-- [ ] S-2: grid columns fit their cells, v1 and v2
-- [ ] S-3: "applied before a swap" pinned per remaining check, or reworded
-- [ ] Mutant proof; `scripts/agent-verify.sh` once; evidence; push
+- [x] Item 1: `@config` in globals.css + one-instance order test; 10 clean green builds on the branch
+- [x] Item 2: `permit2-caps` off (5 -> 4) and its two unused copy slots; screenshots v1/v2, desktop/phone
+- [x] S-1: guard reads src/hooks, src/lib, src/config; broader after-swap wording; Permit2 guard
+- [x] S-2: grid columns fit their cells, v1 and v2
+- [x] S-3: "applied before a swap" pinned per remaining check (kept, reworded to "gates the swap screens before signing")
+- [x] Mutant proof; `scripts/agent-verify.sh` once; evidence; push
 
 ### Owner answers (asked once, 2026-11-29; they supersede the goal text)
 - Item 1, never red on the Mac in 10 builds, cause proven in-process: add `@config "../../tailwind.config.ts";` to globals.css, a
@@ -51,3 +51,33 @@
   four dead-path strings (`QuoteBreakdown.tsx:515`, `QuotePanel.tsx:269`, `Permit2EducationModal.tsx:123`, `Permit2Sheet.tsx:53`);
   the guard renders landings/Docs, scans the claims module, and pins that `useApproval` never plans `permit2` while
   `getPermit2Deadline` has no caller.
+
+### Evidence, round 2 (code head `26b3db4f`, docs head = the commit after it; base origin/main `de09eb75`)
+1. Item 1, differences CI vs Mac: ubuntu-24.04 x64, 4 CPUs, 3 Next workers vs macOS 26.6.2 arm64 M4, 10 CPUs, 9 workers; Node 22.23.5 / npm 10.9.9 both; `npm ci`, same lockfile and `.npmrc` (949 vs 944 packages: platform binaries); CI builds merge `404f880` (20f633c6 into f0437026); `CI=true`, no `NEXT_PUBLIC_*`, no `.env*` both (Mac `env -i`, telemetry off); `npm run build` both; no `.next`, no cache both (`rm -rf .next next-env.d.ts`). Linux in Docker not tried: it needs an image pull.
+   Table (`~/ts-worktrees/css-race.logs/before.tsv`): branch `0fdf7d5c` 5/5 GREEN, origin/main `de09eb75` 5/5 GREEN, every v1 sheet `chunks/2_kknl2-38jp9.css` 65,960 B, the same file green CI runs 46146839498 / 46145579388 / 46141655678 report; red run 46145560620 had `chunks/39ox4ycq_f4yp.css` 34,034 B. NOT reproduced in a build.
+   Cause, proven in-process: `node_modules/tailwindcss/lib/plugin.js:27` keeps the last `@config` path in the plugin closure, so one PostCSS instance that compiles `src/ui/v2/v2.css:4` (`@config` v2) before `src/app/globals.css` (none) emits v1 with v2's config: both v1 markers gone, both v2 present, every time; globals-first is good. A traced Mac build put v2.css in pid 35372 and globals.css in pid 35373. Owner: fix it.
+   Fix `303d6d28`: `globals.css:4` `@config "../../tailwind.config.ts";` + `src/ui/v2/__tests__/tailwind-pass-order.test.ts` (3 of 4 red without the line). After (`after.tsv`): `26b3db4f` 10/10 GREEN, v1 sheet 65,960 B, sha256 `e4f119f16988d063` in all 10 = origin/main's sheet byte for byte (name now `chunks/09gqdjehq3bi9.css`).
+2. Item 2 (`363e3398`): `permit2-caps` and the unused slots `PERMIT2_MAX_DEADLINE_MIN` / `_HOURS` gone; functions, constants and the 4 dead-path strings stay (owner). Same rig both sides (`next start`, `/api` stubbed 503, off-origin aborted: 0 tried, overflow 0 px): before `0fdf7d5c` 5 on v1 hero + security stats and v2 hero + security bar, desktop and phone (round-1 shots show the same 5); after `26b3db4f` 4 on all eight: `fix-remove-post-execution-claim/r2-{v1,v2}-{desktop,phone}-{hero,security}.png`.
+3. Item 4: S-1 `31204558`, S-2 `60c07159`, S-3 `26b3db4f` (S-3 kept the wording as "each one gates the v1 and v2 swap screens before the wallet is asked to sign", every link pinned). Mutants 17/17 killed, each by the intended test (`css-race.logs/mutants.tsv`): reworded claim in src/hooks, src/lib, src/config, v1 UI; a getPermit2Deadline caller; a `permit2` setPlan; a planApproval call; `permit2-caps` back (3 tests); cap wording on v1 Docs; v1 cols 2->3; an extra v1 stat; v2 list 2 cols; v2 stats cols-2/lg-4; broken deviation, unverified-gate and depeg links; `@config` removed.
+4. CHANGED EXPECTATIONS: CHECKS 5 -> 4 (LIST WITHOUT `permit2-caps`, COUNT 4); `PERMIT2_MAX_DEADLINE_MIN` / `PERMIT2_MAX_EXPIRATION_HOURS` MUST NOT BE EXPORTED; GUARD SOURCE FLOOR 150 -> 400 (TIGHTER: FOUR MORE TREES). NONE LOOSENED.
+5. Verify (one run): `26b3db4f`, load 4.65, 17:23-17:26: PASS. suite 12401/0 (587 files), lint-delta +0/+0, tsc, build, v1-css `chunks/09gqdjehq3bi9.css` 65,960 B, v1v2-parity 123/0, rpc-budget 36/0; codeql, keeper not requested. diff --stat `20f633c6..HEAD`: 23 code/doc files +1588/-97 before this docs commit, of which this round's own 8 files +549/-23 (rest = the merge of #735). Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/remove-post-execution-claim. NOT verified: CI, a Linux build (CI's race itself), CodeQL, production (never called), real devices, Safari, Firefox.
+
+### Further reads (round 2, beyond the goal's list)
+- CI: run 46145560620's build log (one read), the guard line of 3 green CI runs, the run list (no polling). Tailwind
+  `lib/plugin.js` + `src/plugin.js`, Turbopack binary strings (no Node-pool-size setting), Next build logs.
+- `isolation.test.ts`, `useApproval.ts`, `approvals.ts:1-114`, `QuoteBreakdown.tsx:512-516`, `QuotePanel.tsx:267-270`,
+  `Permit2EducationModal.tsx:121-124`, `Permit2Sheet.tsx:51-55`, `slots.ts`, `Sections.tsx:113-178`, `LandingBelowFold.tsx:540-670`.
+- S-3 trace: `chainlink.ts`, `chainlink-feeds.ts:228-244`, `useChainlinkPrice.ts`, `useDepegCheck.ts`, `depeg-gate.ts`,
+  `quote-quorum.ts` / `api.ts`, `SwapBox.tsx`, `SwapCard.tsx`, `use-swap-gates.ts`, `gates.ts`; `agent-verify.sh` header.
+- `scripts/goal-lint.mjs` on the goal text: OK 3933 bytes; the `run-goal` skill; agent memory notes on rigs and verify.
+
+## Feedback, round 2 (26b3db4f)
+
+### Concern
+- Not changed ("any other figure"): the swap screens' staleness fallback for a feed with no published heartbeat is 25 h
+  (`useChainlinkPrice.ts:336,407,429`, `globalStalenessSec: 90_000`), while `CHAINLINK_STALENESS_CLAIM` says 60 min; the
+  60 min holds on the server reader (`chainlink.ts:465`: low-quorum reference, swap-price-tier route), not on the swap screens.
+
+### Edge case
+- Any future CSS entry with Tailwind directives must name its own `@config`; the order test covers globals.css and v2.css only.
+- Scratch worktrees left for the owner to prune: `~/ts-worktrees/css-race-branch`, `css-race-main`, `rpe-mutants`.
