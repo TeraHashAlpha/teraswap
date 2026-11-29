@@ -1,3 +1,7 @@
+/* Name v1's config here, never rely on the default: Tailwind 3 keeps the last `@config` path it saw in the plugin
+   (tailwindcss/lib/plugin.js:27), so a PostCSS worker that compiled src/ui/v2/v2.css first would build this sheet with
+   tailwind.v2.config.ts (CI run 46145560620). src/ui/v2/__tests__/tailwind-pass-order.test.ts compiles both orders. */
+@config "../../tailwind.config.ts";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
