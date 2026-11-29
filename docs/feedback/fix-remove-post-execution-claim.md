@@ -31,3 +31,23 @@
   `wagmiConfig.ts`, the `AGENTS.md` block that `next dev` wrote (restored, not committed), the `run-goal` skill and two agent memory notes on the browser rig.
 - `scripts/goal-lint.mjs` (a `run-goal` step) was not run: the goal was already active.
 - Test gap in my own pre-verify pass: I ran the v2 subfolders but not `src/ui/v2/isolation.test.ts`; run 1 caught it.
+
+## Round 2 (2026-11-29): red CI build, Permit2 check, A112 Lows
+
+### Checklist
+- [x] Merge origin/main (`de09eb75`, ordinary merge `0fdf7d5c`), `npm ci`; state block current
+- [x] Item 1: differences vs the CI `build` job; 5 + 5 clean builds; cause; asked once
+- [ ] Item 1: `@config` in globals.css + one-instance order test; 10 clean green builds on the branch
+- [ ] Item 2: `permit2-caps` off (5 -> 4) and its two unused copy slots; screenshots v1/v2, desktop/phone
+- [ ] S-1: guard reads src/hooks, src/lib, src/config; broader after-swap wording; Permit2 guard
+- [ ] S-2: grid columns fit their cells, v1 and v2
+- [ ] S-3: "applied before a swap" pinned per remaining check, or reworded
+- [ ] Mutant proof; `scripts/agent-verify.sh` once; evidence; push
+
+### Owner answers (asked once, 2026-11-29; they supersede the goal text)
+- Item 1, never red on the Mac in 10 builds, cause proven in-process: add `@config "../../tailwind.config.ts";` to globals.css, a
+  one-instance order test, then 10 clean green builds.
+- Item 2 + S-1: remove the check and the two unused copy slots (`PERMIT2_MAX_DEADLINE_MIN`, `PERMIT2_MAX_EXPIRATION_HOURS`); KEEP the
+  four dead-path strings (`QuoteBreakdown.tsx:515`, `QuotePanel.tsx:269`, `Permit2EducationModal.tsx:123`, `Permit2Sheet.tsx:53`);
+  the guard renders landings/Docs, scans the claims module, and pins that `useApproval` never plans `permit2` while
+  `getPermit2Deadline` has no caller.
