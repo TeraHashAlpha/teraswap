@@ -124,16 +124,21 @@ import { createCycleLoop, CYCLE_WATCHDOG_MS } from "./cycle-loop.js"
 // through Multicall3 (order-scan.js); only rows that answer "executable" reach the execution path.
 import { TRUSTED, createFeedRegistry, normalizeAddress } from "./trust-class.js"
 import { createRegistryReader } from "./feed-registry-reader.js"
-import { ASK_ANSWERED, ASK_EXECUTION, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
+import { ASK_ANSWERED, ASK_EXECUTION, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
 // [ADR-028 §4.3] Every other row (UNTRUSTED: its tokenIn or priceFeed is a contract its signer chose) is
 // asked ALONE, with a gas limit, 25 per cycle in rotation; three failed calls in a row with a healthy RPC
 // make it `failed` / `unexecutable_token` (untrusted-scan.js).
-import { STRIKES_TO_FAIL, UNTRUSTED_GAS_LIMIT, askUntrusted, createUntrustedRotation } from "./untrusted-scan.js"
+import { STRIKES_TO_FAIL, UNTRUSTED_BUDGET, UNTRUSTED_GAS_LIMIT, UNTRUSTED_POOL_ALERT_ABOVE, UNTRUSTED_POOL_MAX, askUntrusted, createUntrustedRotation } from "./untrusted-scan.js"
 // [ADR-028 §4.5, §4.7] The rows that answered "executable", kept in order from cycle to cycle
 // (ready-queue.js), and the fills whose record is still owed after a failed write or an unreadable
 // receipt, recorded from the chain at the start of the next cycle (reconcile.js).
 import { createReadyQueue } from "./ready-queue.js"
 import { RECONCILE_FILL, RECONCILE_MAX_CYCLES, RECONCILE_RECEIPT, createReconcileList, reconcileEntry } from "./reconcile.js"
+// [ADR-028 §4.7, §4.8 / details B.7-B.9] The DCA freeze read fails CLOSED (freeze-read.js); in-memory state
+// about an order is dropped only after TWO complete reads without it, ops alerts repeat at most hourly, and
+// each cycle logs one `scan …` line whose numbers /health repeats (scan-housekeeping.js).
+import { readDcaFreeze } from "./freeze-read.js"
+import { createAbsenceTracker, createAlertGate, emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { ExecutorMonitor } from "./monitor.js"            // [EX-MON] Prometheus + Telegram
 // [DCA-OBS] Freeze-urgency scoring + Telegram alert builders (pure/fail-safe modules).
 import { computeFreezeScore, scoreTier, TIER_WARN_THRESHOLD, TIER_CRITICAL_THRESHOLD } from "./freeze-score.js"
@@ -182,7 +187,6 @@ import {
   classifySwapApiMiss,
   recordInfraMiss,
   clearInfraMisses,
-  pruneInfraMisses,
   stripInfraMissColumns,
   isInfraMissColumnRejection,
   readPersistedRetryState,
@@ -395,6 +399,9 @@ const quorumSkips = new Map()
 //                    each row's strikes (untrusted-scan.js). It starts at a random position.
 //   ready            the rows that answered "executable" and have not been executed yet, in order
 //   reconcile        the orders whose fill is still to be recorded from the chain; they are HELD meanwhile
+//   absence          which order ids were absent from the last COMPLETE read (state is dropped at the second)
+//   alerts           at most one ops alert of a kind per hour
+//   now              this cycle's numbers (the `scan …` line and /health)
 const scanState = {
   cycle: 0,
   client: null,
@@ -406,6 +413,9 @@ const scanState = {
   rotation: createUntrustedRotation({ random: () => Math.random() }),
   ready: createReadyQueue(),
   reconcile: createReconcileList(),
+  absence: { infra: createAbsenceTracker(), scan: createAbsenceTracker() },
+  alerts: createAlertGate({ now: () => Date.now() }),
+  now: emptyScanStats(UNTRUSTED_POOL_MAX),
 }
 
 // [ADR-028 §4.7] The executor's own count of executions of a DCA order (public mapping, v2 and v3).
@@ -728,7 +738,10 @@ async function supabaseFetch(path, options = {}) {
 async function fetchActiveOrders() {
   // [CHORE-ORDER-API-CHAIN-AWARE] Scoped by the keeper's configured chain, like every orders read: a
   // per-chain keeper only ever sees its OWN chain's rows.
-  const res = await supabaseFetch(`orders?status=eq.active&chain_id=eq.${CHAIN_ID}&select=id&order=created_at.asc&limit=1`)
+  // [ADR-028 / details B.7] A scan read: 10 s at most (a hung read used to hang the keeper).
+  const res = await supabaseFetch(`orders?status=eq.active&chain_id=eq.${CHAIN_ID}&select=id&order=created_at.asc&limit=1`, {
+    signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS),
+  })
   if (!res.ok) {
     console.error(`  Supabase fetch error (idle probe): HTTP ${res.status}`)
     return []
@@ -742,10 +755,12 @@ async function fetchActiveOrders() {
 // never become executable hid every newer one (SEC-4). A page error ends the reading for this cycle and
 // keeps the rows read so far (`complete: false`); nothing is reset by it. Never throws.
 // [CHORE-ORDER-API-CHAIN-AWARE] chain_id=eq.CHAIN_ID is part of every page (order-scan.js activeOrdersPath).
+// [details B.7] Each page has SCAN_READ_TIMEOUT_MS (10 s) to answer. Only the scan's reads carry a limit:
+// no write does, and no read made while a fill is being recorded.
 async function readActiveOrders() {
   return readActiveRows({
     fetchPage: async (after) => {
-      const res = await supabaseFetch(activeOrdersPath({ chainId: CHAIN_ID, after }))
+      const res = await supabaseFetch(activeOrdersPath({ chainId: CHAIN_ID, after }), { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return res.json()
     },
@@ -857,6 +872,27 @@ async function expireOverdueOrders(nowSec, overdue, held) {
   }
   log(`  ${overdue.length} order(s) past their expiry marked expired`)
   return true
+}
+
+/**
+ * [ADR-028 §4.8 / details B.9] One ops alert about the scan, at most once per hour per kind. The detail is
+ * built from counts and ids only; alertOps redacts it again. Never throws.
+ */
+async function scanAlert(kind, detail) {
+  if (!scanState.alerts.allow(kind)) return
+  try {
+    await alertOps({ kind, detail: `${detail} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.` }, TIER_WARN_THRESHOLD)
+  } catch { /* alert is best-effort */ }
+}
+
+/** [ADR-028 §4.8 / details B.9] The cycle's one `scan …` line, and the same numbers for /health. */
+function reportScan(executed) {
+  const scan = scanState.now
+  scan.executed = executed
+  scan.ready = scanState.ready.size
+  stats.scan = { ...scan, at: new Date().toISOString() }
+  stats.scanReadErrors += scan.readErrors
+  log(`  ${formatScanLine(scan)}`)
 }
 
 /**
@@ -1000,6 +1036,7 @@ async function reconcilePending(publicClient) {
         log(`  Reconcile ${tag}: ${res.outcome} -- nothing to record, the order is released`)
       }
     } else {
+      if (res.outcome === "unreadable") scanState.now.readErrors++
       log(`  Reconcile ${tag}: ${res.outcome} (try ${entry.tries}) -- the order stays held`)
       if (entry.tries === RECONCILE_MAX_CYCLES || (entry.tries > RECONCILE_MAX_CYCLES && entry.tries % 120 === 0)) {
         try {
@@ -1071,18 +1108,40 @@ async function scanOrders(publicClient, orders, complete) {
   scanState.client = publicClient
   const nowSec = Math.floor(Date.now() / 1000)
   const held = new Set(scanState.reconcile.ids())
+  const scan = scanState.now
+
+  // [details B.8] What the scan holds about an order (its call, when it was last examined, its strikes and
+  // kept turn) is dropped only when the order was absent from two complete reads in a row.
+  if (complete) {
+    const mine = new Set([...scanState.calls.keys(), ...scanState.lastExamined.keys(), ...scanState.flagged, ...scanState.rotation.ids()])
+    const keep = scanState.absence.scan.keep(mine, orders.map((o) => o.id))
+    for (const id of mine) {
+      if (keep.has(id)) continue
+      scanState.calls.delete(id)
+      scanState.lastExamined.delete(id)
+      scanState.flagged.delete(id)
+      scanState.rotation.forget(id)
+    }
+  }
 
   const overdue = orders.filter((o) => !held.has(o.id) && Number(o.expiry) < nowSec)
   if (overdue.length > 0) await expireOverdueOrders(nowSec, overdue, held)
   const live = orders.filter((o) => !held.has(o.id) && !(Number(o.expiry) < nowSec))
 
   const registry = scanRegistry()
-  await registry.sync(live.map((o) => o.order_data?.tokenIn))
+  const synced = await registry.sync(live.map((o) => o.order_data?.tokenIn))
+  if (synced.failed > 0) scan.readErrors++
   const trusted = []
   const untrusted = []
   for (const o of live) (registry.classify(o.order_data) === TRUSTED ? trusted : untrusted).push(o)
 
   const { selected, over } = selectTrusted({ rows: trusted, lastExamined: scanState.lastExamined })
+  if (over > 0) {
+    await scanAlert(
+      "trusted-ceiling",
+      `Chain ${CHAIN_ID} holds ${trusted.length} active trusted orders; ${TRUSTED_CEILING} are asked per cycle, the ones examined longest ago first, so each is now asked every ${Math.ceil(trusted.length / TRUSTED_CEILING)} cycles instead of every cycle.`,
+    )
+  }
   const items = []
   for (const o of selected) {
     const c = canExecuteCallFor(o)
@@ -1102,6 +1161,13 @@ async function scanOrders(publicClient, orders, complete) {
     scanState.lastExamined.set(it.id, scanState.cycle)
     if (answer.returnData && decodeCanExecute(it.abi, answer.returnData) === true) readyTrusted.push(it.row)
     else notReady.push(it.id)
+  }
+  const trustedAnswered = [...asked.answers.values()].some((a) => typeof a.returnData === "string")
+  scan.trusted = trusted.length
+  scan.trustedAsked = items.length
+  scan.readErrors += asked.failedChunks + asked.unanswered
+  if (items.length > 0 && !trustedAnswered) {
+    await scanAlert("trusted-read-failed", `On chain ${CHAIN_ID} none of the ${items.length} trusted orders asked this cycle got an answer from the RPC, so none can execute until it answers. They are asked again next cycle; nothing was changed.`)
   }
 
   // UNTRUSTED: each one alone, with the gas limit, in rotation.
@@ -1128,10 +1194,20 @@ async function scanOrders(publicClient, orders, complete) {
     picks,
     outcomes,
     tokenOf: (row) => normalizeAddress(row.order_data?.tokenIn),
-    trustedAnswered: [...asked.answers.values()].some((a) => typeof a.returnData === "string"),
+    trustedAnswered,
     rpcDown,
   })
-  for (const row of applied.toFail) await failUnexecutable(row)
+  for (const row of applied.toFail) if (await failUnexecutable(row)) scan.failedUnexecutable++
+  scan.untrusted = askable.length
+  scan.untrustedAsked = picks.length
+  scan.pool = untrusted.length
+  scan.readErrors += applied.readErrors
+  if (untrusted.length > UNTRUSTED_POOL_ALERT_ABOVE) {
+    await scanAlert(
+      "untrusted-pool",
+      `Chain ${CHAIN_ID} holds ${untrusted.length} active untrusted orders (alert above ${UNTRUSTED_POOL_ALERT_ABOVE}; new ones are refused at ${UNTRUSTED_POOL_MAX}). They are asked ${UNTRUSTED_BUDGET} per cycle, so one waits up to ${Math.ceil(untrusted.length / UNTRUSTED_BUDGET)} cycles for its turn.`,
+    )
+  }
   const readyUntrusted = []
   for (const { row } of picks) {
     const outcome = outcomes.get(row.id)
@@ -1150,15 +1226,6 @@ async function scanOrders(publicClient, orders, complete) {
   const rowsById = new Map(live.map((o) => [o.id, o]))
   const nowMs = Date.now()
   const batch = scanState.ready.batch({ rowsById, limit: MAX_BATCH * 3, skip: (row) => inRetryBackoff(row, nowMs) })
-
-  log(
-    `  Scan: ${trusted.length} trusted (${items.length} asked in ${asked.multicalls} batch call(s)` +
-      `${asked.failedChunks ? `, ${asked.failedChunks} batch(es) failed and were asked row by row` : ""}` +
-      `${asked.unanswered ? `, ${asked.unanswered} without an answer` : ""}${over ? `, ${over} left for a later cycle` : ""}), ` +
-      `${untrusted.length} untrusted (${picks.length} asked alone${applied.readErrors ? `, ${applied.readErrors} read error(s)` : ""}` +
-      `${applied.toFail.length ? `, ${applied.toFail.length} at ${STRIKES_TO_FAIL} strikes` : ""}), ` +
-      `${scanState.ready.size} ready (${batch.length} to the execution path)${held.size ? `, ${held.size} held for reconciliation` : ""}`,
-  )
 
   return { batch }
 }
@@ -1409,26 +1476,15 @@ async function unlockStaleOrders() {
 // CHECKS res.ok instead of swallowing failures. See the confirmed-success block below.
 
 // [DCA-OBS] Keeper-side freeze read. Reads the SAME circuit_breaker table the
-// admin route + create-order API use (single fixed row id='dca'). FAIL-OPEN:
-// any error / missing table / missing row ⇒ { frozen:false } so the keeper keeps
-// running (the on-chain pause() is the nuclear fail-safe; this only delays DCA).
+// admin route + create-order API use (single fixed row id='dca').
+// [ADR-028 §4.7 / details B.7, owner 2026-11-18] FAILS CLOSED (freeze-read.js): any error, a timeout, a
+// missing row or a malformed value means FROZEN for this cycle. It used to read "not frozen" in every one of
+// those cases, so a freeze the keeper could not see did not hold. Frozen DCA orders are delayed, never
+// lost; non-DCA orders are not affected by the flag, readable or not. Never throws.
 async function readFreezeFlag() {
-  try {
-    const res = await supabaseFetch(
-      "circuit_breaker?id=eq.dca&select=frozen,reason"
-    )
-    if (!res.ok) {
-      log(`  WARNING: freeze read failed (HTTP ${res.status}) -- treating as NOT frozen`)
-      return { frozen: false }
-    }
-    const rows = await res.json()
-    const row = Array.isArray(rows) ? rows[0] : null
-    if (!row) return { frozen: false }
-    return { frozen: row.frozen === true, reason: row.reason || null }
-  } catch (err) {
-    log(`  WARNING: freeze read error (${redactError(err)}) -- treating as NOT frozen`)
-    return { frozen: false }
-  }
+  const flag = await readDcaFreeze({ supabaseFetch })
+  if (flag.unreadable) log(`  WARNING: freeze read failed (${flag.why}) -- treating DCA as FROZEN this cycle`)
+  return flag
 }
 
 // [FIX-KEEPER-ETH-USD-FEED-CHAINAWARE] Warn ONCE per process when this keeper's chain has no
@@ -1694,8 +1750,8 @@ function scoreFromContext(ctx) {
 /**
  * Cycle START observability: capture the wallet ETH balance, read the freeze
  * flag ONCE, read ETH/USD ONCE, emit a one-shot freeze alert + a low-gas alert.
- * Returns a context object consumed at cycle end. Never throws; on any failure
- * it returns safe fail-open defaults (NOT frozen).
+ * Returns a context object consumed at cycle end. Never throws. A balance or ETH/USD read that fails
+ * leaves its field empty; a freeze flag that cannot be read is FROZEN (details B.7).
  */
 async function beginCycleObservability(publicClient, walletAddress, monitor) {
   const ctx = {
@@ -1739,11 +1795,16 @@ async function beginCycleObservability(publicClient, walletAddress, monitor) {
     }
   }
 
-  // Freeze flag (fail-open). Alert ONCE per state transition (frozen<->unfrozen).
+  // Freeze flag (fail-CLOSED, details B.7). Alert ONCE per state transition (frozen<->unfrozen).
   try {
     const flag = await readFreezeFlag()
-    ctx.frozen = flag.frozen === true
+    ctx.frozen = flag.frozen !== false // only a readable `frozen: false` lets DCA through
     ctx.freezeReason = flag.reason || null
+  } catch {
+    ctx.frozen = true
+    ctx.freezeReason = "the freeze flag could not be read; treated as frozen for this cycle"
+  }
+  try {
     if (ctx.frozen !== freezeAlertedState) {
       freezeAlertedState = ctx.frozen
       if (ctx.frozen) {
@@ -1879,6 +1940,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // Gas this executor itself spends this cycle (sum of receipt.gasUsed*price).
   let ownGasSpentWei = 0n
 
+  // [ADR-028 §4.8] This cycle's numbers start at zero; the `scan …` line is logged where the cycle ends.
+  scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
+
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a
   // transaction was sent, or its receipt could not be read). The chain is asked what happened, and that is
   // recorded before anything else (the stale-lock release below included) touches those rows.
@@ -1891,11 +1955,17 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   const scanRead = await readActiveOrders()
   const orders = scanRead.rows
   if (scanRead.error) {
+    scanState.now.readErrors++
     log(`  Active-orders read FAILED after ${scanRead.pages} page(s) (${redactError(scanRead.error, { max: 80 })}) -- the ${orders.length} row(s) read are examined; nothing else is changed`)
+    await scanAlert(
+      "scan-read-failed",
+      `The keeper on chain ${CHAIN_ID} could not read its active orders (the read failed after ${scanRead.pages} page(s) of ${SCAN_READ_TIMEOUT_MS / 1000} s each at most). The ${orders.length} order(s) it did read are examined; orders it did not read are not examined this cycle. No position, strike or ready order was changed by it.`,
+    )
   }
   if (scanRead.error && orders.length === 0) {
     // Not "no orders": we do not know. Nothing is examined and the keeper stays in its ACTIVE cadence.
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
+    reportScan(0)
     return Math.max(1, scanState.lastActiveCount)
   }
 
@@ -1903,11 +1973,13 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     // [ADR-028 §4.7] No active order, but a fill is still to be reconciled: the keeper stays in its ACTIVE
     // cadence (a full cycle every poll) until it is.
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
+    reportScan(0)
     return scanState.reconcile.size
   }
 
   if (orders.length === 0) {
     log("  No active orders")
+    reportScan(0)
     // [DCA-OBS] Still close out observability (outflow check) even with no orders.
     // [PERF-KEEPER-IDLE-BACKOFF] …without a second balance read: nothing was sent, so the next
     // cycle's start read closes this window (idle-backoff.js).
@@ -1921,8 +1993,12 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [A73b S-9] An order that left the active set (cancelled / filled / failed elsewhere) takes its
   // in-memory infra streak with it — the keeper has no cancel path of its own, so absence from the
   // set just fetched is the signal (an empty set leaves the map alone: see pruneInfraMisses).
-  // [ADR-028] Only after a COMPLETE read: rows a failed page did not return are not gone.
-  if (scanRead.complete) pruneInfraMisses(orderInfraMisses, orders.map((o) => o.id))
+  // [ADR-028 / details B.8] Only when it was absent from TWO COMPLETE reads in a row. One absence proves
+  // nothing (a row is `executing` between two reads); a read that failed part-way is not a read at all.
+  if (scanRead.complete) {
+    const keep = scanState.absence.infra.keep(orderInfraMisses.keys(), orders.map((o) => o.id))
+    for (const id of [...orderInfraMisses.keys()]) if (!keep.has(id)) orderInfraMisses.delete(id)
+  }
 
   // [ADR-026 §3] While the provider rejects our credentials nothing can execute: attempt NOTHING —
   // no lock, no tx, no retry count, no patch. The balance read above and the event watcher keep
@@ -1933,6 +2009,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     log(`  PAUSED (${pausedState}): ${orders.length} active order(s) NOT attempted — no lock, no tx, no retry count (ADR-026)`)
     stats.pausedCycles++
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
+    reportScan(0)
     return orders.length
   }
 
@@ -2758,6 +2835,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   const sourceLine = await quoteCtx.summaryLine()
   if (sourceLine) log(`  ${sourceLine}`)
 
+  // [ADR-028 §4.8 / details B.9] ONE line per cycle with the scan's numbers; /health repeats them.
+  reportScan(executed)
   log(`  Cycle done: ${executed} executed, ${skipped} skipped`)
   // [PERF-KEEPER-IDLE-BACKOFF] The count drives the loop's idle/active mode (main's runTick).
   return orders.length
@@ -2791,6 +2870,10 @@ const stats = {
   // transactions that still had no receipt after RECONCILE_MAX_CYCLES cycles
   reconciled: 0,
   reconcileUnresolved: 0,
+  // [ADR-028 §4.8] the last cycle's `scan …` line as numbers (null before the first cycle), and the reads
+  // that failed since this process started
+  scan: null,
+  scanReadErrors: 0,
 }
 
 // ---- Health check HTTP server ------------------------------------------
@@ -2837,6 +2920,13 @@ function startHealthServer() {
           longCycles: stats.longCycles,
           cycleRunning: stats.cycleState ? stats.cycleState().running : false,
           cycleStartedAt: stats.cycleState && stats.cycleState().startedAt !== null ? new Date(stats.cycleState().startedAt).toISOString() : null,
+          // [ADR-028 §4.8 / details B.9] additive: the last cycle's `scan …` line as numbers, and totals
+          scan: stats.scan,
+          scanReadErrors: stats.scanReadErrors,
+          failedUnexecutable: stats.failedUnexecutable,
+          reconciled: stats.reconciled,
+          reconcileUnresolved: stats.reconcileUnresolved,
+          reconcileHeld: scanState.reconcile.size,
         },
       }, null, 2))
     } else if (req.url === "/") {

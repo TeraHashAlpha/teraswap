@@ -346,7 +346,8 @@ export function createFakeDb(rows = []) {
     const method = (init.method || "GET").toUpperCase()
     const table = url.pathname.replace(/^\/rest\/v1\//, "")
     const headers = new Headers(init.headers || {})
-    const req = { method, table, search: url.search, params: url.searchParams, prefer: headers.get("prefer") || "", body: init.body ? JSON.parse(init.body) : null }
+    // `limited`: the caller gave the request a time limit (an AbortSignal).
+    const req = { method, table, search: url.search, params: url.searchParams, prefer: headers.get("prefer") || "", body: init.body ? JSON.parse(init.body) : null, limited: Boolean(init.signal) }
     db.requests.push(req)
     const verdict = db.fail(req)
     if (verdict === "throw") throw new TypeError("fetch failed")
