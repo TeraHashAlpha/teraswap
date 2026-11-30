@@ -90,6 +90,40 @@ describe("a read error never clears the ready list", () => {
     await world.cycle()
     assert.deepEqual(world.chain.fills.map((f) => f.nonce), ready.map(nonceOf))
   })
+
+  // The two tests below were added after the mutation proof (adr028-mutants.mjs M3c, M3d): the tests above
+  // passed with the fault planted, because a healthy scan in the next cycle put the dropped rows back.
+  test("a page error, then a scan with no answers: the rows of the unread page execute from the LIST (nothing else knows they are ready)", async () => {
+    const stuck = Array.from({ length: 500 }, (_, i) => makeRow(i + 1))
+    const ready = Array.from({ length: 8 }, (_, i) => makeRow(600 + i))
+    const world = await setup([...stuck, ...ready])
+    for (const row of ready) world.chain.set(row, { ready: true })
+    await world.cycle() // 8 ready, 5 executed, 3 waiting on the second page
+    assert.equal(world.chain.fills.length, 5)
+    let pageReads = 0
+    world.db.fail = (req) => (req.method === "GET" && req.table === "orders" && req.params.get("limit") === "500" && ++pageReads % 2 === 0 ? { status: 503 } : null)
+    await world.cycle() // page 2 fails: the 3 waiting rows are absent from an INCOMPLETE read
+    assert.equal(world.chain.fills.length, 5)
+    world.db.fail = () => null
+    // the read is whole again, but no scan call answers: a row dropped by the incomplete read could not come back
+    world.chain.fail = (info) => (info.kind === "single" || info.kind === "multicall" ? transportError() : null)
+    await world.cycle()
+    assert.deepEqual(world.chain.fills.map((f) => f.nonce), ready.map(nonceOf), "an incomplete read removed waiting rows from the ready list")
+  })
+
+  test("trusted rows waiting on the list, then every scan call fails: they still execute, 5 per cycle, in their order", async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => makeRow(i + 1))
+    const world = await setup(rows)
+    for (const row of rows) world.chain.set(row, { ready: true })
+    await world.cycle() // 12 ready, 5 executed, 7 waiting
+    assert.equal(world.chain.fills.length, 5)
+    world.chain.fail = (info) => (info.kind === "single" || info.kind === "multicall" ? transportError() : null)
+    await world.cycle() // no trusted row gets an answer: "no answer" is not "not executable"
+    assert.deepEqual(world.chain.fills.map((f) => f.nonce), rows.slice(0, 10).map(nonceOf), "rows whose scan call had no answer were dropped from the ready list")
+    await world.cycle()
+    assert.deepEqual(world.chain.fills.map((f) => f.nonce), rows.map(nonceOf))
+    assert.deepEqual(world.chain.violations, [])
+  })
 })
 
 describe("rows that are ready but do not execute cannot hold the front of the line", () => {

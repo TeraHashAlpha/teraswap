@@ -7,18 +7,18 @@
  * and sends executeOrder() transactions directly.
  *
  * +---------------------------------------------------------+
- * |  Self-hosted Executor (runs every 30s)                   |
- * |                                                          |
- * |  1. Unlock stale "executing" orders (>60s stuck)         |
- * |  2. Fetch active orders from Supabase (oldest first)     |
- * |  3. For each order (up to MAX_BATCH):                    |
+ * |  Self-hosted Executor (one cycle at a time, every 30s)   |
+ * |  0. Record fills still owed; unlock stale locks (>60s)   |
+ * |  1. Read EVERY active order of the chain (runbook § 9)   |
+ * |  2. Scan, no lock: trusted in batches, untrusted alone   |
+ * |  3. For each order that said yes (MAX_BATCH executions): |
  * |     a. Atomic lock: set status -> "executing"            |
- * |     b. Call contract.canExecute() on-chain               |
+ * |     b. Call contract.canExecute() on-chain, again        |
  * |     c. Fetch swap route from TeraSwap API                |
  * |     d. Send executeOrder() transaction                   |
  * |     e. Record execution in order_executions table        |
  * |     f. Update order status                               |
- * |  4. Log results, wait, repeat                            |
+ * |  4. Log the `scan` line, wait, repeat                    |
  * +---------------------------------------------------------+
  *
  * DEPLOYMENT:

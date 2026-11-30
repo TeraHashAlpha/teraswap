@@ -69,7 +69,14 @@ describe("readDcaFreeze", () => {
       timeoutMs: 40,
       supabaseFetch: (_path, { signal }) =>
         new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason))
+          // A real request holds a socket, and a socket keeps the process alive. AbortSignal.timeout's own
+          // timer does not (it is unref'd on Node 20 and 22, CI's versions): without something standing in
+          // for the socket the process would have nothing left to wait for and the test runner would end.
+          const socket = setInterval(() => {}, 1_000)
+          signal.addEventListener("abort", () => {
+            clearInterval(socket)
+            reject(signal.reason)
+          })
         }),
     })
     assert.equal(flag.frozen, true)

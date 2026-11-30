@@ -16,7 +16,7 @@
 // like a keeper restart. The helper modules it imports are shared by every load in the process.
 
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { builtinModules } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -56,9 +56,21 @@ export const USDC_FEED = "0x7e860098f58bbfc8648a4311b374b1d669a2bc6b"
 export const WETH = "0x4200000000000000000000000000000000000006"
 export const WETH_FEED = "0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70"
 
+// Everything this fixture writes goes into directories of its own (mkdtemp: a fixed name in the shared temp
+// directory is a file anyone on the machine can create first), removed when the test process ends.
+const scratchDirs = []
+function scratchDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  scratchDirs.push(dir)
+  return dir
+}
+process.on("exit", () => {
+  for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true })
+})
+
 // An empty env file for env.js to load (a missing one prints a warning on every test file).
-const EMPTY_ENV_FILE = join(tmpdir(), "keeper-cycle-fixture.empty.env")
-if (!existsSync(EMPTY_ENV_FILE)) writeFileSync(EMPTY_ENV_FILE, "")
+const EMPTY_ENV_FILE = join(scratchDir("keeper-cycle-env-"), "empty.env")
+writeFileSync(EMPTY_ENV_FILE, "")
 
 // Set BEFORE the first executor import in this process: alert.js and friends read the environment lazily,
 // executor.js reads it at module scope on every load.
@@ -131,7 +143,7 @@ export async function loadExecutor({ source = new URL("executor.js", EXECUTOR_DI
     else process.env[k] = v
   }
   try {
-    const dir = mkdtempSync(join(tmpdir(), "keeper-cycle-"))
+    const dir = scratchDir("keeper-cycle-")
     const file = join(dir, "executor-under-test.mjs")
     writeFileSync(file, body)
     const mod = await import(pathToFileURL(file).href)
@@ -340,7 +352,16 @@ export function createFakeDb(rows = []) {
     circuit_breaker: [{ id: "dca", frozen: false, reason: null }],
     keeper_runtime_config: [],
   }
-  const db = { tables, requests: [], unexpected: [], fail: () => null }
+  // `cacheRows`: keep each order row's JSON text between reads (dropped when a PATCH writes the row). Opt-in:
+  // only for a test that changes rows through requests or by adding rows, never by editing a row object.
+  // `keepRequests: false` stops the request log from growing over a long run.
+  const db = { tables, requests: [], unexpected: [], fail: () => null, cacheRows: false, keepRequests: true }
+  const rowText = new WeakMap()
+  const textOf = (row) => {
+    let t = rowText.get(row)
+    if (t === undefined) rowText.set(row, (t = JSON.stringify(row)))
+    return t
+  }
 
   db.handle = async (url, init = {}) => {
     const method = (init.method || "GET").toUpperCase()
@@ -348,7 +369,7 @@ export function createFakeDb(rows = []) {
     const headers = new Headers(init.headers || {})
     // `limited`: the caller gave the request a time limit (an AbortSignal).
     const req = { method, table, search: url.search, params: url.searchParams, prefer: headers.get("prefer") || "", body: init.body ? JSON.parse(init.body) : null, limited: Boolean(init.signal) }
-    db.requests.push(req)
+    if (db.keepRequests) db.requests.push(req)
     const verdict = db.fail(req)
     if (verdict === "throw") throw new TypeError("fetch failed")
     if (typeof verdict === "number") {
@@ -383,11 +404,17 @@ export function createFakeDb(rows = []) {
       const limit = url.searchParams.get("limit")
       if (limit !== null) out = out.slice(0, Number(limit))
       const range = req.prefer.includes("count=exact") ? `${out.length ? `0-${out.length - 1}` : "*"}/${total}` : `${out.length ? `0-${out.length - 1}` : "*"}/*`
+      if (db.cacheRows && method === "GET" && table === "orders") {
+        return new Response(`[${out.map(textOf).join(",")}]`, { status: 200, headers: { "content-type": "application/json", "content-range": range } })
+      }
       return json(200, method === "HEAD" ? null : out.map((r) => structuredClone(r)), { "content-range": range })
     }
     if (method === "PATCH") {
       const hit = data.filter(match)
-      for (const row of hit) Object.assign(row, structuredClone(req.body))
+      for (const row of hit) {
+        Object.assign(row, structuredClone(req.body))
+        rowText.delete(row)
+      }
       // As PostgREST answers without a count preference: "0-N/*" when rows changed, "*/*" when none did.
       const range = hit.length ? `0-${hit.length - 1}/*` : "*/*"
       return new Response(null, { status: 204, headers: { "content-range": range } })
@@ -426,6 +453,7 @@ const FEED_OUTPUTS = [{ type: "address" }, { type: "uint8" }, { type: "uint8" },
  *   burn    the order's tokenIn / priceFeed burns all the gas it is given
  *   revert  canExecute reverts
  *   ready   canExecute answers true (false: "Insufficient balance")
+ *   slowMs  the order's own call answers only after this many milliseconds
  * `chain.fail(info)` may return an Error to throw for that RPC call (info: { method, kind, ids }).
  * Every eth_call the keeper makes is recorded in chain.calls as { kind, ids, gas }:
  *   kind "multicall" (a batch of canExecute), "single" (one canExecute by raw eth_call), "path" (the
@@ -530,6 +558,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
       if (chain.untrusted.has(nonce) && req.gas !== 300_000n) chain.violations.push(`untrusted order ${nonce} was asked alone with gas ${req.gas}`)
       guard({ method: "call", kind: "single", ids: [nonce] })
       const s = stateOf(nonce)
+      if (s.slowMs) await new Promise((resolve) => setTimeout(resolve, s.slowMs))
       if (s.burn) throw outOfGasError()
       if (s.revert) throw revertError()
       return { data: answerOf(nonce) }
@@ -593,7 +622,9 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
       assert.equal(functionName, "executeOrder")
       const nonce = args[0].nonce.toString()
       guard({ method: "writeContract", kind: "send", ids: [nonce] })
-      const hash = keccak256(toHex(`tx-${chain.fills.length + 1}-${nonce}`))
+      // The hash depends on the order and on how many transactions it has had, never on what was sent before
+      // it for OTHER orders (two keepers that take the same orders in a different sequence get the same hashes).
+      const hash = keccak256(toHex(`tx-${nonce}-${chain.fills.filter((f) => f.nonce === nonce).length + 1}`))
       chain.block += 1n
       const reverted = stateOf(nonce).txReverts === true
       const orderHash = chain.orderHashOf(nonce)

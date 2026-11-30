@@ -12,8 +12,8 @@
 
 The executor is a long-running Node.js process that:
 
-1. Polls Supabase for orders in `active` status whose trigger conditions are met (Limit / Stop-Loss / Take-Profit / DCA).
-2. Calls `canExecute(orderHash)` on `TeraSwapOrderExecutor` to confirm the contract agrees the order is fillable.
+1. Reads every `active` order of its chain from Supabase (Limit / Take-Profit / DCA) and asks the contract's `canExecute` which are executable now, without locking any (§ 9: trusted orders in batches, untrusted ones alone with a gas limit).
+2. For each order that answered yes: locks it, calls `canExecute` again on `TeraSwapOrderExecutor`, and runs every gate.
 3. Builds aggregator calldata via `/api/swap`, then calls `executeOrder(orderHash, routerData)` on the contract.
 4. Writes the resulting tx hash + status back to Supabase.
 
@@ -296,6 +296,86 @@ holds, within their expiry. An order that expires DURING the outage is recorded 
 **Nothing to do for the orders themselves** once the cause is fixed (§ 5 restart, § 7 key swap, gas
 top-up): they resume on their own. What to check is that the cause IS fixed — a persistent infra
 miss is never capped, so it keeps retrying (and logging) until the order fills or expires.
+
+---
+
+## 9. How the keeper finds executable orders (ADR-028)
+
+Anyone can create orders for free, and an order names contracts (`tokenIn`, `priceFeed`) that the keeper's
+check `canExecute` calls. Before ADR-028 the keeper read the 15 oldest active orders and asked them one by
+one, so 15 orders that never become executable hid every newer one. Now each cycle:
+
+1. **Reconcile first.** Fills whose record is still owed (a write failed after a transaction was sent, or its
+   receipt could not be read) are recorded from the chain before anything else touches those orders.
+2. **Read every active order** of the chain, in pages of 500 (10 s per page at most). A page that fails ends
+   the read; the orders already read are examined and nothing is reset.
+3. **Class.** `TRUSTED` = `tokenIn` has a feed in the chain's executor `tokenUsdFeeds` AND `priceFeed` is zero
+   or that feed. Everything else is `UNTRUSTED`. The registry is asked per token (it is a mapping): on first
+   sight and again every hour; while it cannot be read the last good answers stand, and a token with no
+   answer yet is untrusted. A chain with no V3 executor has no registry: all its orders are untrusted.
+4. **Trusted orders: all of them, every cycle**, 100 per Multicall3 call, without a lock. Above 2,000 the ones
+   that have waited longest go first.
+5. **Untrusted orders: one `eth_call` each, gas limit 300,000, 25 per cycle**, in a line (an asked order goes
+   to the back; a new order joins at the back). An order whose own call runs out of gas or reverts three
+   times in a row, with the RPC healthy in the same cycle, is marked `failed` with reason
+   `unexecutable_token`. An RPC error is never a strike.
+6. **Only orders that answered "executable" reach the execution path**, which is unchanged: lock, ask again,
+   every gate, at most 5 executions per cycle. Executable orders that did not fit wait in order.
+
+One cycle runs at a time; the next starts when the previous has ended.
+
+### The `scan` line (one per cycle, in the pm2 log)
+
+```
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0
+```
+
+| Field | Meaning | Look closer when |
+|---|---|---|
+| `trusted` / `asked` | trusted orders read / asked this cycle | `asked` is lower than `trusted`: over 2,000 (alert `trusted-ceiling`), or a registry or page problem |
+| `untrusted` / `asked` | untrusted orders that can be asked / asked alone this cycle (25 at most) | `asked` stays 0 with `untrusted` above 0 |
+| `pool=N/400` | active untrusted orders of the chain against the ceiling `POST /api/orders` enforces | above 320 (alert `untrusted-pool`): new untrusted orders are refused at 400 |
+| `ready` | orders that answered "executable" and are waiting to be executed | it grows cycle after cycle while `executed` stays 0 |
+| `executed` | fills this cycle (5 at most) | |
+| `failed_unexecutable` | orders marked `failed` / `unexecutable_token` this cycle | an honest token is being failed: check that token's `balanceOf` / feed on-chain |
+| `read_errors` | reads that failed this cycle: a page of orders, the registry, a batch, a single call, a reconcile read | above 0 for many cycles in a row: Supabase or the RPC |
+
+The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of that cycle), plus:
+`scanReadErrors` (since the process started), `failedUnexecutable`, `reconciled`, `reconcileUnresolved`,
+`reconcileHeld` (orders held now, waiting for their fill to be recorded), `longCycles`, `cycleRunning`,
+`cycleStartedAt`.
+
+### Alerts (Telegram `🛠️ Ops issue: <kind>`, each at most once an hour while it lasts)
+
+| Kind | Means | Do |
+|---|---|---|
+| `untrusted-pool` | more than 320 active untrusted orders on the chain | Look at who created them (`SELECT wallet, token_in, count(*) FROM orders WHERE chain_id = <id> AND status = 'active' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`). At 400 the API refuses new untrusted orders with a 409; trusted orders are never refused. Orders of a real token can be made trusted by registering its feed (ADR-013 timelock). |
+| `scan-read-failed` | the keeper could not read all its active orders this cycle | Supabase status; the service key. Orders it did read are still examined. |
+| `trusted-read-failed` | no trusted order got an answer from the RPC this cycle | The RPC: § 7 if the key is rejected. Nothing was changed; they are asked again next cycle. |
+| `trusted-ceiling` | more than 2,000 active trusted orders | Each is now asked every few cycles instead of every cycle. Find who created them. |
+| `long-cycle` | one cycle has run for more than 5 minutes | It is NOT ended (it may be waiting for a transaction it sent). `pm2 logs` shows what it is waiting for. No other order is examined until it ends. Repeats hourly. |
+| `reconcile-pending` | a fill's record is still owed after 20 cycles (the writes keep failing) | Supabase. The order stays held and is retried every cycle, with no limit. |
+| `reconcile-unresolved` | a sent transaction still has no receipt after 20 cycles | Look the transaction up on the explorer. The order is released; if the transaction lands later, record it with `list-missing-fills.mjs` / `backfill-execution.mjs`. |
+
+### What changed for the freeze flag
+
+The keeper's read of `circuit_breaker` now **fails closed**: any error, a timeout, a missing row or a
+malformed value means DCA is frozen for that cycle (`DCA-FREEZE.md`). Before deploying this keeper, check the
+row exists and is readable with the keeper's service key:
+`SELECT id, frozen FROM circuit_breaker WHERE id = 'dca';` must return one row.
+
+### Limits, in one place
+
+| Limit | Value | Where |
+|---|---|---|
+| Page of active orders | 500 rows, 10 s | `order-scan.js` |
+| Trusted batch / ceiling | 100 per call / 2,000 per cycle | `order-scan.js` |
+| Untrusted per cycle / gas limit / strikes | 25 / 300,000 / 3 | `untrusted-scan.js` |
+| Untrusted orders per chain, at creation | 400 (alert above 320) | `src/lib/order-engine/order-ceilings.ts` |
+| Live orders per wallet per chain, at creation | 36 | `src/lib/order-engine/order-ceilings.ts` |
+| Rows the path takes / executes per cycle | 15 / 5 | `executor.js` (`MAX_BATCH`) |
+| Cycle watchdog | 5 min (alert only) | `cycle-loop.js` |
+| Reconcile hold for a missing receipt | 20 cycles | `reconcile.js` |
 
 ---
 
