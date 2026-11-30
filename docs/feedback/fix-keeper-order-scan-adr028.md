@@ -86,6 +86,10 @@ Base: origin/main `03308a89` (PR #737) when the branch was cut; origin/main `6f4
 - **ADR-028 is not in the repo.** `docs/ADR/` ends at ADR-027; the code cites ADR-028 sections. Adding it is the Architect's file
   (and `gen-claude-state.mjs` then needs a regenerated block).
 - origin/main moved once during the goal (PR #742: docs and tests); merged, no file in common.
+- origin/main moved again AFTER the verify and before the first push (PR #745: the scheduled token catalog refresh, two generated
+  JSON files). No file in common and `git merge-tree` reports a clean merge. It is NOT merged into this branch and the verify
+  did not see it. The push printed GitHub's notice of 5 Dependabot alerts on the default branch (1 critical, 1 high, 2 moderate,
+  1 low): they are main's, this branch adds no dependency and changes no lockfile.
 - **File:line references in the agent docs.** This branch moves code that `CLAUDE.md` and `contracts/order-engine/CLAUDE.md` cite.
   The header diagram of `executor.js` keeps its 14 lines so `executor.js:40-44`, `:46-60`, `:40-62` stay true; the others are updated
   (`retry-policy.js:45-62`; `executor.js:307, 512, 520, 536`). Changing one line of `CLAUDE.md` moved the `AGENTS.md` pin
