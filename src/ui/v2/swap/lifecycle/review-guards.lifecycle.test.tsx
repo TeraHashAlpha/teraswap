@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
- * [A69 L-1 / L-2 / L-3] Three edges of the review sheet's lifecycle, each against the real `useSwapLifecycle` with v1's hooks mocked:
+ * [A69 L-1 / L-2] Two edges of the review sheet's lifecycle, each against the real `useSwapLifecycle` with v1's hooks mocked:
  *   L-1  Confirm is gated like the CTA behind it — a price-gate block or a vanished quote disables it with v1's block copy; no press can
  *        silently do nothing, and the waiting-sound loop never starts for a press that cannot execute.
  *   L-2  Cancel on the CoW order sheet clears the review request: the single-route review does not reopen behind it.
- *   L-3  The Permit2 explainer opens INSTEAD of the review (v1 order), not stacked under it.
+ *   (L-3 was the order of the explainer sheet and the review; that sheet is retired, fix/remove-permit2.)
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -49,7 +49,7 @@ import { useSwapLifecycle } from './use-swap-lifecycle'
 
 const noop = () => {}
 const ADDR = '0xd44d00000000000000000000000000000000962d'
-const READY = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true, needsPermit2Education: false }
+const READY = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true }
 const swapHook = (over: Record<string, unknown> = {}) => ({
   status: 'idle', txHash: undefined, errorMessage: null, cowOrderUid: null, priceGuardBlocked: false, priceGuardDeviation: null, unpricedAckRequired: false, simulationPassed: null,
   simulationSkipped: false, fallbackNotice: null, pendingSwap: null, pendingCowOrder: null, mevSurplusActualWei: null, execute: vi.fn(), confirmSwap: vi.fn(), confirmCowOrder: vi.fn(), reset: vi.fn(), ...over,
@@ -57,7 +57,6 @@ const swapHook = (over: Record<string, unknown> = {}) => ({
 const execute = () => h.swap.execute as ReturnType<typeof vi.fn>
 const flush = () => new Promise((r) => setTimeout(r, 0))
 const REVIEW = 'Review Transaction'
-const PERMIT2 = 'About to sign a Permit2 approval'
 
 let view: ReturnType<typeof render>
 const rerender = () => view.rerender(<SwapCard />)
@@ -73,7 +72,7 @@ beforeEach(() => {
   h.oracle = { ...NO_ORACLE, chainlinkPrice: 2490 }
   h.depeg = { mode: 'ok', divergence: 0, symbol: '', message: null }
   h.quote = { meta: taggedFixture(fixtureMeta(), '1'), loading: false, error: null, countdown: 12, refresh: noop }
-  h.approval = { ...READY, approve: vi.fn(async () => {}), confirmPermit2Education: vi.fn(), cancelPermit2Education: vi.fn() }
+  h.approval = { ...READY, approve: vi.fn(async () => {}) }
   h.swap = swapHook()
   h.startWaiting.mockClear()
   h.wallet = { chainId: 1, balance: 3n * 10n ** 18n }
@@ -192,39 +191,5 @@ describe('L-2: Cancel on the CoW order sheet does not bring the single-route rev
     h.swap = swapHook({ reset }) // the hook went back to idle, as useSwap.reset() does
     rerender()
     expect(dialogNames()).toEqual([])
-  })
-})
-
-describe('L-3: the Permit2 explainer is reachable: it opens instead of the review, in v1\'s order', () => {
-  it('Confirm → approve → explainer (alone) → Continue → the review returns, working; Cancel → the review returns, ready', async () => {
-    const confirmEdu = vi.fn()
-    const cancelEdu = vi.fn()
-    h.approval = { ...h.approval, isReady: false, status: 'idle', approve: vi.fn(async () => {}), confirmPermit2Education: confirmEdu, cancelPermit2Education: cancelEdu }
-    openReview()
-    expect(dialogNames()).toEqual([REVIEW])
-    fireEvent.click(confirm())
-    await flush()
-
-    h.approval = { ...h.approval, needsPermit2Education: true } // useApproval: the first Permit2 signature needs the explainer
-    rerender()
-    expect(dialogNames()).toEqual([PERMIT2]) // one dialog, the explainer — not two stacked
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Continue to signature' }))
-    expect(confirmEdu).toHaveBeenCalledTimes(1)
-
-    h.approval = { ...h.approval, needsPermit2Education: false, status: 'signing' }
-    rerender()
-    expect(dialogNames()).toEqual([REVIEW])
-    expect(confirm().textContent).toBe('Signing...')
-
-    // Cancel path: the explainer closes and the review is back with its approve button
-    h.approval = { ...h.approval, status: 'idle', needsPermit2Education: true }
-    rerender()
-    expect(dialogNames()).toEqual([PERMIT2])
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
-    expect(cancelEdu).toHaveBeenCalledTimes(1)
-    h.approval = { ...h.approval, needsPermit2Education: false }
-    rerender()
-    expect(dialogNames()).toEqual([REVIEW])
-    expect(confirm().textContent).toBe('Approve & Swap')
   })
 })

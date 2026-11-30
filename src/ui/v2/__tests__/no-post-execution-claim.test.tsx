@@ -8,10 +8,11 @@
  *     behind a wallet state or a modal, or built in a hook, counts;
  *   - the rendered text of both landings and both Docs pages, so a phrase split across elements counts.
  *
- * [round 2, owner 2026-11-29] The same for the Permit2 deadline / expiry caps while nothing calls getPermit2Deadline or
- * getPermit2Expiration: no cap wording on the rendered landings or Docs or in the claims module, and useApproval never
- * plans 'permit2', so the four cap strings behind that plan (QuoteBreakdown, QuotePanel, Permit2EducationModal,
- * Permit2Sheet) cannot be shown.
+ * [fix/remove-permit2, owner 2026-11-29] TeraSwap does not use Permit2, so no visible surface of v1 or v2 may say it does.
+ * Deny by default: every string or JSX text that names Permit2 fails unless PERMIT2_ALLOWED lists that exact text for that
+ * exact file (a warning about OTHER dApps' allowances, the "not Permit2" sentence, the label of a recorded allowance).
+ * No code may use the Permit2 address except to recognise it. (This replaces the Permit2 deadline / expiry caps guard:
+ * the caps, their helpers and the `permit2` approval method are gone.)
  */
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -62,6 +63,7 @@ import LandingBelowFold from '@/components/LandingBelowFold'
 import DocsPage from '@/components/DocsPage'
 import { LandingV2 } from '@/ui/v2/landing'
 import { DocsTabV2 } from '@/ui/v2/docs-legal/DocsTabV2'
+import { helpSections } from '@/lib/help-content'
 
 const ROOT = process.cwd()
 const noop = () => {}
@@ -165,10 +167,43 @@ function validatorCallers(): string[] {
 
 const CALLERS = validatorCallers()
 
-// ── Permit2 caps: is there a caller? ─────────────────────────────────────────
+// ── Permit2: TeraSwap does not use it ────────────────────────────────────────
 
-const PERMIT2_FNS = ['getPermit2Deadline', 'getPermit2Expiration'] as const
 const APPROVALS = 'src/lib/approvals.ts'
+const PERMIT2_RE = /permit[\s_-]*2/i
+const PERMIT2_ADDRESS_HEX = /000000000022d473030f116ddee9f6b43ac78ba3/i
+
+interface AllowedMention {
+  file: string
+  /** `is`: the whole string is `text`. `within`: the string holds `text`, and names Permit2 nowhere else. */
+  how: 'is' | 'within'
+  text: string
+  /** How many strings of the file this entry covers; a different number fails, so a stale or doubled entry shows. */
+  times: number
+  why: string
+}
+
+const OTHER_DAPPS = 'To see Permit2 allowances and approvals granted to other dApps, check'
+const NOT_PERMIT2 = 'never an infinite/max-uint approval, and not Permit2.'
+
+const PERMIT2_ALLOWED: readonly AllowedMention[] = [
+  { file: 'src/components/ActiveApprovals.tsx', how: 'within', text: OTHER_DAPPS, times: 1, why: "tells the user to check OTHER dApps' allowances" },
+  { file: 'src/ui/v2/portfolio/ApprovalsPanel.tsx', how: 'within', text: OTHER_DAPPS, times: 1, why: "tells the user to check OTHER dApps' allowances" },
+  { file: 'src/components/DocsPage.tsx', how: 'within', text: NOT_PERMIT2, times: 1, why: 'says orders do NOT use Permit2' },
+  { file: 'src/ui/v2/docs-legal/DocsTabV2.tsx', how: 'within', text: NOT_PERMIT2, times: 1, why: 'says orders do NOT use Permit2' },
+  { file: 'src/components/ActiveApprovals.tsx', how: 'is', text: 'Permit2', times: 1, why: 'row label of a recorded permit2 allowance (owner 2026-11-30: keep)' },
+  { file: 'src/ui/v2/portfolio/portfolio-model.ts', how: 'is', text: 'Permit2', times: 1, why: 'row label of a recorded permit2 allowance (owner 2026-11-30: keep)' },
+  { file: 'src/hooks/useActiveApprovals.ts', how: 'is', text: 'permit2', times: 2, why: 'the record method type and its reader (not shown as text)' },
+]
+
+const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
+
+const covers = (entry: AllowedMention, file: string, s: string) =>
+  entry.file === file && (entry.how === 'is' ? s === entry.text : s.includes(entry.text) && !PERMIT2_RE.test(s.split(entry.text).join(' ')))
+
+/** The strings of `file` that name Permit2 and no allow-list entry covers. */
+const unlistedPermit2 = (file: string, strings: readonly string[]) =>
+  strings.map(squash).filter((s) => PERMIT2_RE.test(s) && !PERMIT2_ALLOWED.some((e) => covers(e, file, s)))
 
 /** True when `name` appears in code as anything but its own declaration (an import, a call, a reference). */
 function referencesName(source: string, fileName: string, name: string): boolean {
@@ -184,20 +219,6 @@ function referencesName(source: string, fileName: string, name: string): boolean
   visit(tree)
   return found
 }
-
-function permit2CapCallers(): string[] {
-  const CODE = /\.(?:[cm]?[tj]sx?)$/
-  return [...walk('src', CODE), ...walk('scripts', CODE), ...walk('workers', CODE)].filter((rel) => {
-    const source = readFileSync(join(ROOT, rel), 'utf8')
-    return PERMIT2_FNS.some((fn) => referencesName(source, rel, fn))
-  })
-}
-
-const PERMIT2_CALLERS = permit2CapCallers()
-
-/** Wording that says a Permit2 signature or allowance is capped in time. */
-const PERMIT2_CAP_RE =
-  /permit2[^.]{0,60}\b(?:caps?|capped|deadline|expir\w*)\b|deadline (?:is |are )?capped|capped at \d+\s*min|\b\d+\s*h(?:ours?)?\s+expir|expir\w*\s+(?:caps?|limits?)\b/i
 
 /**
  * Every `setPlan(...)` argument in useApproval.ts, as written: `null`, the string of an object literal's `method`, or
@@ -287,45 +308,96 @@ describe('guard: no post-execution claim while nothing calls the validator', () 
   })
 })
 
-describe('guard: no Permit2 cap claim while nothing calls getPermit2Deadline / getPermit2Expiration', () => {
-  it('today nothing calls them. If this fails: prove the swap signs a capped Permit2 message before any cap returns to the list', () => {
-    expect(existsSync(join(ROOT, APPROVALS))).toBe(true)
-    for (const fn of PERMIT2_FNS) expect(readFileSync(join(ROOT, APPROVALS), 'utf8')).toContain(`export function ${fn}(`)
-    expect(PERMIT2_CALLERS).toEqual([])
-  })
+describe('guard: no visible surface says TeraSwap uses Permit2', () => {
+  const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8')
+  const stringsOf = (rel: string) => codeStrings(read(rel), rel)
 
-  it.runIf(PERMIT2_CALLERS.length === 0)('no string in the claims module (src/config) claims a cap', () => {
-    const config = walk('src/config', /\.tsx?$/)
-    expect(config).toContain('src/config/product-claims.ts')
-    // stricter than the rendered check: Permit2 and a time-cap word anywhere in one string (a check label is short)
-    const capsPermit2 = (s: string) => PERMIT2_CAP_RE.test(s) || (/permit\s*2/i.test(s) && /\b(?:caps?|capped|deadline|expir\w*)\b/i.test(s))
-    const hits = config.flatMap((rel) =>
-      codeStrings(readFileSync(join(ROOT, rel), 'utf8'), rel)
-        .filter(capsPermit2)
-        .map((s) => `${rel}: ${s}`),
-    )
+  it('no string or JSX text in the v1 / v2 UI sources, src/hooks, src/lib, src/config or public/ names it outside the allow-list', () => {
+    // The detector first, so a green sweep means something: every sentence the site used to show is caught wherever it
+    // comes back, and an allowed text excuses only its own file and only itself.
+    for (const old of [
+      'What is Permit2?',
+      'Permit2 is a token approval system by Uniswap that lets you approve tokens with a signature instead of an on-chain transaction.',
+      'We use Permit2 for gasless approvals and all swap routes go through audited DEX contracts.',
+      "Professional-grade RFQ system; uses Permit2's pull model for allowances.",
+      "(The 0x source uses Permit2's pull model, which still requires an on-chain approve to the Permit2 contract.)",
+      'Permit2 Signature',
+      'About to sign a Permit2 approval',
+      'whether you have seen the Permit2 explainer',
+      'Secure signature (Permit2)',
+      'Gasless approvals with Permit 2',
+      'PERMIT-2 ready',
+      '@/components/Permit2EducationModal',
+    ]) {
+      for (const file of ['src/lib/help-content.ts', 'src/components/DocsPage.tsx', 'src/components/ActiveApprovals.tsx']) {
+        expect(unlistedPermit2(file, [old]), `${file}: ${old}`).toHaveLength(1)
+      }
+    }
+    expect(unlistedPermit2('src/components/ActiveApprovals.tsx', [`TeraSwap only shows approvals granted to our contracts. ${OTHER_DAPPS}\n   `])).toEqual([])
+    expect(unlistedPermit2('src/components/SwapBox.tsx', [OTHER_DAPPS])).toHaveLength(1)
+    expect(unlistedPermit2('src/components/ActiveApprovals.tsx', [`${OTHER_DAPPS} TeraSwap uses Permit2.`])).toHaveLength(1)
+    expect(unlistedPermit2('src/components/DocsPage.tsx', [`We use Permit2, ${NOT_PERMIT2}`])).toHaveLength(1)
+    expect(unlistedPermit2('src/ui/v2/portfolio/portfolio-model.ts', ['Permit2'])).toEqual([])
+    expect(unlistedPermit2('src/ui/v2/portfolio/portfolio-model.ts', ['Signed with Permit2'])).toHaveLength(1)
+
+    for (const must of ['src/lib/help-content.ts', 'src/config/product-claims.ts', 'src/components/QuoteBreakdown.tsx', 'src/ui/v2/swap/QuotePanel.tsx', 'src/hooks/useApproval.ts']) {
+      expect(UI_SOURCES).toContain(must)
+    }
+    const hits = UI_SOURCES.flatMap((rel) => (PERMIT2_RE.test(read(rel)) ? unlistedPermit2(rel, stringsOf(rel)).map((s) => `${rel}: ${s}`) : []))
     expect(hits).toEqual([])
+    expect(PUBLIC_TEXT.filter((rel) => PERMIT2_RE.test(read(rel)))).toEqual([])
+    // No stale or doubled allow-list entry.
+    for (const entry of PERMIT2_ALLOWED) {
+      const used = stringsOf(entry.file).map(squash).filter((s) => covers(entry, entry.file, s))
+      expect(used, `${entry.file}: ${entry.text}`).toHaveLength(entry.times)
+    }
   })
 
-  it.runIf(PERMIT2_CALLERS.length === 0)('useApproval plans only `exact` (or nothing), so no Permit2 cap string behind a permit2 plan can show', () => {
-    const source = readFileSync(join(ROOT, 'src/hooks/useApproval.ts'), 'utf8')
-    const methods = plannedMethods(source)
+  it('no Help question or answer names it', () => {
+    const all = helpSections.flatMap((section) => section.items.flatMap((item) => [item.q, item.a]))
+    expect(all.length).toBeGreaterThan(20)
+    expect(all.filter((s) => PERMIT2_RE.test(s))).toEqual([])
+  })
+
+  it('the rendered landings and Docs pages name it only to say that orders do not use it', () => {
+    for (const [name, mount, anchor, allowed] of [
+      ['v1 landing', () => render(<><LandingPage onLaunchApp={noop} /><LandingBelowFold onLaunchApp={noop} /></>), 'Institutional-Grade', 0],
+      ['v2 landing', () => render(<LandingV2 onLaunchApp={noop} />), 'Institutional-Grade', 0],
+      ['v1 Docs', () => render(<DocsPage />), 'Chainlink Oracle Validation', 1],
+      ['v2 Docs', () => render(<DocsTabV2 />), 'Chainlink Oracle Validation', 1],
+    ] as const) {
+      const text = mount().container.textContent ?? ''
+      cleanup()
+      expect(text, name).toContain(anchor) // the page really rendered
+      expect(text.split(NOT_PERMIT2), name).toHaveLength(allowed + 1)
+      expect(text.split(NOT_PERMIT2).join(' ').match(new RegExp(PERMIT2_RE.source, 'gi')) ?? [], name).toEqual([])
+    }
+  })
+
+  it('no code uses the Permit2 address except to recognise it (trusted spenders, router lists, chain registry)', () => {
+    // An import, a call or a re-export uses a name; the declaration, a comment or a string does not.
+    expect(referencesName("import { PERMIT2_ADDRESS } from '@/lib/constants'", 'a.ts', 'PERMIT2_ADDRESS')).toBe(true)
+    expect(referencesName('approve(constants.PERMIT2_ADDRESS)', 'a.ts', 'PERMIT2_ADDRESS')).toBe(true)
+    expect(referencesName("export { PERMIT2_ADDRESS } from './constants'", 'a.ts', 'PERMIT2_ADDRESS')).toBe(true)
+    expect(referencesName('export function planApproval(): void {}', 'a.ts', 'planApproval')).toBe(false)
+    expect(referencesName('// PERMIT2_ADDRESS\nexport {}', 'a.ts', 'PERMIT2_ADDRESS')).toBe(false)
+    expect(referencesName("export const S = 'PERMIT2_ADDRESS'", 'a.ts', 'PERMIT2_ADDRESS')).toBe(false)
+    const code = walk('src', /\.tsx?$/)
+    const users = code.filter((rel) => rel !== 'src/lib/constants.ts' && referencesName(read(rel), rel, 'PERMIT2_ADDRESS'))
+    expect(users.sort()).toEqual(['src/lib/api.ts', 'src/lib/chains/registry.ts', 'src/lib/chains/routers.ts', 'src/lib/trusted-addresses.ts'])
+    const typed = code.filter((rel) => stringsOf(rel).some((s) => PERMIT2_ADDRESS_HEX.test(s)))
+    expect(typed.sort()).toEqual(['src/lib/chains/registry.ts', 'src/lib/constants.ts'])
+  })
+
+  it('the caps, their helpers, the Permit2 ABI / typed data and the planner are gone', () => {
+    expect(read('src/lib/constants.ts')).not.toMatch(/PERMIT2_MAX_/)
+    expect(read(APPROVALS)).not.toMatch(/permit2|PermitSingle|eip2612|planApproval/i)
+  })
+
+  it('useApproval plans only `exact` (or nothing)', () => {
+    const methods = plannedMethods(read('src/hooks/useApproval.ts'))
     expect(methods.length).toBeGreaterThan(0)
     expect(methods.filter((m) => m !== 'exact' && m !== 'null')).toEqual([])
-    // planApproval (approvals.ts) is the function that can return 'permit2': nothing outside its own file may call it.
-    const planners = walk('src', /\.tsx?$/).filter((rel) => rel !== APPROVALS && referencesName(readFileSync(join(ROOT, rel), 'utf8'), rel, 'planApproval'))
-    expect(planners).toEqual([])
-  })
-
-  it.runIf(PERMIT2_CALLERS.length === 0).each([
-    ['v1 landing', () => render(<><LandingPage onLaunchApp={noop} /><LandingBelowFold onLaunchApp={noop} /></>), 'Institutional-Grade'],
-    ['v2 landing', () => render(<LandingV2 onLaunchApp={noop} />), 'Institutional-Grade'],
-    ['v1 Docs', () => render(<DocsPage />), 'Chainlink Oracle Validation'],
-    ['v2 Docs', () => render(<DocsTabV2 />), 'Chainlink Oracle Validation'],
-  ])('the rendered %s claims no Permit2 cap', (_name, mount, anchor) => {
-    const text = mount().container.textContent ?? ''
-    expect(text).toContain(anchor)
-    expect(text.match(new RegExp(PERMIT2_CAP_RE.source, 'gi')) ?? []).toEqual([])
   })
 })
 
@@ -374,34 +446,6 @@ describe('the guard itself (so a green run means something)', () => {
         'You received 1,000 USDC',
       ]),
     ).toEqual([])
-  })
-
-  it('Permit2: flags the cap wording the site has (or had), and leaves the plain Permit2 copy alone', () => {
-    for (const capped of [
-      'Permit2 signature deadline and allowance expiry caps',
-      'Permit2 Signature: Deadline capped at 30 min. Never sign Permit2 requests from unknown dApps.',
-      'Legitimate (TeraSwap): exact swap amount, 24h expiry, spender is Permit2 contract',
-      'Permit2 approvals expire after 24 hours',
-    ]) {
-      expect(PERMIT2_CAP_RE.test(capped), capped).toBe(true)
-    }
-    for (const plain of [
-      "Professional-grade RFQ system; uses Permit2's pull model for allowances.",
-      'grant a direct, exact-amount ERC-20 allowance to the executor contract for the order total, never an infinite/max-uint approval, and not Permit2.',
-      'About to sign a Permit2 approval',
-      'TeraSwap only shows approvals granted to our contracts. To see Permit2 allowances and approvals granted to other dApps, check',
-    ]) {
-      expect(PERMIT2_CAP_RE.test(plain), plain).toBe(false)
-    }
-  })
-
-  it('Permit2: an import, a call or a re-export is a caller; the declaration, a comment or a string is not', () => {
-    expect(referencesName("import { getPermit2Deadline } from '@/lib/approvals'", 'a.ts', 'getPermit2Deadline')).toBe(true)
-    expect(referencesName('const d = approvals.getPermit2Expiration()', 'a.ts', 'getPermit2Expiration')).toBe(true)
-    expect(referencesName("export { getPermit2Deadline } from './approvals'", 'a.ts', 'getPermit2Deadline')).toBe(true)
-    expect(referencesName('export function getPermit2Deadline(): bigint { return 0n }', 'a.ts', 'getPermit2Deadline')).toBe(false)
-    expect(referencesName('// getPermit2Deadline()\nexport {}', 'a.ts', 'getPermit2Deadline')).toBe(false)
-    expect(referencesName("export const S = 'getPermit2Deadline'", 'a.ts', 'getPermit2Deadline')).toBe(false)
   })
 
   it('Permit2: reads each setPlan argument, and refuses one it cannot read', () => {

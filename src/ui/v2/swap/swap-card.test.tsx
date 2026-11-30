@@ -394,7 +394,7 @@ describe('tokens used in the fixtures resolve', () => {
   })
 })
 
-describe('26 / 25: the review and Permit2 sheets opened from the card (B4 sheets; Confirm is B5)', () => {
+describe('26: the review sheet opened from the card (B4 sheet; Confirm is B5)', () => {
   const quote = (tier: unknown = null) => {
     h.account = CONNECTED
     h.tier = { data: tier, loading: false }
@@ -450,19 +450,6 @@ describe('26 / 25: the review and Permit2 sheets opened from the card (B4 sheets
     render(<SwapCard />)
     fireEvent.click(cta())
     expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('useApproval says Permit2 education is needed → the Permit2 sheet; Continue / Cancel are useApproval\'s own callbacks', () => {
-    const confirm = vi.fn()
-    const cancel = vi.fn()
-    h.approval = { ...h.approval, needsPermit2Education: true, confirmPermit2Education: confirm, cancelPermit2Education: cancel }
-    quote()
-    const dlg = screen.getByRole('dialog', { name: 'About to sign a Permit2 approval' })
-    expect(within(dlg).getByText('1 ETH')).toBeTruthy()
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Continue to signature' }))
-    expect(confirm).toHaveBeenCalledTimes(1)
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
-    expect(cancel).toHaveBeenCalledTimes(1)
   })
 })
 

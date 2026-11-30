@@ -46,7 +46,7 @@ vi.mock('@/lib/sounds', () => ({ playQuoteReceived: () => {}, playTouchMP3: () =
 import { SwapCard } from '../SwapCard'
 
 const noop = () => {}
-const READY = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true, needsPermit2Education: false, approve: async () => {}, confirmPermit2Education: noop, cancelPermit2Education: noop }
+const READY = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true, approve: async () => {} }
 const swapHook = (over: Record<string, unknown> = {}) => ({
   status: 'idle', txHash: undefined, errorMessage: null, cowOrderUid: null, priceGuardBlocked: false, priceGuardDeviation: null, unpricedAckRequired: false, simulationPassed: null,
   simulationSkipped: false, fallbackNotice: null, pendingSwap: null, pendingCowOrder: null, mevSurplusActualWei: null, execute: vi.fn(), confirmSwap: vi.fn(), confirmCowOrder: vi.fn(), reset: vi.fn(), ...over,
@@ -92,8 +92,7 @@ describe('focus stays in the sheet while the hooks move', () => {
     confirm.focus()
     expect(document.activeElement).toBe(confirm)
     const walk: [Record<string, unknown>, Record<string, unknown>][] = [
-      [{ isReady: false, status: 'approving_permit2' }, {}],
-      [{ isReady: false, status: 'signing' }, {}],
+      [{ isReady: false, status: 'approving' }, {}],
       [{ isReady: true, status: 'ready' }, {}],
       [{ isReady: true, status: 'ready' }, { status: 'fetching_swap' }],
       [{ isReady: true, status: 'ready' }, { status: 'simulating' }],
@@ -144,8 +143,7 @@ describe('focus stays in the sheet while the hooks move', () => {
 
 describe('Esc: dead while a wallet step is in flight, live everywhere else (v1: no way out of an in-flight state; every review cancels)', () => {
   it.each([
-    ['approving', { isReady: false, status: 'approving_permit2' }, {}],
-    ['signing the approval', { isReady: false, status: 'signing' }, {}],
+    ['approving', { isReady: false, status: 'approving' }, {}],
     ['preparing the swap', {}, { status: 'fetching_swap' }],
     ['simulating', {}, { status: 'simulating' }],
   ])('%s: Esc and Cancel do nothing, the hooks are untouched', (_n, approval, swap) => {

@@ -35,7 +35,7 @@ export interface ExecutionPanelProps {
   /** v1's pre-swap simulation lines + 9O fallback notice, under the same conditions. */
   simulation: { passed: boolean | null; skipped: boolean; swapStatus: string }
   fallback: { from: string; to: string } | null
-  /** A sheet (review / consent / Permit2 / …) is on screen: it owns focus. */
+  /** A sheet (review / consent / …) is on screen: it owns focus. */
   sheetOpen: boolean
   onNewSwap: () => void
 }

@@ -264,11 +264,6 @@ export function QuotePanel(p: QuotePanelProps) {
             {approvalPlan.label}
           </Row>
         )}
-        {approvalPlan?.method === 'permit2' && (
-          <p className="py-1 text-[12px] leading-relaxed text-v2-muted">
-            <span className="font-semibold text-v2-text/90">Permit2 Signature</span>: Deadline capped at 30 min. Never sign Permit2 requests from unknown dApps.
-          </p>
-        )}
         {impact && (
           <Row
             label={

@@ -502,15 +502,8 @@ export const UNVERIFIED_SWAP_WARN_USD = 1_000
 /** USD value above which unverified swaps are hard-blocked */
 export const UNVERIFIED_SWAP_BLOCK_USD = 10_000
 
-// ── Permit2 Security ────────────────────────────────────
-/** Maximum signature deadline for Permit2 signatures (30 minutes) */
-export const PERMIT2_MAX_DEADLINE_SEC = 30 * 60 // 1800 seconds
-/** Maximum expiration for Permit2 allowances (24 hours) */
-export const PERMIT2_MAX_EXPIRATION_SEC = 24 * 60 * 60 // 86400 seconds
-
 // ── CoW Protocol Order Limits ───────────────────────────
-// [L-04] Separate constant for CoW order duration — CoW solvers need more time
-// than Permit2 signatures. 30 min matches the typical solver auction window.
+// [L-04] A CoW order's own duration limit: 30 min matches the typical solver auction window.
 /** Maximum CoW Protocol order validity (30 minutes) */
 export const COW_MAX_ORDER_DURATION_SEC = 30 * 60 // 1800 seconds
 
