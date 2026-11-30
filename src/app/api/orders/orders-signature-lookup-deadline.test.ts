@@ -138,13 +138,28 @@ describe('R2-3: the signature lookup answers within its deadline, fail closed', 
 })
 
 describe('R2-4: the query the real client sends', () => {
-  it('select=id, wallet=eq.<lower-cased wallet>, or=(the 4 signature texts, ilike), limit=1, with a signal; then the insert', async () => {
+  // [ADR-028 / goal 150 details C] CHANGED EXPECTATION: THE ROUTE NOW SENDS THREE READS BEFORE THE INSERT, NOT ONE.
+  // THE FIRST IS THE SIGNATURE LOOKUP, UNCHANGED (every assertion on it below is the one that was here). THE
+  // SECOND AND THIRD ARE THE TWO CEILING READS, asserted here as the real client sends them.
+  it('select=id, wallet=eq.<lower-cased wallet>, or=(the 4 signature texts, ilike), limit=1, with a signal; then the two ceiling reads; then the insert', async () => {
     vi.stubGlobal('fetch', stubPostgrest('empty'))
     const body = await signedBody('query shape')
     const res = await post(body)
     expect(res.status).toBe(201)
     expect(seen.inserts).toBe(1)
-    expect(seen.lookups).toHaveLength(1)
+    expect(seen.lookups).toHaveLength(3)
+    const wallet = seen.lookups[1].url.searchParams
+    expect(wallet.get('select')).toBe('id')
+    expect(wallet.get('wallet')).toBe(`eq.${account.address.toLowerCase()}`)
+    expect(wallet.get('or')).toBe('(and(chain_id.eq.8453,status.in.(active,executing)))')
+    expect(wallet.get('limit')).toBe('36')
+    expect(seen.lookups[1].signal).toBeInstanceOf(AbortSignal)
+    const chain = seen.lookups[2].url.searchParams
+    expect(chain.get('select')).toBe('id')
+    expect(chain.get('chain_id')).toBe('eq.8453')
+    expect(chain.get('or')).toBe('(status.in.(active,executing))')
+    expect(chain.get('limit')).toBe('400')
+    expect(seen.lookups[2].signal).toBeInstanceOf(AbortSignal)
     const q = seen.lookups[0].url.searchParams
     expect(q.get('select')).toBe('id')
     expect(q.get('wallet')).toBe(`eq.${account.address.toLowerCase()}`)

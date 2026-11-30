@@ -59,8 +59,13 @@ vi.mock('@supabase/supabase-js', () => ({
               limit: (n: number) => ({
                 abortSignal: async (signal: AbortSignal) => {
                   if (cols !== 'id') throw new Error(`unexpected select ${cols}`)
-                  if (column !== 'wallet') throw new Error(`unexpected eq column ${column}`)
                   if (!(signal instanceof AbortSignal)) throw new Error('the lookup must carry an AbortSignal')
+                  // [ADR-028 / goal 150 details C] The two ceiling reads the route makes after the lookup (the
+                  // wallet's live orders on the chain, the chain's live orders): answered from the rows, never
+                  // counted as a lookup. Any other filter still has to be the signature lookup below.
+                  const ceiling = answerCeilingRead(fake.rows, { column, value: wallet, filter, limit: n })
+                  if (ceiling) return ceiling
+                  if (column !== 'wallet') throw new Error(`unexpected eq column ${column}`)
                   const terms = filter.split(',').map((term) => {
                     const m = /^signature\.ilike\.(.*)$/s.exec(term)
                     if (!m) throw new Error(`unexpected filter term ${term}`)
@@ -118,6 +123,7 @@ vi.mock('@/lib/chainlink', () => ({
 }))
 
 import { POST } from './route'
+import { answerCeilingRead } from '@/test-utils/order-ceiling-reads'
 import { ORDER_EIP712_TYPES, ORDER_V3_EIP712_TYPES, ORDER_V3_TYPE_STRING } from '@/lib/order-engine/types'
 
 // Derived at run time: no key material in the source.

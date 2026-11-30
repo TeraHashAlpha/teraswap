@@ -34,6 +34,11 @@ export const UNTRUSTED: TrustClass = 'untrusted'
 export const TRUST_REGISTRY_TTL_MS = 3_600_000
 /** After a read that left some token unanswered, how long before those tokens are asked again. */
 export const TRUST_REGISTRY_RETRY_MS = 60_000
+/**
+ * How long a request waits for the chain's answers. A read that takes longer is not waited for: the request
+ * goes on with what is already known (a token with no answer is UNTRUSTED) and the read finishes behind it.
+ */
+export const TRUST_REGISTRY_WAIT_MS = 5_000
 
 export const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
@@ -85,6 +90,23 @@ export interface TrustRegistryDeps {
   executor?: string | null
   now?: () => number
   nominated?: readonly string[]
+  /** How long to wait for the chain (default TRUST_REGISTRY_WAIT_MS). */
+  waitMs?: number
+}
+
+/** `work`, or undefined once `ms` have passed (the work is not cancelled, only no longer waited for). */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 interface Answer {
@@ -210,7 +232,7 @@ export async function readTrustRegistry(chainId: number, deps: TrustRegistryDeps
         state.inFlight = null
       })
     }
-    await state.inFlight
+    await within(state.inFlight, deps.waitMs ?? TRUST_REGISTRY_WAIT_MS)
   }
 
   const registry = new Map<string, string>()
@@ -237,7 +259,7 @@ export async function classifyNewOrder(
   if (nominated.includes(tokenIn)) return { trust: classifyOrderTrust(params, registry), registry }
 
   const target = resolve(params.chainId, deps)
-  const answer = target ? await askChain(target.reader, target.executor, tokenIn) : null
+  const answer = target ? await within(askChain(target.reader, target.executor, tokenIn), deps.waitMs ?? TRUST_REGISTRY_WAIT_MS) : null
   if (!answer || !answer.registered || !answer.feed) return { trust: UNTRUSTED, registry }
   // Decided against the chain's answer for this one token; the returned registry stays the nominated set.
   return { trust: classifyOrderTrust(params, new Map([[tokenIn, answer.feed]])), registry }

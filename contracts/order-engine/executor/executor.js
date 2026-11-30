@@ -789,23 +789,25 @@ function canExecuteCallFor(dbOrder) {
   try {
     const od = dbOrder.order_data
     if (od) {
-      const routing = resolveExecutorRouting({
+      // (Named `route`, not `routing`: the app's test utility keeper-order-struct.ts slices the execution
+      // path's own `const routing = …` call out of this file and requires that text to occur exactly once.)
+      const route = resolveExecutorRouting({
         orderData: od,
         v2Address: CONTRACT_ADDRESS,
         v2Abi: ORDER_EXECUTOR_ABI,
         v3Address: V3_CONTRACT_ADDRESS,
         v3Abi: ORDER_EXECUTOR_V3_ABI,
       })
-      if (!routing.ok) entry = { blocked: "v3" }
-      else if (!routing.isV3 && !CONTRACT_ADDRESS) entry = { blocked: "v2" }
+      if (!route.ok) entry = { blocked: "v3" }
+      else if (!route.isV3 && !CONTRACT_ADDRESS) entry = { blocked: "v2" }
       else {
         entry = {
-          to: routing.execAddress,
-          abi: routing.execAbi,
+          to: route.execAddress,
+          abi: route.execAbi,
           data: encodeFunctionData({
-            abi: routing.execAbi,
+            abi: route.execAbi,
             functionName: "canExecute",
-            args: [buildOrderStruct(od, routing.isV3), dbOrder.signature],
+            args: [buildOrderStruct(od, route.isV3), dbOrder.signature],
           }),
         }
       }

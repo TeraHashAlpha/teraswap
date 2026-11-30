@@ -30,6 +30,14 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
   ORDER_POLL_MAX_HASHES,
 } from '@/lib/order-engine/read-auth'
+// [ADR-028 §4.4 / goal 150 details C] The class of a new order and the two ceilings at creation.
+import { classifyNewOrder, UNTRUSTED } from '@/lib/order-engine/trust-class'
+import {
+  countWalletLiveOrders, countChainLiveOrders, countUntrustedLiveOrders,
+  MAX_LIVE_ORDERS_PER_WALLET, MAX_LIVE_UNTRUSTED_ORDERS,
+  WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE,
+  type OrdersDb,
+} from '@/lib/order-engine/order-ceilings'
 import { withOrderReadColumns } from './order-read-columns'
 import { withOrdersReadCacheControl } from './read-cache'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
@@ -903,6 +911,46 @@ export async function POST(req: NextRequest) {
     if ((existing.data ?? []).length > 0) {
       logOutcome('exists')
       return NextResponse.json({ error: 'Order already exists' }, { status: 409 })
+    }
+
+    // ── [ADR-028 §4.4 / goal 150 details C] Two ceilings, after the signature and every gate above ───────
+    // Anyone can create orders for free (this route checks the signature and the rate limits, never funds), and
+    // the keeper has to ask the chain about every active order. Two ceilings bound that work:
+    //   1. a wallet holds at most 36 live orders on a chain, whatever their class;
+    //   2. a chain holds at most 400 live UNTRUSTED orders (tokenIn has no feed registered in the chain's
+    //      executor, or priceFeed is neither zero nor that feed: trust-class.ts). The keeper asks those one at
+    //      a time, 25 per cycle, so 400 keeps an honest one's wait at 16 cycles. A TRUSTED order is never
+    //      refused by this ceiling.
+    // "Live" = active or executing. Both fail CLOSED: a count that cannot be read is a 503, never a pass.
+    // The class is decided from the SIGNED tokenIn and priceFeed (the message the signer was recovered from),
+    // and only once the chain holds 400 live orders of any class: below that the untrusted pool cannot be full,
+    // so the class (an on-chain read of the executor's feed registry) is not needed.
+    // The 503 answer reuses the sentence of the lookup above on purpose (no third new text on the site); its
+    // `code` tells the two apart.
+    const ceilingUnavailable = () => {
+      logOutcome('error')
+      return NextResponse.json(
+        { error: 'Could not check for an existing order. Try again shortly.', code: 'order_limits_unavailable' },
+        { status: 503 },
+      )
+    }
+    const ordersDb = supabase as unknown as OrdersDb
+    const walletLive = await countWalletLiveOrders(ordersDb, { wallet: body.wallet, chainId })
+    if (walletLive === null) return ceilingUnavailable()
+    if (walletLive >= MAX_LIVE_ORDERS_PER_WALLET) {
+      return NextResponse.json({ error: WALLET_ORDER_LIMIT_MESSAGE, code: 'wallet_order_limit' }, { status: 409 })
+    }
+    const chainLive = await countChainLiveOrders(ordersDb, { chainId })
+    if (chainLive === null) return ceilingUnavailable()
+    if (chainLive >= MAX_LIVE_UNTRUSTED_ORDERS) {
+      const orderTrust = await classifyNewOrder({ chainId, tokenIn: body.tokenIn, priceFeed: body.priceFeed })
+      if (orderTrust.trust === UNTRUSTED) {
+        const untrustedLive = await countUntrustedLiveOrders(ordersDb, { chainId, registry: orderTrust.registry })
+        if (untrustedLive === null) return ceilingUnavailable()
+        if (untrustedLive >= MAX_LIVE_UNTRUSTED_ORDERS) {
+          return NextResponse.json({ error: UNTRUSTED_POOL_FULL_MESSAGE, code: 'untrusted_pool_full' }, { status: 409 })
+        }
+      }
     }
 
     // Insert

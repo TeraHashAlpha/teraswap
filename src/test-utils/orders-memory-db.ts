@@ -7,16 +7,27 @@
  *   from('orders').select('id').eq('wallet', w).or('signature.ilike.<t>,…').limit(n).abortSignal(s)
  *                                                                       → rows with wallet === w AND any ilike term
  *   from('orders').insert(row).select().single()                        → UNIQUE (order_hash) as schema.sql:114
+ * [ADR-028 / goal 150 details C] …and the reads of the two creation ceilings, evaluated against the rows
+ * (order-ceiling-reads.ts): the wallet's live orders on the chain, the chain's live orders, and the chain's
+ * live untrusted orders. They are recorded in `ceilingReads`, never in `lookups`.
  */
+import { answerCeilingRead } from './order-ceiling-reads'
+
 export const db = {
   rows: [] as Record<string, unknown>[],
   /** Every lookup the route sent: its `or` filter, its wallet, how many rows it found. */
   lookups: [] as { filter: string; wallet: string; found: number }[],
   lookupError: null as null | { message: string },
+  /** [ADR-028] Every ceiling read the route sent, and how many rows it found. */
+  ceilingReads: [] as { column: string; value: string; filter: string; limit: number; found: number }[],
+  /** [ADR-028] When set, a ceiling read whose filter it accepts answers this error instead of rows. */
+  ceilingError: null as null | ((read: { column: string; filter: string }) => boolean),
   reset() {
     this.rows.length = 0
     this.lookups.length = 0
     this.lookupError = null
+    this.ceilingReads.length = 0
+    this.ceilingError = null
   },
 }
 
@@ -41,8 +52,17 @@ export function createClient() {
             or: (filter: string) => ({
               limit: (n: number) => ({
                 abortSignal: async (signal: AbortSignal) => {
+                  if (!(signal instanceof AbortSignal)) throw new Error('every orders read must carry an AbortSignal')
+                  // [ADR-028] A ceiling read (the filter says so): answered from the rows, or refused.
+                  if (cols === 'id') {
+                    const ceiling = answerCeilingRead(db.rows, { column, value: wallet, filter, limit: n })
+                    if (ceiling) {
+                      if (db.ceilingError?.({ column, filter })) return { data: null, error: { message: 'ceiling read failed' } }
+                      db.ceilingReads.push({ column, value: String(wallet), filter, limit: n, found: ceiling.data.length })
+                      return ceiling
+                    }
+                  }
                   if (cols !== 'id' || column !== 'wallet') throw new Error(`unexpected lookup ${cols} / ${column}`)
-                  if (!(signal instanceof AbortSignal)) throw new Error('the lookup must carry an AbortSignal')
                   const terms = filter.split(',').map((term) => {
                     const m = /^signature\.ilike\.(.*)$/s.exec(term)
                     if (!m) throw new Error(`unexpected filter term ${term}`)
