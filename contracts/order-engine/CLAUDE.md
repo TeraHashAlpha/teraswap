@@ -31,8 +31,9 @@ Auditor pass with 0 Critical / 0 High.
   Multicall3 batch; an UNTRUSTED one names contracts its signer chose, so it is asked ALONE with gas 300,000 (`untrusted-scan.js`).
   Four rules, each pinned by a test and by a planted fault in `adr028-mutants.mjs`: an untrusted order never shares an `eth_call`; a read
   error never moves the line, clears the ready list or counts a strike; no write made after a transaction was sent has a time limit;
-  the execution path's loop is the text of `fixtures/executor.main-03308a89.js.txt` but for the lines marked `[ADR-028`
-  (`execution-path-unchanged.test.mjs`, `execution-path-differential.test.mjs`). A change to any of the four needs an Auditor.
+  the execution path's loop is the text of `fixtures/executor.main-03308a89.js.txt` but for 7 added lines marked `[ADR-028` and the
+  3 fill writes passed through `fill` (`execution-path-unchanged.test.mjs` lists them; `execution-path-differential.test.mjs`
+  compares the decisions). A change to any of the four needs an Auditor.
 
 ## Logs and alerts
 - Text bound for a log line or a Telegram alert goes through `redact.js` (`redactUrl`, `redactError`): a provider key sits in the RPC URL

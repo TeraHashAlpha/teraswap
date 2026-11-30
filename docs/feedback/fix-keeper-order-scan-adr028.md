@@ -1,18 +1,18 @@
 # fix/keeper-order-scan-adr028 (goal 150, ADR-028)
 
 Spec: `adr/ADR-028-keeper-order-scan.md` (Accepted 2026-11-30) and `goals/150-details.md` (binding, A to E) in the architect pack.
-Base: origin/main `03308a89` (PR #737). Tables: `fix-keeper-order-scan-adr028.tables.md`.
+Base: origin/main `03308a89` (PR #737) when the branch was cut; origin/main `6f463dcb` (PR #742) merged in. Tables: `fix-keeper-order-scan-adr028.tables.md`.
 
 ## Checklist
-- [ ] 1. Trust class, keeper and app, shared fixture (A)
-- [ ] 2. Cycle loop and watchdog (B.1)
-- [ ] 3. Trusted scan (B.2, B.3)
-- [ ] 4. Untrusted scan, strikes, `unexecutable_token` (B.4)
-- [ ] 5. Ready list, unchanged execution path, writes and reconcile (B.5, B.6)
-- [ ] 6. Freeze read, read limits, streak pruning, cycle line, /health, alerts (B.7 to B.9)
-- [ ] 7. API ceilings (C)
-- [ ] 8. Tests and mutation proof (D); runbook section
-- [ ] One `scripts/agent-verify.sh --codeql --keeper` run on the last code commit, result here, push
+- [x] 1. Trust class, keeper and app, shared fixture (A): `bdc5ba04`
+- [x] 2. Cycle loop and watchdog (B.1): `f5d257a9`
+- [x] 3. Trusted scan (B.2, B.3): `acbe2ffe`
+- [x] 4. Untrusted scan, strikes, `unexecutable_token` (B.4): `2e83d1dd`, and `66aa5661` (the rotation is a line)
+- [x] 5. Ready list, unchanged execution path, writes and reconcile (B.5, B.6): `1f150cd2`
+- [x] 6. Freeze read, read limits, streak pruning, cycle line, /health, alerts (B.7 to B.9): `482670e9`
+- [x] 7. API ceilings (C): `6859619e`
+- [x] 8. Tests and mutation proof (D); runbook section: `ca487c91`
+- [x] One `scripts/agent-verify.sh --codeql --keeper` run on the last code commit, result here, push
 
 ## Owner answers (asked once, 2026-11-30, before any code; they supersede the goal text)
 1. **The registry cannot be listed.** `tokenUsdFeeds` is a mapping (`TeraSwapOrderExecutorV3.sol:229`); the chain answers only for a
@@ -33,8 +33,104 @@ Base: origin/main `03308a89` (PR #737). Tables: `fix-keeper-order-scan-adr028.ta
    its receipt and events are checked first each cycle for up to 20 cycles, then an ops alert. (b) Rows whose expiry has passed are
    marked `expired` by one bulk write per cycle. (c) The 36 and 400 ceilings count rows in status `active` or `executing`.
 
-## Evidence
-(filled as the commits land)
+## Evidence (25 lines; the tables file has the detail)
+1. **Per commit** (file:line, tests, failing-first or mutants: tables 1, 6, 7). Eight commits, one merge of origin/main (`5189a4dc`)
+   and one fix the property test found (`66aa5661`: a cursor rotation could be starved by cancel-and-create; now a line).
+   Failing-first on origin/main: a ready order behind 15 or 300 non-executable older rows is NEVER executed in 40 cycles there,
+   in cycle 1 here (table 1a). Mutation proof: 40 planted faults, the five the details name first, 40 killed; the first run
+   left 2 alive (a read error dropping rows from the ready list), which two new tests now pin.
+2. **Property test**, 3 seeds x 500 cycles, 2.1 to 2.2% of RPC calls failed (table 2). Fault-free windows, ASSERTED: trusted worst
+   delay 0 / 1 / 0 cycles (bound floor(queue/5)); untrusted 15 / 15 / 15 (bound 15 + floor(queue/5)); scan calls in a cycle
+   28 / 28 / 28 at most (bound ceil(trusted/100) + 25), 0 cycles over. Windows with a fault, MEASURED ONLY: trusted 10 / 5 / 3,
+   untrusted 21 / 18 / 16 cycles, 184 / 148 / 173 RPC calls in the worst cycle. No honest order failed or struck; 405 / 395 / 365
+   hostile orders failed `unexecutable_token`; 22 / 18 / 21 fills recorded by reconcile after a failed write.
+3. **Fork test**, Base, the real V3 executor and Multicall3 (table 3): 3 passed. The gas burner asked alone under 300,000 fails
+   alone (296,750 gas); an honest order costs 20,738 (58,564 as a real `eth_call`); 100 trusted calls in one batch all answer
+   (2.54M gas); the same burner INSIDE a batch at 50M gas leaves 0 of 100 answers. Skipped without `BASE_FORK_RPC_URL`.
+4. **Execution-path differential** (table 4): origin/main's `executor.js` and this one over 48 seeded tables, 288 ready orders,
+   141 transactions: 0 differences in writes, path asks, transaction, execution rows, final row, log lines and alerts; the same
+   fills in the same order where the table is all-trusted (MAX_BATCH and gas tiers included). Text half: the loop is
+   origin/main's but for 7 marked lines.
+5. **Verify** (table 5): ONE run, on the last code commit, 2026-11-30 20:33 to 20:42 WET, 1-minute load 1.88 at the start: RESULT PASS.
+   suite 12,500 / 0 failed; lint-delta +0 / +0; tsc 0; build; v1-css; v1v2-parity 123; rpc-budget 36; codeql new 0 (head 11, base 11);
+   keeper on Node 20 and 22: 2,843 / 0 failed each. No check was rerun.
+   Code `ca487c91`, docs: this commit. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-order-scan-adr028
+   By hand, same tree: keeper on Node 26.13.1, 2,843 / 0 failed; gitleaks, no leaks; Foundry order-engine 132 passed, 3 skipped.
+   **NOT verified:** nothing ran against production, a production database or a real keeper process; a real PostgREST (keyset
+   filter, bulk `expired` write: fake only); the fork test in CI (no RPC there; block not pinned); the paid RPC provider's error
+   shapes (table 8); Telegram delivery; `circuit_breaker` id='dca' existing in production (deploy precondition); CI. Auditor required.
+
+## Feedback — P150 (`ca487c91`)
+
+### Edge case
+- **A new untrusted order joins the back of the line** (`66aa5661`). The details say the position moves past every row asked, stays put
+  on read errors and is random after a restart; where a NEW row goes was not said. A cursor over `created_at` puts it ahead of the
+  cursor, and cancel-and-create then starves a waiting order (measured on `2e83d1dd`: asked once in 200 cycles).
+- **A row whose call had a read error keeps its place for 3 cycles at most**, then goes to the back, so a row that only ever errors
+  cannot hold the head of the line. This sat in the option the owner did not pick in answer 2; kept because without it one bad row
+  blocks 1 of the 25 turns forever.
+- **Most Limit orders are UNTRUSTED by the rule.** Trusted needs `priceFeed` to be zero or tokenIn's own registered feed. A Limit order
+  that sells USDC when ETH/USD crosses names the ETH feed, which is not USDC's. DCA (priceFeed zero) is trusted. With Limit shown as
+  "Soon" this costs nothing today; when Limit ships, the 400 pool and the 25-per-cycle turn apply to it. A wider rule (priceFeed is a
+  feed the registry holds for ANY token) would need a decision: the registry cannot be listed.
+- **Ethereum Mainnet has no V3 executor, so no registry**: every Mainnet order is untrusted and the 400 ceiling counts all of them.
+- **The API asks an order's class only once the chain holds 400 live orders.** Below that no on-chain read is added to order creation.
+  A legacy row with an empty `price_feed` counts as untrusted.
+- **The two ceilings are counts, not locks.** Concurrent requests can pass 36 or 400 by as many as arrive together (the route's rate
+  limit bounds it). An unknown count answers 503 with the existing sentence and code `order_limits_unavailable` (no new visible text).
+- **One strike corner.** A strike needs proof the RPC was healthy in the same cycle (a trusted answer, or an answer for another token).
+  A chain whose only active orders are untrusted rows of ONE burner token is never struck: at most 25 calls of 300,000 gas per cycle.
+- **Cadence.** 30 s start to start; after a cycle that overran, the next starts 1 s later. The watchdog (5 min) only alerts.
+- **Choices the details left open:** the freeze read's limit is 10 s; reconcile holds an order 20 cycles for a missing receipt,
+  with no limit while a write keeps failing (alert at 20, then every 120 cycles).
+- **ADR-028 is not in the repo.** `docs/ADR/` ends at ADR-027; the code cites ADR-028 sections. Adding it is the Architect's file
+  (and `gen-claude-state.mjs` then needs a regenerated block).
+- origin/main moved once during the goal (PR #742: docs and tests); merged, no file in common.
+- **File:line references in the agent docs.** This branch moves code that `CLAUDE.md` and `contracts/order-engine/CLAUDE.md` cite.
+  The header diagram of `executor.js` keeps its 14 lines so `executor.js:40-44`, `:46-60`, `:40-62` stay true; the others are updated
+  (`retry-policy.js:45-62`; `executor.js:307, 512, 520, 536`). Changing one line of `CLAUDE.md` moved the `AGENTS.md` pin
+  (`check-agents-parity.mjs --write`; no rule changed, `AGENTS.md`'s text is untouched). Pre-existing and left alone: the runbook's
+  section 1 table cites `executor.js:101` and `:107` for gas tiers that now live in `gas-tier.js`.
+
+### Assumption that turned out wrong
+- **"The keeper suite passes" on Node 26 did not mean CI's Node 20 and 22.** `AbortSignal.timeout`'s timer is unref'd there: one test
+  of this branch (a fake request with nothing holding the event loop) ended the runner, 2 failed of 2,843. Found before the verify by
+  running the suite on all three; fixed in the test (table 7). The shipped code is not affected: a real request holds a socket.
+- **A healthy next cycle hid two faults.** The first tests for "a read error never clears the ready list" passed with the fault
+  planted, because the next scan put the rows back. The mutation proof showed it; the new tests take the scan away.
+- **The fake chain's transaction hash depended on how many transactions came before**, so two keepers taking the same orders in a
+  different sequence differed in a field that is not a decision. Now it depends on the order alone.
+
+### Concern
+- **Ready-list dilution.** An attacker with real balance and allowance can hold rows that answer "executable" and never execute (an
+  unusable stored route). They are tried, go to the back, and 15 rows are tried per cycle, so an honest ready order waits
+  ceil(such rows / 15) cycles at most; the wallet ceiling (36) bounds one wallet. Not a regression: origin/main tried 15 rows in all.
+- **The reconcile list is in memory.** A restart between a sent transaction and its record loses the hold; the order is then seen
+  `executing`, unlocked after 60 s and asked again (the contract's nonce and DCA interval stop a second fill). The record of the
+  first fill is then missing until `list-missing-fills.mjs` / `backfill-execution.mjs` is run, as on origin/main.
+- **`lockOrder`** cannot tell a lost race from a win if PostgREST answers without the row (pre-existing, not verified here).
+- **Deploy precondition.** The freeze read now fails closed: without a readable `circuit_breaker` row id='dca' every DCA order is
+  delayed. Runbook section 9 and `DCA-FREEZE.md` say how to check before deploying.
+- The mutation tool edits `src/` files in place for its 7 app mutants and restores them; after an interrupted run check `git status`.
+
+### Test gap
+- No test talks to a real PostgREST: the keyset filter (`or=(created_at.gt."ts",and(created_at.eq."ts",id.gt.id))`), the bulk
+  `expired` write and the ceiling reads are checked against a filter evaluator written for these tests.
+- The fork test needs an RPC, so CI skips it; it reads the latest block, so a change to the executor's registry would change it.
+- Few untrusted orders had a fault-free window in the property test (36 / 28 / 21 asserted per seed); the rotation's own bound is
+  also covered directly by `untrusted-scan.test.mjs` and the two flood tests.
+- The mutation proof ran on Node 26 only.
+
+### Performance concern
+- The keeper now reads EVERY active order each cycle: ceil(rows / 500) Supabase requests of whole rows, where it read 15 rows.
+  At 10,000 active orders that is 20 requests per 30 s per chain. A narrower `select` would cut the bytes; not done (the path needs
+  the row as origin/main read it).
+- Trusted scan: ceil(trusted / 100) `eth_call`s of about 2.5M gas each per cycle; a failed batch is asked again as up to 100 single
+  calls (184 calls in the worst cycle of the property test).
+- Order creation makes two more reads (36 ids, 400 ids; 3 s limit each), three and an on-chain read once the chain holds 400.
+- `scan-property.test.mjs` is the keeper suite's longest file (18 to 34 s alone); the suite, files in parallel, takes 26 s on Node 26.
+- The cycle fixture left one copy of `executor.js` in the temp directory per load (2,675 directories, about 470 MB, after this
+  goal's runs). Fixed in commit 8: mkdtemp directories removed when the test process ends; the leftovers were removed.
 
 ## Further reads (beyond the goal's list)
 - Architect pack: `audits/A88-pr714-findings.md`, `audits/A91-pr714-round2-findings.md`, `goals/150-keeper-order-scan-adr028.txt` (linted OK, 3865 bytes).
@@ -49,3 +145,8 @@ Base: origin/main `03308a89` (PR #737). Tables: `fix-keeper-order-scan-adr028.ta
   `keeper-tests.yml`, `docs/DEPLOYMENTS.md` (V3 rows).
 - A read-only sub-agent mapped how v1 and v2 show order errors and failed reasons (`supabase.ts:139-141`, `useOrderEngine.ts:1071-1083`,
   `dca-model.ts:215-231`, the callers of `failedOrderReason`).
+- For commit 8: `swap-route.js` (`computeNetChunkAmount`), the deviation and floor constants of `executor.js`, `gas-tier.js`,
+  `test/TeraSwapOrderExecutorV3.t.sol` (head), `TeraSwapOrderExecutorV3.sol:79-108` and `:1149-1174` (order struct, hash, domain),
+  `EXECUTOR-OPERATIONS.md` sections 1, 4, 8, `runbook-rpc-inventory.test.mjs`, forge-std `Vm.sol` (`skip`, `envOr`).
+- Read-only calls on Base through public RPCs: `whitelistedRouters`, `tokenUsdFeeds`, `paused` on the V3 executor, Multicall3's code,
+  and `canExecute` for an order signed with a throwaway key (table 3).
