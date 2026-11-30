@@ -4,22 +4,30 @@
 // An untrusted row names contracts its signer chose (tokenIn, priceFeed), and canExecute calls them. Such a
 // contract can answer normally forever, revert, or burn all the gas it is given. So:
 //   - one eth_call per row, never a batch, with an explicit gas limit of 300,000 (askUntrusted);
-//   - 25 rows per cycle, in rotation: each cycle goes on after the last row asked; after a restart the
-//     rotation starts at a random position (createUntrustedRotation);
+//   - 25 rows per cycle, in rotation (createUntrustedRotation). The rotation is a LINE: the 25 rows at its
+//     head are asked, a row that was asked goes to the back, and a row seen for the first time JOINS AT THE
+//     BACK. After a restart the line is the rows in (created_at, id) order starting at a random row.
+//     Why a line and not a cursor over created_at: a new row is always the newest, so with a cursor it would
+//     always land AHEAD of the position. Anyone can create orders for free and cancel their own, so an
+//     attacker who keeps cancelling rows the cursor has passed and creating new ones (25 per cycle is five
+//     IPs at the route's rate limit) would keep the cursor from ever coming round: an honest row behind it
+//     would never be asked. In a line nothing can get in front of a row that is already waiting, so a row
+//     waits at most ceil(rows ahead of it / 25) cycles: 16 for a full pool of 400, whatever is created
+//     meanwhile;
 //   - a call that runs out of gas or reverts counts ONE STRIKE, and only when the RPC was healthy in the
 //     same cycle (a trusted call answered, or an untrusted call of ANOTHER token answered). Three strikes in
 //     a row: the caller marks the row failed with reason `unexecutable_token`. Any answer resets the strikes.
 //     Strikes live in memory and are lost on restart (the safe direction);
 //   - a READ error (transport, timeout, provider page, anything that is not proof the contract ran) is never
-//     a strike and never costs the row its turn: the row is asked first in the next cycle. A row keeps its
-//     turn this way for at most READ_ERROR_TURNS cycles in a row, then waits for its normal turn again, so a
-//     row whose call always errors cannot freeze the rotation. In a cycle where the node answered nothing at
-//     all (no call got a response and the keeper's own balance read failed) nothing moves: not the position,
-//     not a kept turn, not a strike.
+//     a strike and never moves the row: it keeps its place at the head of the line and is asked first in the
+//     next cycle. A row keeps its place this way for at most READ_ERROR_TURNS cycles in a row, then goes to
+//     the back like any asked row, so a row whose call always errors cannot hold the head of the line. In a
+//     cycle where the node answered nothing at all (no call got a response and the keeper's own balance read
+//     failed) nothing moves: not a place in the line, not a strike.
 //
 // Pure of I/O: the eth_call is injected.
 
-import { ASK_ANSWERED, ASK_EXECUTION, ASK_READ, classifyAskError, compareRowKeys } from "./order-scan.js"
+import { ASK_ANSWERED, ASK_EXECUTION, ASK_READ, classifyAskError } from "./order-scan.js"
 
 export { ASK_ANSWERED, ASK_EXECUTION, ASK_READ, classifyAskError }
 
@@ -29,7 +37,7 @@ export const UNTRUSTED_BUDGET = 25
 export const UNTRUSTED_GAS_LIMIT = 300_000n
 /** Consecutive strikes that make a row `failed` / `unexecutable_token` (details B.4). */
 export const STRIKES_TO_FAIL = 3
-/** Cycles in a row a row keeps its turn after a read error, before it waits for its normal turn. */
+/** Cycles in a row a row keeps its place after a read error, before it goes to the back of the line. */
 export const READ_ERROR_TURNS = 3
 /** Ceiling of active untrusted orders per chain, enforced at creation by POST /api/orders (owner: 400). */
 export const UNTRUSTED_POOL_MAX = 400
@@ -72,52 +80,43 @@ export async function askUntrusted({ items, call, decode, onCall = () => {}, con
 }
 
 /**
- * The rotation over the untrusted rows, their kept turns and their strikes (all in memory).
+ * The line of untrusted rows, the rows that kept their place after a read error, and each row's strikes
+ * (all in memory).
  * @param {{ random?: () => number, budget?: number }} [opts]
  */
 export function createUntrustedRotation({ random = Math.random, budget = UNTRUSTED_BUDGET } = {}) {
-  /** The last row the rotation passed: `{ created_at, id }`. null = before the first row. */
-  let cursor = null
+  /** id → its place in the line: a smaller number is asked sooner. */
+  const place = new Map()
+  let nextPlace = 0
   let started = false
-  /** id → consecutive cycles this row kept its turn after a read error. */
+  /** id → consecutive cycles this row kept its place after a read error. */
   const keptTurns = new Map()
   /** id → consecutive strikes. */
   const strikes = new Map()
+  const toBack = (id) => place.set(id, nextPlace++)
 
   return {
     /**
-     * The rows to ask this cycle: the rows that kept their turn, then the rotation, `budget` at most.
+     * The rows to ask this cycle: the `budget` rows at the head of the line. Rows seen for the first time
+     * join the line at the back first, in the order given.
      * `rows` = every untrusted row that can be asked, in read order (created_at, id).
-     * @returns {{ row: object, kept: boolean }[]}
+     * @returns {{ row: object, kept: boolean }[]}  `kept`: the row is here again because of a read error
      */
     select(rows) {
       if (rows.length === 0) return []
+      let fresh = rows.filter((row) => !place.has(row.id))
       if (!started) {
+        // A restart: the line is the rows in read order, starting at a random one.
         started = true
-        const start = Math.min(rows.length - 1, Math.max(0, Math.floor(random() * rows.length)))
-        cursor = start === 0 ? null : { created_at: rows[start - 1].created_at, id: rows[start - 1].id }
+        const start = Math.min(fresh.length - 1, Math.max(0, Math.floor(random() * fresh.length)))
+        fresh = [...fresh.slice(start), ...fresh.slice(0, start)]
       }
-      const picks = []
-      const taken = new Set()
-      for (const row of rows) {
-        if (picks.length >= budget) break
-        if (keptTurns.has(row.id)) {
-          picks.push({ row, kept: true })
-          taken.add(row.id)
-        }
-      }
-      let from = 0
-      if (cursor) {
-        from = rows.findIndex((row) => compareRowKeys(row, cursor) > 0)
-        if (from < 0) from = 0
-      }
-      for (let step = 0; step < rows.length && picks.length < budget; step++) {
-        const row = rows[(from + step) % rows.length]
-        if (taken.has(row.id)) continue
-        picks.push({ row, kept: false })
-        taken.add(row.id)
-      }
-      return picks
+      for (const row of fresh) toBack(row.id)
+      return rows
+        .map((row) => ({ row, at: place.get(row.id) }))
+        .sort((a, b) => a.at - b.at)
+        .slice(0, budget)
+        .map(({ row }) => ({ row, kept: keptTurns.has(row.id) }))
     },
 
     /**
@@ -139,11 +138,6 @@ export function createUntrustedRotation({ random = Math.random, budget = UNTRUST
       // The node answered nothing at all this cycle: an outage. Nothing moves.
       if (!nodeResponded && !trustedAnswered && rpcDown) return { toFail: [], struck: 0, readErrors, moved: false }
 
-      const rotated = picks.filter((p) => !p.kept)
-      if (rotated.length > 0) {
-        const last = rotated[rotated.length - 1].row
-        cursor = { created_at: last.created_at, id: last.id }
-      }
       const answeredTokens = new Set()
       for (const p of picks) if (kindOf(p) === ASK_ANSWERED) answeredTokens.add(tokenOf(p.row))
 
@@ -154,11 +148,16 @@ export function createUntrustedRotation({ random = Math.random, budget = UNTRUST
         const kind = kindOf(p)
         if (kind === ASK_READ) {
           const n = (keptTurns.get(id) ?? 0) + 1
-          if (n >= READ_ERROR_TURNS) keptTurns.delete(id)
-          else keptTurns.set(id, n)
+          if (n >= READ_ERROR_TURNS) {
+            keptTurns.delete(id)
+            toBack(id)
+          } else {
+            keptTurns.set(id, n) // its place in the line is unchanged: asked first next cycle
+          }
           continue
         }
         keptTurns.delete(id)
+        toBack(id) // asked and the contract ran: to the back of the line
         if (kind === ASK_ANSWERED) {
           strikes.delete(id)
           continue
@@ -178,19 +177,21 @@ export function createUntrustedRotation({ random = Math.random, budget = UNTRUST
 
     /** Drop everything held about a row (it was marked failed, or it left the active set). */
     forget(id) {
+      place.delete(id)
       keptTurns.delete(id)
       strikes.delete(id)
     },
-    /** Ids this rotation holds state for (for pruning). */
+    /** Ids this rotation holds state for (for pruning): every row in the line. */
     ids() {
-      return new Set([...keptTurns.keys(), ...strikes.keys()])
+      return new Set([...place.keys(), ...keptTurns.keys(), ...strikes.keys()])
     },
     strikesOf(id) {
       return strikes.get(id) ?? 0
     },
-    /** For tests and /health. */
+    /** For tests and /health: `line` is the ids in the order they will be asked. */
     snapshot() {
-      return { cursor: cursor ? { ...cursor } : null, started, keptTurns: new Map(keptTurns), strikes: new Map(strikes) }
+      const line = [...place.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id)
+      return { line, started, keptTurns: new Map(keptTurns), strikes: new Map(strikes) }
     },
   }
 }

@@ -275,12 +275,13 @@ describe("read errors: the row keeps its turn; an outage moves nothing; nothing 
   test("an outage (no call answered, no trusted answer, the keeper's own read of the chain failed): NOTHING moves", () => {
     const rotation = createUntrustedRotation({ random: () => 0 })
     const rows = rowsOf(100)
-    drive(rotation, rows, 1, () => ASK_ANSWERED) // 1-25 asked, position at 25
+    drive(rotation, rows, 1, () => ASK_ANSWERED) // 1-25 asked: they are at the back of the line now
     const before = rotation.snapshot()
+    assert.equal(before.line.length, 100)
     const { asked } = drive(rotation, rows, 10, () => ASK_READ, { trustedAnswered: false, rpcDown: true })
     for (const cycle of asked) assert.deepEqual(cycle, Array.from({ length: 25 }, (_, i) => 26 + i), "the outage moved the position")
     const after = rotation.snapshot()
-    assert.deepEqual(after.cursor, before.cursor)
+    assert.deepEqual(after.line, before.line, "the outage moved a row in the line")
     assert.equal(after.keptTurns.size, 0)
     assert.equal(after.strikes.size, 0)
     // the RPC is back: the very rows the outage hid are asked now
@@ -325,12 +326,63 @@ describe("read errors: the row keeps its turn; an outage moves nothing; nothing 
     assert.equal(answeredAt.size, 100, "a row never got an answer although the RPC mostly worked")
   })
 
-  test("forget() drops a row's kept turn and strikes; ids() lists the rows the rotation holds state for", () => {
+  test("forget() drops a row's place, kept turn and strikes; ids() lists every row in the line", () => {
     const rotation = createUntrustedRotation({ random: () => 0 })
     drive(rotation, rowsOf(5), 1, (r) => (r.id === uuid(2) ? ASK_READ : r.id === uuid(3) ? ASK_EXECUTION : ASK_ANSWERED))
-    assert.deepEqual([...rotation.ids()].sort(), [uuid(2), uuid(3)])
+    assert.deepEqual([...rotation.ids()].sort(), [1, 2, 3, 4, 5].map(uuid))
+    assert.equal(rotation.snapshot().keptTurns.has(uuid(2)), true)
+    assert.equal(rotation.strikesOf(uuid(3)), 1)
     rotation.forget(uuid(2))
     rotation.forget(uuid(3))
-    assert.equal(rotation.ids().size, 0)
+    assert.deepEqual([...rotation.ids()].sort(), [1, 4, 5].map(uuid))
+    assert.equal(rotation.snapshot().keptTurns.size, 0)
+    assert.equal(rotation.strikesOf(uuid(3)), 0)
+    assert.equal(rotation.snapshot().line.includes(uuid(2)), false)
+  })
+})
+
+describe("the rotation is a line: a row seen for the first time joins at the BACK", () => {
+  test("rows created while others wait are asked after every row that was already waiting", () => {
+    const rotation = createUntrustedRotation({ random: () => 0 })
+    const first = rowsOf(60)
+    drive(rotation, first, 1, () => ASK_ANSWERED) // 1-25 asked
+    const more = [...first, ...Array.from({ length: 10 }, (_, i) => row(61 + i))]
+    const { asked } = drive(rotation, more, 3, () => ASK_ANSWERED)
+    const span = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i)
+    assert.deepEqual(asked[0], span(26, 50))
+    assert.deepEqual(asked[1], [...span(51, 60), ...span(1, 15)], "the new rows were asked before rows that had been waiting longer")
+    assert.deepEqual(asked[2], [...span(16, 25), ...span(61, 70), ...span(26, 30)])
+  })
+
+  test("a flood cannot starve a waiting row: 25 new rows every cycle while 25 asked ones are removed, pool at 400, and a row is still asked every 16 cycles", () => {
+    const rotation = createUntrustedRotation({ random: () => 0 })
+    let rows = rowsOf(400)
+    let nextN = 401
+    const honest = uuid(1)
+    const askedAt = []
+    for (let c = 0; c < 200; c++) {
+      const picks = rotation.select(rows)
+      assert.equal(picks.length, 25)
+      if (picks.some((p) => p.row.id === honest)) askedAt.push(c)
+      rotation.apply({ picks, outcomes: new Map(picks.map((p) => [p.row.id, { kind: ASK_ANSWERED }])), tokenOf, trustedAnswered: true, rpcDown: false })
+      // the attacker cancels the 25 rows just asked (never the honest one) and creates 25 new ones, the newest rows of the table
+      const gone = new Set(picks.map((p) => p.row.id).filter((id) => id !== honest))
+      rows = [...rows.filter((r) => !gone.has(r.id)), ...Array.from({ length: gone.size }, () => row(nextN++))]
+      for (const id of gone) rotation.forget(id)
+      assert.equal(rows.length, 400)
+    }
+    assert.ok(askedAt.length >= 12, `the honest row was asked ${askedAt.length} times in 200 cycles`)
+    for (let i = 1; i < askedAt.length; i++) assert.ok(askedAt[i] - askedAt[i - 1] <= 16, `the honest row waited ${askedAt[i] - askedAt[i - 1]} cycles between two asks`)
+    assert.ok(200 - askedAt.at(-1) <= 16)
+  })
+
+  test("a row that was asked goes to the back; a row that had a read error does not", () => {
+    const rotation = createUntrustedRotation({ random: () => 0 })
+    const rows = rowsOf(30)
+    drive(rotation, rows, 1, (r) => (r.id === uuid(3) ? ASK_READ : ASK_ANSWERED))
+    const line = rotation.snapshot().line
+    assert.equal(line[0], uuid(3), "the row whose call had a read error lost its place")
+    assert.deepEqual(line.slice(1, 6), [26, 27, 28, 29, 30].map(uuid))
+    assert.equal(line.at(-1), uuid(25))
   })
 })

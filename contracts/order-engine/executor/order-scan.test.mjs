@@ -220,6 +220,51 @@ describe("selectTrusted: 2,000 per cycle, the rows examined longest ago first", 
     assert.equal(over, 2)
   })
 
+  test("a row never examined waits from the cycle it was first seen: it goes behind rows that have waited longer, ahead of rows examined since", () => {
+    const rows = Array.from({ length: 6 }, (_, i) => row(i + 1))
+    const lastExamined = new Map([
+      [uuid(1), 10],
+      [uuid(2), 11],
+      [uuid(3), 12],
+    ])
+    // rows 4 and 5 first seen in cycle 12 (never examined), row 6 in cycle 11
+    const firstSeen = new Map([[uuid(4), 12], [uuid(5), 12], [uuid(6), 11]])
+    const { selected } = selectTrusted({ rows, lastExamined, firstSeen, ceiling: 5 })
+    assert.deepEqual(selected.map((r) => r.id), [1, 6, 2, 4, 5].map(uuid))
+  })
+
+  test("a flood cannot starve a waiting row: as many NEW rows per cycle as the ceiling, and every old row is still examined, within ceil(rows present at its last turn / ceiling) cycles", () => {
+    const ceiling = 10
+    let rows = Array.from({ length: 25 }, (_, i) => row(i + 1))
+    const old = new Set(rows.map((r) => r.id))
+    const lastExamined = new Map()
+    const firstSeen = new Map()
+    const lastTurn = new Map() // old row id -> { cycle, rowsThen }
+    const turns = new Map()
+    let nextN = 26
+    for (let cycle = 0; cycle < 150; cycle++) {
+      for (const r of rows) if (!firstSeen.has(r.id)) firstSeen.set(r.id, cycle)
+      const { selected } = selectTrusted({ rows, lastExamined, firstSeen, ceiling })
+      assert.equal(selected.length, ceiling)
+      for (const r of selected) {
+        lastExamined.set(r.id, cycle)
+        if (!old.has(r.id)) continue
+        const before = lastTurn.get(r.id)
+        if (before) {
+          const bound = Math.ceil(before.rowsThen / ceiling)
+          assert.ok(cycle - before.cycle <= bound, `an old row waited ${cycle - before.cycle} cycles; ${before.rowsThen} rows were present at its last turn (bound ${bound})`)
+        }
+        lastTurn.set(r.id, { cycle, rowsThen: rows.length })
+        turns.set(r.id, (turns.get(r.id) ?? 0) + 1)
+      }
+      // 10 brand-new rows every cycle: exactly the ceiling. Ranked "never examined goes first", they would take
+      // every slot of every cycle from here on and no old row would ever be examined again.
+      rows = [...rows, ...Array.from({ length: ceiling }, () => row(nextN++))]
+    }
+    assert.equal(turns.size, 25, "an old row was never examined")
+    for (const id of old) assert.ok(turns.get(id) >= 3, `an old row was examined ${turns.get(id)} time(s) in 150 cycles`)
+  })
+
   test("with more rows than the ceiling, every row is examined once per ceil(rows / ceiling) cycles", () => {
     const rows = Array.from({ length: 25 }, (_, i) => row(i + 1))
     const lastExamined = new Map()

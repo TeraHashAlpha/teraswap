@@ -393,6 +393,8 @@ const quorumSkips = new Map()
 //   calls            order id -> that row's canExecute call; the signed fields never change, so the
 //                    calldata is built once per row
 //   lastExamined     order id -> the scan in which a trusted row last got an answer (ceiling ordering)
+//   firstSeen        order id -> the scan in which a trusted row was first seen (ceiling ordering: a row
+//                    never examined waits from then, so new rows queue behind rows already waiting)
 //   flagged          order ids already reported as having no executor on this keeper
 //   lastActiveCount  the size of the last active set read (kept when a read fails outright)
 //   rotation         where the untrusted rotation is, which rows kept their turn after a read error, and
@@ -408,6 +410,7 @@ const scanState = {
   registry: null,
   calls: new Map(),
   lastExamined: new Map(),
+  firstSeen: new Map(),
   flagged: new Set(),
   lastActiveCount: 0,
   rotation: createUntrustedRotation({ random: () => Math.random() }),
@@ -1115,12 +1118,13 @@ async function scanOrders(publicClient, orders, complete) {
   // [details B.8] What the scan holds about an order (its call, when it was last examined, its strikes and
   // kept turn) is dropped only when the order was absent from two complete reads in a row.
   if (complete) {
-    const mine = new Set([...scanState.calls.keys(), ...scanState.lastExamined.keys(), ...scanState.flagged, ...scanState.rotation.ids()])
+    const mine = new Set([...scanState.calls.keys(), ...scanState.lastExamined.keys(), ...scanState.firstSeen.keys(), ...scanState.flagged, ...scanState.rotation.ids()])
     const keep = scanState.absence.scan.keep(mine, orders.map((o) => o.id))
     for (const id of mine) {
       if (keep.has(id)) continue
       scanState.calls.delete(id)
       scanState.lastExamined.delete(id)
+      scanState.firstSeen.delete(id)
       scanState.flagged.delete(id)
       scanState.rotation.forget(id)
     }
@@ -1137,7 +1141,8 @@ async function scanOrders(publicClient, orders, complete) {
   const untrusted = []
   for (const o of live) (registry.classify(o.order_data) === TRUSTED ? trusted : untrusted).push(o)
 
-  const { selected, over } = selectTrusted({ rows: trusted, lastExamined: scanState.lastExamined })
+  for (const o of trusted) if (!scanState.firstSeen.has(o.id)) scanState.firstSeen.set(o.id, scanState.cycle)
+  const { selected, over } = selectTrusted({ rows: trusted, lastExamined: scanState.lastExamined, firstSeen: scanState.firstSeen })
   if (over > 0) {
     await scanAlert(
       "trusted-ceiling",

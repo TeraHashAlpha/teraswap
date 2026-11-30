@@ -268,3 +268,37 @@ describe("three strikes with a healthy RPC: failed / unexecutable_token", () => 
     assert.deepEqual(world.chain.violations, [])
   })
 })
+
+describe("a flood of new orders cannot starve an order that is already waiting", () => {
+  test("pool at 400; every cycle the attacker cancels the 25 rows just asked and creates 25 new ones: an honest row asked in cycle 1 is asked again, and executed, in cycle 17", async () => {
+    const rows = Array.from({ length: 400 }, (_, i) => untrustedRow(i + 1))
+    const honest = rows[0]
+    const world = await setup(rows)
+    let nextN = 1_000
+    let executedAt = null
+    for (let cycle = 1; cycle <= 17 && executedAt === null; cycle++) {
+      const from = world.chain.calls.length
+      await world.cycle()
+      if (world.chain.fills.length > 0) executedAt = cycle
+      if (cycle === 1) world.chain.set(honest, { ready: true }) // it was asked in cycle 1 (not executable then) and is now at the back
+      // the attacker: cancel what was just asked (never the honest row), create as many new rows, the newest of the table
+      const asked = new Set(singles(world.callsSince(from)).map((c) => c.ids[0]))
+      let cancelled = 0
+      for (const r of world.db.tables.orders) {
+        if (r.status === "active" && r.id !== honest.id && asked.has(String(r.order_data.nonce))) {
+          r.status = "cancelled"
+          cancelled++
+        }
+      }
+      for (let i = 0; i < cancelled; i++) {
+        const fresh = untrustedRow(nextN++)
+        world.db.tables.orders.push(structuredClone(fresh))
+        world.chain.markUntrusted(fresh)
+      }
+      assert.equal(world.db.tables.orders.filter((r) => r.status === "active").length, executedAt === null ? 400 : 399)
+    }
+    assert.equal(executedAt, 17, "the honest row was not reached in one pass of the line (16 cycles after its last turn)")
+    assert.deepEqual(world.chain.fills.map((f) => f.nonce), [nonceOf(honest)])
+    assert.deepEqual(world.chain.violations, [])
+  })
+})

@@ -9,7 +9,9 @@
 //   - askTrusted      canExecute of TRUSTED rows through Multicall3 aggregate3 (allowFailure), 100 per call,
 //                     with no lock. A chunk that fails as a whole is asked once more as single calls; a row
 //                     that still has no answer is UNKNOWN this cycle: never hostile, never counted.
-//   - selectTrusted   at most 2,000 trusted rows per cycle; above that, the rows examined longest ago go first.
+//   - selectTrusted   at most 2,000 trusted rows per cycle; above that, the rows examined longest ago go first
+//                     (a row never examined counts from the cycle it was first seen, so new rows cannot push
+//                     ahead of rows that are already waiting).
 //
 // An UNTRUSTED row never passes through askTrusted (untrusted-scan.js asks it alone, with a gas limit).
 // Pure of I/O: the Supabase page read and the eth_call are injected.
@@ -142,14 +144,19 @@ export async function readActiveRows({ fetchPage, pageSize = SCAN_PAGE_SIZE }) {
 }
 
 /**
- * The trusted rows to ask this cycle. Up to the ceiling: all of them, in read order. Above it: the rows
- * examined longest ago first (a row never examined counts as longest ago), read order breaking ties.
- * @param {{ rows: object[], lastExamined: Map<string, number>, ceiling?: number }} p
+ * The trusted rows to ask this cycle. Up to the ceiling: all of them, in read order. Above it: the rows that
+ * have waited longest first, read order breaking ties. A row waits since the cycle it was last examined; a
+ * row never examined waits since the cycle it was FIRST SEEN (`firstSeen`), ranked just before the rows
+ * examined in that same cycle. So a new row goes behind every row that has waited longer, and a flood of new
+ * rows cannot keep a waiting row from being examined. (A never-examined row with no first-seen cycle ranks
+ * first.)
+ * @param {{ rows: object[], lastExamined: Map<string, number>, firstSeen?: Map<string, number>, ceiling?: number }} p
  * @returns {{ selected: object[], over: number }}  `over` = how many trusted rows were left for a later cycle
  */
-export function selectTrusted({ rows, lastExamined, ceiling = TRUSTED_CEILING }) {
+export function selectTrusted({ rows, lastExamined, firstSeen = new Map(), ceiling = TRUSTED_CEILING }) {
   if (rows.length <= ceiling) return { selected: rows, over: 0 }
-  const ranked = rows.map((row, i) => ({ row, i, at: lastExamined.get(row.id) ?? -1 }))
+  const waitingSince = (id) => lastExamined.get(id) ?? (firstSeen.has(id) ? firstSeen.get(id) - 0.5 : -1)
+  const ranked = rows.map((row, i) => ({ row, i, at: waitingSince(row.id) }))
   ranked.sort((a, b) => a.at - b.at || a.i - b.i)
   return { selected: ranked.slice(0, ceiling).map((r) => r.row), over: rows.length - ceiling }
 }
