@@ -45,7 +45,8 @@ export const TEST_CHAIN_ID = 8453
 export const V2_EXECUTOR = "0x135B339902Ea4E0fB4CF059961dc8856bA1D2598"
 export const V3_EXECUTOR = "0x686b4f812291F4De238E59ED00BA6dD6129e60a0"
 export const KEEPER_WALLET = "0x00000000000000000000000000000000000CA11E"
-export const ROUTER = "0x00000000000000000000000000000000000000d1"
+// 1inch v6: a router swap-route.js maps to an /api/swap source (a DCA row's route is built through it).
+export const ROUTER = "0x111111125421cA6dc452d289314280a0f8842A65"
 export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 const ZERO_HASH = `0x${"00".repeat(32)}`
 
@@ -440,6 +441,8 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     receipts: new Map(),
     dcaCount: new Map(),
     balance: 10n ** 18n,
+    gasPrice: 1_000_000n, // 0.001 gwei: Base's NORMAL tier
+    feedPrices: new Map([[USDC_FEED, 1], [WETH_FEED, 3000]]), // USD answer of each Chainlink feed
     block: 1_000n,
     fail: () => null,
     receiptUnavailable: false,
@@ -490,11 +493,11 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     },
     async getGasPrice() {
       guard({ method: "getGasPrice", kind: "gas", ids: [] })
-      return 1_000_000n
+      return chain.gasPrice
     },
     async getBlock() {
       guard({ method: "getBlock", kind: "gas", ids: [] })
-      return { number: chain.block, baseFeePerGas: 1_000_000n, timestamp: 1_800_000_000n }
+      return { number: chain.block, baseFeePerGas: chain.gasPrice, timestamp: 1_800_000_000n }
     },
     async call(req) {
       const extra = Object.keys(req).filter((k) => !["to", "data", "gas"].includes(k))
@@ -541,7 +544,10 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
         return [s.ready === true, s.ready ? "" : (s.reason ?? "Insufficient balance")]
       }
       guard({ method: "readContract", kind: functionName, ids: [] })
-      if (functionName === "latestRoundData") return [1n, 100_000_000n, 0n, BigInt(Math.floor(Date.now() / 1000)), 1n]
+      if (functionName === "latestRoundData") {
+        const usd = chain.feedPrices.get(String(address).toLowerCase()) ?? 1
+        return [1n, BigInt(Math.round(usd * 1e8)), 0n, BigInt(Math.floor(Date.now() / 1000)), 1n]
+      }
       if (functionName === "tokenUsdFeeds") {
         const feed = chain.registry.get(String(args[0]).toLowerCase())
         return [feed ?? ZERO_ADDRESS, feed ? 8 : 0, feed ? 6 : 0, 0n, Boolean(feed)]
@@ -634,6 +640,30 @@ export function createWorld({ loaded, rows = [], registry, abis }) {
   const chain = createFakeChain({ registry, abis })
   const telegram = []
   const other = []
+  // The swap API and the two off-chain price sources a DCA fill needs (executor loaded with
+  // TERASWAP_API_URL = FAKE_API_URL). `api.swap(body)` / `api.quote(params)` may be replaced by a test and
+  // return { status, json }.
+  const api = {
+    prices: new Map([[USDC, 1], [WETH, 3000]]),
+    requests: [],
+    out(body) {
+      const pIn = api.prices.get(String(body.src).toLowerCase())
+      const pOut = api.prices.get(String(body.dst).toLowerCase())
+      if (!pIn || !pOut) return null
+      const human = (Number(body.amount) / 10 ** Number(body.srcDecimals ?? 18)) * (pIn / pOut)
+      return BigInt(Math.floor(human * 10 ** Number(body.dstDecimals ?? 18))).toString()
+    },
+    swap(body) {
+      const toAmount = api.out(body)
+      if (toAmount === null) return { status: 422, json: { error: "no route", code: "NO_ROUTE" } }
+      return { status: 200, json: { tx: { to: ROUTER, data: "0xfeedface" }, toAmount } }
+    },
+    quote(params) {
+      const toAmount = api.out({ src: params.get("src"), dst: params.get("dst"), amount: params.get("amount"), srcDecimals: params.get("srcDecimals"), dstDecimals: params.get("dstDecimals") })
+      if (toAmount === null) return { status: 404, json: {} }
+      return { status: 200, json: { best: { source: "1inch", toAmount }, all: [{ source: "1inch", toAmount }, { source: "0x", toAmount: ((BigInt(toAmount) * 999n) / 1000n).toString() }] } }
+    },
+  }
   const realFetch = globalThis.fetch
   const fakeFetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url)
@@ -642,12 +672,35 @@ export function createWorld({ loaded, rows = [], registry, abis }) {
       telegram.push(JSON.parse(init.body || "{}").text ?? "")
       return json(200, { ok: true })
     }
+    if (url.origin === FAKE_API_URL) {
+      api.requests.push(`${init.method || "GET"} ${url.pathname}`)
+      const r = url.pathname === "/api/swap" ? api.swap(JSON.parse(init.body || "{}")) : url.pathname === "/api/quote" ? api.quote(url.searchParams) : { status: 404, json: {} }
+      return json(r.status, r.json)
+    }
+    const nowSec = Math.floor(Date.now() / 1000)
+    if (url.host === "coins.llama.fi") {
+      const coins = {}
+      for (const key of decodeURIComponent(url.pathname.split("/").pop()).split(",")) {
+        const usd = api.prices.get(key.split(":")[1]?.toLowerCase())
+        if (usd) coins[key] = { price: usd, timestamp: nowSec }
+      }
+      return json(200, { coins })
+    }
+    if (url.host === "api.coingecko.com") {
+      const out = {}
+      for (const a of (url.searchParams.get("contract_addresses") || "").split(",")) {
+        const usd = api.prices.get(a.toLowerCase())
+        if (usd) out[a.toLowerCase()] = { usd, last_updated_at: nowSec }
+      }
+      return json(200, out)
+    }
     other.push(`${init.method || "GET"} ${url.origin}${url.pathname}`)
     return json(501, { message: "fixture: host not modelled" })
   }
   const world = {
     db,
     chain,
+    api,
     telegram,
     other,
     logs: loaded.logs,

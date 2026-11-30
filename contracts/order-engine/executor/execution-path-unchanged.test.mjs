@@ -1,0 +1,138 @@
+// [ADR-028 §4.5 / goal 150 hard rule] "The execution path (lock, second canExecute, router constraint, deviation
+// guard, oracle floor, freeze, retry ladder, ADR-024 quorum, ADR-026) is not weakened."
+//
+// This is the TEXT half of the proof (the behaviour half is execution-path-differential.test.mjs): the body of
+// the order loop in executor.js is compared, character for character, with the same loop in origin/main's
+// executor.js as it was when this branch was cut (fixtures/executor.main-03308a89.js.txt, a frozen copy:
+// sha256 6b3efe53…0d2d0ae4, the file of commit 03308a89). Every difference must be one of the few listed
+// below, each of them written out here. A change to the path that is not on the list fails this test, on
+// purpose: change the path only with an Auditor, then refresh the frozen copy in the same PR.
+//
+// Run: node --test contracts/order-engine/executor/execution-path-unchanged.test.mjs
+
+import { test, describe } from "node:test"
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+
+const MAIN = readFileSync(new URL("./fixtures/executor.main-03308a89.js.txt", import.meta.url), "utf-8")
+const NOW = readFileSync(new URL("./executor.js", import.meta.url), "utf-8")
+
+/** From the loop header to the loop's own closing brace (the first line that is exactly two spaces and `}`). */
+function loopBody(src, header) {
+  const a = src.indexOf(header)
+  assert.ok(a >= 0, `loop header not found: ${header}`)
+  const b = src.indexOf("\n  }\n", a)
+  assert.ok(b > a, "the loop's closing brace was not found")
+  return src.slice(a + header.length, b)
+}
+
+// The lines this change ADDS inside the loop. Each carries the marker `[ADR-028` and does one of two things:
+// tells the ready list what the path did with a row, or hands a sent transaction to the reconcile step.
+const ADDED_LINES = [
+  "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
+  "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
+  'if (gasTier.tier === "SKIP") pathStoppedAt = dbOrder.id // [ADR-028 §4.5] this row and the rows after it keep their place',
+  "const fill = fillWrites() // [ADR-028 §4.7] the two writes below record this fill; no time limit; a failed one is reconciled from the chain",
+  "if (!fill.ok()) holdForReconcile(dbOrder, { txHash, kind: RECONCILE_FILL, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }) // [ADR-028 §4.7]",
+  "pathFilled.add(dbOrder.id) // [ADR-028 §4.5] executed: it leaves the ready list",
+  "if (sentTxHash !== null) holdForReconcile(dbOrder, { txHash: sentTxHash, kind: RECONCILE_RECEIPT }) // [ADR-028 §4.7] sent, outcome unread: the chain is asked first next cycle (owner answer 4a)",
+]
+
+// The lines this change REWRITES inside the loop: the three writes that record a confirmed fill are the same
+// calls with the same arguments, now passed through `fill` (which only notes whether each one landed).
+const REWRITTEN = [
+  ["          await fill.patch(patchOrderRow(dbOrder.id, orderPatch))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
+  ["          await fill.patch(patchOrderRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
+  ["          }))", "          })"],
+  ["        const rec = await fill.record(recordExecutionRow(supabaseFetch, execRow))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
+]
+
+describe("the order loop is origin/main's, plus the listed lines", () => {
+  test("the frozen copy is origin/main's executor.js at 03308a89", () => {
+    assert.equal(createHash("sha256").update(MAIN).digest("hex"), "6b3efe5372ff1e70b7e859ff9b6cbfc723d0ccb2c58105e7778f47e70d2d0ae4")
+  })
+
+  test("removing the added lines and undoing the rewritten ones gives origin/main's loop, character for character", () => {
+    const main = loopBody(MAIN, "  for (const dbOrder of orders) {")
+    let now = loopBody(NOW, "  for (const dbOrder of readyBatch) {")
+
+    const added = []
+    now = now
+      .split("\n")
+      .filter((line) => {
+        if (!line.includes("[ADR-028")) return true
+        added.push(line.trim())
+        return false
+      })
+      .join("\n")
+    assert.deepEqual(added, ADDED_LINES, "the lines marked [ADR-028] inside the order loop are not exactly the listed ones")
+
+    for (const [after, before] of REWRITTEN) {
+      assert.equal(now.split(`\n${after}\n`).length - 1, 1, `expected exactly one rewritten line: ${after.trim()}`)
+      now = now.replace(`\n${after}\n`, `\n${before}\n`)
+    }
+    if (now !== main) {
+      const a = now.split("\n")
+      const b = main.split("\n")
+      const at = a.findIndex((line, i) => line !== b[i])
+      assert.fail(`the order loop differs from origin/main's at its line ${at + 1}:\n  now : ${a[at]}\n  main: ${b[at]}`)
+    }
+    assert.ok(main.length > 30_000, "the loop body read from origin/main is implausibly short")
+  })
+
+  test("the loop still stops at MAX_BATCH executions and MAX_BATCH is still 5", () => {
+    assert.match(NOW, /^const MAX_BATCH = 5 {13}\/\/ Max orders per cycle$/m)
+    assert.ok(loopBody(NOW, "  for (const dbOrder of readyBatch) {").startsWith("\n    if (executed >= MAX_BATCH) break\n"))
+  })
+
+  test("the scan hands the path at most MAX_BATCH * 3 rows, the number of rows main read per cycle", () => {
+    assert.ok(MAIN.includes("&order=created_at.asc&limit=${MAX_BATCH * 3}`"))
+    assert.ok(NOW.includes("scanState.ready.batch({ rowsById, limit: MAX_BATCH * 3, skip: (row) => inRetryBackoff(row, nowMs) })"))
+  })
+})
+
+/** A top-level function's whole text, from its declaration to its closing brace at column 0. */
+function functionText(src, declaration) {
+  const a = src.indexOf(`\n${declaration}`)
+  assert.ok(a >= 0, `function not found: ${declaration}`)
+  const b = src.indexOf("\n}\n", a)
+  assert.ok(b > a)
+  return src.slice(a + 1, b + 2)
+}
+
+describe("the functions the path calls are origin/main's, byte for byte", () => {
+  const UNCHANGED = [
+    "async function supabaseFetch(path, options = {}) {",
+    "async function lockOrder(orderId) {",
+    "async function updateOrderStatus(orderId, status) {",
+    "async function patchOrderRow(orderId, patch) {",
+    "async function handleExecutionFailure(dbOrder, {",
+    "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
+    "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
+    "function classifyOrderUrgency(dbOrder, orderStruct) {",
+    "function resolveGasTier(currentGasPrice, baseFee, urgency) {",
+    "function scoreFromContext(ctx) {",
+    "async function maybeAlertNewDca(dbOrder, ctx) {",
+    "async function endCycleObservability(ctx, publicClient, ownGasSpentWei, { idle = false } = {}) {",
+    "async function checkUnexplainedOutflow(ctx, endBalanceWei, ownGasSpentWei) {",
+    "function orderTypeToEnum(type) {",
+  ]
+  for (const declaration of UNCHANGED) {
+    test(declaration.replace(/\s*\{$/, ""), () => {
+      assert.equal(functionText(NOW, declaration), functionText(MAIN, declaration))
+    })
+  }
+
+  test("the two executor ABIs and the price-feed ABI are origin/main's", () => {
+    const abis = (src) => src.slice(src.indexOf("const ORDER_EXECUTOR_ABI = ["), src.indexOf("// ---- Types ---"))
+    assert.equal(abis(NOW), abis(MAIN))
+    assert.ok(abis(MAIN).length > 4_000)
+  })
+
+  test("the modules the path decides with are imported from the same files", () => {
+    for (const file of ["retry-policy.js", "deviation-guard.js", "order-floor.js", "price-sources.js", "pinned-route.js", "gas-tier.js", "submission-policy.js", "executor-routing.js", "swap-route.js", "revert-decode.js", "record-execution.js", "rpc-auth.js"]) {
+      assert.ok(MAIN.includes(`from "./${file}"`) && NOW.includes(`from "./${file}"`), file)
+    }
+  })
+})
