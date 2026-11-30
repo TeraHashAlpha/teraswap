@@ -97,6 +97,8 @@ import {
   formatEther,
   zeroHash,
   zeroAddress,
+  encodeFunctionData,
+  decodeFunctionResult,
 } from "viem"
 import { createServer } from "http"
 import { createExecutorAccount } from "./kms-signer.js"  // [C-02/B-01] HSM/KMS support
@@ -117,6 +119,12 @@ import {
 // [ADR-028 §4.6] One cycle at a time: the next tick is scheduled when the previous has ended, and a
 // watchdog pages ops when a cycle passes 5 minutes without ever ending it (cycle-loop.js).
 import { createCycleLoop, CYCLE_WATCHDOG_MS } from "./cycle-loop.js"
+// [ADR-028] How the keeper finds executable orders when anyone can create orders. Every active row is
+// read; rows whose contracts the owner registered (TRUSTED, trust-class.js) are asked all together
+// through Multicall3 (order-scan.js); only rows that answer "executable" reach the execution path.
+import { TRUSTED, createFeedRegistry } from "./trust-class.js"
+import { createRegistryReader } from "./feed-registry-reader.js"
+import { ASK_EXECUTION, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
 import { ExecutorMonitor } from "./monitor.js"            // [EX-MON] Prometheus + Telegram
 // [DCA-OBS] Freeze-urgency scoring + Telegram alert builders (pure/fail-safe modules).
 import { computeFreezeScore, scoreTier, TIER_WARN_THRESHOLD, TIER_CRITICAL_THRESHOLD } from "./freeze-score.js"
@@ -361,6 +369,25 @@ const pinnedRouteReverts = new Map()
 // failure-ladder input: a skip leaves the order untouched. Alert at SKIP_ALERT_CYCLES (order-
 // floor.js); cleared the first cycle a price resolves again, and on any successful fill.
 const quorumSkips = new Map()
+
+// ── [ADR-028] Order-scan state (in memory only; a restart starts it empty) ──────────────────────
+//   cycle            how many scans this process has run
+//   client           the public client of the cycle in progress (the registry reader reads through it)
+//   registry         what the chain last answered about each tokenIn's USD feed (trust-class.js)
+//   calls            order id -> that row's canExecute call; the signed fields never change, so the
+//                    calldata is built once per row
+//   lastExamined     order id -> the scan in which a trusted row last got an answer (ceiling ordering)
+//   flagged          order ids already reported as having no executor on this keeper
+//   lastActiveCount  the size of the last active set read (kept when a read fails outright)
+const scanState = {
+  cycle: 0,
+  client: null,
+  registry: null,
+  calls: new Map(),
+  lastExamined: new Map(),
+  flagged: new Set(),
+  lastActiveCount: 0,
+}
 
 // [DCA-OBS] Cross-cycle freeze-observability state (in-memory only; never persisted).
 //   seenDcaOrderIds          -- DCA order ids already announced via alertNewDcaPosition.
@@ -666,25 +693,194 @@ async function supabaseFetch(path, options = {}) {
   return res
 }
 
+// [ADR-028 §4.2] The idle probe of main()'s runTick: is there ANY active order on this chain? One id,
+// no RPC. (The cycle itself reads every active order: readActiveOrders below.)
 async function fetchActiveOrders() {
-  // [CHORE-ORDER-API-CHAIN-AWARE] Scope the active-orders query by the keeper's configured chain so a
-  // per-chain keeper only processes its OWN chain's rows. Without this filter a mainnet keeper would
-  // pick up Base rows (and vice-versa) and execute them against the wrong OrderExecutor. Relies on the
-  // create route persisting chain_id (deployed first); pre-existing rows default to chain_id=1.
-  const query = `orders?status=eq.active&chain_id=eq.${CHAIN_ID}&select=*&order=created_at.asc&limit=${MAX_BATCH * 3}`
-  log(`  Querying: ${SUPABASE_URL}/rest/v1/${query.slice(0, 80)}...`)
-  const res = await supabaseFetch(query)
+  // [CHORE-ORDER-API-CHAIN-AWARE] Scoped by the keeper's configured chain, like every orders read: a
+  // per-chain keeper only ever sees its OWN chain's rows.
+  const res = await supabaseFetch(`orders?status=eq.active&chain_id=eq.${CHAIN_ID}&select=id&order=created_at.asc&limit=1`)
   if (!res.ok) {
-    const body = await res.text()
-    console.error(`  Supabase fetch error: ${res.status} -- ${body}`)
+    console.error(`  Supabase fetch error (idle probe): HTTP ${res.status}`)
     return []
   }
   const data = await res.json()
-  log(`  Supabase returned ${data.length} row(s)`)
-  if (data.length > 0) {
-    log(`  First order: id=${data[0].id?.slice(0,8)}, status=${data[0].status}, wallet=${data[0].wallet?.slice(0,10)}...`)
+  return Array.isArray(data) ? data : []
+}
+
+// [ADR-028 §4.2 / details B.2] EVERY active order of this keeper's chain, by keyset pages of 500 ordered
+// by (created_at, id). Before, the cycle read the 15 oldest (`limit=${MAX_BATCH * 3}`), so 15 orders that
+// never become executable hid every newer one (SEC-4). A page error ends the reading for this cycle and
+// keeps the rows read so far (`complete: false`); nothing is reset by it. Never throws.
+// [CHORE-ORDER-API-CHAIN-AWARE] chain_id=eq.CHAIN_ID is part of every page (order-scan.js activeOrdersPath).
+async function readActiveOrders() {
+  return readActiveRows({
+    fetchPage: async (after) => {
+      const res = await supabaseFetch(activeOrdersPath({ chainId: CHAIN_ID, after }))
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return res.json()
+    },
+  })
+}
+
+/** [ADR-028] The feed registry of this chain's executor, read through the cycle's public client. */
+function scanRegistry() {
+  if (!scanState.registry) {
+    scanState.registry = createFeedRegistry({
+      readFeeds: createRegistryReader({ call: (req) => scanState.client.call(req), v3Address: V3_CONTRACT_ADDRESS }),
+      now: () => Date.now(),
+    })
   }
-  return data
+  return scanState.registry
+}
+
+/**
+ * [ADR-028] A row's own canExecute call: `{ to, data, abi }`; `{ blocked }` when this keeper has no executor
+ * for it; null when its order_data cannot be turned into an order. Built once per row. The executor and the
+ * struct are chosen exactly as the execution path chooses them (resolveExecutorRouting, buildOrderStruct).
+ */
+function canExecuteCallFor(dbOrder) {
+  if (scanState.calls.has(dbOrder.id)) return scanState.calls.get(dbOrder.id)
+  let entry = null
+  try {
+    const od = dbOrder.order_data
+    if (od) {
+      const routing = resolveExecutorRouting({
+        orderData: od,
+        v2Address: CONTRACT_ADDRESS,
+        v2Abi: ORDER_EXECUTOR_ABI,
+        v3Address: V3_CONTRACT_ADDRESS,
+        v3Abi: ORDER_EXECUTOR_V3_ABI,
+      })
+      if (!routing.ok) entry = { blocked: "v3" }
+      else if (!routing.isV3 && !CONTRACT_ADDRESS) entry = { blocked: "v2" }
+      else {
+        entry = {
+          to: routing.execAddress,
+          abi: routing.execAbi,
+          data: encodeFunctionData({
+            abi: routing.execAbi,
+            functionName: "canExecute",
+            args: [buildOrderStruct(od, routing.isV3), dbOrder.signature],
+          }),
+        }
+      }
+    }
+  } catch {
+    entry = null // a malformed order_data or signature: this row cannot be asked
+  }
+  scanState.calls.set(dbOrder.id, entry)
+  return entry
+}
+
+/** [ADR-028] canExecute's answer from its return data: true / false, or null when it does not decode. */
+function decodeCanExecute(abi, data) {
+  try {
+    const [canExec] = decodeFunctionResult({ abi, functionName: "canExecute", data })
+    return canExec === true
+  } catch {
+    return null
+  }
+}
+
+/**
+ * [ADR-028] A row this keeper has no executor for is never asked, so it never reaches the execution path's
+ * own skip-and-flag (which stays, for a row that does). Flagged here, once per order per process.
+ */
+async function flagUnroutable(dbOrder, which) {
+  if (scanState.flagged.has(dbOrder.id)) return
+  scanState.flagged.add(dbOrder.id)
+  const variable = which === "v3" ? "ORDER_EXECUTOR_V3_ADDRESS" : "ORDER_EXECUTOR_ADDRESS"
+  log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${which} order but ${variable} is unset on this keeper -- not asked, left active`)
+  try {
+    await alertOps(
+      { kind: "submission-blocked", detail: `${which} order ${dbOrder.id} received but ${variable} is unset for chain ${CHAIN_ID} -- it is not examined until that executor is configured` },
+      TIER_WARN_THRESHOLD,
+    )
+  } catch {}
+}
+
+/**
+ * [ADR-028 / owner answer 4b, 2026-11-30] The cycle now reads every active row, so it meets every row whose
+ * expiry has passed. They are marked `expired` by ONE write (the status the loop below gives a row it meets,
+ * one write each). Never throws; a write that fails is tried again next cycle.
+ */
+async function expireOverdueOrders(nowSec, overdue) {
+  try {
+    const res = await supabaseFetch(`orders?status=eq.active&chain_id=eq.${CHAIN_ID}&expiry=lt.${nowSec}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ status: "expired", updated_at: new Date().toISOString() }),
+    })
+    if (!res.ok) {
+      log(`  WARNING: ${overdue.length} order(s) past their expiry NOT marked expired (HTTP ${res.status}) -- tried again next cycle`)
+      return false
+    }
+  } catch (err) {
+    log(`  WARNING: ${overdue.length} order(s) past their expiry NOT marked expired (${redactError(err, { max: 80 })}) -- tried again next cycle`)
+    return false
+  }
+  for (const o of overdue) {
+    orderRetries.delete(o.id)
+    quorumSkips.delete(o.id)
+    clearInfraMisses(orderInfraMisses, o.id)
+  }
+  log(`  ${overdue.length} order(s) past their expiry marked expired`)
+  return true
+}
+
+/**
+ * [ADR-028 §4.1-4.2] The scan: of the active rows just read, which may go to the execution path now?
+ * Nothing here locks a row or writes to one, except marking overdue rows expired.
+ *   1. rows past their expiry are marked expired and leave the cycle;
+ *   2. each remaining row gets its class from its signed order and the chain's feed registry;
+ *   3. TRUSTED rows are asked canExecute all together (Multicall3, 100 per call, 2,000 per cycle). A row
+ *      with no answer is unknown this cycle and is asked again in the next one.
+ * @returns {Promise<{ batch: object[] }>} the rows the execution path gets this cycle, in order
+ */
+async function scanOrders(publicClient, orders) {
+  scanState.cycle++
+  scanState.client = publicClient
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  const overdue = orders.filter((o) => Number(o.expiry) < nowSec)
+  if (overdue.length > 0) await expireOverdueOrders(nowSec, overdue)
+  const live = overdue.length > 0 ? orders.filter((o) => !(Number(o.expiry) < nowSec)) : orders
+
+  const registry = scanRegistry()
+  await registry.sync(live.map((o) => o.order_data?.tokenIn))
+  const trusted = []
+  const untrusted = []
+  for (const o of live) (registry.classify(o.order_data) === TRUSTED ? trusted : untrusted).push(o)
+
+  const { selected, over } = selectTrusted({ rows: trusted, lastExamined: scanState.lastExamined })
+  const items = []
+  for (const o of selected) {
+    const c = canExecuteCallFor(o)
+    if (c?.blocked) await flagUnroutable(o, c.blocked)
+    else if (c) items.push({ id: o.id, to: c.to, data: c.data, abi: c.abi, row: o })
+  }
+  const asked = await askTrusted({
+    items,
+    call: (req) => publicClient.call(req),
+    isRevert: (err) => classifyAskError(err) === ASK_EXECUTION,
+  })
+  const readyTrusted = []
+  for (const it of items) {
+    const answer = asked.answers.get(it.id)
+    if (!answer) continue // no answer this cycle: unknown, never hostile; asked again next cycle
+    scanState.lastExamined.set(it.id, scanState.cycle)
+    if (answer.returnData && decodeCanExecute(it.abi, answer.returnData) === true) readyTrusted.push(it.row)
+  }
+  log(
+    `  Scan: ${trusted.length} trusted (${items.length} asked in ${asked.multicalls} batch call(s)` +
+      `${asked.failedChunks ? `, ${asked.failedChunks} batch(es) failed and were asked row by row` : ""}` +
+      `${asked.unanswered ? `, ${asked.unanswered} without an answer` : ""}${over ? `, ${over} left for a later cycle` : ""}), ` +
+      `${untrusted.length} untrusted, ${readyTrusted.length} ready`,
+  )
+
+  // Until the untrusted scan lands (next commit): untrusted rows go to the execution path as before,
+  // oldest first, in whatever is left of the cycle's MAX_BATCH * 3 rows.
+  return { batch: [...readyTrusted, ...untrusted].slice(0, MAX_BATCH * 3) }
 }
 
 async function lockOrder(orderId) {
@@ -1404,8 +1600,17 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // 0. Unlock stale orders
   await unlockStaleOrders()
 
-  // 1. Fetch active orders
-  const orders = await fetchActiveOrders()
+  // 1. Read EVERY active order of this chain [ADR-028 §4.2]
+  const scanRead = await readActiveOrders()
+  const orders = scanRead.rows
+  if (scanRead.error) {
+    log(`  Active-orders read FAILED after ${scanRead.pages} page(s) (${redactError(scanRead.error, { max: 80 })}) -- the ${orders.length} row(s) read are examined; nothing else is changed`)
+  }
+  if (scanRead.error && orders.length === 0) {
+    // Not "no orders": we do not know. Nothing is examined and the keeper stays in its ACTIVE cadence.
+    await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
+    return Math.max(1, scanState.lastActiveCount)
+  }
 
   if (orders.length === 0) {
     log("  No active orders")
@@ -1416,12 +1621,14 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return 0
   }
 
+  scanState.lastActiveCount = orders.length
   log(`  Found ${orders.length} active order(s)`)
 
   // [A73b S-9] An order that left the active set (cancelled / filled / failed elsewhere) takes its
   // in-memory infra streak with it — the keeper has no cancel path of its own, so absence from the
   // set just fetched is the signal (an empty set leaves the map alone: see pruneInfraMisses).
-  pruneInfraMisses(orderInfraMisses, orders.map((o) => o.id))
+  // [ADR-028] Only after a COMPLETE read: rows a failed page did not return are not gone.
+  if (scanRead.complete) pruneInfraMisses(orderInfraMisses, orders.map((o) => o.id))
 
   // [ADR-026 §3] While the provider rejects our credentials nothing can execute: attempt NOTHING —
   // no lock, no tx, no retry count, no patch. The balance read above and the event watcher keep
@@ -1435,10 +1642,16 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return orders.length
   }
 
+  // [ADR-028] The scan: which of these rows may go to the execution path this cycle. It asks canExecute
+  // WITHOUT locking; the path below then locks each row it is given and asks canExecute again.
+  const { batch: readyBatch } = await scanOrders(publicClient, orders)
+
   // [ADR-024 / feat/keeper-price-quorum] ONE price-quote context per cycle: the off-chain sources
-  // are fetched once for every active DCA token (one DefiLlama + one CoinGecko batch per 50
-  // tokens, cached for the cycle) and Chainlink reads are memoized per token. The ETH leg's
-  // Chainlink feed is the SAME resolved ETH_USD_FEED the low-gas signal reads (env wins, verbatim).
+  // are fetched once for every DCA token of the rows the path gets this cycle (one DefiLlama + one
+  // CoinGecko batch per 50 tokens, cached for the cycle) and Chainlink reads are memoized per token. The
+  // ETH leg's Chainlink feed is the SAME resolved ETH_USD_FEED the low-gas signal reads (env wins, verbatim).
+  // [ADR-028] The rows of the path, not every active row: the cycle used to read 15 rows and register
+  // their tokens; it now reads all of them, and anyone can create a DCA row naming any token.
   const quoteCtx = createCycleQuoteContext({
     chainId: CHAIN_ID,
     publicClient,
@@ -1446,14 +1659,14 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     ethUsdFeed: ETH_USD_FEED,
   })
   quoteCtx.registerTokens(
-    orders.filter((o) => o.order_type === "dca").flatMap((o) => [o.order_data?.tokenIn, o.order_data?.tokenOut]),
+    readyBatch.filter((o) => o.order_type === "dca").flatMap((o) => [o.order_data?.tokenIn, o.order_data?.tokenOut]),
   )
 
   let executed = 0
   let skipped = 0
   let errors = 0
 
-  for (const dbOrder of orders) {
+  for (const dbOrder of readyBatch) {
     if (executed >= MAX_BATCH) break
 
     // [ADR-026] Set the moment writeContract returns a hash: the catch below needs to know whether

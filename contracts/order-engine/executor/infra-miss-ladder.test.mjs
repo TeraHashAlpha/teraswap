@@ -496,8 +496,13 @@ const sliceBetween = (src, start, end) => {
 }
 
 describe("executor.js wiring — paused gate, infra log, column tolerance, migration", () => {
-  test("while paused the cycle attempts NOTHING: the gate sits between the order fetch and the loop, returns before any lock/tx", () => {
-    const gate = sliceBetween(executorSource(), "const orders = await fetchActiveOrders()", "for (const dbOrder of orders) {")
+  // [ADR-028] CHANGED EXPECTATION: the anchors. The cycle's rows come from `const orders = scanRead.rows` (the
+  // read of EVERY active order), no longer from `const orders = await fetchActiveOrders()`, and the loop runs
+  // over `readyBatch` (the rows the scan lets through), no longer over `orders`. Same slice (read to loop),
+  // same forbidden list; added: the scan, which makes RPC calls, is called only AFTER the paused gate returned.
+  test("while paused the cycle attempts NOTHING: the gate sits between the order read and the loop, returns before any lock/tx", () => {
+    const gate = sliceBetween(executorSource(), "const orders = scanRead.rows", "for (const dbOrder of readyBatch) {")
+    assert.ok(gate.indexOf("await scanOrders(") > gate.indexOf("return orders.length"), "the scan must not run before the paused gate has returned")
     assert.ok(gate.includes("const pausedState = rpcAuthMonitor ? rpcAuthMonitor.state().paused : null"))
     assert.ok(gate.includes("if (pausedState) {"))
     assert.ok(gate.includes("NOT attempted"))

@@ -74,10 +74,12 @@ describe("executor.js wiring (source anchors — executor.js cannot be imported)
     assert.ok(window.includes("clearInfraMisses(orderInfraMisses, dbOrder.id)"), `expiry branch must clearInfraMisses:\n${window}`)
     assert.ok(window.includes("continue"), window)
   })
-  test("every cycle prunes orderInfraMisses to the ids fetchActiveOrders just returned, before the order loop", () => {
-    const fetched = lineOf("const orders = await fetchActiveOrders()")
+  // [ADR-028] CHANGED EXPECTATION: the anchors. The rows are `const orders = scanRead.rows` (every active order),
+  // no longer `const orders = await fetchActiveOrders()` (the 15 oldest); the loop runs over `readyBatch`.
+  test("every cycle prunes orderInfraMisses to the ids the cycle's read just returned, before the order loop", () => {
+    const fetched = lineOf("const orders = scanRead.rows")
     assert.ok(fetched > 0, "cycle fetch not found")
-    const loop = lineOf("for (const dbOrder of orders)", fetched)
+    const loop = lineOf("for (const dbOrder of readyBatch)", fetched)
     assert.ok(loop > fetched, "order loop not found after the fetch")
     const prune = lineOf("pruneInfraMisses(orderInfraMisses,", fetched)
     assert.ok(prune > fetched && prune < loop, `pruneInfraMisses must run between fetchActiveOrders and the order loop (fetch@${fetched + 1}, prune@${prune + 1}, loop@${loop + 1})`)
