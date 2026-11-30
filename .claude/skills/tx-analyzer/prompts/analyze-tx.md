@@ -79,7 +79,7 @@ Output the report in the exact format from SKILL.md Step 5. Include:
 
 If this transaction was flagged by a specific system, factor that into the analysis:
 - **P47 on-chain monitor**: check which event triggered the alert — focus on that event type
-- **P45 post-execution validator**: the concern is output amount — focus on fund flows and recipient verification
+- **Short output report**: the concern is output amount — focus on fund flows and recipient verification. No automated signal comes from the P45 post-execution validator: it is not wired (nothing calls it; its route answers 404 since PR #736)
 - **Manual investigation**: perform full analysis without bias
 
 ## Output format
