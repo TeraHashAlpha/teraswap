@@ -114,6 +114,9 @@ import {
   unexplainedOutflowWei,
   createIdleBalanceCarry,
 } from "./idle-backoff.js"
+// [ADR-028 §4.6] One cycle at a time: the next tick is scheduled when the previous has ended, and a
+// watchdog pages ops when a cycle passes 5 minutes without ever ending it (cycle-loop.js).
+import { createCycleLoop, CYCLE_WATCHDOG_MS } from "./cycle-loop.js"
 import { ExecutorMonitor } from "./monitor.js"            // [EX-MON] Prometheus + Telegram
 // [DCA-OBS] Freeze-urgency scoring + Telegram alert builders (pure/fail-safe modules).
 import { computeFreezeScore, scoreTier, TIER_WARN_THRESHOLD, TIER_CRITICAL_THRESHOLD } from "./freeze-score.js"
@@ -2254,6 +2257,10 @@ const stats = {
   // nothing because the keeper was paused — per process, for /health.
   infraMisses: 0,
   pausedCycles: 0,
+  // [ADR-028 §4.6] cycles that ran longer than CYCLE_WATCHDOG_MS (each paged once), and the loop's own
+  // state (set in main(): whether a cycle is running now and since when).
+  longCycles: 0,
+  cycleState: null,
 }
 
 // ---- Health check HTTP server ------------------------------------------
@@ -2296,6 +2303,10 @@ function startHealthServer() {
           // [ADR-026] additive: misses that were ours (not counted) / cycles that attempted nothing
           infraMisses: stats.infraMisses,
           pausedCycles: stats.pausedCycles,
+          // [ADR-028 §4.6] additive: cycles that passed the 5-minute watchdog; the cycle running now
+          longCycles: stats.longCycles,
+          cycleRunning: stats.cycleState ? stats.cycleState().running : false,
+          cycleStartedAt: stats.cycleState && stats.cycleState().startedAt !== null ? new Date(stats.cycleState().startedAt).toISOString() : null,
         },
       }, null, 2))
     } else if (req.url === "/") {
@@ -2629,21 +2640,43 @@ async function main() {
     if (cadence.isIdle()) log(`  Idle: next RPC cycle in ${IDLE_POLL_INTERVAL_MS / 1000}s (Supabase probe every ${POLL_INTERVAL_MS / 1000}s)`)
   }
 
-  // Run immediately, then on interval
-  await runTick()
-
-  setInterval(async () => {
-    try {
-      await runTick()
-    } catch (err) {
+  // [ADR-028 §4.6 / details B.1] ONE cycle at a time. setInterval started a tick every POLL_INTERVAL_MS
+  // whether or not the previous one had ended; two overlapping cycles deleted ADR-026 streaks of orders
+  // that were still active (audit A88 S-3). The loop schedules the next tick when the previous has ended
+  // (same 30 s start-to-start cadence when ticks are short). A tick that passes CYCLE_WATCHDOG_MS pages
+  // ops and is NEVER ended: it may be waiting for a transaction it has already sent.
+  const cycleLoop = createCycleLoop({
+    runTick,
+    intervalMs: POLL_INTERVAL_MS,
+    onTickError: async (err) => {
       console.error("Cycle error:", redactError(err))
       // [fix/executor-alert-masking-rpc-auth] An auth rejection is alerted once by rpcAuthMonitor.
       // [A71 M-1] The monitor's 5-min "consecutive errors" alert is muted ONLY while it is paused;
       // every other cycle error (transient, or auth below the threshold) still reaches it.
       const verdict = rpcAuthMonitor ? await rpcAuthMonitor.onRpcError("cycle", err) : null
       if (monitor && verdict?.muted !== true) monitor.onCycleError(err)
-    }
-  }, POLL_INTERVAL_MS)
+    },
+    onLongCycle: async ({ elapsedMs, reminder }) => {
+      const minutes = Math.floor(elapsedMs / 60_000)
+      if (reminder === 0) stats.longCycles++
+      log(`  WATCHDOG: this cycle has been running for ${minutes} min (limit ${CYCLE_WATCHDOG_MS / 60_000} min) -- not ended; no other cycle starts until it ends`)
+      await alertOps(
+        {
+          kind: "long-cycle",
+          detail:
+            `A keeper cycle on chain ${CHAIN_ID} has been running for ${minutes} min (limit ${CYCLE_WATCHDOG_MS / 60_000} min). ` +
+            `It is not ended (it may be waiting for a transaction it sent) and no other cycle starts until it ends, so no other order is examined meanwhile. ` +
+            `Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+        },
+        TIER_WARN_THRESHOLD,
+      )
+    },
+  })
+  stats.cycleState = () => cycleLoop.state()
+
+  // Run immediately (a throw here is fatal, as before), then one tick after another
+  await cycleLoop.runFirst()
+  cycleLoop.start()
 
   log("Executor running. Press Ctrl+C to stop.")
 }
