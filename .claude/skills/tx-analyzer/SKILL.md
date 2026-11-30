@@ -1,6 +1,6 @@
 ---
 name: tx-analyzer
-description: Use when asked to analyze or investigate a transaction hash (a flagged OrderExecuted event, a failed post-execution check, an incident or post-mortem). Decodes calldata, maps fund flows, flags anomalies and labels TeraSwap contracts by chain.
+description: Use when asked to analyze or investigate a transaction hash (a flagged OrderExecuted event, a swap reported as short on output, an incident or post-mortem). Decodes calldata, maps fund flows, flags anomalies and labels TeraSwap contracts by chain.
 ---
 
 # TX Analyzer — Forensic Transaction Analysis
@@ -10,7 +10,7 @@ On-demand forensic analysis skill for investigating suspicious Ethereum transact
 ## When to use
 
 - Investigating a suspicious `OrderExecuted` event flagged by P47 on-chain monitoring
-- Analyzing a transaction after a P45 post-execution validation failure (critical severity)
+- Analyzing a swap reported as short on output. No P45 alert leads here: the post-execution validator is not wired (nothing calls it; `/api/monitor/validate-execution` answers 404 since PR #736)
 - Tracing fund flows during an incident response (see `docs/Runbooks/executor-compromise.md`)
 - Post-mortem analysis of a known exploit or anomalous swap
 

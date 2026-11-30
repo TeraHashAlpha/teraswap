@@ -50,6 +50,8 @@ yield-generating vaults that leverage our existing infrastructure.
    - Chainlink + DefiLlama oracles → collateral quality assessment
    - 11 DEX real-time monitoring → liquidity depth intelligence
    - Post-execution validator → surplus tracking feeds yield optimization
+
+     > **Status note (2026-11-30):** the validator is not wired; its route answers 404 since PR #736.
    - FeeCollector V3 surplus capture → can redirect to vault as bonus yield
 
 4. **Multi-chain alignment** — Morpho operates on Ethereum Mainnet + Base.
