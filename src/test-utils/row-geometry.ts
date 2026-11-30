@@ -50,6 +50,18 @@ export function installRowGeometry(initial: RowGeometry) {
   }
 }
 
+/**
+ * Place a chip against its row, and say whether focusing it counts as keyboard focus (`:focus-visible`, which jsdom cannot
+ * tell). The row spans x 100 to 450.
+ */
+export function placeChip(row: HTMLElement, chip: HTMLElement, span: { left: number; right: number }, focus: { keyboard: boolean }) {
+  const rect = (left: number, right: number) => () => ({ left, right, x: left, width: right - left }) as DOMRect
+  row.getBoundingClientRect = rect(100, 450)
+  chip.getBoundingClientRect = rect(span.left, span.right)
+  const matches = Element.prototype.matches
+  chip.matches = ((selector: string) => (selector === ':focus-visible' ? focus.keyboard : matches.call(chip, selector))) as HTMLElement['matches']
+}
+
 /** matchMedia that answers `true` only for the reduced-motion query, when `reduced`. */
 export function stubReducedMotion(reduced: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({

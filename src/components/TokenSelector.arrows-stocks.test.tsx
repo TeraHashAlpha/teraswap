@@ -21,7 +21,7 @@ vi.mock('@/hooks/useTokenImport', () => ({
 }))
 
 import { renderWithProviders, fireEvent, screen, within, cleanup, act } from '@/test-utils/render'
-import { installRowGeometry, stubReducedMotion } from '@/test-utils/row-geometry'
+import { installRowGeometry, placeChip, stubReducedMotion } from '@/test-utils/row-geometry'
 import TokenSelector from './TokenSelector'
 import { CATEGORY_DISPLAY_ORDER } from '@/lib/tokens'
 import { GENERATED_TOKEN_CATALOG } from '@/lib/chains/token-catalog.generated'
@@ -121,6 +121,28 @@ describe('category row arrows', () => {
     fireEvent.click(document.activeElement!)
     expect(left()).toBeNull()
     expect(document.activeElement).toBe(right())
+  })
+
+  it('keyboard focus scrolls a cut-off chip fully into the row; a mouse press does not move the row', () => {
+    geometry.resize({ content: 900 })
+    open()
+    const [first, second] = within(row()).getAllByRole('button')
+
+    placeChip(row(), first, { left: 400, right: 511 }, { keyboard: false })
+    act(() => first.focus())
+    expect(row().scrollLeft).toBe(0) // moving the row on mouse-down would slide the chip from under the click
+    act(() => first.blur())
+
+    placeChip(row(), first, { left: 400, right: 511 }, { keyboard: true })
+    act(() => first.focus())
+    expect(row().scrollLeft).toBe(61) // cut off on the right
+
+    act(() => {
+      row().scrollLeft = 200
+    })
+    placeChip(row(), second, { left: 60, right: 171 }, { keyboard: true })
+    act(() => second.focus())
+    expect(row().scrollLeft).toBe(160) // cut off on the left
   })
 
   it('the vertical mouse wheel still scrolls the category row', () => {

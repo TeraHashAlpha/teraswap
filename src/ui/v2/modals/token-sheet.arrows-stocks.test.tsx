@@ -20,7 +20,7 @@ vi.mock('@/hooks/useTokenImport', () => ({
 }))
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { installRowGeometry, stubReducedMotion } from '@/test-utils/row-geometry'
+import { installRowGeometry, placeChip, stubReducedMotion } from '@/test-utils/row-geometry'
 import { CATEGORY_DISPLAY_ORDER } from '@/lib/tokens'
 import { GENERATED_TOKEN_CATALOG } from '@/lib/chains/token-catalog.generated'
 import { TokenSheet } from './TokenSheet'
@@ -91,6 +91,25 @@ describe.each([
     open()
     fireEvent.click(right()!)
     expect(geometry.scrollBy).toHaveBeenLastCalledWith({ left: 280, behavior: 'instant' })
+  })
+
+  it('keyboard focus scrolls a cut-off chip fully into the row; a mouse press does not move the row', () => {
+    geometry.resize({ content: 900 })
+    open()
+    const [first, second] = within(scroller()).getAllByRole('button')
+    placeChip(scroller(), first, { left: 400, right: 511 }, { keyboard: false })
+    act(() => first.focus())
+    expect(scroller().scrollLeft).toBe(0)
+    act(() => first.blur())
+    placeChip(scroller(), first, { left: 400, right: 511 }, { keyboard: true })
+    act(() => first.focus())
+    expect(scroller().scrollLeft).toBe(61)
+    act(() => {
+      scroller().scrollLeft = 200
+    })
+    placeChip(scroller(), second, { left: 60, right: 171 }, { keyboard: true })
+    act(() => second.focus())
+    expect(scroller().scrollLeft).toBe(160)
   })
 
   it('arrows are real buttons beside the scroller, and keyboard focus is handed over when one runs out', () => {
