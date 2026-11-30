@@ -122,9 +122,13 @@ import { createCycleLoop, CYCLE_WATCHDOG_MS } from "./cycle-loop.js"
 // [ADR-028] How the keeper finds executable orders when anyone can create orders. Every active row is
 // read; rows whose contracts the owner registered (TRUSTED, trust-class.js) are asked all together
 // through Multicall3 (order-scan.js); only rows that answer "executable" reach the execution path.
-import { TRUSTED, createFeedRegistry } from "./trust-class.js"
+import { TRUSTED, createFeedRegistry, normalizeAddress } from "./trust-class.js"
 import { createRegistryReader } from "./feed-registry-reader.js"
-import { ASK_EXECUTION, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
+import { ASK_ANSWERED, ASK_EXECUTION, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
+// [ADR-028 §4.3] Every other row (UNTRUSTED: its tokenIn or priceFeed is a contract its signer chose) is
+// asked ALONE, with a gas limit, 25 per cycle in rotation; three failed calls in a row with a healthy RPC
+// make it `failed` / `unexecutable_token` (untrusted-scan.js).
+import { STRIKES_TO_FAIL, UNTRUSTED_GAS_LIMIT, askUntrusted, createUntrustedRotation } from "./untrusted-scan.js"
 import { ExecutorMonitor } from "./monitor.js"            // [EX-MON] Prometheus + Telegram
 // [DCA-OBS] Freeze-urgency scoring + Telegram alert builders (pure/fail-safe modules).
 import { computeFreezeScore, scoreTier, TIER_WARN_THRESHOLD, TIER_CRITICAL_THRESHOLD } from "./freeze-score.js"
@@ -182,6 +186,8 @@ import {
   createRetryStateAvailability,
   prevFailuresForDecision,
   RETRY_STATE_COLUMNS_MISSING_ALERT,
+  FAILURE_REASON,
+  buildOrderFailurePatch,
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -379,6 +385,8 @@ const quorumSkips = new Map()
 //   lastExamined     order id -> the scan in which a trusted row last got an answer (ceiling ordering)
 //   flagged          order ids already reported as having no executor on this keeper
 //   lastActiveCount  the size of the last active set read (kept when a read fails outright)
+//   rotation         where the untrusted rotation is, which rows kept their turn after a read error, and
+//                    each row's strikes (untrusted-scan.js). It starts at a random position.
 const scanState = {
   cycle: 0,
   client: null,
@@ -387,6 +395,7 @@ const scanState = {
   lastExamined: new Map(),
   flagged: new Set(),
   lastActiveCount: 0,
+  rotation: createUntrustedRotation({ random: () => Math.random() }),
 }
 
 // [DCA-OBS] Cross-cycle freeze-observability state (in-memory only; never persisted).
@@ -829,12 +838,48 @@ async function expireOverdueOrders(nowSec, overdue) {
 }
 
 /**
- * [ADR-028 §4.1-4.2] The scan: of the active rows just read, which may go to the execution path now?
- * Nothing here locks a row or writes to one, except marking overdue rows expired.
+ * [ADR-028 §4.3 / owner decision 6.c] Mark an untrusted row `failed` with reason `unexecutable_token`: its
+ * own canExecute call ran out of gas or reverted under the gas limit STRIKES_TO_FAIL times in a row, with
+ * the RPC healthy each time. Only a row that is still active is touched (a cancelled order stays
+ * cancelled). Never throws; when the write fails the strikes stay and it is tried again at the row's next turn.
+ */
+async function failUnexecutable(dbOrder) {
+  try {
+    const res = await supabaseFetch(`orders?id=eq.${dbOrder.id}&status=eq.active&chain_id=eq.${CHAIN_ID}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(buildOrderFailurePatch(FAILURE_REASON.UNEXECUTABLE_TOKEN, new Date().toISOString())),
+    })
+    if (!res.ok) {
+      log(`  WARNING: order ${dbOrder.id.slice(0, 8)}... NOT marked ${FAILURE_REASON.UNEXECUTABLE_TOKEN} (HTTP ${res.status}) -- tried again at its next turn`)
+      return false
+    }
+  } catch (err) {
+    log(`  WARNING: order ${dbOrder.id.slice(0, 8)}... NOT marked ${FAILURE_REASON.UNEXECUTABLE_TOKEN} (${redactError(err, { max: 80 })}) -- tried again at its next turn`)
+    return false
+  }
+  scanState.rotation.forget(dbOrder.id)
+  scanState.calls.delete(dbOrder.id)
+  orderRetries.delete(dbOrder.id)
+  quorumSkips.delete(dbOrder.id)
+  clearInfraMisses(orderInfraMisses, dbOrder.id)
+  stats.failedUnexecutable++
+  log(
+    `  Order ${dbOrder.id.slice(0, 8)}... FAILED -- reason=${FAILURE_REASON.UNEXECUTABLE_TOKEN}: its own canExecute call ran out of gas or reverted ` +
+      `under ${UNTRUSTED_GAS_LIMIT} gas ${STRIKES_TO_FAIL} times in a row with the RPC healthy`,
+  )
+  return true
+}
+
+/**
+ * [ADR-028 §4.1-4.3] The scan: of the active rows just read, which may go to the execution path now?
+ * Nothing here locks a row. It writes only to mark overdue rows expired and to fail an unexecutable row.
  *   1. rows past their expiry are marked expired and leave the cycle;
  *   2. each remaining row gets its class from its signed order and the chain's feed registry;
  *   3. TRUSTED rows are asked canExecute all together (Multicall3, 100 per call, 2,000 per cycle). A row
- *      with no answer is unknown this cycle and is asked again in the next one.
+ *      with no answer is unknown this cycle and is asked again in the next one;
+ *   4. UNTRUSTED rows are asked one eth_call each, with a gas limit, 25 per cycle in rotation. NO untrusted
+ *      row ever shares an eth_call with another row.
  * @returns {Promise<{ batch: object[] }>} the rows the execution path gets this cycle, in order
  */
 async function scanOrders(publicClient, orders) {
@@ -871,16 +916,50 @@ async function scanOrders(publicClient, orders) {
     scanState.lastExamined.set(it.id, scanState.cycle)
     if (answer.returnData && decodeCanExecute(it.abi, answer.returnData) === true) readyTrusted.push(it.row)
   }
+
+  // UNTRUSTED: each one alone, with the gas limit, in rotation.
+  const askable = []
+  for (const o of untrusted) {
+    const c = canExecuteCallFor(o)
+    if (c?.blocked) await flagUnroutable(o, c.blocked)
+    else if (c) askable.push(o)
+  }
+  const picks = scanState.rotation.select(askable)
+  const outcomes = await askUntrusted({
+    items: picks.map((p) => {
+      const c = canExecuteCallFor(p.row)
+      return { id: p.row.id, to: c.to, data: c.data, abi: c.abi }
+    }),
+    call: (req) => publicClient.call(req),
+    decode: (item, data) => {
+      const canExec = decodeCanExecute(item.abi, data)
+      if (canExec === null) throw new Error("the answer is not a canExecute answer")
+      return canExec
+    },
+  })
+  const applied = scanState.rotation.apply({
+    picks,
+    outcomes,
+    tokenOf: (row) => normalizeAddress(row.order_data?.tokenIn),
+    trustedAnswered: [...asked.answers.values()].some((a) => typeof a.returnData === "string"),
+    rpcDown,
+  })
+  for (const row of applied.toFail) await failUnexecutable(row)
+  const readyUntrusted = picks.map((p) => p.row).filter((row) => {
+    const outcome = outcomes.get(row.id)
+    return outcome?.kind === ASK_ANSWERED && outcome.canExec === true
+  })
+
   log(
     `  Scan: ${trusted.length} trusted (${items.length} asked in ${asked.multicalls} batch call(s)` +
       `${asked.failedChunks ? `, ${asked.failedChunks} batch(es) failed and were asked row by row` : ""}` +
       `${asked.unanswered ? `, ${asked.unanswered} without an answer` : ""}${over ? `, ${over} left for a later cycle` : ""}), ` +
-      `${untrusted.length} untrusted, ${readyTrusted.length} ready`,
+      `${untrusted.length} untrusted (${picks.length} asked alone${applied.readErrors ? `, ${applied.readErrors} read error(s)` : ""}` +
+      `${applied.toFail.length ? `, ${applied.toFail.length} at ${STRIKES_TO_FAIL} strikes` : ""}), ` +
+      `${readyTrusted.length + readyUntrusted.length} ready`,
   )
 
-  // Until the untrusted scan lands (next commit): untrusted rows go to the execution path as before,
-  // oldest first, in whatever is left of the cycle's MAX_BATCH * 3 rows.
-  return { batch: [...readyTrusted, ...untrusted].slice(0, MAX_BATCH * 3) }
+  return { batch: [...readyTrusted, ...readyUntrusted].slice(0, MAX_BATCH * 3) }
 }
 
 async function lockOrder(orderId) {
@@ -2474,6 +2553,8 @@ const stats = {
   // state (set in main(): whether a cycle is running now and since when).
   longCycles: 0,
   cycleState: null,
+  // [ADR-028 §4.3] untrusted rows this process marked failed / unexecutable_token
+  failedUnexecutable: 0,
 }
 
 // ---- Health check HTTP server ------------------------------------------
