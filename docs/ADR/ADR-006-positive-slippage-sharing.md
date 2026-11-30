@@ -34,6 +34,8 @@ The infrastructure to measure surplus already exists:
 
 - `src/lib/post-execution-validator.ts:278-279` computes
   `surplus = actualOutput − expectedMinOutput` per swap.
+
+  > **Status note (2026-11-30):** the validator is not wired; its route answers 404 since PR #736.
 - `swaps.mev_savings_actual` (LP-05, `supabase/improvements.sql`)
   persists the realised surplus in raw output-token wei.
 - `src/lib/mev-savings.ts` (LP-05, refined 2026-05-12) estimates
@@ -203,6 +205,8 @@ The infrastructure to back this with numbers is already deployed:
   TTL) and is summarised in the validator's `reason` string when
   `surplusPct > 0.1%`. This is the right pre-existing signal to
   hydrate the historical analysis from.
+
+  > **Status note (2026-11-30):** the validator is not wired; its route answers 404 since PR #736.
 
 ### Required queries (run against production Supabase to finalise numbers)
 
@@ -440,6 +444,8 @@ the data this ADR's eventual successor will need:
   `validateExecution`'s `actualOutput − expectedMinOutput` rather
   than the CoW-specific `executedBuyAmount` field, so the column
   semantics are uniform.
+
+  > **Status note (2026-11-30):** the validator is not wired; its route answers 404 since PR #736.
 - Add `swaps.expected_output` column (NUMERIC, nullable) so the
   query above can compute `surplus = actual − expected` rather than
   `actual − minimum`. The expected output is what the user saw in

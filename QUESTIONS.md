@@ -171,6 +171,8 @@ The fund-flow defenses are strong and layered: router whitelist + function-selec
 
 Confirmed **FIXED** against current code: API-CRITICAL-01 (timing-safe `safeCompare`/`verifyBearerToken` everywhere), API-CRITICAL-02 (secrets fail-closed: tick/heartbeat/validate-execution 503 when unset), API-HIGH-03 (monitor CORS now origin-restricted), API-HIGH-04 (quote rate-limited 30/min), API-HIGH-05 (quote POST address validation), API-MED-03 (log-swap PATCH now scoped), API-MED-06 (no setInterval leak; RPC uses KV), API-MED-07 (analytics truncates wallets), FE-HIGH-01 (split-swap calldata validation), FE-MED-01 (slippage UI capped at 15%), FE-LOW-04 (dynamic Permit2 domain), EXT-H-01 (KV limiter now fails **closed** to 50% in-memory), EXT-M-03 (INSERT-only logger role), DEP-HIGH-01 (socket.io-parser 4.2.6).
 
+> **Note (2026-11-30):** the paragraph above records this audit's date, 2026-05-28. Today the post-execution validator is not wired (nothing calls it) and `/api/monitor/validate-execution` answers 404 on every method since PR #736, not 503. This note covers `validate-execution` only; tick and heartbeat were not rechecked.
+
 Still **OPEN** (carried into findings above): FE-LOW-01→FULL-H-02, FE-LOW-02→FULL-L-01, API-HIGH-02→FULL-L-07 (partial), API-MED-04→FULL-L-03, API-MED-05→FULL-L-02 (partial), API-HIGH-01 (partial/accepted), FE-01→FULL-H-03/M-08/M-09. DEP-MED-01: `.env.production` still on disk (secrets now blank; only public addresses remain), gitignored and untracked — low residual.
 
 **New finding counts this pass:** 0 Critical · 4 High · 9 Medium · 8 Low · 6 Info · 5 Test gaps.
