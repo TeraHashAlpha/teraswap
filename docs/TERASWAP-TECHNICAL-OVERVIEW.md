@@ -479,7 +479,7 @@ Seven reasons that block auto-recovery and trigger immediate full fan-out:
 │  OrderExecutor   │  │  Alert dedup          │  │  DNS + CDN         │
 │  11 DEX Routers  │  │  Tick lock            │  │  TLS termination   │
 │  Chainlink Oracle│  │  Circuit breaker      │  │  Security headers  │
-│                  │  │                      │  │                    │
+│                  │  │                       │  │                    │
 └──────────────────┘  └──────────────────────┘  └────────────────────┘
           │
           ▼
