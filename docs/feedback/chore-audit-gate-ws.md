@@ -1,8 +1,31 @@
 # chore/audit-gate-ws: `audit-gate` red on every open PR (GHSA-37g9-w4hg-h9qr, ws)
 
 ## Tasks
-- [x] 1. Advisory facts, every dependency path, where ws runs (keeper source read; bundle/trace proof after the verify build)
+- [x] 1. Advisory facts, every dependency path, where ws runs (keeper source read; bundle/trace proof on the verify build)
 - [x] 2. Patched versions are installable under `min-release-age=7`: `overrides` pins in the root and the keeper (no allowlist entry, no question needed)
-- [ ] 4. The gate fails closed when `npm audit` did not run (3 shapes), with tests and mutants
-- [ ] 5. Keeper lockfile audit, report only
-- [ ] Verify: `agent-verify.sh --keeper` once on the last code commit + `audit-gate.mjs` exit 0
+- [x] 4. The gate fails closed when `npm audit` did not run (3 shapes + 3 more), with tests and mutants
+- [x] 5. Keeper lockfile audit, report only
+- [x] Verify: `agent-verify.sh --keeper` once on the last code commit + `audit-gate.mjs` exit 0
+
+## Evidence
+1. GHSA-37g9-w4hg-h9qr / CVE-2026-140009, HIGH (CVSS 3.1 AV:N/AC:L/PR:N/UI:N, A:H), CWE-400/770: a peer floods Pings and stops reading; the other side buffers the automatic Pongs until OOM. Published 12-01T18:12Z. Affected → patched: `<5.2.8`→5.2.8, `6.x <6.2.7`→6.2.7, `7.x <7.5.14`→**7.5.14** (published 11-12), `8.x <8.23.0`→**8.23.0** (11-12). 8.23.1 (11-27) is 4 days old, not installable, not needed. Both chosen versions are 19 days old: past `min-release-age=7`.
+   Paths, root (2 copies): ws 8.21.0 ← viem 2.57.17 (exact pin), isows (peer), @walletconnect/utils' viem 2.23.2 + isows 1.0.6, engine.io-client ← socket.io-client ← @metamask/sdk, @solana/rpc-subscriptions-channel-websocket ← @solana/kit ← @coinbase/cdp-sdk; ws 7.5.11 ← @walletconnect/jsonrpc-ws-connection 1.0.16 (nested). Keeper (1 copy): ws 8.21.0 ← viem 2.47.10 (exact pin), isows (peer). A third lockfile, `contracts/order-engine/package-lock.json` (hardhat tooling, not audited by the gate), holds ws 8.21.1; left unchanged, `contracts/` is on the Do-NOT list (Follow-ups).
+2. Keeper: no WebSocket use. Every transport is `http()` (`executor.js:2382,2491,2500,2505`); `event-watcher.js:12` says polling `getLogs`, not subscriptions; no `webSocket(`, `watch*`, `eth_subscribe` or `from "ws"` in non-test source; viem loads isows only inside its `webSocket` transport (`viem/_esm/utils/rpc/webSocket.js:7`). Browser: on `npm run build` of this branch the ws GUID (`258EAFA5-…`, matched in both real copies first) is in 0 of 255 client JS files; one client chunk holds only ws's `browser.js` stub, which throws. Server: GUID in 3 of 772 SSR chunks (ws is inlined, so 0 of 68 `.nft.json` traces name it); all 3 hold the fix (`autoPongComplete`, absent from 8.21.0 and 7.5.11). `src/` constructs no WebSocket (grep; only a comment in `rpc-method-policy.ts`). Tooling: vite and vitest list ws only as their own devDependencies, jsdom does not; none of them is installed with a ws of its own here.
+3. `package.json` overrides: `"@walletconnect/jsonrpc-ws-connection": {"ws": "7.5.11"}`→`"7.5.14"`, `"ws": "8.21.0"`→`"8.23.0"`. Keeper `package.json`: `"ws": "8.21.0"`→`"8.23.0"`. Lockfiles: only the ws entries change (root 7.5.11→7.5.14 and 8.21.0→8.23.0; keeper 8.21.0→8.23.0). Allowlist: unchanged. Root `npm audit`: 44 (1 critical, 29 high, 14 moderate) → 27 (1 critical, 11 high, 15 moderate): 18 highs left, all ws parents (viem, WalletConnect, @solana, socket.io, engine.io). Remaining: cross-spawn (critical) and the zod chain (high), both allowlisted. Gate before: `NOT allowlisted: HIGH ws`, FAILED; after: `2 present, 2 allowlisted, 0 blocking`, `audit-gate PASSED`, **exit 0**, stderr empty.
+4. `readAuditReport` (lib) accepts only a JSON object with a `vulnerabilities` object and no `error`; anything else exits 1 with `audit-gate FAILED — the audit did not run: <reason>. No advisory was checked.` (only a code-shaped `error.code` is echoed, never registry text). Tests: non-zero exit with no JSON; empty output with exit 0; JSON with an `error` key (exit 1 and 0); plus non-JSON text, JSON without `vulnerabilities`, npm missing from PATH. 19 new tests failed before the fix, the 20 old ones passed untouched, 40/40 now (the stub npm's exit code became `AUDIT_GATE_TEST_AUDIT_EXIT`, default 1 as before; no expectation changed). Mutants: ignore `error` → 3 fail; drop the `vulnerabilities` check → 3; empty-with-exit-0 as clean → 5; non-JSON as clean → 2; the old `|| "{}"` fallback alone survives (the `vulnerabilities` check still catches it: two checks cover that shape), both together → 5 fail. Real run, `npm_config_registry=http://127.0.0.1:9/` (closed local port): the old gate printed `PASSED`, the new one exits 1 with `the audit did not run: npm audit reported an error (exit 1)`.
+   Item 5: keeper lockfile `npm audit` today, before my pin: 3 high, 0 critical (isows, viem, ws, all via this one advisory); after: 0 vulnerabilities. The gate still audits the root lockfile only.
+5. `agent-verify.sh --keeper`, run once on code SHA `61b849fe` (base `a0baa487`), Node 26.13.1: **RESULT PASS**. suite 12428/0 (587 files), lint +0/+0, tsc 0, build, v1-css, v1v2-parity 123/0, rpc-budget 36/0, keeper node20 2532/0 and node22 2532/0; codeql SKIP (not requested). My load gate read 9.60 at 22:30:57Z; the script's own start line, 6 s later, read 10.27. Docs SHA = the commit adding this text.
+   Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...chore/audit-gate-ws
+   NOT verified: CI and the daily Security Audit run; CodeQL; that no SSR request opens a socket at runtime (static only: no `src/` construction); the app with ws 8.23.0 against a real WalletConnect relay; what 8.23.1 fixes; Next's vendored `next/dist/compiled/ws` (not seen by npm audit); `contracts/order-engine`'s lockfile; production.
+
+## Follow-ups
+- `contracts/order-engine/package-lock.json`: ws 8.21.1 is in the affected range. One line, `"ws": "8.23.0"` in its `overrides`, plus a lockfile refresh. Owner call (contracts/ tree).
+- cross-spawn entry unchanged, as ordered. From 2026-12-06T03:57Z: pin `"cross-spawn": "7.1.2"` and delete the entry; the gate blocks again from 2026-12-09.
+
+## Premises that did not hold
+- "Keeper lockfile has ws 8.21.0" held, but a third lockfile (`contracts/order-engine`) also holds an affected ws (8.21.1).
+- Browser bundle: ws is not in it, but it IS inlined in 3 server SSR chunks. It runs only if something opens a socket during SSR, which no code in `src/` does.
+
+## Further reads
+`audit-gate.test.mjs`, `audit-gate.pipe.test.mjs`, `contracts/order-engine/package.json` and lockfile, keeper `executor.js` transports and `event-watcher.js`, `isows` and `viem` webSocket sources, ws `lib/websocket.js` and `constants.js` (both copies), vite/vitest/jsdom `package.json`, the GHSA advisory (public API), `npm view ws time`.
+I first read `audit-gate.mjs` and the lib from the main checkout, which was behind origin/main; re-read from the worktree before any edit.
