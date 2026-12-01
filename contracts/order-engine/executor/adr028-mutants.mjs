@@ -61,8 +61,15 @@ const MUTANTS = [
   { id: "M3d", what: "D.5 a scan call with no answer is read as `not executable` (drops the row from the ready list)", file: "executor.js",
     edits: [["    if (!answer) continue // no answer this cycle: unknown, never hostile; asked again next cycle", "    if (!answer) { notReady.push(it.id); continue }"]],
     tests: ["ready-queue-cycle.test.mjs", "scan-trusted-cycle.test.mjs"] },
-  { id: "M3e", what: "D.5 an untrusted row's read error is read as `not executable` (drops the row from the ready list)", file: "executor.js",
-    edits: [["    else if (outcome?.kind === ASK_ANSWERED || outcome?.kind === ASK_EXECUTION) notReady.push(row.id)", "    else notReady.push(row.id)"]],
+  // [goal 150b R4.2] Since R4.2 a row on the ready list is never among the untrusted picks, so the single edit below is
+  // an EQUIVALENT mutant (a read error can only reach a row that is not on the list; removing it removes nothing:
+  // it survived the round-2 run). The read-error branch still guards the list if the picks ever include a waiting
+  // row, so the mutant plants both: the picks include ready rows AND a read error is read as `not executable`.
+  { id: "M3e", what: "D.5 an untrusted row's read error is read as `not executable` (drops the row from the ready list), with ready rows asked again", file: "executor.js",
+    edits: [
+      ["  const picks = scanState.rotation.select(askable.filter((o) => !scanState.ready.has(o.id)))", "  const picks = scanState.rotation.select(askable)"],
+      ["    else if (outcome?.kind === ASK_ANSWERED || outcome?.kind === ASK_EXECUTION) notReady.push(row.id)", "    else notReady.push(row.id)"],
+    ],
     tests: ["ready-queue-cycle.test.mjs"] },
   { id: "M4a", what: "D.5 drop the reconcile step", file: "executor.js",
     edits: [["  if (scanState.reconcile.size > 0) await reconcilePending(publicClient)", ""]],
@@ -209,7 +216,9 @@ const TEST_TIMEOUT_MS = 120_000
 function runKeeperTests(dir, tests) {
   const r = spawnSync(process.execPath, ["--test", `--test-timeout=${TEST_TIMEOUT_MS}`, ...tests], { cwd: dir, encoding: "utf8", timeout: 900_000 })
   const out = r.stdout ?? ""
-  const count = (word) => Number(new RegExp(`^ℹ ${word} (\\d+)`, "m").exec(out)?.[1] ?? 0)
+  // the spec reporter prints `ℹ pass N`; piped (as here) node --test prints TAP's `# pass N` (round 1 read only the
+  // first, so every count read 0 and a killed mutant showed "1 failing" from the exit status alone)
+  const count = (word) => Number(new RegExp(`^(?:ℹ|#) ${word} (\\d+)`, "m").exec(out)?.[1] ?? 0)
   const fail = count("fail") + count("cancelled") || (r.status === 0 ? 0 : 1)
   const timedOut = (out.match(/test timed out after/g) ?? []).length
   return { fail, pass: count("pass"), timedOut, ok: r.status === 0 }

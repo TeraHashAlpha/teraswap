@@ -111,6 +111,28 @@ describe("a read error never clears the ready list", () => {
     assert.deepEqual(world.chain.fills.map((f) => f.nonce), ready.map(nonceOf), "an incomplete read removed waiting rows from the ready list")
   })
 
+  // [goal 150b R4.1] Added after the round-2 mutation run: since a row leaves the list only after TWO complete reads
+  // without it, one incomplete read (the test above) cannot show an incomplete read being counted as complete
+  // (adr028-mutants.mjs M3c survived). Two in a row can.
+  test("TWO page errors in a row, then a scan with no answers: the rows of the unread page still execute from the LIST", async () => {
+    const stuck = Array.from({ length: 500 }, (_, i) => makeRow(i + 1))
+    const ready = Array.from({ length: 8 }, (_, i) => makeRow(600 + i))
+    const world = await setup([...stuck, ...ready])
+    for (const row of ready) world.chain.set(row, { ready: true })
+    await world.cycle() // 8 ready, 5 executed, 3 waiting on the second page
+    assert.equal(world.chain.fills.length, 5)
+    let pageReads = 0
+    world.db.fail = (req) => (req.method === "GET" && req.table === "orders" && req.params.get("limit") === "500" && ++pageReads % 2 === 0 ? { status: 503 } : null)
+    await world.cycle() // page 2 fails: the 3 waiting rows are absent from an INCOMPLETE read
+    await world.cycle() // and again: two incomplete reads in a row
+    assert.equal(world.chain.fills.length, 5)
+    assert.equal(pageReads, 4, "two cycles, each with page 1 read and page 2 refused")
+    world.db.fail = () => null
+    world.chain.fail = (info) => (info.kind === "single" || info.kind === "multicall" ? transportError() : null)
+    await world.cycle()
+    assert.deepEqual(world.chain.fills.map((f) => f.nonce), ready.map(nonceOf), "two incomplete reads removed waiting rows from the ready list")
+  })
+
   test("trusted rows waiting on the list, then every scan call fails: they still execute, 5 per cycle, in their order", async () => {
     const rows = Array.from({ length: 12 }, (_, i) => makeRow(i + 1))
     const world = await setup(rows)
