@@ -10,8 +10,9 @@
  *     `expires` is INVALID (blocks) unless it is explicitly `noPatch: true` with a `reviewDate`.
  *     The rules live in scripts/audit-gate-lib.mjs (unit-tested in audit-gate.test.mjs).
  *   - WARNS (does not fail) when an allowlist entry is stale (its fix has aged past
- *     min-release-age and should now be converted to an `overrides` pin), or when an
- *     allowlisted advisory is no longer present (entry can be deleted).
+ *     min-release-age and should now be converted to an `overrides` pin), when an
+ *     allowlisted advisory is no longer in the root lockfile's audit (entry can be deleted), or
+ *     when it is still there below high (the gate does not use the entry; it is NOT resolved).
  *
  * The allowlist exists ONLY for fixes that are published but temporarily un-installable
  * under .npmrc `min-release-age=7`. It never silences an un-triaged finding: anything not
@@ -52,14 +53,15 @@ function run() {
   }
 
   const BLOCKING = new Set(["high", "critical"]);
-  const found = new Map(); // GHSA id -> { pkg, severity, url, title }
+  const found = new Map(); // GHSA id -> { pkg, severity, url, title }; high/critical only: this decides the verdict
+  const reported = new Map(); // GHSA id -> severity, at ANY severity: only for the wording of the nudges below
   for (const vuln of Object.values(data.vulnerabilities || {})) {
     for (const via of vuln.via || []) {
-      if (typeof via === "object" && BLOCKING.has(via.severity)) {
-        const id = (via.url || "").split("/").pop() || String(via.source);
-        if (!found.has(id)) {
-          found.set(id, { pkg: via.name, severity: via.severity, url: via.url, title: via.title });
-        }
+      if (typeof via !== "object") continue;
+      const id = (via.url || "").split("/").pop() || String(via.source);
+      reported.set(id, via.severity);
+      if (BLOCKING.has(via.severity) && !found.has(id)) {
+        found.set(id, { pkg: via.name, severity: via.severity, url: via.url, title: via.title });
       }
     }
   }
@@ -90,8 +92,15 @@ function run() {
         `  ⚠ STALE     ${a.package} (${a.id}) aged in on ${a.ageInOn} — replace this allowlist entry with an \`overrides\` pin "${a.package}": "${a.fixedIn}".`
       );
     }
-    if (!found.has(a.id)) {
-      console.log(`  ⓘ RESOLVED  ${a.package} (${a.id}) no longer appears in npm audit — delete this allowlist entry.`);
+    if (found.has(a.id)) continue;
+    if (reported.has(a.id)) {
+      console.log(
+        `  ⓘ NOT BLOCKING  ${a.package} (${a.id}) is still in npm audit as ${reported.get(a.id)} — the gate blocks only high/critical, so it does not use this entry. Not resolved.`
+      );
+    } else {
+      console.log(
+        `  ⓘ RESOLVED  ${a.package} (${a.id}) no longer appears in npm audit of the root lockfile — delete this allowlist entry. The gate audits no other lockfile: if the entry names one, check it first.`
+      );
     }
   }
 
