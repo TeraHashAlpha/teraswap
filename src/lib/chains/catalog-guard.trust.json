@@ -14802,7 +14802,7 @@
    "symbol": "ADMx",
    "inTrustedList": true,
    "hasBytecode": true,
-   "transferable": null,
+   "transferable": true,
    "onchainSymbol": "ADMx",
    "decimals": 18
   },
@@ -15063,7 +15063,7 @@
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
-   "onchainSymbol": null,
+   "onchainSymbol": "Anon",
    "decimals": 18
   },
   {
@@ -15074,6 +15074,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "ANT",
+   "decimals": 18
+  },
+  {
+   "chainId": 42161,
+   "address": "0x909369940f22dC1c143aC78753A33f41597138B1",
+   "symbol": "ANTX",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "ANTx",
    "decimals": 18
   },
   {
@@ -16963,7 +16973,7 @@
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
-   "onchainSymbol": null,
+   "onchainSymbol": "GRANT",
    "decimals": 18
   },
   {
@@ -17378,6 +17388,16 @@
   },
   {
    "chainId": 42161,
+   "address": "0xf7d4e7273E5015C96728A6b02f31C505eE184603",
+   "symbol": "OSETH",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "osETH",
+   "decimals": 18
+  },
+  {
+   "chainId": 42161,
    "address": "0x0c880f6761F1af8d9Aa9C466984b80DAb9a8c9e8",
    "symbol": "PENDLE",
    "inTrustedList": true,
@@ -17433,7 +17453,7 @@
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
-   "onchainSymbol": null,
+   "onchainSymbol": "POKT",
    "decimals": 6
   },
   {
@@ -17528,6 +17548,16 @@
   },
   {
    "chainId": 42161,
+   "address": "0x7E120a8aE6A6e14C13970aDcf6fe8AD1DF564900",
+   "symbol": "RBMNR",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "rBMNR",
+   "decimals": 18
+  },
+  {
+   "chainId": 42161,
    "address": "0xc0f92951471C10781fB8cB0bDe5957C6c8c32C49",
    "symbol": "RCOHR",
    "inTrustedList": true,
@@ -17593,7 +17623,7 @@
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
-   "onchainSymbol": null,
+   "onchainSymbol": "reUSD",
    "decimals": 18
   },
   {
@@ -17614,6 +17644,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "rGOOGL",
+   "decimals": 18
+  },
+  {
+   "chainId": 42161,
+   "address": "0x485cb1ED5662a911EbA7f8547EB9E253cF43b8aE",
+   "symbol": "RHOOD",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "rHOOD",
    "decimals": 18
   },
   {
@@ -17784,6 +17824,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "rSNDK",
+   "decimals": 18
+  },
+  {
+   "chainId": 42161,
+   "address": "0x124A2C80686D84a11b20F11c271137F2E192Dd98",
+   "symbol": "RSNXX",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "rSNXX",
    "decimals": 18
   },
   {
@@ -18328,6 +18378,16 @@
   },
   {
    "chainId": 42161,
+   "address": "0x64445f0aecC51E94aD52d8AC56b7190e764E561a",
+   "symbol": "WFRAX",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "WFRAX",
+   "decimals": 18
+  },
+  {
+   "chainId": 42161,
    "address": "0x1630F08370917E79df0B7572395a5e907508bBBc",
    "symbol": "WGOOGLX",
    "inTrustedList": true,
@@ -18723,7 +18783,7 @@
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
-   "onchainSymbol": null,
+   "onchainSymbol": "waArbUSDCn",
    "decimals": 6
   },
   {
