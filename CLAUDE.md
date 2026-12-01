@@ -191,7 +191,7 @@ always qualify by chain. Operational status and the checks behind each row are i
   `connect-src` is `'self'` plus wallet hosts (`csp-policy.js:12`); CI job `third-party-hosts` records every cross-origin request on
   v1 and v2 for all three chains and fails on any host outside its allow-list (`.github/workflows/e2e.yml:93-99`).
 - **Keeper (`contracts/order-engine/executor/`):** ADR-026 (Proposed): a miss caused by our infrastructure does not count against a
-  user's order — only `order` misses advance the 8-miss ladder (`retry-policy.js:45-62`, ADR-026 Decision 2); ADR-024 (Accepted): DCA floor price quorum,
+  user's order — only `order` misses advance the 8-miss ladder (`retry-policy.js:50-67`, ADR-026 Decision 2); ADR-024 (Accepted): DCA floor price quorum,
   skip the cycle, never the order; per-chain gas tiers (`gas-tier.js:1-17`); one instance per chain, verified against the chain at
   boot (`executor.js:46-60`). Scoped rules: `contracts/order-engine/CLAUDE.md`.
 - **Supply chain:** the CI `audit` job runs `scripts/audit-gate.mjs` (`ci.yml:73-86`). Every `audit-allowlist.json`

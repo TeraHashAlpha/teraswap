@@ -781,7 +781,7 @@ async function fetchActiveOrders() {
     console.error(`  Supabase fetch error (idle probe): HTTP ${res.status}`)
     return []
   }
-  const data = await res.json()
+  const data = await jsonOf(res) // [goal 150b R6.2] a body that is not JSON: its status and "not JSON", no body text
   return Array.isArray(data) ? data : []
 }
 
@@ -800,10 +800,23 @@ async function readActiveOrders() {
     fetchPage: async (after) => {
       const res = await supabaseFetch(activeOrdersPath({ chainId: CHAIN_ID, after }), { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return res.json()
+      return jsonOf(res)
     },
     keep: scanRecordOf,
   })
+}
+
+/**
+ * [goal 150b R6.2 / A114 L-2] A scan read's JSON. A body that is not JSON (a platform page, a proxy's text) is an error
+ * that names the HTTP status and "not JSON", never a word of the body: the parser's own message quoted its first
+ * characters into the log line.
+ */
+async function jsonOf(res) {
+  try {
+    return await res.json()
+  } catch {
+    throw new Error(`HTTP ${res.status}: not JSON`)
+  }
 }
 
 /**
@@ -877,7 +890,7 @@ async function readRowsForPath(records) {
     const ids = records.map((r) => r.id).join(",")
     const res = await supabaseFetch(`orders?id=in.(${ids})&status=eq.active&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const rows = await res.json()
+    const rows = await jsonOf(res)
     if (!Array.isArray(rows)) throw new Error("the answer is not a list")
     const byId = new Map(rows.filter((r) => r && typeof r.id === "string").map((r) => [r.id, r]))
     return records.map((r) => byId.get(r.id)).filter(Boolean)
@@ -1685,7 +1698,7 @@ async function runBootReconcile(publicClient, walletAddress) {
       readExecuting: async () => {
         const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.json()
+        return jsonOf(res)
       },
       target: (row) => orderTargetOf(row),
       getBlockNumber: () => publicClient.getBlockNumber(),

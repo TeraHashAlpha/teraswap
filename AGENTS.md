@@ -1,4 +1,4 @@
-<!-- claude-md-sha256: 41dc645571f16520538da6494be5e9b9b213989f3d8dd8ddb06964e79fd84068 -->
+<!-- claude-md-sha256: f5387764ec5d39061ad05a48c423ee4e65a6e094c0632d8fc7a91dabbf3c9caf -->
 # AGENTS.md — TeraSwap for Grok Build and other non-Claude coding agents
 
 Grok Build reads this file, not `CLAUDE.md`. This file exists so a second coding agent gets the same

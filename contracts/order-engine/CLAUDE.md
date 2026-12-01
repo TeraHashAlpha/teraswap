@@ -20,7 +20,7 @@ Auditor pass with 0 Critical / 0 High.
   node --test` on 20 and 22. Measured 2026-11-11 on Node 25.6.1: 1240 tests (52 top-level `*.test.mjs` files), 0 failed.
 - ADR-026 (Proposed): a miss caused by OUR infrastructure never counts against a user's order. Only an `order` miss advances
   `consecutive_failures` and the 8-miss ladder; `infra` needs "no tx sent"; a miss with no evidence stays counted as `order:unknown`
-  (`ADR-026:50-52, 56-57`; `retry-policy.js:45-62`). Anything that changes which misses count needs an Auditor (`ADR-026:11-13`).
+  (`ADR-026:50-52, 56-57`; `retry-policy.js:50-67`). Anything that changes which misses count needs an Auditor (`ADR-026:11-13`).
   Pinned by `miss-cause.test.mjs`, `infra-miss-ladder.test.mjs`, `wrapped-viem-errors.test.mjs`.
 - Price floor (ADR-024, Accepted): a DCA fill needs a quorum of independent prices; with none, skip the cycle — never cancel the order,
   never fill blind (`docs/ADR/ADR-024-dca-price-quorum.md:12-22`).
@@ -41,8 +41,8 @@ Auditor pass with 0 Critical / 0 High.
   Pinned by the `redact*.test.mjs` files; `rpc-auth.js` classifies on redacted text only (`rpc-auth.js:16`).
 
 ## Signer and host
-- Production chains sign with AWS KMS: `KMS_KEY_ID` plus `KMS_REGION`, which has no default region (`executor.js:520`). A plaintext
-  `EXECUTOR_PRIVATE_KEY` is FATAL on every chain except Sepolia and Base Sepolia unless `ALLOW_PLAINTEXT_KEY` is set (`executor.js:307, 536`);
-  `VAULT_ADDR` is not wired (`:512`). Never set the override. Signers per chain: "Keeper registry" in `docs/DEPLOYMENTS.md`.
+- Production chains sign with AWS KMS: `KMS_KEY_ID` plus `KMS_REGION`, which has no default region (`executor.js:552`). A plaintext
+  `EXECUTOR_PRIVATE_KEY` is FATAL on every chain except Sepolia and Base Sepolia unless `ALLOW_PLAINTEXT_KEY` is set (`executor.js:315, 568`);
+  `VAULT_ADDR` is not wired (`:544`). Never set the override. Signers per chain: "Keeper registry" in `docs/DEPLOYMENTS.md`.
 - An agent never reaches the keeper host: no `ssh`, no `pm2`, no reading `.env.executor` or its logs. Runbooks for the owner:
   `docs/Runbooks/EXECUTOR-OPERATIONS.md`, `docs/Runbooks/EC2-EXECUTOR-HOST.md`. Prepare the command, stop, report.
