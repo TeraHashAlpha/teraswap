@@ -985,7 +985,7 @@
       "symbol": "ANTX",
       "name": "Anthropic xStock",
       "decimals": 18,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x909369940f22dc1c143ac78753a33f41597138b1",
       "verified": true,
       "sources": [
@@ -5679,7 +5679,7 @@
       "symbol": "RBMNR",
       "name": "BitMine Immersion Technologies Tokenized Stock (Reality)",
       "decimals": 18,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x7e120a8ae6a6e14c13970adcf6fe8ad1df564900",
       "verified": true,
       "sources": [
@@ -5928,7 +5928,7 @@
       "symbol": "RHOOD",
       "name": "Robinhood Markets Tokenized Stock (Reality)",
       "decimals": 18,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x485cb1ed5662a911eba7f8547eb9e253cf43b8ae",
       "verified": true,
       "sources": [
@@ -6458,7 +6458,7 @@
       "symbol": "RSNXX",
       "name": "Tradr 2X Long SNDK Daily ETF Tokenized Stock (Reality)",
       "decimals": 18,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x124a2c80686d84a11b20f11c271137f2e192dd98",
       "verified": true,
       "sources": [
