@@ -6,8 +6,10 @@
 //   - a ready row that did not fit stays where it is, ahead of rows that became ready later;
 //   - a row the path tried and did not execute (a defer, a skip, a miss) goes to the BACK, so rows that are
 //     ready but never execute cannot hold the front of the line (the 15-oldest-rows problem, one level up);
-//   - a row leaves when it is executed, when a canExecute answer says it is no longer executable, or when a
-//     COMPLETE read of the active orders no longer holds it;
+//   - a row leaves when it is executed, when a canExecute answer says it is no longer executable, or when TWO
+//     COMPLETE reads in a row no longer hold it (goal 150b R4.1, the B.8 rule; audit A114 S-4: it used to leave after
+//     ONE, and a row the path had left `executing` for a moment lost its place and needed a new turn). The caller
+//     counts a row in `executing` as present;
 //   - a read error removes nothing: without a complete read, a row that was not read is still in the list
 //     (it is simply not handed out in that cycle, because its fresh row is not there).
 //
@@ -16,6 +18,8 @@
 export function createReadyQueue() {
   /** Insertion-ordered: order id → true. */
   const queue = new Map()
+  /** [goal 150b R4.1] Listed ids that the LAST complete read did not hold. */
+  const absentOnce = new Set()
 
   return {
     /**
@@ -23,12 +27,26 @@ export function createReadyQueue() {
      * @param {{ ready?: Iterable<string>, notReady?: Iterable<string>, present?: Set<string>|null }} p
      *   ready     ids that answered true, in the order they should queue (appended if not already listed)
      *   notReady  ids that answered false, or whose own call failed
-     *   present   the ids of a COMPLETE read; null/undefined when the read was not complete
+     *   present   the ids of a COMPLETE read (`active` and `executing` rows); null/undefined when it was not complete
      */
     update({ ready = [], notReady = [], present = null } = {}) {
-      for (const id of notReady) queue.delete(id)
-      if (present) for (const id of [...queue.keys()]) if (!present.has(id)) queue.delete(id)
-      for (const id of ready) if (!queue.has(id)) queue.set(id, true)
+      for (const id of notReady) {
+        queue.delete(id)
+        absentOnce.delete(id)
+      }
+      if (present) {
+        for (const id of [...queue.keys()]) {
+          if (present.has(id)) absentOnce.delete(id)
+          else if (absentOnce.has(id)) {
+            queue.delete(id) // absent from two complete reads in a row
+            absentOnce.delete(id)
+          } else absentOnce.add(id) // the first absence: kept
+        }
+      }
+      for (const id of ready) {
+        absentOnce.delete(id)
+        if (!queue.has(id)) queue.set(id, true)
+      }
     },
 
     /**
@@ -63,11 +81,13 @@ export function createReadyQueue() {
         if (!queue.has(id)) continue
         queue.delete(id)
         if (!filled.has(id) && !notReady.has(id)) queue.set(id, true) // tried, not executed: to the back
+        else absentOnce.delete(id)
       }
     },
 
     remove(id) {
       queue.delete(id)
+      absentOnce.delete(id)
     },
     has(id) {
       return queue.has(id)

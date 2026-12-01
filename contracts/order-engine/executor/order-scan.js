@@ -101,11 +101,14 @@ export function compareRowKeys(a, b) {
 }
 
 /**
- * The PostgREST path of one page of active rows of a chain, oldest first. `after` is the last row of the
+ * The PostgREST path of one page of live rows of a chain, oldest first. `after` is the last row of the
  * previous page (its created_at exactly as the server wrote it): the page holds the rows strictly after it.
+ * [goal 150b R4.1 / A114 S-4] Live = `active` or `executing`: a row the execution path holds locked is still an
+ * order of the chain, so its absence never removes it from the ready list (nor drops its streaks). Only `active`
+ * rows are examined; an `executing` row only counts as present.
  */
 export function activeOrdersPath({ chainId, after = null, limit = SCAN_PAGE_SIZE }) {
-  let path = `orders?status=eq.active&chain_id=eq.${Number(chainId)}&select=*&order=created_at.asc,id.asc&limit=${Number(limit)}`
+  let path = `orders?status=in.(active,executing)&chain_id=eq.${Number(chainId)}&select=*&order=created_at.asc,id.asc&limit=${Number(limit)}`
   if (after) {
     const at = encodeURIComponent(`"${after.created_at}"`)
     const id = encodeURIComponent(String(after.id))

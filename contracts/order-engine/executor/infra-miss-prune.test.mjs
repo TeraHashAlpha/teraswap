@@ -91,7 +91,10 @@ describe("executor.js wiring (source anchors — executor.js cannot be imported)
     assert.ok(loop > fetched, "order loop not found after the fetch")
     const prune = lineOf("scanState.absence.infra.keep(orderInfraMisses.keys(),", fetched)
     assert.ok(prune > fetched && prune < loop, `the streak pruning must run between the read and the order loop (read@${fetched + 1}, prune@${prune + 1}, loop@${loop + 1})`)
-    assert.match(lines[prune], /orders\.map\(\(o\) => o\.id\)/)
+    // [goal 150b R4.1] CHANGED EXPECTATION: AGAINST `present` (EVERY LIVE ROW READ: ACTIVE AND EXECUTING), NOT THE
+    // ACTIVE ROWS ONLY: an order locked for a moment is still present.
+    assert.match(lines[prune], /, present\)$/)
+    assert.ok(lines.some((l) => /^\s*const present = new Set\(scanRead\.rows\.map\(\(o\) => o\.id\)\)$/.test(l)), "present = every row of the read")
     assert.match(lines[prune - 1], /^\s*if \(scanRead\.complete\) \{$/, "an incomplete read must prune nothing")
     assert.match(lines[prune + 1], /if \(!keep\.has\(id\)\) orderInfraMisses\.delete\(id\)/)
   })

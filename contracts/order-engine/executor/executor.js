@@ -1189,7 +1189,7 @@ async function failUnexecutable(dbOrder) {
  * `complete` says whether `orders` is the whole active set: only then does a row's absence remove it.
  * @returns {Promise<{ batch: object[] }>} the rows the execution path gets this cycle, in order
  */
-async function scanOrders(publicClient, orders, complete) {
+async function scanOrders(publicClient, orders, complete, present = new Set(orders.map((o) => o.id))) {
   scanState.cycle++
   scanState.client = publicClient
   const nowSec = Math.floor(Date.now() / 1000)
@@ -1198,8 +1198,8 @@ async function scanOrders(publicClient, orders, complete) {
 
   // [details B.8] What the scan holds about an order (its call, when it was last examined, its strikes and
   // kept turn) is dropped only when the order was absent from two complete reads in a row.
+  // [goal 150b R4.1] `present` = every live row read (`active` and `executing`).
   if (complete) {
-    const present = new Set(orders.map((o) => o.id))
     // [goal 150b R3.1] A cached call holds no state (it is rebuilt from the row): it goes at the FIRST complete read
     // without its row, so the cache never outgrows the active set (and never CALL_CACHE_MAX).
     for (const id of [...scanState.calls.keys()]) if (!present.has(id)) scanState.calls.delete(id)
@@ -1275,7 +1275,8 @@ async function scanOrders(publicClient, orders, complete) {
     if (c?.blocked) await flagUnroutable(o, c.blocked)
     else if (c) askable.push(o)
   }
-  const picks = scanState.rotation.select(askable)
+  // [goal 150b R4.2] A row on the ready list needs no turn: the path asks it (it keeps its place in the line).
+  const picks = scanState.rotation.select(askable.filter((o) => !scanState.ready.has(o.id)))
   const outcomes = await askUntrusted({
     items: picks.map((p) => {
       const c = canExecuteCallFor(p.row)
@@ -1319,7 +1320,7 @@ async function scanOrders(publicClient, orders, complete) {
   scanState.ready.update({
     ready: [...readyTrusted, ...readyUntrusted].map((o) => o.id),
     notReady,
-    present: complete ? new Set(orders.map((o) => o.id)) : null,
+    present: complete ? present : null, // [goal 150b R4.1] a row leaves after TWO complete reads without it
   })
   const rowsById = new Map(live.map((o) => [o.id, o]))
   const nowMs = Date.now()
@@ -2154,7 +2155,10 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // 1. Read EVERY active order of this chain [ADR-028 §4.2]
   const scanRead = await readActiveOrders()
-  const orders = scanRead.rows
+  // [goal 150b R4.1 / A114 S-4] The read holds the `executing` rows too: a locked order is still an order of the chain,
+  // so it counts as PRESENT (the ready list, the streaks and the scan's state keep it). Only active rows are examined.
+  const present = new Set(scanRead.rows.map((o) => o.id))
+  const orders = scanRead.rows.filter((o) => o.status !== "executing")
   if (scanRead.error) {
     scanState.now.readErrors++
     log(`  Active-orders read FAILED after ${scanRead.pages} page(s) (${redactError(scanRead.error, { max: 80 })}) -- the ${orders.length} row(s) read are examined; nothing else is changed`)
@@ -2197,7 +2201,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [ADR-028 / details B.8] Only when it was absent from TWO COMPLETE reads in a row. One absence proves
   // nothing (a row is `executing` between two reads); a read that failed part-way is not a read at all.
   if (scanRead.complete) {
-    const keep = scanState.absence.infra.keep(orderInfraMisses.keys(), orders.map((o) => o.id))
+    const keep = scanState.absence.infra.keep(orderInfraMisses.keys(), present)
     for (const id of [...orderInfraMisses.keys()]) if (!keep.has(id)) orderInfraMisses.delete(id)
   }
 
@@ -2217,7 +2221,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [ADR-028] The scan: which of these rows may go to the execution path this cycle. It asks canExecute
   // WITHOUT locking; the path below then locks each row it is given and asks canExecute again.
   // [goal 150b R3.1] The scan holds records, not rows: the rows the path gets are read again, whole, by id.
-  const { batch: readyRecords } = await scanOrders(publicClient, orders, scanRead.complete)
+  const { batch: readyRecords } = await scanOrders(publicClient, orders, scanRead.complete, present)
   const readyBatch = await readRowsForPath(readyRecords)
 
   // [ADR-024 / feat/keeper-price-quorum] ONE price-quote context per cycle: the off-chain sources
@@ -3019,6 +3023,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [ADR-028 §4.5] The ready list: executed rows and rows that are no longer executable leave it; a row
   // the path tried and did not execute goes to the back; rows it did not reach keep their place.
   scanState.ready.settle({ attempted: pathTook, filled: pathFilled, notReady: pathNotReady, stoppedAt: pathStoppedAt })
+  // [goal 150b R4.2] An untrusted order kept its place in the untrusted line while it was ready; once the path filled
+  // it or found it no longer executable, it goes to the back (a trusted order is not in that line: nothing happens).
+  for (const id of pathTook) if (pathFilled.has(id) || pathNotReady.has(id)) scanState.rotation.sendToBack(id)
 
   // Update stats
   stats.totalCycles++

@@ -34,7 +34,9 @@ describe("createReadyQueue", () => {
     assert.deepEqual(q.ids(), ["a"])
   })
 
-  test("only a COMPLETE read removes a row for being absent; an incomplete read removes nothing", () => {
+  // [goal 150b R4.1 / A114 S-4] CHANGED EXPECTATION: A ROW LEAVES AFTER TWO COMPLETE READS IN A ROW WITHOUT IT, NOT ONE
+  // (b stays after its first absence). An incomplete read still removes nothing and does not count as a read.
+  test("only COMPLETE reads remove a row for being absent, and only the SECOND in a row without it; an incomplete read removes nothing", () => {
     const q = createReadyQueue()
     q.update({ ready: ["a", "b", "c"] })
     q.update({ present: null }) // the read failed: nothing is known about absence
@@ -42,9 +44,26 @@ describe("createReadyQueue", () => {
     q.update({ present: undefined })
     assert.deepEqual(q.ids(), ["a", "b", "c"])
     q.update({ present: new Set(["a", "c", "z"]) })
-    assert.deepEqual(q.ids(), ["a", "c"])
+    assert.deepEqual(q.ids(), ["a", "b", "c"], "b: absent once, kept")
+    q.update({ present: null }) // an incomplete read in between: not a read
+    assert.deepEqual(q.ids(), ["a", "b", "c"])
+    q.update({ present: new Set() })
+    assert.deepEqual(q.ids(), ["a", "c"], "b: absent from two complete reads in a row; a and c: once")
+    q.update({ present: new Set(["c"]) })
+    assert.deepEqual(q.ids(), ["c"], "a: twice; c: present again")
+    q.update({ present: new Set() })
+    assert.deepEqual(q.ids(), ["c"], "c's earlier absence was ended by the read that held it")
     q.update({ present: new Set() })
     assert.deepEqual(q.ids(), [])
+  })
+
+  test("[goal 150b R4.1] answering ready again ends a row's absence", () => {
+    const q = createReadyQueue()
+    q.update({ ready: ["a"] })
+    q.update({ present: new Set() }) // absent once
+    q.update({ ready: ["a"], present: new Set(["a"]) })
+    q.update({ present: new Set() }) // absent once again, not twice
+    assert.deepEqual(q.ids(), ["a"])
   })
 
   test("batch: the first `limit` listed rows whose fresh row was read; the others keep their place", () => {

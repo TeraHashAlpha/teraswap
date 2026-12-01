@@ -321,7 +321,10 @@ one, so 15 orders that never become executable hid every newer one. Now each cyc
    times in a row, with the RPC healthy in the same cycle, is marked `failed` with reason
    `unexecutable_token`. An RPC error is never a strike.
 6. **Only orders that answered "executable" reach the execution path**, which is unchanged: lock, ask again,
-   every gate, at most 5 executions per cycle. Executable orders that did not fit wait in order.
+   every gate, at most 5 executions per cycle. Executable orders that did not fit wait in order. An order leaves
+   that ready list only when it is executed, answers "not executable", or is missing from two complete reads in a
+   row (a locked `executing` order counts as present). A ready untrusted order keeps its place in the untrusted
+   line while it waits.
 
 One cycle runs at a time; the next starts when the previous has ended.
 

@@ -25,6 +25,10 @@
 //     C1  scan calls (batched + single canExecute) <= ceil(trusted / 100) + 25;
 //     C2  every other RPC call is the execution path's or the cycle's own three reads: <= 3 + 6 per row the
 //         path took (the registry's hourly read and the reconcile reads are counted apart and reported).
+//   ALWAYS [goal 150b R4.4]:
+//     D1  ADR-028 §9.2, error term included, for every executed honest untrusted order whose window had no refused
+//         orders read: e - r <= ceil((400 + E) / 25) - 1 + floor(Q / 5) (E: untrusted calls with a read error in the
+//         window). A row whose window had one is measured and reported (§9.2 has no term for it: A114 L-3).
 // The numbers each seed measured are printed as diagnostics (and copied to the feedback tables).
 //
 // Run: node --test contracts/order-engine/executor/scan-property.test.mjs
@@ -54,12 +58,22 @@ function mulberry32(seed) {
 const fakeToken = (n) => `0x${(0xbad00000 + n).toString(16).padStart(40, "0")}`
 const nonceOf = (row) => String(row.order_data.nonce)
 
-async function runSeed(seed) {
+/**
+ * The faults of the run. The defaults are this test's own (above): every draw from the seed's random stream is made as
+ * before. [goal 150b R4.5 / A114 L-3] Two more runs measure what §9.2 has no term for: page-read errors alone, and a
+ * restart (a new load of executor.js, empty memory, same database and chain) every `restartEvery` cycles alone.
+ */
+const DEFAULT_FAULTS = { faultPhase: inFaultPhase, rpcFault: RPC_FAULT, pageErrorRate: 0.02, writeErrorRate: 0.02, slowWriteBelow: 0.06, restartEvery: 0 }
+
+async function runSeed(seed, faults = DEFAULT_FAULTS) {
+  const f = { ...DEFAULT_FAULTS, ...faults }
   const rnd = mulberry32(seed)
   const realRandom = Math.random
   Math.random = () => rnd() // the rotation's random start, from the seed
   try {
-    const loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS] })
+    let loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS] })
+    let restarts = 0
+    let reconciledBefore = 0
     let nextN = 1
     const honest = new Map() // nonce -> { row, trusted, readyAt, executedAt }
     const hostileNonces = new Set()
@@ -104,7 +118,7 @@ async function runSeed(seed) {
     // the trusted orders created before the run become executable from cycle 0 on
     for (const h of honest.values()) if (h.trusted && h.readyAt !== Infinity) h.readyAt = Math.floor(rnd() * (CYCLES - 70))
 
-    const world = createWorld({ loaded, rows: initial, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+    let world = createWorld({ loaded, rows: initial, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
     world.db.cacheRows = true
     world.db.keepRequests = false
     for (const h of honest.values()) if (!h.trusted) world.chain.markUntrusted(h.row)
@@ -115,6 +129,9 @@ async function runSeed(seed) {
 
     const faultCycle = new Array(CYCLES).fill(false)
     const pendingAt = new Array(CYCLES).fill(0)
+    // [goal 150b R4.4] per cycle: untrusted single calls that got a read error (§9.2's error term), refused page reads
+    const untrustedReadErrors = new Array(CYCLES).fill(0)
+    const pageErrors = new Array(CYCLES).fill(0)
     const perCycle = []
     let rpcCalls = 0
     let rpcFaults = 0
@@ -127,25 +144,27 @@ async function runSeed(seed) {
       rpcCalls++
       const key = info.method === "getTransactionReceipt" || info.kind === "logs" || info.kind === "dcaExecutions" ? "reconcile" : info.kind
       counts[key] = (counts[key] ?? 0) + 1
-      if (inFaultPhase(cycle) && rnd() < RPC_FAULT) {
+      if (f.faultPhase(cycle) && rnd() < f.rpcFault) {
         rpcFaults++
         faultCycle[cycle] = true
+        if (info.kind === "single" && world.chain.untrusted.has(info.ids[0])) untrustedReadErrors[cycle]++
         return transportError()
       }
       return null
     }
     world.db.fail = (req) => {
-      if (!inFaultPhase(cycle)) return null
+      if (!f.faultPhase(cycle)) return null
       const write = req.method === "PATCH" || req.method === "POST"
       const page = req.method === "GET" && req.table === "orders"
       if (!write && !page) return null
       const x = rnd()
-      if (x < 0.02) {
+      if (x < (page ? f.pageErrorRate : f.writeErrorRate)) {
         dbFaults++
         faultCycle[cycle] = true
+        if (page) pageErrors[cycle]++
         return { status: 503 }
       }
-      if (write && x < 0.06) {
+      if (write && x < f.slowWriteBelow) {
         slowWrites++
         return 1
       }
@@ -155,6 +174,15 @@ async function runSeed(seed) {
     const pending = new Set()
     let fillsSeen = 0
     for (cycle = 0; cycle < CYCLES; cycle++) {
+      // [goal 150b R4.5] a restart: a new keeper process (empty memory) on the same database and chain. Its cycle is
+      // counted as a faulty one (the bounds have no term for a restart: A114 L-3).
+      if (f.restartEvery > 0 && cycle > 0 && cycle % f.restartEvery === 0) {
+        reconciledBefore += loaded.mod.stats.reconciled
+        loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS], startAt: loaded.clock.now })
+        world = createWorld({ loaded, from: world, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+        faultCycle[cycle] = true
+        restarts++
+      }
       // new honest trusted orders keep arriving
       if (rnd() < 0.5) world.db.tables.orders.push(structuredClone(newTrusted(cycle)))
       // orders that become executable now
@@ -247,8 +275,36 @@ async function runSeed(seed) {
       calls.worstOther = Math.max(calls.worstOther, other)
     })
 
+    // ── [goal 150b R4.4] every executed honest UNTRUSTED order against ADR-028 §9.2, error term included ──
+    // bound = ceil((POOL + E) / 25) - 1 + floor(Q / 5): the test's own convention (15 when E = 0, as B2), E = untrusted
+    // single calls with a read error in [readyAt - 3, executedAt], Q = the most other honest orders waiting in that
+    // window. P = cycles of that window with a refused orders read (pages, the path's re-read, the boot read): §9.2 has
+    // no term for them (A114 L-3), so a row above the bound is reported with its P, its E and the cycles it waited.
+    const r92 = { executed: 0, over: 0, overWithoutPageErrors: 0, worst: [] }
+    for (const h of honest.values()) {
+      if (h.trusted || h.executedAt === null) continue
+      let E = 0
+      let P = 0
+      let q = 0
+      for (let c = Math.max(0, h.readyAt - 3); c <= h.executedAt; c++) {
+        E += untrustedReadErrors[c]
+        P += pageErrors[c] > 0 ? 1 : 0
+      }
+      for (let c = h.readyAt; c <= h.executedAt; c++) q = Math.max(q, pendingAt[c] - 1)
+      const delay = h.executedAt - h.readyAt
+      const bound = Math.ceil((POOL + E) / 25) - 1 + Math.floor(q / 5)
+      r92.executed++
+      if (delay > bound) {
+        r92.over++
+        if (P === 0) r92.overWithoutPageErrors++
+      }
+      r92.worst.push({ readyAt: h.readyAt, delay, bound, E, P, q })
+    }
+    r92.worst = r92.worst.sort((a, b) => b.delay - b.bound - (a.delay - a.bound)).slice(0, 3)
+
     const failedHostile = world.db.tables.orders.filter((r) => r.status === "failed").length
     return {
+      bound92: r92,
       seed: `0x${seed.toString(16)}`,
       cycles: CYCLES,
       rows: world.db.tables.orders.length,
@@ -263,7 +319,8 @@ async function runSeed(seed) {
       dbFaults,
       slowWrites,
       faultCycles: faultCycle.filter(Boolean).length,
-      reconciled: loaded.mod.stats.reconciled,
+      reconciled: reconciledBefore + loaded.mod.stats.reconciled,
+      restarts,
       trusted: stats.trusted,
       untrusted: stats.untrusted,
       calls,
@@ -288,7 +345,32 @@ describe("property: a hostile mix, faults, and the bounds of ADR-028 §5", () =>
       assert.ok(r.calls.cleanCycles >= 200)
       assert.ok(r.failedUnexecutable >= 30, `only ${r.failedUnexecutable} hostile orders were failed`)
       assert.ok(r.reconciled >= 1, "no fill went through reconcile")
+      // [goal 150b R4.4] ADR-028 §9.2 with its error term holds for every honest untrusted order whose window had no
+      // refused orders read (§9.2 has no term for those, A114 L-3: they are reported in `bound92.worst` with their P)
+      assert.equal(r.bound92.overWithoutPageErrors, 0, `an untrusted order above §9.2 with no page error in its window: ${JSON.stringify(r.bound92.worst)}`)
+      assert.ok(r.bound92.executed >= 60, `only ${r.bound92.executed} honest untrusted orders were executed`)
       for (const kind of ["well-behaved", "reverting", "gas-burning", "slow"]) assert.ok(r.hostileKinds[kind] >= 20, `${kind}: ${r.hostileKinds[kind]}`)
     })
   }
+})
+
+// [goal 150b R4.5 / audit A114 L-3] What §9.2 has no term for, MEASURED (the Architect adds the terms to the ADR): the
+// worst waits with 10% of the orders reads refused on every cycle (no other fault), and with a restart every 10
+// cycles (no other fault). One seed each. Asserted here is only what holds whatever the faults (inside runSeed: no
+// honest order failed or struck, no untrusted order batched, every honest order ready 60 cycles before the end
+// executed; the bounds in the windows without a fault), and that the run had the faults it claims.
+describe("A114 L-3: worst waits with page-read errors, and with restarts (measured)", () => {
+  test(`seed 0x150a, ${CYCLES} cycles, 10% of the orders reads refused`, async (t) => {
+    const r = await runSeed(0x150a, { faultPhase: () => true, rpcFault: 0, pageErrorRate: 0.1, writeErrorRate: 0, slowWriteBelow: 0 })
+    t.diagnostic(`L3-PAGES ${JSON.stringify({ trusted: r.trusted, untrusted: r.untrusted, bound92: r.bound92, dbFaults: r.dbFaults, faultCycles: r.faultCycles })}`)
+    assert.ok(r.dbFaults >= 100, `${r.dbFaults} refused reads`)
+    assert.equal(r.rpcFaults, 0)
+  })
+
+  test(`seed 0x150a, ${CYCLES} cycles, a restart every 10 cycles`, async (t) => {
+    const r = await runSeed(0x150a, { faultPhase: () => true, rpcFault: 0, pageErrorRate: 0, writeErrorRate: 0, slowWriteBelow: 0, restartEvery: 10 })
+    t.diagnostic(`L3-RESTARTS ${JSON.stringify({ trusted: r.trusted, untrusted: r.untrusted, bound92: r.bound92, restarts: r.restarts })}`)
+    assert.equal(r.restarts, CYCLES / 10 - 1)
+    assert.equal(r.dbFaults + r.rpcFaults, 0)
+  })
 })

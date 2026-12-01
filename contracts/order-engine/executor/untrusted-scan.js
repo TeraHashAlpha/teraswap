@@ -6,7 +6,9 @@
 //   - one eth_call per row, never a batch, with an explicit gas limit of 300,000 (askUntrusted);
 //   - 25 rows per cycle, in rotation (createUntrustedRotation). The rotation is a LINE: the 25 rows at its
 //     head are asked, a row that was asked goes to the back, and a row seen for the first time JOINS AT THE
-//     BACK. After a restart the line is the rows in (created_at, id) order starting at a random row.
+//     BACK. [goal 150b R4.2] A row that answered "executable" keeps its place while it waits on the ready list
+//     (the caller leaves ready rows out of the turns) and goes to the back once the path filled it or found it
+//     no longer executable. After a restart the line is the rows in (created_at, id) order starting at a random row.
 //     Why a line and not a cursor over created_at: a new row is always the newest, so with a cursor it would
 //     always land AHEAD of the position. Anyone can create orders for free and cancel their own, so an
 //     attacker who keeps cancelling rows the cursor has passed and creating new ones (25 per cycle is five
@@ -160,11 +162,15 @@ export function createUntrustedRotation({ random = Math.random, budget = UNTRUST
           continue
         }
         keptTurns.delete(id)
-        toBack(id) // asked and the contract ran: to the back of the line
         if (kind === ASK_ANSWERED) {
           strikes.delete(id)
+          // [goal 150b R4.2 / A114 S-4] An order that answered "executable" KEEPS its place: it waits on the ready list
+          // (the caller leaves it out of the next turns) and needs no new turn if the path cannot execute it yet. It
+          // goes to the back once the path filled it or found it no longer executable (sendToBack).
+          if (outcomes.get(id)?.canExec !== true) toBack(id)
           continue
         }
+        toBack(id) // asked and the contract ran (out of gas, reverted): to the back of the line
         // Out of gas or reverted under the limit. A strike only with proof, from this same cycle, that
         // the RPC works: a trusted call answered, or an untrusted call of ANOTHER token answered.
         const token = tokenOf(p.row)
@@ -178,6 +184,10 @@ export function createUntrustedRotation({ random = Math.random, budget = UNTRUST
       return { toFail, struck, readErrors, moved: true }
     },
 
+    /** [goal 150b R4.2] An order the path executed, or found no longer executable: to the back of the line. */
+    sendToBack(id) {
+      if (place.has(id)) toBack(id)
+    },
     /** Drop everything held about a row (it was marked failed, or it left the active set). */
     forget(id) {
       place.delete(id)

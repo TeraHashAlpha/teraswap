@@ -74,10 +74,12 @@ describe("row order: created_at as a timestamp, then id", () => {
 })
 
 describe("activeOrdersPath", () => {
-  test("the first page: this chain's active rows, oldest first, id breaking ties, 500 at most", () => {
+  // [goal 150b R4.1] CHANGED EXPECTATION: STATUS IN (ACTIVE, EXECUTING), WAS STATUS = ACTIVE. A locked row is still an
+  // order of the chain: it counts as present (the ready list keeps it); only active rows are examined.
+  test("the first page: this chain's live rows (active or executing), oldest first, id breaking ties, 500 at most", () => {
     assert.equal(
       activeOrdersPath({ chainId: 8453 }),
-      "orders?status=eq.active&chain_id=eq.8453&select=*&order=created_at.asc,id.asc&limit=500",
+      "orders?status=in.(active,executing)&chain_id=eq.8453&select=*&order=created_at.asc,id.asc&limit=500",
     )
   })
 
