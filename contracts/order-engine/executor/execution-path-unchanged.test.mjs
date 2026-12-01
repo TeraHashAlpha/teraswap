@@ -44,7 +44,18 @@ const ADDED_LINES = [
 
 // The lines this change REWRITES inside the loop: the three writes that record a confirmed fill are the same
 // calls with the same arguments, now passed through `fill` (which only notes whether each one landed).
+// [goal 150b R5.2] CHANGED EXPECTATION: TWO MORE REWRITTEN LINES, THE ONE CHANGED DECISION OF THE PATH. An order whose
+// own stored route can never be used (a pinned route that does not hash to the signed hash, or a built route that
+// does not) went straight back to `active`; it now walks the retry ladder (an `order` miss: backoff, failed at the cap).
 const REWRITTEN = [
+  [
+    "          await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.pinnedRouteUnusable }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
+    '          await updateOrderStatus(dbOrder.id, "active") // Unlock',
+  ],
+  [
+    "            await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.routerDataMismatch }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
+    '            await updateOrderStatus(dbOrder.id, "active") // Unlock',
+  ],
   ["          await fill.patch(patchOrderRow(dbOrder.id, orderPatch))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
   ["          await fill.patch(patchOrderRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
   ["          }))", "          })"],

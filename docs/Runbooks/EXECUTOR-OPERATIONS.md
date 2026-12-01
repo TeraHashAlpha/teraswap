@@ -48,6 +48,7 @@ All variables are sourced from `contracts/order-engine/executor/.env.executor`. 
 | `CONTRACT_ADDRESS` | config | yes | `TeraSwapOrderExecutor` mainnet address |
 | `MAX_GAS_PRICE_GWEI` | config | no | Hard ceiling; overrides per-tier limits when set lower |
 | `METRICS_PORT` | config | no | Prometheus scrape port — defaults to 9090 in PM2 config |
+| `OPS_ALERT_COOLDOWN_MS` | config | no | One ops alert of a kind per this many ms (default 600000 = 10 min; `0` = every alert sends). Kinds about a sent transaction, a freeze or a reconcile are never held back (§ 9) |
 
 **Secrets handling:**
 - Plaintext `EXECUTOR_PRIVATE_KEY` triggers a hard-fail on startup when `CHAIN_ID=1` (commit `539bd02`). To run on mainnet you MUST set either the KMS or Vault block — see `kms-signer.js` for the resolution order.
@@ -351,6 +352,13 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 
 ### Alerts (Telegram `🛠️ Ops issue: <kind>`, each at most once an hour while it lasts)
 
+**Every ops alert kind of the keeper** (these and the path's: `pinned-route-unusable`, `submission-blocked`, `rpc`,
+`dca-floor-breach`, …) goes out at most once per 10 minutes (`OPS_ALERT_COOLDOWN_MS`, default 600000; `0` = every
+alert sends). The alerts held back meanwhile are counted, and the next one of that kind ends with
+`(N more alert(s) of this kind were suppressed since HH:MM UTC: one per 10 min)`. Never held back: `failed-exec` (the
+DCA freeze, an order failed at the retry cap), `pinned-route-revert` (a sent transaction reverted), `long-cycle`,
+`reconcile-pending`, `reconcile-unresolved`, `boot-reconcile-unresolved`.
+
 | Kind | Means | Do |
 |---|---|---|
 | `untrusted-pool` | more than 200 active untrusted orders on the chain (half the ceiling) | Look at who created them (`SELECT wallet, token_in, count(*) FROM orders WHERE chain_id = <id> AND status = 'active' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`). At 400 the API refuses new untrusted orders with a 409; trusted orders are never refused. Orders of a real token can be made trusted by registering its feed (ADR-013 timelock). |
@@ -363,6 +371,17 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 | `long-cycle` | one cycle has run for more than 5 minutes | It is NOT ended (it may be waiting for a transaction it sent). `pm2 logs` shows what it is waiting for. No other order is examined until it ends. Repeats hourly. |
 | `reconcile-pending` | a fill's record is still owed after 20 cycles (the writes keep failing) | Supabase. The order stays held and is retried every cycle, with no limit. |
 | `reconcile-unresolved` | a sent transaction still has no receipt after 20 cycles | Look the transaction up on the explorer. The order is released; if the transaction lands later, record it with `list-missing-fills.mjs` / `backfill-execution.mjs`. |
+
+### Orders that can never execute
+
+- **`route_not_committed`** (orders.error): a v2 order that is not DCA and signed a zero `routerDataHash`. The v2
+  executor reverts for it on every attempt. `POST /api/orders` refuses such an order (400); one already stored is
+  marked `failed` by the scan the first time it meets it: never asked, never locked, one write and one log line
+  (`… FAILED -- reason=route_not_committed`) per 100 orders, no alert. The site shows the owner-approved sentence.
+- **`pinned route unusable` / `routerData hash mismatch`** in the path (the order's own stored route cannot be used):
+  an `order` miss through the retry ladder (`transient miss k/8 cause=order:pinned-route-unusable`), backed off, then
+  `failed` / `no_route_after_retries` at the cap, with the ladder's one `failed-exec` alert. It used to go straight
+  back to `active` every cycle.
 
 ### Stops, restarts and the order in flight
 

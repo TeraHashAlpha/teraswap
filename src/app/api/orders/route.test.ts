@@ -117,7 +117,9 @@ function validBody(overrides: Record<string, unknown> = {}) {
     priceFeed: PRICE_FEED,
     expiry,
     nonce: 0,
-    routerDataHash: '0x' + '00'.repeat(32),
+    // [goal 150b R5.1] CHANGED FIXTURE: A NON-ZERO routerDataHash (WAS ZERO). This is a v2 LIMIT order, and a v2 non-DCA
+    // order with a zero hash can never execute: the route now refuses it (400) after the signature checks.
+    routerDataHash: '0x' + '5a'.repeat(32),
     ...overrides,
   }
 }

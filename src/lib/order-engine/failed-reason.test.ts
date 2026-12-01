@@ -53,6 +53,14 @@ describe('FAILURE_REASON (keeper) ↔ FAILURE_REASON_LABELS (UI). The docblock s
     )
     expect(failedOrderReason('  UNEXECUTABLE_TOKEN ')).toBe(failedOrderReason('unexecutable_token'))
   })
+
+  // [goal 150b R5.1] The sentence is the owner's (2026-12-01); the keeper writes the code for a v2 non-DCA order signed
+  // with a zero routerDataHash (it can never execute).
+  it('route_not_committed → the owner-approved sentence, word for word', () => {
+    expect(failedOrderReason(FAILURE_REASON.ROUTE_NOT_COMMITTED)).toBe(
+      'This order was created without the swap route it must use, so it could never execute. It was stopped. No funds moved.',
+    )
+  })
 })
 
 describe('failedOrderReason: backward compatibility', () => {

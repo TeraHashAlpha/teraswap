@@ -105,7 +105,8 @@ describe("R3.1: what the scan keeps", () => {
     }
     await world.cycle()
     assert.equal(seen.length, 1)
-    assert.deepEqual(Object.keys(seen[0]).sort(), ["consecutive_failures", "created_at", "expiry", "id", "last_attempt_at", "order_data", "order_type", "scanCall", "status"])
+    // (routeNotCommitted: goal 150b R5.1, a boolean computed from the row)
+    assert.deepEqual(Object.keys(seen[0]).sort(), ["consecutive_failures", "created_at", "expiry", "id", "last_attempt_at", "order_data", "order_type", "routeNotCommitted", "scanCall", "status"])
     assert.deepEqual(Object.keys(seen[0].order_data).sort(), ["priceFeed", "tokenIn"])
     assert.equal(JSON.stringify(seen[0]).includes(row.signature.slice(2, 40)), true, "the call's calldata carries the signature, as the call always did")
     assert.equal("signature" in seen[0] || "routerData" in seen[0].order_data, false)

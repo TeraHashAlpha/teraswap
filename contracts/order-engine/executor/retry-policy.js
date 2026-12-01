@@ -40,6 +40,11 @@ export const FAILURE_REASON = {
   // price feed the order names cannot be checked. Written by the scan (executor.js failUnexecutable), never
   // by the failure ladder; the keeper stops asking and records why. It never cancels and never moves funds.
   UNEXECUTABLE_TOKEN: "unexecutable_token",
+  // [goal 150b R5.1 / A114 S-5, owner 2026-12-01] A v2 order that is not DCA and signed a ZERO routerDataHash: the v2
+  // executor reverts RouterDataMismatch for it on every attempt, so it can never execute. Creation refuses such an order
+  // now; one already stored is marked failed by the scan the first time it meets it (executor.js). Never cancels,
+  // never moves funds.
+  ROUTE_NOT_COMMITTED: "route_not_committed",
 }
 
 // ─── Miss CAUSE: infra vs order ───────────────────────────────────────────────────────────────

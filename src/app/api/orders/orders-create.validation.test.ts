@@ -115,7 +115,9 @@ function validBody(overrides: Record<string, unknown> = {}) {
     priceFeed: PRICE_FEED,
     expiry: NOW_S + 3600, // 1h in the future
     nonce: 0,
-    routerDataHash: '0x' + '00'.repeat(32),
+    // [goal 150b R5.1] CHANGED FIXTURE: A NON-ZERO routerDataHash (WAS ZERO). This default is a v2 LIMIT order, and a v2
+    // non-DCA order with a zero hash can never execute: the route now refuses it (400). The DCA fixtures keep zero.
+    routerDataHash: '0x' + '5a'.repeat(32),
     ...overrides,
   }
 }
@@ -275,6 +277,7 @@ describe('POST /api/orders — DCA validation', () => {
       dcaInterval: 3600,
       dcaTotal: 10,
       amountIn: '1000000', // 1e6 / 10 = 1e5 >= MIN(1e4)
+      routerDataHash: '0x' + '00'.repeat(32), // a DCA signs ZeroHash (as before)
       ...overrides,
     })
   }
@@ -500,6 +503,31 @@ describe('POST /api/orders — per-chain EIP-712 domain binding (#184, CHORE-ORD
 })
 
 // ── order_data blob cross-validation [M-07] ─────────────────
+describe('[goal 150b R5.1 / A114 S-5] a v2 order that is not DCA must sign a real routerDataHash', () => {
+  const ZERO = '0x' + '00'.repeat(32)
+  const SENTENCE =
+    'Non-DCA orders must commit to a real routerDataHash — the executor rejects ZeroHash (RouterDataRequired), so such an order could never execute.'
+
+  it('a v2 Limit and a v2 take-profit with a zero hash, or none: 400 with the existing sentence, nothing written', async () => {
+    for (const body of [
+      validBody({ routerDataHash: ZERO }),
+      validBody({ routerDataHash: undefined }),
+      validBody({ orderType: 'stop_loss', priceCondition: 'above', routerDataHash: ZERO }),
+    ]) {
+      const { status, json } = await post(body)
+      expect(status).toBe(400)
+      expect(json.error).toBe(SENTENCE)
+    }
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('a v2 DCA with a zero hash is still accepted (DCA builds its route per chunk), and a v2 Limit with a real hash too', async () => {
+    const dca = await post(validBody({ orderType: 'dca', priceFeed: ZERO_ADDR, dcaInterval: 3600, dcaTotal: 10, amountIn: '1000000', routerDataHash: ZERO }))
+    expect(dca.status).toBe(201)
+    expect((await post(validBody())).status).toBe(201)
+  })
+})
+
 describe('POST /api/orders — order_data blob mismatch [M-07]', () => {
   function odBody(odOverrides: Record<string, unknown> = {}) {
     return validBody({
@@ -510,6 +538,8 @@ describe('POST /api/orders — order_data blob mismatch [M-07]', () => {
         amountIn: '1000000000000000000',
         minAmountOut: '0',
         router: ROUTER,
+        // [goal 150b R5.1] the fixture's signed hash is no longer zero (see validBody): a matching copy carries it
+        routerDataHash: '0x' + '5a'.repeat(32),
         ...odOverrides,
       },
     })

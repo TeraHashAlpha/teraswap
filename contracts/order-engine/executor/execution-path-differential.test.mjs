@@ -153,10 +153,17 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
   before(async () => {
     const exports = [...DEFAULT_EXPORTS, ...ABI_EXPORTS]
     main = await loadExecutor({ source: MAIN_COPY, exports, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: START })
-    now = await loadExecutor({ exports, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: START })
+    // [goal 150b R5.3] This tree with its ops-alert cooldown OFF (OPS_ALERT_COOLDOWN_MS=0, every alert sends, as on
+    // main): the cooldown changes which alerts are DELIVERED, not what the path decides, and it is proven in its own
+    // test (ops-alert-cooldown.test.mjs). With it on, the second alert of a kind in a table would be held back here.
+    now = await loadExecutor({ exports, env: { TERASWAP_API_URL: FAKE_API_URL, OPS_ALERT_COOLDOWN_MS: "0" }, startAt: START })
   })
 
-  const totals = { scenarios: 0, ready: 0, byCase: {}, fills: 0 }
+  // [goal 150b R5.2] THE ONE CHANGED DECISION OF THE PATH, UNDER ITS OWN HEADING: an order whose own stored route can
+  // never be used ("pinned route unusable"; the case `bad-route`) walks the retry ladder (an `order` miss: counted,
+  // backoff, failed at the cap) instead of going straight back to `active`. `r52` counts those rows; nothing else may
+  // differ.
+  const totals = { scenarios: 0, ready: 0, byCase: {}, fills: 0, r52: {} }
 
   /** Run one cycle of each keeper on the scenario and compare every ready order's decisions. */
   async function compare(scenario, { compareFillOrder = false } = {}) {
@@ -188,6 +195,26 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
         }
         totals.ready++
         const name = `${spec.isDca ? "dca" : "limit"}:${spec.kase}${spec.untrusted ? " (untrusted)" : ""}`
+        if (spec.kase === "bad-route") {
+          // [goal 150b R5.2] main: lock, then straight back to `active`. Here: lock, then the retry ladder's patch: the
+          // same write with the miss counted (consecutive_failures 1, last_attempt_at), and the ladder's log line after
+          // main's. Everything else is main's: the path's asks, no transaction, no execution row, the same alert.
+          totals.r52[name] = (totals.r52[name] ?? 0) + 1
+          for (const part of ["pathAsks", "sent", "executions", "alerts"]) assert.deepEqual(b[part], a[part], `R5.2 ${name} ${spec.row.id}: ${part} differ from origin/main's`)
+          assert.equal(b.writes.length, 2)
+          assert.equal(a.writes.length, 2)
+          assert.deepEqual(b.writes[0], a.writes[0], "the lock")
+          assert.equal(b.writes[1].search, a.writes[1].search)
+          assert.deepEqual(b.writes[1].body, { ...a.writes[1].body, consecutive_failures: 1, last_attempt_at: a.writes[1].body.updated_at })
+          assert.deepEqual(b.logs.slice(0, a.logs.length), a.logs)
+          assert.deepEqual(b.logs.slice(a.logs.length).map((l) => l.replace(/^log \[\d\d:\d\d:\d\d\]\s+/, "")), [
+            `Order ${spec.row.id.slice(0, 8)}... transient miss 1/8 cause=order:pinned-route-unusable, retry in ~30s (left active)`,
+          ])
+          assert.deepEqual({ ...b.final, updated_at: 0, consecutive_failures: 0, last_attempt_at: null }, { ...a.final, updated_at: 0 })
+          assert.equal(b.final.status, "active")
+          assert.equal(b.final.consecutive_failures, 1)
+          continue
+        }
         totals.byCase[name] = (totals.byCase[name] ?? 0) + 1
         for (const part of ["writes", "pathAsks", "sent", "executions", "final", "logs", "alerts"]) {
           assert.deepEqual(b[part], a[part], `${name} ${spec.row.id}: ${part} differ from origin/main's`)
@@ -259,12 +286,15 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
     assert.ok(totals.scenarios >= 48, `${totals.scenarios} tables`)
     assert.ok(totals.ready >= 200, `${totals.ready} ready orders compared`)
     assert.ok(totals.fills >= 100, `${totals.fills} transactions sent`)
+    // [goal 150b R5.2] CHANGED EXPECTATION: "limit:bad-route" MOVED FROM THE LIST OF IDENTICAL CASES TO ITS OWN HEADING
+    // (r52), where its one changed decision is asserted row by row.
     for (const name of [
-      "limit:fills", "limit:bad-route", "limit:tx-reverts", "limit:receipt-unreadable", "limit:in-backoff",
+      "limit:fills", "limit:tx-reverts", "limit:receipt-unreadable", "limit:in-backoff",
       "limit:fills (untrusted)", "limit:tx-reverts (untrusted)",
       "dca:fills", "dca:floor-breach", "dca:no-quorum", "dca:api-503", "dca:api-no-route", "dca:drifted",
     ]) {
       assert.ok((totals.byCase[name] ?? 0) >= 1, `no ready order of the case ${name} was compared`)
     }
+    assert.ok((totals.r52["limit:bad-route"] ?? 0) >= 1, "no R5.2 row (pinned route unusable) was compared")
   })
 })

@@ -37,6 +37,21 @@ export const ZERO_HASH = "0x" + "00".repeat(32)
 export const MAX_CONSECUTIVE_ROUTE_REVERTS = 5
 
 /**
+ * [goal 150b R5.1 / audit A114 S-5] A v2 order (its order_data has no maxSlippageBps) that is not DCA and signed a ZERO
+ * (or no) routerDataHash. It can never execute: resolvePinnedRouterData refuses it below on every attempt ("ZeroHash
+ * landmine") and the v2 executor itself reverts RouterDataMismatch for it (TeraSwapOrderExecutor.sol:420). POST
+ * /api/orders refuses such an order now; the scan marks one already stored `failed` / route_not_committed the first
+ * time it meets it. `orderType` is the row's order_type, as the path reads it.
+ * @returns {boolean}
+ */
+export function isUncommittedV2Route(orderType, orderData) {
+  if (orderType === "dca" || !orderData || typeof orderData !== "object") return false
+  if (Object.hasOwn(orderData, "maxSlippageBps")) return false // a v3 order: the creation checks refuse it since P1B
+  const hash = typeof orderData.routerDataHash === "string" ? orderData.routerDataHash.toLowerCase() : ""
+  return hash === "" || hash === ZERO_HASH
+}
+
+/**
  * Resolve the calldata a non-DCA v3 order must be executed with.
  *
  * @param {object} p

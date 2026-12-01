@@ -131,7 +131,9 @@ function validBody(overrides: Record<string, unknown> = {}) {
     priceFeed: PRICE_FEED,
     expiry: NOW_S + 3600, // 1h in the future
     nonce: 0,
-    routerDataHash: '0x' + '00'.repeat(32),
+    // [goal 150b R5.1] CHANGED FIXTURE: A NON-ZERO routerDataHash (WAS ZERO). This default is a v2 LIMIT order, and a v2
+    // non-DCA order with a zero hash can never execute: the route now refuses it (400). The DCA fixture keeps zero.
+    routerDataHash: '0x' + '5a'.repeat(32),
     ...overrides,
   }
 }
@@ -142,6 +144,7 @@ function dcaBody(overrides: Record<string, unknown> = {}) {
     dcaInterval: 3600,
     dcaTotal: 10,
     amountIn: '1000000', // 1e6 / 10 = 1e5 >= MIN(1e4)
+    routerDataHash: '0x' + '00'.repeat(32), // a DCA signs ZeroHash (as before)
     ...overrides,
   })
 }

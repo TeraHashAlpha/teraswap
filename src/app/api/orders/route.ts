@@ -575,9 +575,14 @@ export async function POST(req: NextRequest) {
     const pinnedOrder = isV3Order && orderTypeEnum !== ORDER_TYPE_DCA
     const storedRouterData = body.orderData?.routerData
 
+    // [goal 150b R5.1 / A114 S-5] A v2 order that is not DCA and signed a ZERO routerDataHash can never execute either:
+    // the v2 executor reverts RouterDataMismatch for it (TeraSwapOrderExecutor.sol:420), and the keeper refuses to send
+    // it. It used to be stored (the checks below are v3-only) and then reached the keeper every cycle. Refused here with
+    // the same answer as the v3 one (its parenthesis names v3's revert; the UI never signs such a v2 order).
+    const nonDcaV2 = !isV3Order && orderTypeEnum !== ORDER_TYPE_DCA
     // codeql[js/user-controlled-bypass] — routerDataHash is part of the EIP-712 message just
     // verified, so this reads a signature-bound value; the contract re-enforces RouterDataRequired.
-    if (pinnedOrder && (!body.routerDataHash || body.routerDataHash === zeroHash)) {
+    if ((pinnedOrder || nonDcaV2) && (!body.routerDataHash || body.routerDataHash === zeroHash)) {
       return NextResponse.json(
         {
           error:

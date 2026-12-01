@@ -163,8 +163,10 @@ import {
   alertNewDcaPosition,
   alertLowGas,
   alertUnexplainedOutflow,
-  alertOps,
+  alertOps as sendOpsAlert,
   alertRpcAuth,
+  createOpsAlertGate,
+  readOpsAlertCooldownMs,
 } from "./alert.js"
 // [fix/executor-alert-masking-rpc-auth] INC-2026-10-30-001: every error that reaches a log line or
 // an alert goes through redactError (viem puts the keyed RPC URL in err.message). Pinned for every
@@ -203,6 +205,7 @@ import {
   RETRY_STATE_COLUMNS_MISSING_ALERT,
   FAILURE_REASON,
   buildOrderFailurePatch,
+  MISS_CAUSE,
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -253,7 +256,7 @@ import { resolveSubmissionPolicy } from "./submission-policy.js"
 // [SPRINT-V3-P2 / ADR-013 §1] Dual-executor (v2/v3) selection per order — pure, unit-tested.
 import { resolveExecutorRouting } from "./executor-routing.js"
 // [SPRINT-P1B / ADR-014 (a)] Pinned-route replay for non-DCA v3 orders (Limit / Take-Profit).
-import { resolvePinnedRouterData, planPinnedRouteRevert, isMarketRevert } from "./pinned-route.js"
+import { resolvePinnedRouterData, planPinnedRouteRevert, isMarketRevert, isUncommittedV2Route } from "./pinned-route.js"
 // [FIX-KEEPER-GAS-TIER-BASE] Per-chain gas-tier resolution — mainnet byte-identical, Base gets
 // its own calibrated regime instead of the mainnet-scaled defaults.
 import { getGasTierConfig, resolveGasTier as resolveGasTierForChain, assertTierOrdering } from "./gas-tier.js"
@@ -390,6 +393,14 @@ const pinnedRouteReverts = new Map()
 // failure-ladder input: a skip leaves the order untouched. Alert at SKIP_ALERT_CYCLES (order-
 // floor.js); cleared the first cycle a price resolves again, and on any successful fill.
 const quorumSkips = new Map()
+// [goal 150b R5.2 / A114 S-5] The path's refusals that are the ORDER's own (its stored route can never be used): an
+// `order` miss through the retry ladder (counted, backoff, failed at MAX_CYCLE_FAILURES), not straight back to the list.
+// They used to unlock the row and come back every cycle with an alert each time (A114: 1,080 such orders kept an honest
+// order waiting 74 cycles, 14.7 alerts per cycle).
+const OWN_REFUSAL = Object.freeze({
+  pinnedRouteUnusable: Object.freeze({ cause: MISS_CAUSE.ORDER, reason: "pinned-route-unusable" }),
+  routerDataMismatch: Object.freeze({ cause: MISS_CAUSE.ORDER, reason: "router-data-mismatch" }),
+})
 
 // ── [ADR-028] Order-scan state (in memory only; a restart starts it empty) ──────────────────────
 //   cycle            how many scans this process has run
@@ -431,6 +442,16 @@ const scanState = {
 // [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
 // (the handlers are at the end of this file; main() attaches the cycle loop).
 const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg) })
+
+// [goal 150b R5.3 / A114 S-5] Every ops alert of this process goes through one gate: at most one alert of a kind per
+// OPS_ALERT_COOLDOWN_MS (default 10 minutes; 0 = every alert sends), the suppressed ones counted in the next. Alerts
+// about a sent transaction, a freeze or a reconcile are never held back (alert.js OPS_ALERT_NEVER_SUPPRESSED). Read
+// once at load (env.js has loaded the env file by then).
+const opsAlertGate = createOpsAlertGate({ send: (p, score) => sendOpsAlert(p, score), cooldownMs: readOpsAlertCooldownMs(), now: () => Date.now() })
+/** The keeper's alertOps: alert.js's, through the cooldown. Same arguments and answer (null when it was held back). */
+async function alertOps(p, score) {
+  return opsAlertGate.alert(p, score)
+}
 
 // [ADR-028 §4.7] The executor's own count of executions of a DCA order (public mapping, v2 and v3).
 const DCA_EXECUTIONS_ABI = [
@@ -803,6 +824,45 @@ function scanRecordOf(row) {
     last_attempt_at: row.last_attempt_at,
     order_data: od ? { tokenIn: od.tokenIn, priceFeed: od.priceFeed } : null,
     scanCall: canExecuteCallFor(row),
+    // [goal 150b R5.1] a v2 non-DCA order signed without its route: failed at first contact (failRouteNotCommitted)
+    routeNotCommitted: isUncommittedV2Route(row.order_type, od),
+  }
+}
+
+/**
+ * [goal 150b R5.1 / A114 S-5] Mark v2 non-DCA orders that signed a zero routerDataHash `failed` / route_not_committed:
+ * they can never execute (the executor reverts for them; the path refuses them). ONE write and ONE log line per
+ * ROUTE_NOT_COMMITTED_CHUNK orders (A114 measured a flood of 1,080 such orders), no alert. Only rows still active are
+ * touched. Never throws; a write that fails is tried again next cycle.
+ */
+const ROUTE_NOT_COMMITTED_CHUNK = 100
+async function failRouteNotCommitted(records) {
+  for (let i = 0; i < records.length; i += ROUTE_NOT_COMMITTED_CHUNK) {
+    const chunk = records.slice(i, i + ROUTE_NOT_COMMITTED_CHUNK)
+    const what = `${chunk.length} order(s) (${chunk.slice(0, 3).map((r) => `${r.id.slice(0, 8)}...`).join(", ")}${chunk.length > 3 ? ", ..." : ""})`
+    try {
+      const res = await supabaseFetch(`orders?id=in.(${chunk.map((r) => r.id).join(",")})&status=eq.active&chain_id=eq.${CHAIN_ID}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(buildOrderFailurePatch(FAILURE_REASON.ROUTE_NOT_COMMITTED, new Date().toISOString())),
+      })
+      if (!res.ok) {
+        log(`  WARNING: ${what} NOT marked ${FAILURE_REASON.ROUTE_NOT_COMMITTED} (HTTP ${res.status}) -- tried again next cycle`)
+        continue
+      }
+    } catch (err) {
+      log(`  WARNING: ${what} NOT marked ${FAILURE_REASON.ROUTE_NOT_COMMITTED} (${redactError(err, { max: 80 })}) -- tried again next cycle`)
+      continue
+    }
+    for (const r of chunk) {
+      scanState.rotation.forget(r.id)
+      scanState.ready.remove(r.id)
+      orderRetries.delete(r.id)
+      quorumSkips.delete(r.id)
+      clearInfraMisses(orderInfraMisses, r.id)
+    }
+    stats.failedRouteNotCommitted += chunk.length
+    log(`  ${what} FAILED -- reason=${FAILURE_REASON.ROUTE_NOT_COMMITTED}: v2 orders that are not DCA and signed a zero routerDataHash can never execute`)
   }
 }
 
@@ -1216,7 +1276,11 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
 
   const overdue = orders.filter((o) => !held.has(o.id) && Number(o.expiry) < nowSec)
   if (overdue.length > 0) await expireOverdueOrders(nowSec, overdue, held)
-  const live = orders.filter((o) => !held.has(o.id) && !(Number(o.expiry) < nowSec))
+  // [goal 150b R5.1] An order that can never execute (v2, not DCA, no committed route) is failed at first contact and
+  // takes no part in the rest of the scan.
+  const notCommitted = orders.filter((o) => !held.has(o.id) && !(Number(o.expiry) < nowSec) && o.routeNotCommitted === true)
+  if (notCommitted.length > 0) await failRouteNotCommitted(notCommitted)
+  const live = orders.filter((o) => !held.has(o.id) && !(Number(o.expiry) < nowSec) && o.routeNotCommitted !== true)
 
   const registry = scanRegistry()
   const synced = await registry.sync(live.map((o) => o.order_data?.tokenIn))
@@ -2479,7 +2543,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
               TIER_WARN_THRESHOLD,
             )
           } catch {}
-          await updateOrderStatus(dbOrder.id, "active") // Unlock
+          await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.pinnedRouteUnusable }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)
           skipped++
           continue
         }
@@ -2519,7 +2583,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
           const actualRouterDataHash = keccak256(swapData.data)
           if (actualRouterDataHash !== orderStruct.routerDataHash) {
             log(`  Order ${dbOrder.id.slice(0, 8)}... routerData hash mismatch, skipping`)
-            await updateOrderStatus(dbOrder.id, "active") // Unlock
+            await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.routerDataMismatch }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)
             skipped++
             continue
           }
@@ -3083,6 +3147,8 @@ const stats = {
   reconcileUnresolved: 0,
   // [goal 150b R3.5] fills found on the chain for rows a previous process left `executing` (then recorded by reconcile)
   bootReconciled: 0,
+  // [goal 150b R5.1] v2 non-DCA orders with a zero routerDataHash this process marked failed / route_not_committed
+  failedRouteNotCommitted: 0,
   // [ADR-028 §4.8] the last cycle's `scan …` line as numbers (null before the first cycle), and the reads
   // that failed since this process started
   scan: null,
