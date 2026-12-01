@@ -35,6 +35,11 @@ export const TRUSTED_POOL_MAX = 2_000
 export const TRUSTED_POOL_ALERT_ABOVE = 1_000
 /** Time limit of one scan read from Supabase (details B.7: scan reads only). */
 export const SCAN_READ_TIMEOUT_MS = 10_000
+/**
+ * Cached canExecute calls at most (goal 150b R3.1, audit A114 S-1). Entries of rows no longer active go at every
+ * complete read; above this, the oldest go first (a call is rebuilt from its row when needed again).
+ */
+export const CALL_CACHE_MAX = 3_000
 
 /**
  * The on-chain Order struct of a row, from its order_data: the exact values that were EIP-712 signed.
@@ -114,10 +119,15 @@ export function activeOrdersPath({ chainId, after = null, limit = SCAN_PAGE_SIZE
  * `complete` is true only when the last page came back short: the rows are then the whole active set.
  * On a page error the rows read so far are returned with `complete: false` and the error.
  *
- * @param {{ fetchPage: (after: { created_at: string, id: string }|null) => Promise<object[]>, pageSize?: number }} deps
+ * [goal 150b R3.1 / audit A114 S-1] `keep(row)` turns each row of a page into what the caller holds for the rest of the
+ * cycle (only the fields the scan needs), so a page's full rows are dropped as soon as the next page is asked for:
+ * the memory held by the read is ONE page of full rows plus the kept records, not every full row of the chain. The
+ * kept record must carry the row's `id` and `created_at` (the keyset). Without `keep` the rows are kept as read.
+ *
+ * @param {{ fetchPage: (after: { created_at: string, id: string }|null) => Promise<object[]>, pageSize?: number, keep?: (row: object) => object }} deps
  * @returns {Promise<{ rows: object[], complete: boolean, pages: number, error: unknown }>}
  */
-export async function readActiveRows({ fetchPage, pageSize = SCAN_PAGE_SIZE }) {
+export async function readActiveRows({ fetchPage, pageSize = SCAN_PAGE_SIZE, keep = (row) => row }) {
   const rows = []
   const seen = new Set()
   let after = null
@@ -139,7 +149,7 @@ export async function readActiveRows({ fetchPage, pageSize = SCAN_PAGE_SIZE }) {
     for (const row of page) {
       if (seen.has(row.id)) continue
       seen.add(row.id)
-      rows.push(row)
+      rows.push(keep(row))
     }
     if (page.length < pageSize) return { rows, complete: true, pages, error: null }
     const last = page[page.length - 1]

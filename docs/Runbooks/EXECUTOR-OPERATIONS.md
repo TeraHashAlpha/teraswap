@@ -355,6 +355,7 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 | `scan-read-failed` | the keeper could not read all its active orders this cycle | Supabase status; the service key. Orders it did read are still examined. |
 | `trusted-read-failed` | no trusted order got an answer from the RPC this cycle | The RPC: § 7 if the key is rejected. Nothing was changed; they are asked again next cycle. |
 | `trusted-ceiling` | more than 2,000 active trusted orders | Each is now asked every few cycles instead of every cycle. Find who created them. |
+| `memory` | the keeper process holds more than 200 MB of resident memory | pm2 restarts it at 256 MB (`max_memory_restart`, never raised) and V8 stops at a 160 MB heap (`node_args`); between cycles the keeper keeps about 31 MB at 2,400 orders. `pm2 describe <app>` for the trend; the alert names the number of active orders read. |
 | `long-cycle` | one cycle has run for more than 5 minutes | It is NOT ended (it may be waiting for a transaction it sent). `pm2 logs` shows what it is waiting for. No other order is examined until it ends. Repeats hourly. |
 | `reconcile-pending` | a fill's record is still owed after 20 cycles (the writes keep failing) | Supabase. The order stays held and is retried every cycle, with no limit. |
 | `reconcile-unresolved` | a sent transaction still has no receipt after 20 cycles | Look the transaction up on the explorer. The order is released; if the transaction lands later, record it with `list-missing-fills.mjs` / `backfill-execution.mjs`. |

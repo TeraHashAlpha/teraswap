@@ -124,7 +124,7 @@ import { createCycleLoop, CYCLE_WATCHDOG_MS } from "./cycle-loop.js"
 // through Multicall3 (order-scan.js); only rows that answer "executable" reach the execution path.
 import { TRUSTED, createFeedRegistry, normalizeAddress } from "./trust-class.js"
 import { createRegistryReader } from "./feed-registry-reader.js"
-import { ASK_ANSWERED, ASK_EXECUTION, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, TRUSTED_POOL_ALERT_ABOVE, TRUSTED_POOL_MAX, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
+import { ASK_ANSWERED, ASK_EXECUTION, CALL_CACHE_MAX, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, TRUSTED_POOL_ALERT_ABOVE, TRUSTED_POOL_MAX, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
 // [ADR-028 §4.3] Every other row (UNTRUSTED: its tokenIn or priceFeed is a contract its signer chose) is
 // asked ALONE, with a gas limit, 25 per cycle in rotation; three failed calls in a row with a healthy RPC
 // make it `failed` / `unexecutable_token` (untrusted-scan.js).
@@ -138,7 +138,7 @@ import { RECONCILE_FILL, RECONCILE_MAX_CYCLES, RECONCILE_RECEIPT, createReconcil
 // about an order is dropped only after TWO complete reads without it, ops alerts repeat at most hourly, and
 // each cycle logs one `scan …` line whose numbers /health repeats (scan-housekeeping.js).
 import { readDcaFreeze } from "./freeze-read.js"
-import { createAbsenceTracker, createAlertGate, emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
+import { RSS_ALERT_ABOVE_BYTES, createAbsenceTracker, createAlertGate, emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { ExecutorMonitor } from "./monitor.js"            // [EX-MON] Prometheus + Telegram
 // [DCA-OBS] Freeze-urgency scoring + Telegram alert builders (pure/fail-safe modules).
 import { computeFreezeScore, scoreTier, TIER_WARN_THRESHOLD, TIER_CRITICAL_THRESHOLD } from "./freeze-score.js"
@@ -390,8 +390,8 @@ const quorumSkips = new Map()
 //   cycle            how many scans this process has run
 //   client           the public client of the cycle in progress (the registry reader reads through it)
 //   registry         what the chain last answered about each tokenIn's USD feed (trust-class.js)
-//   calls            order id -> that row's canExecute call; the signed fields never change, so the
-//                    calldata is built once per row
+//   calls            order id -> that row's canExecute call, built once per row (the signed fields never change);
+//                    [goal 150b R3.1] only rows of the last complete read, at most CALL_CACHE_MAX of them
 //   lastExamined     order id -> the scan in which a trusted row last got an answer (ceiling ordering)
 //   firstSeen        order id -> the scan in which a trusted row was first seen (ceiling ordering: a row
 //                    never examined waits from then, so new rows queue behind rows already waiting)
@@ -760,6 +760,9 @@ async function fetchActiveOrders() {
 // [CHORE-ORDER-API-CHAIN-AWARE] chain_id=eq.CHAIN_ID is part of every page (order-scan.js activeOrdersPath).
 // [details B.7] Each page has SCAN_READ_TIMEOUT_MS (10 s) to answer. Only the scan's reads carry a limit:
 // no write does, and no read made while a fill is being recorded.
+// [goal 150b R3.1 / audit A114 S-1] Each row is kept as a SCAN RECORD (scanRecordOf): the few fields the scan reads, and
+// its canExecute call built once; the page's full rows are dropped as soon as the next page is asked for. The rows the
+// execution path takes are read again, whole, by id (readRowsForPath): at most MAX_BATCH * 3 per cycle.
 async function readActiveOrders() {
   return readActiveRows({
     fetchPage: async (after) => {
@@ -767,7 +770,70 @@ async function readActiveOrders() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return res.json()
     },
+    keep: scanRecordOf,
   })
+}
+
+/**
+ * [goal 150b R3.1] What the scan keeps of one row for the rest of the cycle: the fields the scan reads (the expiry, the
+ * class's two signed fields, the retry state the backoff check reads) and the row's canExecute call. Measured (A114):
+ * a whole row plus its cached call was about 4.4 KB retained per order; a scan record is the call (shared with the
+ * cache) and a few short strings.
+ */
+function scanRecordOf(row) {
+  const od = row.order_data && typeof row.order_data === "object" ? row.order_data : null
+  return {
+    id: row.id,
+    created_at: row.created_at,
+    status: row.status,
+    expiry: row.expiry,
+    order_type: row.order_type,
+    consecutive_failures: row.consecutive_failures,
+    last_attempt_at: row.last_attempt_at,
+    order_data: od ? { tokenIn: od.tokenIn, priceFeed: od.priceFeed } : null,
+    scanCall: canExecuteCallFor(row),
+  }
+}
+
+/**
+ * [goal 150b R3.1] The rows the execution path gets this cycle, read again whole (`select=*`, as the path always read
+ * them) by id, still `active`, in the order of `records`. A row that is no longer active is left out (it would not have
+ * locked). A failed read gives the path nothing this cycle: a read error, the ready list keeps every row. Never throws.
+ */
+async function readRowsForPath(records) {
+  if (records.length === 0) return []
+  try {
+    const ids = records.map((r) => r.id).join(",")
+    const res = await supabaseFetch(`orders?id=in.(${ids})&status=eq.active&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const rows = await res.json()
+    if (!Array.isArray(rows)) throw new Error("the answer is not a list")
+    const byId = new Map(rows.filter((r) => r && typeof r.id === "string").map((r) => [r.id, r]))
+    return records.map((r) => byId.get(r.id)).filter(Boolean)
+  } catch (err) {
+    scanState.now.readErrors++
+    log(`  The ${records.length} ready order(s) could not be read for the execution path (${redactError(err, { max: 80 })}) -- none is attempted this cycle; the ready list is unchanged`)
+    return []
+  }
+}
+
+/**
+ * [goal 150b R3.3] Ops alert when the process's resident memory passes RSS_ALERT_ABOVE_BYTES (200 MB; pm2 restarts the
+ * process at 256 MB, ecosystem.config.cjs). At most once an hour (scanAlert). Never throws.
+ */
+async function checkProcessMemory() {
+  let rss = 0
+  try {
+    rss = process.memoryUsage.rss()
+  } catch {
+    return
+  }
+  if (rss > RSS_ALERT_ABOVE_BYTES) {
+    await scanAlert(
+      "memory",
+      `The keeper on chain ${CHAIN_ID} uses ${Math.round(rss / 1_048_576)} MB of memory (alert above ${RSS_ALERT_ABOVE_BYTES / 1_048_576} MB; pm2 restarts it at 256 MB). ${scanState.lastActiveCount} active order(s) were read last cycle.`,
+    )
+  }
 }
 
 /** [ADR-028] The feed registry of this chain's executor, read through the cycle's public client. */
@@ -787,6 +853,8 @@ function scanRegistry() {
  * struct are chosen exactly as the execution path chooses them (resolveExecutorRouting, buildOrderStruct).
  */
 function canExecuteCallFor(dbOrder) {
+  // [goal 150b R3.1] A scan record carries its call (built from the whole row when the page was read).
+  if (Object.hasOwn(dbOrder, "scanCall")) return dbOrder.scanCall
   if (scanState.calls.has(dbOrder.id)) return scanState.calls.get(dbOrder.id)
   let entry = null
   try {
@@ -818,6 +886,8 @@ function canExecuteCallFor(dbOrder) {
   } catch {
     entry = null // a malformed order_data or signature: this row cannot be asked
   }
+  // [goal 150b R3.1] At most CALL_CACHE_MAX entries: the oldest goes first (it is rebuilt from its row if needed again).
+  while (scanState.calls.size >= CALL_CACHE_MAX) scanState.calls.delete(scanState.calls.keys().next().value)
   scanState.calls.set(dbOrder.id, entry)
   return entry
 }
@@ -1118,11 +1188,14 @@ async function scanOrders(publicClient, orders, complete) {
   // [details B.8] What the scan holds about an order (its call, when it was last examined, its strikes and
   // kept turn) is dropped only when the order was absent from two complete reads in a row.
   if (complete) {
-    const mine = new Set([...scanState.calls.keys(), ...scanState.lastExamined.keys(), ...scanState.firstSeen.keys(), ...scanState.flagged, ...scanState.rotation.ids()])
-    const keep = scanState.absence.scan.keep(mine, orders.map((o) => o.id))
+    const present = new Set(orders.map((o) => o.id))
+    // [goal 150b R3.1] A cached call holds no state (it is rebuilt from the row): it goes at the FIRST complete read
+    // without its row, so the cache never outgrows the active set (and never CALL_CACHE_MAX).
+    for (const id of [...scanState.calls.keys()]) if (!present.has(id)) scanState.calls.delete(id)
+    const mine = new Set([...scanState.lastExamined.keys(), ...scanState.firstSeen.keys(), ...scanState.flagged, ...scanState.rotation.ids()])
+    const keep = scanState.absence.scan.keep(mine, present)
     for (const id of mine) {
       if (keep.has(id)) continue
-      scanState.calls.delete(id)
       scanState.lastExamined.delete(id)
       scanState.firstSeen.delete(id)
       scanState.flagged.delete(id)
@@ -1956,6 +2029,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // [ADR-028 §4.8] This cycle's numbers start at zero; the `scan …` line is logged where the cycle ends.
   scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
+  // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
+  await checkProcessMemory()
 
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a
   // transaction was sent, or its receipt could not be read). The chain is asked what happened, and that is
@@ -2029,7 +2104,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // [ADR-028] The scan: which of these rows may go to the execution path this cycle. It asks canExecute
   // WITHOUT locking; the path below then locks each row it is given and asks canExecute again.
-  const { batch: readyBatch } = await scanOrders(publicClient, orders, scanRead.complete)
+  // [goal 150b R3.1] The scan holds records, not rows: the rows the path gets are read again, whole, by id.
+  const { batch: readyRecords } = await scanOrders(publicClient, orders, scanRead.complete)
+  const readyBatch = await readRowsForPath(readyRecords)
 
   // [ADR-024 / feat/keeper-price-quorum] ONE price-quote context per cycle: the off-chain sources
   // are fetched once for every DCA token of the rows the path gets this cycle (one DefiLlama + one

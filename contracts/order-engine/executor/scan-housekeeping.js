@@ -44,6 +44,12 @@ export function createAbsenceTracker() {
 /** An ops alert of one kind goes out at most this often while its condition lasts (details B.9). */
 export const SCAN_ALERT_COOLDOWN_MS = 60 * 60_000
 
+/**
+ * [goal 150b R3.3 / audit A114 S-1] Ops is alerted when the process's resident memory passes this: 200 MB, below the
+ * 256 MB at which pm2 restarts the keeper (ecosystem.config.cjs `max_memory_restart`, unchanged).
+ */
+export const RSS_ALERT_ABOVE_BYTES = 200 * 1_048_576
+
 /** `allow(kind)` is true at most once per `cooldownMs` for each kind. */
 export function createAlertGate({ cooldownMs = SCAN_ALERT_COOLDOWN_MS, now = Date.now } = {}) {
   const lastSent = new Map()

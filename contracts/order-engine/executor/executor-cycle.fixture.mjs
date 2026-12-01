@@ -697,6 +697,9 @@ export function createWorld({ loaded, rows = [], registry, abis }) {
     },
   }
   const realFetch = globalThis.fetch
+  // [goal 150b R3.3] The keeper alerts on its process's resident memory (process.memoryUsage.rss). A test process holds
+  // far more than a keeper would (many worlds, the runner), so during a cycle the world answers for it: `world.rss`.
+  const realRss = process.memoryUsage.rss
   const fakeFetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url)
     if (url.origin === FAKE_SUPABASE_URL) return db.handle(url, init)
@@ -739,11 +742,15 @@ export function createWorld({ loaded, rows = [], registry, abis }) {
     clock: loaded.clock,
     mod: loaded.mod,
     cycles: 0,
+    /** The keeper process's resident memory, in bytes, as the keeper reads it during a cycle (64 MB: a quiet keeper). */
+    rss: 64 * 1_048_576,
     install() {
       globalThis.fetch = fakeFetch
+      process.memoryUsage.rss = () => world.rss
     },
     uninstall() {
       globalThis.fetch = realFetch
+      process.memoryUsage.rss = realRss
     },
     /** One shipped cycle; returns what executeCycle returned. */
     async cycle({ advanceMs = 30_000 } = {}) {
