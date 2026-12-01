@@ -22,6 +22,7 @@ import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { CREATE_ORDER_RPC, createOrderRpc } from '@/test-utils/order-create-rpc'
 
 // ── dca-freeze mock — getDcaFreezeState is fully controllable per-test ──
 const mockGetDcaFreezeState = vi.fn()
@@ -54,9 +55,11 @@ const mockFrom = vi.fn((..._args: unknown[]) => ({
   delete: mockDelete,
   select: mockLookup,
 }))
+// [goal 150b R2] The insert goes through the creation function: answered by mockInsert (order-create-rpc.ts), so
+// "insert is never called" still says "nothing was written".
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
-    rpc: (...args: unknown[]) => mockRpc(...args),
+    rpc: (...args: unknown[]) => (args[0] === CREATE_ORDER_RPC ? createOrderRpc(mockInsert, args[1] as Record<string, unknown>) : mockRpc(...args)),
     from: (...args: unknown[]) => mockFrom(...args),
   }),
 }))
@@ -65,11 +68,14 @@ vi.mock('@supabase/supabase-js', () => ({
 // work. Stub the limiter as "allowed" — the 429/413 paths are pinned by
 // route.hardening.test.ts; the real KV client stalls on its unconfigured
 // endpoint in tests (and the in-memory fallback would 429 multi-POST suites).
+// [goal 150b R2.5] The route calls checkRateLimitWithin.
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
   return {
     ...actual,
-    checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })),
+    checkRateLimit: vi.fn(allow),
+    checkRateLimitWithin: vi.fn(allow),
   }
 })
 

@@ -24,7 +24,8 @@ vi.hoisted(() => {
 vi.mock('@supabase/supabase-js', () => import('@/test-utils/orders-memory-db'))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })) }
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
+  return { ...actual, checkRateLimit: vi.fn(allow), checkRateLimitWithin: vi.fn(allow) } // [goal 150b R2.5]
 })
 vi.mock('@/lib/dca-freeze', () => ({ getDcaFreezeState: vi.fn(async () => ({ frozen: false })) }))
 vi.mock('@/lib/order-engine/token-on-chain', () => ({

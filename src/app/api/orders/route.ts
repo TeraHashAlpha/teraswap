@@ -30,18 +30,17 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
   ORDER_POLL_MAX_HASHES,
 } from '@/lib/order-engine/read-auth'
-// [ADR-028 §4.4 / goal 150 details C] The class of a new order and the two ceilings at creation.
-import { classifyNewOrder, UNTRUSTED } from '@/lib/order-engine/trust-class'
+// [ADR-028 §4.4 / goal 150 details C, goal 150b R1-R2] The class of a new order and the three ceilings at creation.
+import { classifyNewOrder } from '@/lib/order-engine/trust-class'
 import {
-  countWalletLiveOrders, countChainLiveOrders, countUntrustedLiveOrders, countTrustedLiveOrders,
-  MAX_LIVE_ORDERS_PER_WALLET, MAX_LIVE_UNTRUSTED_ORDERS, MAX_LIVE_TRUSTED_ORDERS,
+  createOrderWithinCeilings,
   WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE, TRUSTED_POOL_FULL_MESSAGE,
-  type OrdersDb,
+  type OrdersRpcDb,
 } from '@/lib/order-engine/order-ceilings'
 import { withOrderReadColumns } from './order-read-columns'
 import { withOrdersReadCacheControl } from './read-cache'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
-import { checkRateLimit, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
+import { checkRateLimitWithin, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { bodySizeGuard, clientIp } from '@/lib/body-limit'
 import { NATIVE_ETH } from '@/lib/constants'
 import { fetchDefiLlamaPrice } from '@/lib/defillama'
@@ -171,7 +170,9 @@ export async function POST(req: NextRequest) {
     // [W6-M-02] Per-IP creation limit BEFORE body parse / signature work.
     // Complements the per-wallet DB limit below (self-signed spam needs
     // neither a new wallet nor a new signature to hammer this route).
-    const rate = await checkRateLimit(
+    // [goal 150b R2.5] checkRateLimitWithin, as src/app/api/CLAUDE.md asks of a touched route: a hung KV is waited
+    // for 1 s at most, then the in-memory fallback decides (degraded, never unlimited).
+    const rate = await checkRateLimitWithin(
       `orders:${clientIp(req)}`,
       ORDER_CREATE_RATE_LIMIT.limit,
       ORDER_CREATE_RATE_LIMIT.windowMs,
@@ -913,20 +914,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Order already exists' }, { status: 409 })
     }
 
-    // ── [ADR-028 §4.4 / goal 150 details C] Two ceilings, after the signature and every gate above ───────
+    // ── [ADR-028 §4.4 / goal 150 details C, goal 150b R1-R2] Three ceilings and the insert, ATOMIC ────────
     // Anyone can create orders for free (this route checks the signature and the rate limits, never funds), and
-    // the keeper has to ask the chain about every active order. Two ceilings bound that work:
+    // the keeper has to ask the chain about every active order. Three ceilings bound that work:
     //   1. a wallet holds at most 36 live orders on a chain, whatever their class;
     //   2. a chain holds at most 400 live UNTRUSTED orders (tokenIn has no feed registered in the chain's
     //      executor, or priceFeed is neither zero nor that feed: trust-class.ts). The keeper asks those one at
-    //      a time, 25 per cycle, so 400 keeps an honest one's wait at 16 cycles. A TRUSTED order is never
-    //      refused by this ceiling.
-    // "Live" = active or executing. Both fail CLOSED: a count that cannot be read is a 503, never a pass.
-    // The class is decided from the SIGNED tokenIn and priceFeed (the message the signer was recovered from),
-    // and only once the chain holds 400 live orders of any class: below that the untrusted pool cannot be full,
-    // so the class (an on-chain read of the executor's feed registry) is not needed.
-    // The 503 answer reuses the sentence of the lookup above on purpose (no third new text on the site); its
-    // `code` tells the two apart.
+    //      a time, 25 per cycle, so 400 keeps an honest one's wait at 16 cycles;
+    //   3. a chain holds at most 2,000 live TRUSTED orders, the number the keeper asks every cycle.
+    // "Live" = active or executing. [goal 150b R2 / A114 S-3] The counts and the insert are ONE database function
+    // (create_order_within_ceilings, order-ceilings.ts) under advisory locks per chain and per wallet: requests that
+    // arrive together cannot all pass a ceiling. It fails CLOSED: missing, an error or a timeout is a 503, never an
+    // insert without the ceilings.
+    // The class is decided from the SIGNED tokenIn and priceFeed (the message the signer was recovered from), and
+    // only when the function says it is needed (the chain holds 400 live orders of any class): below that no pool
+    // can be full, so the class (an on-chain read of the executor's feed registry) is not read.
+    // The 503 answer reuses the sentence of the lookup above on purpose (no new text on the site); its `code`
+    // tells the two apart.
     const ceilingUnavailable = () => {
       logOutcome('error')
       return NextResponse.json(
@@ -934,36 +938,7 @@ export async function POST(req: NextRequest) {
         { status: 503 },
       )
     }
-    const ordersDb = supabase as unknown as OrdersDb
-    const walletLive = await countWalletLiveOrders(ordersDb, { wallet: body.wallet, chainId })
-    if (walletLive === null) return ceilingUnavailable()
-    if (walletLive >= MAX_LIVE_ORDERS_PER_WALLET) {
-      return NextResponse.json({ error: WALLET_ORDER_LIMIT_MESSAGE, code: 'wallet_order_limit' }, { status: 409 })
-    }
-    const chainLive = await countChainLiveOrders(ordersDb, { chainId })
-    if (chainLive === null) return ceilingUnavailable()
-    if (chainLive >= MAX_LIVE_UNTRUSTED_ORDERS) {
-      const orderTrust = await classifyNewOrder({ chainId, tokenIn: body.tokenIn, priceFeed: body.priceFeed })
-      if (orderTrust.trust === UNTRUSTED) {
-        const untrustedLive = await countUntrustedLiveOrders(ordersDb, { chainId, registry: orderTrust.registry })
-        if (untrustedLive === null) return ceilingUnavailable()
-        if (untrustedLive >= MAX_LIVE_UNTRUSTED_ORDERS) {
-          return NextResponse.json({ error: UNTRUSTED_POOL_FULL_MESSAGE, code: 'untrusted_pool_full' }, { status: 409 })
-        }
-      } else {
-        // [goal 150b R1.1] 2,000 live TRUSTED orders per chain (it can only bite once the chain holds 400 live orders).
-        const trustedLive = await countTrustedLiveOrders(ordersDb, { chainId, registry: orderTrust.countRegistry })
-        if (trustedLive === null) return ceilingUnavailable()
-        if (trustedLive >= MAX_LIVE_TRUSTED_ORDERS) {
-          return NextResponse.json({ error: TRUSTED_POOL_FULL_MESSAGE, code: 'trusted_pool_full' }, { status: 409 })
-        }
-      }
-    }
-
-    // Insert
-    const { data, error } = await supabase
-      .from('orders')
-      .insert({
+    const newRow: Record<string, unknown> = {
         wallet: body.wallet.toLowerCase(),
         order_type: orderTypeLabel,
         token_in: body.tokenIn.toLowerCase(),
@@ -998,25 +973,42 @@ export async function POST(req: NextRequest) {
         ...(floorTier !== null && floorTier !== 'onchain-feed'
           ? { floor_tier: floorTier, floor_ack_at: floorAckAt }
           : {}),
+        // The function writes 'active' whatever this says; kept so the row reads as it always did.
         status: 'active',
-      })
-      .select()
-      .single()
-
-    if (error) {
-      // [S-5] unique_order_hash (schema.sql) fires when a row already holds this SERVER hash: one written by this
-      // code, including a concurrent request for the same order that passed the signature lookup at the same time.
-      // A row written before PR #708 under other text does not fire it; the lookup above refuses that case [A86 S-3].
-      if (error.code === '23505') {
-        logOutcome('exists')
-        return NextResponse.json({ error: 'Order already exists (duplicate hash)' }, { status: 409 })
-      }
-      logOutcome('error')
-      return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    logOutcome('stored')
-    return NextResponse.json({ order: data }, { status: 201 })
+    const ordersDb = supabase as unknown as OrdersRpcDb
+    let created = await createOrderWithinCeilings(ordersDb, { row: newRow, trust: null })
+    if (created.kind === 'class_needed') {
+      const orderTrust = await classifyNewOrder({ chainId, tokenIn: body.tokenIn, priceFeed: body.priceFeed })
+      created = await createOrderWithinCeilings(ordersDb, { row: newRow, trust: orderTrust.trust, registry: orderTrust.countRegistry })
+    }
+    switch (created.kind) {
+      case 'created':
+        logOutcome('stored')
+        return NextResponse.json({ order: created.order }, { status: 201 })
+      case 'refused':
+        if (created.ceiling === 'wallet') {
+          return NextResponse.json({ error: WALLET_ORDER_LIMIT_MESSAGE, code: 'wallet_order_limit' }, { status: 409 })
+        }
+        if (created.ceiling === 'untrusted') {
+          return NextResponse.json({ error: UNTRUSTED_POOL_FULL_MESSAGE, code: 'untrusted_pool_full' }, { status: 409 })
+        }
+        return NextResponse.json({ error: TRUSTED_POOL_FULL_MESSAGE, code: 'trusted_pool_full' }, { status: 409 })
+      case 'duplicate':
+        // [S-5] unique_order_hash (schema.sql) fires when a row already holds this SERVER hash: one written by this
+        // code, including a concurrent request for the same order that passed the signature lookup at the same time.
+        // A row written before PR #708 under other text does not fire it; the lookup above refuses that case [A86 S-3].
+        logOutcome('exists')
+        return NextResponse.json({ error: 'Order already exists (duplicate hash)' }, { status: 409 })
+      case 'insert_error':
+        // The insert refused the row's own data: answered as before the function, with the database's message.
+        logOutcome('error')
+        return NextResponse.json({ error: created.message }, { status: 500 })
+      default:
+        // unavailable, or a second `class_needed` (the class was given): fail closed.
+        return ceilingUnavailable()
+    }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal error'
     return NextResponse.json({ error: msg }, { status: 500 })

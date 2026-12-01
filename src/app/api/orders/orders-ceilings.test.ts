@@ -1,12 +1,18 @@
 // @vitest-environment node
 /**
- * [ADR-028 §4.4 / goal 150 details C] POST /api/orders: the two ceilings at creation.
+ * [ADR-028 §4.4 / goal 150 details C, goal 150b R1-R2] POST /api/orders: the three ceilings at creation.
  *   1. 409 when the wallet already has 36 live orders on that chain (any class).
  *   2. 409 when the order is UNTRUSTED and the chain already has 400 live UNTRUSTED orders. A TRUSTED order is
  *      never refused by it.
- *   3. Both after the signature and the existing gates, before the insert; a database error on a count = 503.
- * The real route, real signatures, the in-memory orders table (which evaluates each ceiling filter against its
- * rows) and a fake `tokenUsdFeeds` reader standing in for the chain.
+ *   3. 409 when the order is TRUSTED and the chain already has 2,000 live TRUSTED orders. An UNTRUSTED order is
+ *      never refused by it.
+ *   4. [R2] Counted and inserted ATOMICALLY by the database function create_order_within_ceilings: parallel POSTs
+ *      cannot all pass a ceiling (pool 399 + 100, wallet 35 + 20, trusted 1,999 + 50: exactly one accepted). The
+ *      function missing or erroring is a 503, never an insert without the ceilings.
+ * The real route, real signatures, the in-memory orders table (orders-memory-db.ts, which models the function:
+ * the same ceilings over its rows, serialized per chain as the advisory lock serializes them) and a fake
+ * `tokenUsdFeeds` reader standing in for the chain. The SQL itself runs on Postgres in
+ * src/lib/order-engine/create-order-within-ceilings.pg.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -22,7 +28,8 @@ vi.hoisted(() => {
 vi.mock('@supabase/supabase-js', () => import('@/test-utils/orders-memory-db'))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })) }
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
+  return { ...actual, checkRateLimit: vi.fn(allow), checkRateLimitWithin: vi.fn(allow) } // [goal 150b R2.5]
 })
 vi.mock('@/lib/dca-freeze', () => ({ getDcaFreezeState: vi.fn(async () => ({ frozen: false })) }))
 vi.mock('@/lib/order-engine/token-on-chain', () => ({
@@ -73,13 +80,14 @@ const WALLET = account.address.toLowerCase()
 const FAKE_TOKEN = '0x00000000000000000000000000000000000bad01'
 const OTHER_WALLET = '0x00000000000000000000000000000000000a11ce'
 let salt = 0
+type Signer = typeof account
 
 /** A signed DCA order and its POST body. `chainId` 8453 signs under V3 (Base); 1 signs a v2 order (Mainnet). */
-async function signedBody({ tokenIn = FAKE_TOKEN, priceFeed = zeroAddress, chainId = 8453 }: { tokenIn?: string; priceFeed?: string; chainId?: number } = {}) {
+async function signedBody({ tokenIn = FAKE_TOKEN, priceFeed = zeroAddress, chainId = 8453, signer = account }: { tokenIn?: string; priceFeed?: string; chainId?: number; signer?: Signer } = {}) {
   const v3 = chainId !== 1
   const now = Math.floor(Date.now() / 1000)
   const base = {
-    owner: account.address, tokenIn, tokenOut: '0x3333333333333333333333333333333333333333', amountIn: 10n ** 18n, minAmountOut: 100n * 10n ** 18n,
+    owner: signer.address, tokenIn, tokenOut: '0x3333333333333333333333333333333333333333', amountIn: 10n ** 18n, minAmountOut: 100n * 10n ** 18n,
   }
   const tail = {
     orderType: 2, condition: 0, targetPrice: 0n, priceFeed, expiry: BigInt(now + 3600),
@@ -88,12 +96,12 @@ async function signedBody({ tokenIn = FAKE_TOKEN, priceFeed = zeroAddress, chain
   }
   const message = v3 ? { ...base, maxSlippageBps: 300, ...tail } : { ...base, ...tail }
   // One call for both schemas (v2 and v3 differ in one field), so the argument is not typed per schema.
-  const signature = await account.signTypedData({
+  const signature = await signer.signTypedData({
     domain: { name: 'TeraSwapOrderExecutor', version: v3 ? '3' : '2', chainId, verifyingContract: (v3 ? BASE_V3 : MAINNET_V2) as `0x${string}` },
     types: v3 ? ORDER_V3_EIP712_TYPES : ORDER_EIP712_TYPES, primaryType: 'Order', message,
   } as never)
   return {
-    wallet: account.address, chainId, tokenIn, tokenOut: base.tokenOut, router: tail.router, signature, orderHash: zeroHash,
+    wallet: signer.address, chainId, tokenIn, tokenOut: base.tokenOut, router: tail.router, signature, orderHash: zeroHash,
     amountIn: String(base.amountIn), minAmountOut: String(base.minAmountOut), tokenOutDecimals: 18,
     orderType: 'dca', priceCondition: 'above', targetPrice: '0', priceFeed, expiry: Number(tail.expiry), nonce: Number(tail.nonce),
     routerDataHash: zeroHash, dcaInterval: 3600, dcaTotal: 3, ...(v3 ? { maxSlippageBps: 300 } : {}),
@@ -118,6 +126,8 @@ function seed(count: number, row: { wallet?: string; chain_id?: number; status?:
   }
 }
 const inserted = () => db.rows.filter((r) => !String(r.id).startsWith('seed-'))
+/** `n` distinct signing wallets (each stays under the per-wallet ceiling). */
+const signers = (label: string, n: number) => Array.from({ length: n }, (_, i) => privateKeyToAccount(keccak256(toBytes(`${label} ${i}`))))
 
 beforeEach(() => {
   db.reset()
@@ -169,10 +179,11 @@ describe('ceiling 1: 36 live orders per wallet per chain, any class', () => {
     expect((await post(await signedBody())).status).toBe(201)
   })
 
-  it('the read is the wallet, the chain and the live statuses, 36 ids at most', async () => {
-    await post(await signedBody())
-    const read = db.ceilingReads[0]
-    expect(read).toMatchObject({ column: 'wallet', value: WALLET, filter: 'and(chain_id.eq.8453,status.in.(active,executing))', limit: 36 })
+  it('[R2] the creation is ONE call of the function, carrying the row the route built and no class below 400 live orders', async () => {
+    const res = await post(await signedBody())
+    expect(res.status).toBe(201)
+    expect(db.creations).toEqual([{ trust: null, trusted: null, answer: 'order' }])
+    expect(res.json.order).toMatchObject({ wallet: WALLET, chain_id: 8453, status: 'active', token_in: FAKE_TOKEN })
   })
 })
 
@@ -181,6 +192,7 @@ describe('ceiling 2: 400 live UNTRUSTED orders per chain', () => {
     seed(399)
     expect((await post(await signedBody())).status).toBe(201)
     expect(chainState.reads).toEqual([])
+    expect(db.creations.map((c) => c.answer)).toEqual(['order'])
   })
 
   it('400 live untrusted orders: an untrusted order is refused with 409 and the owner-approved message; nothing inserted', async () => {
@@ -189,6 +201,9 @@ describe('ceiling 2: 400 live UNTRUSTED orders per chain', () => {
     expect(res.status).toBe(409)
     expect(res.json).toEqual({ error: UNTRUSTED_POOL_FULL_MESSAGE, code: 'untrusted_pool_full' })
     expect(inserted()).toHaveLength(0)
+    // [R2] the first call needs the class, the second carries it and the chain's trusted tokens
+    expect(db.creations.map((c) => [c.trust, c.answer])).toEqual([[null, 'class_needed'], ['untrusted', 'untrusted']])
+    expect(db.creations[1].trusted).toEqual([{ token: WETH, feed: WETH_FEED }, { token: USDC, feed: USDC_FEED }].sort((a, b) => (a.token < b.token ? -1 : 1)))
   })
 
   it('a TRUSTED order is never refused by this ceiling, however full the pool is', async () => {
@@ -304,43 +319,71 @@ describe('[goal 150b R1.1] ceiling 3: 2,000 live TRUSTED orders per chain', () =
     expect(res.status).toBe(409)
     expect(res.json.code).toBe('trusted_pool_full')
   })
+})
 
-  it('the trusted-pool read fails: 503 order_limits_unavailable, nothing inserted', async () => {
-    seed(2_000, { token_in: USDC })
-    db.ceilingError = (r) => r.column === 'chain_id' && r.filter.startsWith('and(status.in.(active,executing),or(and(token_in.eq.')
-    const res = await post(await signedBody({ tokenIn: USDC }))
-    expect(res.status).toBe(503)
-    expect(res.json.code).toBe('order_limits_unavailable')
-    expect(inserted()).toHaveLength(0)
+describe('[goal 150b R2.3] parallel POSTs: exactly one passes a ceiling that has room for one', () => {
+  it('untrusted pool at 399 + 100 parallel POSTs (4 wallets x 25): exactly 1 accepted, 99 refused untrusted_pool_full', async () => {
+    seed(399)
+    const bodies = await Promise.all(signers('pool', 4).flatMap((s) => Array.from({ length: 25 }, () => signedBody({ signer: s }))))
+    const results = await Promise.all(bodies.map((b) => post(b)))
+    expect(results.filter((r) => r.status === 201)).toHaveLength(1)
+    expect(results.filter((r) => r.status === 409 && r.json.code === 'untrusted_pool_full')).toHaveLength(99)
+    expect(inserted()).toHaveLength(1)
+  })
+
+  it('wallet at 35 + 20 parallel POSTs: exactly 1 accepted, 19 refused wallet_order_limit', async () => {
+    seed(35, { wallet: WALLET })
+    const bodies = await Promise.all(Array.from({ length: 20 }, () => signedBody()))
+    const results = await Promise.all(bodies.map((b) => post(b)))
+    expect(results.filter((r) => r.status === 201)).toHaveLength(1)
+    expect(results.filter((r) => r.status === 409 && r.json.code === 'wallet_order_limit')).toHaveLength(19)
+    expect(db.rows.filter((r) => r.wallet === WALLET && r.status === 'active')).toHaveLength(36)
+  })
+
+  it('trusted pool at 1,999 + 50 parallel POSTs (2 wallets x 25): exactly 1 accepted, 49 refused trusted_pool_full', async () => {
+    seed(1_999, { token_in: USDC })
+    const bodies = await Promise.all(signers('trusted', 2).flatMap((s) => Array.from({ length: 25 }, () => signedBody({ signer: s, tokenIn: USDC }))))
+    const results = await Promise.all(bodies.map((b) => post(b)))
+    expect(results.filter((r) => r.status === 201)).toHaveLength(1)
+    expect(results.filter((r) => r.status === 409 && r.json.code === 'trusted_pool_full')).toHaveLength(49)
+    expect(inserted()).toHaveLength(1)
   })
 })
 
-describe('a count that cannot be read is a 503, never a pass', () => {
-  const cases: [string, (read: { column: string; filter: string }) => boolean, number][] = [
-    ['the wallet read', (r) => r.column === 'wallet', 0],
-    ['the chain read', (r) => r.column === 'chain_id' && r.filter === 'status.in.(active,executing)', 0],
-    ['an untrusted-pool read', (r) => r.column === 'chain_id' && r.filter.startsWith('and(status.in.(active,executing),'), 400],
+describe('[goal 150b R2.2] the function missing or failing is a 503, never an insert without the ceilings', () => {
+  const failures: [string, { code?: string; message: string }][] = [
+    ['the function is missing (PostgREST PGRST202)', { code: 'PGRST202', message: 'Could not find the function public.create_order_within_ceilings' }],
+    ['the function is missing (Postgres 42883)', { code: '42883', message: 'function does not exist' }],
+    ['a statement timeout (57014)', { code: '57014', message: 'canceling statement due to statement timeout' }],
+    ['an error without a code (the host cannot be reached)', { message: 'fetch failed' }],
   ]
-  for (const [name, failing, seeded] of cases) {
-    it(`${name} fails: 503 with code order_limits_unavailable, nothing inserted`, async () => {
-      seed(seeded)
-      db.ceilingError = failing
+  for (const [name, error] of failures) {
+    it(`${name}: 503 order_limits_unavailable, nothing inserted`, async () => {
+      db.creationError = error
       const res = await post(await signedBody())
       expect(res.status).toBe(503)
       expect(res.json).toEqual({ error: 'Could not check for an existing order. Try again shortly.', code: 'order_limits_unavailable' })
       expect(inserted()).toHaveLength(0)
     })
   }
+
+  it('the insert refused the row as a duplicate (23505): the existing 409; its own data (23502): the existing 500 with the message', async () => {
+    db.creationError = { code: '23505', message: 'duplicate key value violates unique constraint "unique_order_hash"' }
+    expect(await post(await signedBody())).toEqual({ status: 409, json: { error: 'Order already exists (duplicate hash)' } })
+    db.creationError = { code: '23502', message: 'null value in column "token_in_symbol" violates not-null constraint' }
+    expect(await post(await signedBody())).toEqual({ status: 500, json: { error: 'null value in column "token_in_symbol" violates not-null constraint' } })
+    expect(inserted()).toHaveLength(0)
+  })
 })
 
-describe('where the ceilings sit: after the signature and the existing gates, before the insert', () => {
-  it('a signature that does not match is refused before any ceiling read', async () => {
+describe('where the ceilings sit: after the signature and the existing gates, the last step', () => {
+  it('a signature that does not match is refused before any creation call', async () => {
     seed(36, { wallet: WALLET })
     const body = await signedBody()
     const res = await post({ ...body, amountIn: '2000000000000000000' })
     expect(res.status).toBe(400)
     expect(res.json.error).toBe('Signature mismatch')
-    expect(db.ceilingReads).toHaveLength(0)
+    expect(db.creations).toHaveLength(0)
   })
 
   it('an order that is already stored is answered "already exists", not with a ceiling message', async () => {
@@ -352,14 +395,11 @@ describe('where the ceilings sit: after the signature and the existing gates, be
     expect(res.json.error).toBe('Order already exists')
   })
 
-  it('an accepted order: the lookup, then the wallet read, then the chain read, then the insert', async () => {
+  it('an accepted order: the lookup, then one creation call', async () => {
     const res = await post(await signedBody())
     expect(res.status).toBe(201)
     expect(db.lookups).toHaveLength(1)
-    expect(db.ceilingReads.map((r) => [r.column, r.filter, r.limit])).toEqual([
-      ['wallet', 'and(chain_id.eq.8453,status.in.(active,executing))', 36],
-      ['chain_id', 'status.in.(active,executing)', 400],
-    ])
+    expect(db.creations).toHaveLength(1)
   })
 })
 

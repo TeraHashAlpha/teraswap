@@ -18,13 +18,15 @@
  * [A86 S-3] Those two cases used to reach the network (fake.supabase.co) after verification, and failed fast
  * because a POST is never retried. The route now looks up the signature (a GET) before the insert, and
  * postgrest-js retries a GET that fails on the network 3 times (1 s, 2 s, 4 s), past the 5 s test timeout. The
- * client is stubbed instead: the lookup finds no row, the insert fails as the unreachable host did (→ 500).
+ * client is stubbed instead: the lookup finds no row, the insert fails as the unreachable host did (→ 500; since
+ * goal 150b R2 the insert is a database function and its failure is a 503, fail closed).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { privateKeyToAccount } from 'viem/accounts'
 import { zeroHash } from 'viem'
 import { getOrderExecutorDomain } from '@/lib/order-engine/config'
+import { CREATE_ORDER_RPC, createOrderRpc, rpcResult } from '@/test-utils/order-create-rpc'
 
 const ENV0 = { ...process.env }
 beforeEach(() => {
@@ -41,17 +43,23 @@ afterEach(() => { process.env = { ...ENV0 } })
 // endpoint in tests (and the in-memory fallback would 429 multi-POST suites).
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
   return {
     ...actual,
-    checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })),
+    checkRateLimit: vi.fn(allow),
+    checkRateLimitWithin: vi.fn(allow), // [goal 150b R2.5] what the route calls
   }
 })
 
 // No database in this test (see the header): rate-limit RPC allows, the signature lookup finds no row, the insert
-// fails like the unreachable host it used to reach.
+// fails like the unreachable host it used to reach. [goal 150b R2] The insert is the creation function now: the same
+// insert stub answers it (order-create-rpc.ts), and its error without a SQLSTATE is a 503 (fail closed).
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
-    rpc: async () => ({ data: true, error: null }),
+    rpc: (fn: string, args: Record<string, unknown>) =>
+      fn === CREATE_ORDER_RPC
+        ? createOrderRpc(() => ({ select: () => ({ single: async () => ({ data: null, error: { message: 'no database in this test' } }) }) }), args)
+        : rpcResult(() => ({ data: true, error: null })),
     from: () => ({
       select: () => ({ eq: () => ({ or: () => ({ limit: () => ({ abortSignal: async () => ({ data: [], error: null }) }) }) }) }),
       insert: () => ({ select: () => ({ single: async () => ({ data: null, error: { message: 'no database in this test' } }) }) }),

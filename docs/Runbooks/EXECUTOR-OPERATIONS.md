@@ -366,6 +366,26 @@ malformed value means DCA is frozen for that cycle (`DCA-FREEZE.md`). Before dep
 row exists and is readable with the keeper's service key:
 `SELECT id, frozen FROM circuit_breaker WHERE id = 'dca';` must return one row.
 
+### The creation ceilings are one database function (apply it BEFORE the merge)
+
+`POST /api/orders` counts and inserts in ONE call of `create_order_within_ceilings`
+(`supabase/migrations/20261201180000_add_create_order_within_ceilings.sql`), under advisory locks per chain and
+per wallet: requests that arrive together cannot pass a ceiling (36 per wallet per chain, 400 untrusted and 2,000
+trusted per chain, live = `active` or `executing`). Without the function the route refuses EVERY new order with a
+503 (`order_limits_unavailable`); it never inserts without the ceilings.
+
+1. **Before the PR is merged**, in the Supabase SQL editor of the live project: check that
+   `20261011120000_orders_floor_tier_consent.sql` is applied (`floor_tier` exists), then run the new migration
+   file as it is. It creates one function and nothing else; it is safe to run twice.
+2. Check it: `SELECT proname FROM pg_proc WHERE proname = 'create_order_within_ceilings';` returns one row, and
+   `SELECT has_function_privilege('anon', 'create_order_within_ceilings(jsonb, text, jsonb)', 'execute');` is `false`.
+3. Merge and deploy. A first order creation on the site answers 201.
+
+**Rollback.** Roll the site back to the previous deploy FIRST (it inserts directly, without the function), then, if
+the function itself must go: `DROP FUNCTION IF EXISTS public.create_order_within_ceilings(jsonb, text, jsonb);`.
+Dropping it while the new route is live stops all order creation (503). No table, column or row is touched by
+the migration, so nothing else is undone.
+
 ### Limits, in one place
 
 | Limit | Value | Where |

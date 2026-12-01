@@ -52,9 +52,14 @@ vi.mock('@supabase/supabase-js', () => ({
 
 // ── KV rate limiter mock (constants kept real) ──────────────────────────────
 const mockCheckRateLimit = vi.fn(async (..._args: unknown[]) => ({ allowed: true, remaining: 9, resetAt: Date.now() + 60_000 }))
+// [goal 150b R2.5] POST /api/orders calls checkRateLimitWithin (a 1 s gate on a hung KV); the same mock answers both.
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...args) }
+  return {
+    ...actual,
+    checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...args),
+    checkRateLimitWithin: (...args: unknown[]) => mockCheckRateLimit(...args),
+  }
 })
 
 vi.mock('@/lib/dca-freeze', () => ({
