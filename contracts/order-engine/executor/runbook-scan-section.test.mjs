@@ -46,8 +46,8 @@ test("the example `scan` line has the shape formatScanLine writes: the same fiel
 test("every alert kind the scan, the reconcile step and the watchdog can send has a row in § 9", () => {
   const kinds = new Set()
   for (const m of EXECUTOR.matchAll(/scanAlert\(\s*"([a-z-]+)"/g)) kinds.add(m[1])
-  for (const m of EXECUTOR.matchAll(/kind: "((?:reconcile|long)-[a-z-]+)"/g)) kinds.add(m[1])
-  assert.deepEqual([...kinds].sort(), ["long-cycle", "memory", "reconcile-pending", "reconcile-unresolved", "scan-read-failed", "trusted-ceiling", "trusted-pool", "trusted-read-failed", "untrusted-pool"])
+  for (const m of EXECUTOR.matchAll(/kind: "((?:boot-reconcile|reconcile|long)-[a-z-]+)"/g)) kinds.add(m[1])
+  assert.deepEqual([...kinds].sort(), ["boot-reconcile-unresolved", "long-cycle", "memory", "reconcile-pending", "reconcile-unresolved", "scan-read-failed", "trusted-ceiling", "trusted-pool", "trusted-read-failed", "untrusted-pool"])
   for (const kind of kinds) assert.ok(section9().includes(`| \`${kind}\` |`), `§ 9 has no row for the alert ${kind}`)
 })
 

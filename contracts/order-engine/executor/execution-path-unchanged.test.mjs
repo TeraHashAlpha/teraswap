@@ -29,7 +29,10 @@ function loopBody(src, header) {
 
 // The lines this change ADDS inside the loop. Each carries the marker `[ADR-028` and does one of two things:
 // tells the ready list what the path did with a row, or hands a sent transaction to the reconcile step.
+// [goal 150b R3.4] CHANGED EXPECTATION: ONE MORE ADDED LINE, THE FIRST: A STOP SIGNAL TAKES NO NEW ORDER (the one before
+// it finished its send and its writes). It only ends the loop early, before a row is taken, as MAX_BATCH does.
 const ADDED_LINES = [
+  "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
   'if (gasTier.tier === "SKIP") pathStoppedAt = dbOrder.id // [ADR-028 §4.5] this row and the rows after it keep their place',

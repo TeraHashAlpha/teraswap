@@ -355,10 +355,25 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 | `scan-read-failed` | the keeper could not read all its active orders this cycle | Supabase status; the service key. Orders it did read are still examined. |
 | `trusted-read-failed` | no trusted order got an answer from the RPC this cycle | The RPC: § 7 if the key is rejected. Nothing was changed; they are asked again next cycle. |
 | `trusted-ceiling` | more than 2,000 active trusted orders | Each is now asked every few cycles instead of every cycle. Find who created them. |
-| `memory` | the keeper process holds more than 200 MB of resident memory | pm2 restarts it at 256 MB (`max_memory_restart`, never raised) and V8 stops at a 160 MB heap (`node_args`); between cycles the keeper keeps about 31 MB at 2,400 orders. `pm2 describe <app>` for the trend; the alert names the number of active orders read. |
+| `memory` | the keeper process holds more than 200 MB of resident memory | pm2 restarts it at 256 MB (`max_memory_restart`, never raised) and V8 stops at a 160 MB heap (`node_args`); between cycles the keeper keeps about 31 MB at 2,400 orders. `pm2 describe <app>` for the trend; the alert names the number of active orders read. A restart loses no fill: rows left `executing` are reconciled from the chain at boot (below). |
+| `boot-reconcile-unresolved` | a new keeper process could not check, in 20 cycles, whether the orders the previous process left `executing` were filled on the chain | They are released to the normal flow. Run `list-missing-fills.mjs` from the time of the restart and `backfill-execution.mjs` for any fill it lists. The RPC (getLogs) or Supabase was failing: § 7. |
 | `long-cycle` | one cycle has run for more than 5 minutes | It is NOT ended (it may be waiting for a transaction it sent). `pm2 logs` shows what it is waiting for. No other order is examined until it ends. Repeats hourly. |
 | `reconcile-pending` | a fill's record is still owed after 20 cycles (the writes keep failing) | Supabase. The order stays held and is retried every cycle, with no limit. |
 | `reconcile-unresolved` | a sent transaction still has no receipt after 20 cycles | Look the transaction up on the explorer. The order is released; if the transaction lands later, record it with `list-missing-fills.mjs` / `backfill-execution.mjs`. |
+
+### Stops, restarts and the order in flight
+
+- **Stop / restart** (`pm2 stop|restart`, a deploy, the 256M memory restart): pm2 sends SIGINT. The keeper starts no
+  new order; the order in flight finishes its send, its receipt and its writes; the running cycle ends; the process
+  exits 0 (`Shut down cleanly` in the log). pm2 waits `kill_timeout` = 200 s before it kills it (viem's receipt wait
+  is 180 s). A second signal exits at once.
+- **Boot.** Before anything can unlock them, a new process looks up on the chain every row of its chain left
+  `executing`: the executor's `OrderExecuted` events for those orders since shortly before their lock. A fill found
+  is recorded (`Boot reconcile: order … the chain holds its fill`), exactly once; a row with no fill is released to
+  the normal flow (unlocked by the 60 s stale-lock rule); while a transaction of this keeper is still pending, or the
+  chain cannot be read, the rows stay held and no stale lock is released. After 20 cycles: alert
+  `boot-reconcile-unresolved`.
+- A stale-lock release that fails is a read error of the cycle (`WARNING: stale locks NOT released`); the cycle goes on.
 
 ### What changed for the freeze flag
 

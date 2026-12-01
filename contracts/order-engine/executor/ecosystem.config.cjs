@@ -51,6 +51,11 @@ const shared = {
   autorestart: true,
   watch: false,
   max_memory_restart: '256M',   // unchanged (goal 150b: never raised)
+  // [goal 150b R3.4] On stop / restart pm2 sends SIGINT and waits this long before it kills the process. The keeper
+  // then starts no new order and lets the one in flight finish its send, its receipt and its writes (shutdown.js).
+  // 200 s (owner, 2026-12-01): viem's receipt wait gives up after 180 s, plus 20 s for the two writes. A normal stop
+  // exits within seconds, as soon as the running cycle ends. A process killed anyway is reconciled at the next boot.
+  kill_timeout: 200000,
   // Logging
   log_date_format: 'YYYY-MM-DD HH:mm:ss',
   merge_logs: true,

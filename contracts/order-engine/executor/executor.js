@@ -99,6 +99,7 @@ import {
   zeroAddress,
   encodeFunctionData,
   decodeFunctionResult,
+  hashStruct,
 } from "viem"
 import { createServer } from "http"
 import { createExecutorAccount } from "./kms-signer.js"  // [C-02/B-01] HSM/KMS support
@@ -138,6 +139,10 @@ import { RECONCILE_FILL, RECONCILE_MAX_CYCLES, RECONCILE_RECEIPT, createReconcil
 // about an order is dropped only after TWO complete reads without it, ops alerts repeat at most hourly, and
 // each cycle logs one `scan …` line whose numbers /health repeats (scan-housekeeping.js).
 import { readDcaFreeze } from "./freeze-read.js"
+// [goal 150b R3.4, R3.5 / A114 S-1] A stop lets the order in flight finish (shutdown.js), and a new process reconciles
+// the rows the previous one left `executing` from the chain before anything can unlock them (boot-reconcile.js).
+import { createShutdown } from "./shutdown.js"
+import { createBootReconcile } from "./boot-reconcile.js"
 import { RSS_ALERT_ABOVE_BYTES, createAbsenceTracker, createAlertGate, emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { ExecutorMonitor } from "./monitor.js"            // [EX-MON] Prometheus + Telegram
 // [DCA-OBS] Freeze-urgency scoring + Telegram alert builders (pure/fail-safe modules).
@@ -419,7 +424,13 @@ const scanState = {
   absence: { infra: createAbsenceTracker(), scan: createAbsenceTracker() },
   alerts: createAlertGate({ now: () => Date.now() }),
   now: emptyScanStats(UNTRUSTED_POOL_MAX),
+  // [goal 150b R3.5] The rows the previous process left `executing`, reconciled from the chain before any unlock.
+  boot: createBootReconcile({ chainId: CHAIN_ID }),
 }
+
+// [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
+// (the handlers are at the end of this file; main() attaches the cycle loop).
+const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg) })
 
 // [ADR-028 §4.7] The executor's own count of executions of a DCA order (public mapping, v2 and v3).
 const DCA_EXECUTIONS_ABI = [
@@ -1538,23 +1549,121 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
   }
 }
 
+/**
+ * Rows locked (`executing`) for more than LOCK_TIMEOUT_MS go back to `active`.
+ * [goal 150b R3.6 / A114] Never throws: a network error or a refused write is a read error of the cycle (it returns
+ * false), not the end of the cycle; the rows are released by a later cycle.
+ * [goal 150b R3.5] Nothing is unlocked before the boot reconcile has read the rows the previous process left
+ * `executing` (it returns true without a write), and the rows it still holds are left out, as the reconcile list's.
+ * @returns {Promise<boolean>} false when the write failed
+ */
 async function unlockStaleOrders() {
+  const bootHeld = scanState.boot.heldIds()
+  if (bootHeld === null) return true
   const cutoff = new Date(Date.now() - LOCK_TIMEOUT_MS).toISOString()
   // [ADR-028 §4.7] An order whose fill is still to be reconciled is left as it is until the chain was read.
-  const held = scanState.reconcile.ids()
-  await supabaseFetch(
-    // [CHORE-ORDER-API-CHAIN-AWARE] Chain-scope the stale-unlock so a per-chain keeper only releases
-    // its OWN in-flight rows, never another chain's keeper's locked rows.
-    `orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&updated_at=lt.${cutoff}${held.length > 0 ? `&id=not.in.(${held.join(",")})` : ""}`,
-    {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        status: "active",
-        updated_at: new Date().toISOString(),
-      }),
+  const held = [...new Set([...scanState.reconcile.ids(), ...bootHeld])]
+  try {
+    const res = await supabaseFetch(
+      // [CHORE-ORDER-API-CHAIN-AWARE] Chain-scope the stale-unlock so a per-chain keeper only releases
+      // its OWN in-flight rows, never another chain's keeper's locked rows.
+      `orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&updated_at=lt.${cutoff}${held.length > 0 ? `&id=not.in.(${held.join(",")})` : ""}`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "active",
+          updated_at: new Date().toISOString(),
+        }),
+      }
+    )
+    if (!res.ok) {
+      log(`  WARNING: stale locks NOT released (HTTP ${res.status}) -- tried again next cycle`)
+      return false
     }
-  )
+    return true
+  } catch (err) {
+    log(`  WARNING: stale locks NOT released (${redactError(err, { max: 80 })}) -- tried again next cycle`)
+    return false
+  }
+}
+
+/** [goal 150b R3.5] The order a row signs, as the executor hashes it (getOrderHash = EIP-712 hashStruct), and its executor. */
+function orderTargetOf(row) {
+  const od = row.order_data
+  if (!od || typeof od !== "object") return null
+  const route = resolveExecutorRouting({
+    orderData: od,
+    v2Address: CONTRACT_ADDRESS,
+    v2Abi: ORDER_EXECUTOR_ABI,
+    v3Address: V3_CONTRACT_ADDRESS,
+    v3Abi: ORDER_EXECUTOR_V3_ABI,
+  })
+  if (!route.ok || (!route.isV3 && !CONTRACT_ADDRESS)) return null
+  const fields = route.execAbi.find((f) => f.name === "canExecute").inputs[0].components.map(({ name, type }) => ({ name, type }))
+  return {
+    orderHash: hashStruct({ data: buildOrderStruct(od, route.isV3), primaryType: "Order", types: { Order: fields } }),
+    address: route.execAddress,
+  }
+}
+
+/**
+ * [goal 150b R3.5 / A114 S-1] The first cycles of a process: the rows the previous process left `executing` are looked
+ * up on the chain (boot-reconcile.js). A fill found goes to the reconcile list and is recorded this same cycle, exactly
+ * once; a row with no fill (and no transaction of ours still pending) is released to the normal flow. Until then those
+ * rows are held: no unlock touches them. Never throws.
+ */
+async function runBootReconcile(publicClient, walletAddress) {
+  let r
+  try {
+    r = await scanState.boot.step({
+      readExecuting: async () => {
+        const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.json()
+      },
+      target: (row) => orderTargetOf(row),
+      getBlockNumber: () => publicClient.getBlockNumber(),
+      getLogs: ({ address, orderHashes, fromBlock, toBlock }) =>
+        publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash: orderHashes }, fromBlock, toBlock }),
+      pendingTransactions: async () => {
+        if (!walletAddress) throw new Error("no keeper wallet")
+        const [pending, latest] = await Promise.all([
+          publicClient.getTransactionCount({ address: walletAddress, blockTag: "pending" }),
+          publicClient.getTransactionCount({ address: walletAddress, blockTag: "latest" }),
+        ])
+        return Number(pending) - Number(latest)
+      },
+      nowSec: () => Math.floor(Date.now() / 1000),
+    })
+  } catch {
+    r = { fills: [], released: [], readErrors: 1, outcome: "error" }
+  }
+  scanState.now.readErrors += r.readErrors
+  const atIso = new Date().toISOString()
+  for (const f of r.fills) {
+    scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null })
+    stats.bootReconciled++
+    log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... was left executing and the chain holds its fill (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now`)
+  }
+  if (r.outcome === "unresolved") {
+    log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
+    try {
+      await alertOps(
+        {
+          kind: "boot-reconcile-unresolved",
+          detail:
+            `On chain ${CHAIN_ID}, ${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. ` +
+            `They are released to the normal flow. If one of them was filled, its record is missing: run list-missing-fills.mjs / backfill-execution.mjs. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+        },
+        TIER_WARN_THRESHOLD,
+      )
+    } catch { /* alert is best-effort */ }
+  } else if (r.released.length > 0) {
+    log(`  Boot reconcile: ${r.released.length} order(s) left executing have no fill on the chain -- released to the normal flow`)
+  } else if (r.outcome === "error" || r.outcome === "pending" || r.outcome === "waiting") {
+    log(`  Boot reconcile: ${r.outcome} -- the orders left executing stay held (tried again next cycle)`)
+  }
 }
 
 // [CHORE-KEEPER-RECORD-EXECUTIONS] The per-fill order_executions write now lives in
@@ -2035,10 +2144,13 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a
   // transaction was sent, or its receipt could not be read). The chain is asked what happened, and that is
   // recorded before anything else (the stale-lock release below included) touches those rows.
+  // [goal 150b R3.5 / A114 S-1] Before that, in a new process: the rows the previous process left `executing` are
+  // looked up on the chain; a fill found joins the reconcile list just below. Until then no unlock touches them.
+  if (!scanState.boot.done()) await runBootReconcile(publicClient, walletAddress)
   if (scanState.reconcile.size > 0) await reconcilePending(publicClient)
 
-  // 0. Unlock stale orders
-  await unlockStaleOrders()
+  // 0. Unlock stale orders [goal 150b R3.6: a failure is a read error of this cycle, never its end]
+  if (!(await unlockStaleOrders())) scanState.now.readErrors++
 
   // 1. Read EVERY active order of this chain [ADR-028 §4.2]
   const scanRead = await readActiveOrders()
@@ -2058,12 +2170,12 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return Math.max(1, scanState.lastActiveCount)
   }
 
-  if (scanState.reconcile.size > 0 && orders.length === 0 && !scanRead.error) {
+  if ((scanState.reconcile.size > 0 || !scanState.boot.done()) && orders.length === 0 && !scanRead.error) {
     // [ADR-028 §4.7] No active order, but a fill is still to be reconciled: the keeper stays in its ACTIVE
-    // cadence (a full cycle every poll) until it is.
+    // cadence (a full cycle every poll) until it is. [goal 150b R3.5] So while the boot reconcile is not done.
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
     reportScan(0)
-    return scanState.reconcile.size
+    return Math.max(1, scanState.reconcile.size)
   }
 
   if (orders.length === 0) {
@@ -2136,6 +2248,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   for (const dbOrder of readyBatch) {
     if (executed >= MAX_BATCH) break
+    if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)
     pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took
 
     // [ADR-026] Set the moment writeContract returns a hash: the catch below needs to know whether
@@ -2961,6 +3074,8 @@ const stats = {
   // transactions that still had no receipt after RECONCILE_MAX_CYCLES cycles
   reconciled: 0,
   reconcileUnresolved: 0,
+  // [goal 150b R3.5] fills found on the chain for rows a previous process left `executing` (then recorded by reconcile)
+  bootReconciled: 0,
   // [ADR-028 §4.8] the last cycle's `scan …` line as numbers (null before the first cycle), and the reads
   // that failed since this process started
   scan: null,
@@ -3384,6 +3499,8 @@ async function main() {
     },
   })
   stats.cycleState = () => cycleLoop.state()
+  // [goal 150b R3.4] A stop signal waits for the running cycle to end, then exits.
+  shutdown.attach(cycleLoop)
 
   // Run immediately (a throw here is fatal, as before), then one tick after another
   await cycleLoop.runFirst()
@@ -3393,14 +3510,15 @@ async function main() {
 }
 
 // Handle graceful shutdown
+// [goal 150b R3.4 / A114 S-1] It used to exit at once, so a stop between a send and its writes left a fill unrecorded.
+// The first signal lets the running cycle (and the order in flight) finish, then exits 0; a second one exits at once
+// (shutdown.js). ecosystem.config.cjs gives the process 200 s (kill_timeout) before it is killed.
 process.on("SIGINT", () => {
-  log("Shutting down executor...")
-  process.exit(0)
+  void shutdown.onSignal("SIGINT")
 })
 
 process.on("SIGTERM", () => {
-  log("Shutting down executor...")
-  process.exit(0)
+  void shutdown.onSignal("SIGTERM")
 })
 
 main().catch(async (err) => {

@@ -51,6 +51,8 @@ export function createCycleLoop({
   let startedAt = null
   let ticks = 0
   let longCycles = 0
+  /** [goal 150b R3.4] Resolved when the running tick ends (shutdown waits for it). */
+  let idleWaiters = []
 
   /** One tick, under the watchdog. Returns false (and runs nothing) if a tick is already running. */
   async function tick({ rethrow = false } = {}) {
@@ -85,6 +87,9 @@ export function createCycleLoop({
     } finally {
       clearTimer(dog)
       running = false
+      const waiters = idleWaiters
+      idleWaiters = []
+      for (const resolve of waiters) resolve()
     }
     return true
   }
@@ -111,6 +116,11 @@ export function createCycleLoop({
     stop() {
       stopped = true
       clearTimer(nextTimer)
+    },
+    /** [goal 150b R3.4] Resolves when no tick is running: at once when none is, else when the running one ends. */
+    idle() {
+      if (!running) return Promise.resolve()
+      return new Promise((resolve) => idleWaiters.push(resolve))
     },
     /** For /health. */
     state() {

@@ -217,14 +217,16 @@ describe("one `scan` line per cycle, and the same numbers in /health", () => {
     world.db.fail = (req) => (req.method === "GET" && req.table === "orders" ? { status: 503 } : null)
     await world.cycle()
     assert.equal(scanLines(world).length, 1)
-    assert.match(scanLines(world)[0], / read_errors=1$/)
+    // [goal 150b R3.5] CHANGED EXPECTATION: READ_ERRORS=2, WAS 1. Every orders read fails here, and the FIRST cycle of a
+    // process now makes two: the boot reconcile's read of the rows left `executing`, and the active-orders page.
+    assert.match(scanLines(world)[0], / read_errors=2$/)
     world.db.fail = () => null
     let n = 0
     world.chain.fail = (info) => (info.kind === "multicall" && ++n === 1 ? transportError() : null) // the first batch fails, its 100 single calls answer
     await world.cycle()
     assert.equal(scanLines(world).length, 2)
     assert.match(scanLines(world)[1], /scan trusted=120 asked=120 .* read_errors=1$/)
-    assert.equal(world.mod.stats.scanReadErrors, 2)
+    assert.equal(world.mod.stats.scanReadErrors, 3) // CHANGED EXPECTATION: 3, WAS 2 (the boot read above)
   })
 
   test("the /health handler serves the scan numbers and the totals", () => {

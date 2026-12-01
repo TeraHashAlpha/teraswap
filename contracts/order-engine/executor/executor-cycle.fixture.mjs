@@ -29,6 +29,7 @@ import {
   encodeAbiParameters,
   encodeEventTopics,
   encodeFunctionResult,
+  hashStruct,
   keccak256,
   toHex,
 } from "viem"
@@ -587,8 +588,20 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     },
     async waitForTransactionReceipt({ hash }) {
       guard({ method: "waitForTransactionReceipt", kind: "receipt", ids: [hash] })
+      // [goal 150b R3.5] The process dies here, between the send and the writes: the wait never ends.
+      if (chain.hangReceipts) return new Promise(() => {})
       if (chain.receiptUnavailable) throw transportError()
       return chain.receipts.get(hash)
+    },
+    async getBlockNumber() {
+      guard({ method: "getBlockNumber", kind: "block", ids: [] })
+      return chain.block
+    },
+    /** [goal 150b R3.5] The keeper wallet's nonce: "pending" counts every transaction sent, "latest" only the mined ones. */
+    async getTransactionCount({ blockTag }) {
+      guard({ method: "getTransactionCount", kind: "nonce", ids: [] })
+      const mined = [...chain.receipts.values()].filter((r) => !r.pending).length
+      return blockTag === "pending" ? chain.fills.length : mined
     },
     async getTransactionReceipt({ hash }) {
       guard({ method: "getTransactionReceipt", kind: "receipt", ids: [hash] })
@@ -603,7 +616,9 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
         if (r.pending || r.status !== "success") continue
         for (const lg of r.logs) {
           if (lg.address.toLowerCase() !== String(address).toLowerCase()) continue
-          if (args?.orderHash && lg.topics[1].toLowerCase() !== String(args.orderHash).toLowerCase()) continue
+          // an indexed argument may be one value or a list of values (any of them), as in eth_getLogs
+          const wanted = args?.orderHash === undefined ? null : (Array.isArray(args.orderHash) ? args.orderHash : [args.orderHash]).map((h) => String(h).toLowerCase())
+          if (wanted && !wanted.includes(lg.topics[1].toLowerCase())) continue
           if (fromBlock !== undefined && lg.blockNumber < fromBlock) continue
           if (toBlock !== undefined && lg.blockNumber > toBlock) continue
           out.push(lg)
@@ -613,8 +628,15 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     },
   }
 
-  /** The order hash the fake chain gives a signed order (stands in for the executor's getOrderHash). */
-  chain.orderHashOf = (nonce) => keccak256(toHex(`fixture-order-${nonce}`))
+  /**
+   * The executor's getOrderHash of a signed order: EIP-712 hashStruct("Order", struct) under the schema of the executor
+   * it was sent to (v3 has maxSlippageBps). [goal 150b R3.5] Real, so the keeper can find a fill by its order hash.
+   */
+  const orderFields = (abi) => abi.find((f) => f.name === "canExecute").inputs[0].components.map(({ name, type }) => ({ name, type }))
+  chain.orderHashOf = (struct) => {
+    const abi = abis.find((a) => orderFields(a).some((f) => f.name === "maxSlippageBps") === Object.hasOwn(struct, "maxSlippageBps"))
+    return hashStruct({ data: struct, primaryType: "Order", types: { Order: orderFields(abi) } })
+  }
 
   chain.walletClient = {
     account: { address: KEEPER_WALLET },
@@ -627,7 +649,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
       const hash = keccak256(toHex(`tx-${nonce}-${chain.fills.filter((f) => f.nonce === nonce).length + 1}`))
       chain.block += 1n
       const reverted = stateOf(nonce).txReverts === true
-      const orderHash = chain.orderHashOf(nonce)
+      const orderHash = chain.orderHashOf(args[0])
       const isDca = Number(args[0].orderType) === 2
       const logs = reverted
         ? []
@@ -667,15 +689,17 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
  * Wire a fake database and a fake chain to one loaded executor and replace global fetch while it is in use.
  * `world.cycle()` runs ONE shipped executeCycle and then moves the clock 30 s forward.
  */
-export function createWorld({ loaded, rows = [], registry, abis }) {
-  const db = createFakeDb(rows)
-  const chain = createFakeChain({ registry, abis })
-  const telegram = []
-  const other = []
+export function createWorld({ loaded, rows = [], registry, abis, from = null }) {
+  // [goal 150b R3.5] `from`: a world whose keeper process "died": this new loaded keeper (a restart) works on the SAME
+  // database, chain, swap API and Telegram (its clock and logs are its own).
+  const db = from ? from.db : createFakeDb(rows)
+  const chain = from ? from.chain : createFakeChain({ registry, abis })
+  const telegram = from ? from.telegram : []
+  const other = from ? from.other : []
   // The swap API and the two off-chain price sources a DCA fill needs (executor loaded with
   // TERASWAP_API_URL = FAKE_API_URL). `api.swap(body)` / `api.quote(params)` may be replaced by a test and
   // return { status, json }.
-  const api = {
+  const api = from ? from.api : {
     prices: new Map([[USDC, 1], [WETH, 3000]]),
     requests: [],
     out(body) {
