@@ -9,7 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-import { SCAN_PAGE_SIZE, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, TRUSTED_CHUNK } from "./order-scan.js"
+import { SCAN_PAGE_SIZE, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, TRUSTED_CHUNK, TRUSTED_POOL_ALERT_ABOVE, TRUSTED_POOL_MAX } from "./order-scan.js"
 import { STRIKES_TO_FAIL, UNTRUSTED_BUDGET, UNTRUSTED_GAS_LIMIT, UNTRUSTED_POOL_ALERT_ABOVE, UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
 import { RECONCILE_MAX_CYCLES } from "./reconcile.js"
 import { emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
@@ -47,7 +47,7 @@ test("every alert kind the scan, the reconcile step and the watchdog can send ha
   const kinds = new Set()
   for (const m of EXECUTOR.matchAll(/scanAlert\(\s*"([a-z-]+)"/g)) kinds.add(m[1])
   for (const m of EXECUTOR.matchAll(/kind: "((?:reconcile|long)-[a-z-]+)"/g)) kinds.add(m[1])
-  assert.deepEqual([...kinds].sort(), ["long-cycle", "reconcile-pending", "reconcile-unresolved", "scan-read-failed", "trusted-ceiling", "trusted-read-failed", "untrusted-pool"])
+  assert.deepEqual([...kinds].sort(), ["long-cycle", "reconcile-pending", "reconcile-unresolved", "scan-read-failed", "trusted-ceiling", "trusted-pool", "trusted-read-failed", "untrusted-pool"])
   for (const kind of kinds) assert.ok(section9().includes(`| \`${kind}\` |`), `§ 9 has no row for the alert ${kind}`)
 })
 
@@ -64,6 +64,7 @@ test("the limits in § 9 are the code's", () => {
   assert.ok(s.includes(`| Trusted batch / ceiling | ${TRUSTED_CHUNK} per call / ${thousands(TRUSTED_CEILING)} per cycle |`))
   assert.ok(s.includes(`| Untrusted per cycle / gas limit / strikes | ${UNTRUSTED_BUDGET} / ${thousands(UNTRUSTED_GAS_LIMIT)} / ${STRIKES_TO_FAIL} |`))
   assert.ok(s.includes(`| Untrusted orders per chain, at creation | ${UNTRUSTED_POOL_MAX} (alert above ${UNTRUSTED_POOL_ALERT_ABOVE}) |`))
+  assert.ok(s.includes(`| Trusted orders per chain, at creation | ${thousands(TRUSTED_POOL_MAX)} (alert above ${thousands(TRUSTED_POOL_ALERT_ABOVE)}) |`))
   assert.ok(s.includes(`| Reconcile hold for a missing receipt | ${RECONCILE_MAX_CYCLES} cycles |`))
   const maxBatch = Number(/^const MAX_BATCH = (\d+)/m.exec(EXECUTOR)?.[1])
   assert.ok(s.includes(`| Rows the path takes / executes per cycle | ${maxBatch * 3} / ${maxBatch} |`))
@@ -71,6 +72,7 @@ test("the limits in § 9 are the code's", () => {
   // the ceilings the API enforces are the same numbers (src/lib/order-engine/order-ceilings.ts)
   const ceilings = readFileSync(new URL("../../../src/lib/order-engine/order-ceilings.ts", import.meta.url), "utf-8")
   assert.match(ceilings, new RegExp(`export const MAX_LIVE_UNTRUSTED_ORDERS = ${UNTRUSTED_POOL_MAX}\\b`))
+  assert.match(ceilings, new RegExp(`export const MAX_LIVE_TRUSTED_ORDERS = ${thousands(TRUSTED_POOL_MAX).replace(",", "_")}\\b`))
   const perWallet = Number(/export const MAX_LIVE_ORDERS_PER_WALLET = (\d+)/.exec(ceilings)?.[1])
   assert.ok(s.includes(`| Live orders per wallet per chain, at creation | ${perWallet} |`))
 })

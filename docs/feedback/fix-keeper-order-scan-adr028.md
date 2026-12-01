@@ -1,5 +1,29 @@
 # fix/keeper-order-scan-adr028 (goal 150, ADR-028)
 
+## Round 2 (goal 150b, audit A114 0C/4H at `91ff35cb`)
+Spec: `goals/150b-details.md` (binding, R1 to R6), `audits/A114-pr746-round1-findings.md`. origin/main `6160a38b` (PR #745) merged
+first (`e37f8fb2`, ordinary merge, no file in common); `npm ci` at the root and in the keeper folder.
+
+### Checklist (round 2)
+- [ ] 1. Trusted ceiling and pool alerts (R1)
+- [ ] 2. Atomic ceilings: migration, route, parallel-POST test, runbook (R2)
+- [ ] 3. Memory bounds, memory test and alert (R3.1 to R3.3)
+- [ ] 4. Shutdown, boot reconcile, guarded unlock (R3.4 to R3.6)
+- [ ] 5. Ready list two-read rule, kept turn, the sequence test, re-measured property test (R4)
+- [ ] 6. Own-reason refusals, creation refusal, alert cooldown (R5)
+- [ ] 7. Lows (R6); runbook lines for every new alert
+- [ ] One `scripts/agent-verify.sh --codeql --keeper` run on the last code commit, result here, push
+
+### Owner answers (asked once, 2026-12-01, before any code of this round; they supersede the goal text)
+1. **R1.3, the trusted-pool 409.** The existing pool-full sentence is false for a trusted order. Text:
+   `This network has too many open orders right now. Try again later.` (code `trusted_pool_full`).
+2. **R5.1, the reason of an existing v2 non-DCA row with a zero routerDataHash.** A new code `route_not_committed`, with the UI sentence:
+   `This order was created without the swap route it must use, so it could never execute. It was stopped. No funds moved.`
+   Creation refuses such an order with the route's existing 400 sentence (its parenthesis names v3's revert; v2 reverts `RouterDataMismatch`).
+3. **R3.4, `kill_timeout`: 200 s** (200000 ms): viem's receipt wait gives up after 180 s, plus 20 s for the two writes.
+4. **R2.3, Postgres.** None on this Mac (libpq has no server, no PGlite, Docker daemon off). Owner: start Docker Desktop, never pull;
+   if a postgres image is already there, use it. `postgres:15` was already cached (Supabase runs 15): the cases run on it.
+
 Spec: `adr/ADR-028-keeper-order-scan.md` (Accepted 2026-11-30) and `goals/150-details.md` (binding, A to E) in the architect pack.
 Base: origin/main `03308a89` (PR #737) when the branch was cut; origin/main `6f463dcb` (PR #742) merged in. Tables: `fix-keeper-order-scan-adr028.tables.md`.
 

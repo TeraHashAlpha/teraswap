@@ -28,12 +28,12 @@ const tokenOf = (r) => r.token
 const ids = (picks) => picks.map((p) => Number.parseInt(p.row.id.slice(-12), 16))
 
 describe("the limits are the ones the ADR and the details name", () => {
-  test("25 per cycle, 300,000 gas, 3 strikes, 400 in the pool, alert above 320", () => {
+  test("25 per cycle, 300,000 gas, 3 strikes, 400 in the pool, alert above 200 (goal 150b R1.4; was 320)", () => {
     assert.equal(UNTRUSTED_BUDGET, 25)
     assert.equal(UNTRUSTED_GAS_LIMIT, 300_000n)
     assert.equal(STRIKES_TO_FAIL, 3)
     assert.equal(UNTRUSTED_POOL_MAX, 400)
-    assert.equal(UNTRUSTED_POOL_ALERT_ABOVE, 320)
+    assert.equal(UNTRUSTED_POOL_ALERT_ABOVE, 200)
     assert.equal(Math.ceil(UNTRUSTED_POOL_MAX / UNTRUSTED_BUDGET), 16, "the ADR's bound: 16 cycles for a full pool")
   })
 })

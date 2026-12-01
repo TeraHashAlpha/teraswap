@@ -6,12 +6,15 @@ import { describe, expect, it } from 'vitest'
 import { matchesFilter } from '@/test-utils/order-ceiling-reads'
 import {
   MAX_LIVE_ORDERS_PER_WALLET,
+  MAX_LIVE_TRUSTED_ORDERS,
   MAX_LIVE_UNTRUSTED_ORDERS,
   ORDER_CEILING_TIMEOUT_MS,
   TRUSTED_PAIRS_PER_QUERY,
   countChainLiveOrders,
+  countTrustedLiveOrders,
   countUntrustedLiveOrders,
   countWalletLiveOrders,
+  trustedPoolFilters,
   untrustedPoolFilters,
   type OrdersDb,
 } from './order-ceilings'
@@ -45,10 +48,69 @@ function fakeDb(answer: (read: { column: string; value: unknown; filter: string;
 const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }))
 
 describe('the numbers are the owner decisions', () => {
-  it('36 per wallet per chain, 400 untrusted per chain, 3 s per read', () => {
+  it('36 per wallet per chain, 400 untrusted per chain, 2,000 trusted per chain (goal 150b R1.1), 3 s per read', () => {
     expect(MAX_LIVE_ORDERS_PER_WALLET).toBe(36)
     expect(MAX_LIVE_UNTRUSTED_ORDERS).toBe(400)
+    expect(MAX_LIVE_TRUSTED_ORDERS).toBe(2_000)
     expect(ORDER_CEILING_TIMEOUT_MS).toBe(3_000)
+  })
+})
+
+describe('[goal 150b R1.1] trustedPoolFilters / countTrustedLiveOrders', () => {
+  it('an empty registry: no filter (no row can be trusted) and a count of 0 without a read', async () => {
+    expect(trustedPoolFilters(new Map())).toEqual([])
+    const { db, reads } = fakeDb(() => ({ data: ids(5), error: null }))
+    expect(await countTrustedLiveOrders(db, { chainId: 8453, registry: new Map() })).toBe(0)
+    expect(reads).toHaveLength(0)
+  })
+
+  it('one registered token: price_feed is zero or its own feed', () => {
+    expect(trustedPoolFilters(new Map([[addr(0xa), addr(0xf)]]))).toEqual([
+      `and(status.in.(active,executing),or(and(token_in.eq.${addr(0xa)},price_feed.in.(${ZERO_ADDRESS},${addr(0xf)}))))`,
+    ])
+  })
+
+  it('on 20,000 generated rows (seeded): a live row matches exactly ONE trusted filter when the class rule calls it TRUSTED, none otherwise; the two pools partition the live rows', () => {
+    let seed = 0x7a115
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0), seed / 0x1_0000_0000)
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)]
+    for (const size of [0, 1, 19, 20, 21, 47]) {
+      const registry = registryOf(size)
+      const tokens = [...registry.keys()]
+      const feeds = [...registry.values()]
+      const trustedFilters = trustedPoolFilters(registry)
+      const untrustedFilters = untrustedPoolFilters(registry)
+      expect(trustedFilters).toHaveLength(Math.ceil(size / TRUSTED_PAIRS_PER_QUERY))
+      const tokenPool = [...tokens, ...tokens, addr(0xbad1), ...feeds.slice(0, 2)]
+      const feedPool = [ZERO_ADDRESS, ZERO_ADDRESS, ...feeds, addr(0xdead), '', ...tokens.slice(0, 2)]
+      const statuses = ['active', 'active', 'executing', 'executed', 'cancelled', 'expired', 'failed']
+      let trustedLive = 0
+      for (let i = 0; i < 20_000 / 6; i++) {
+        const token = pick(tokenPool)
+        const feed = registry.has(token) && rnd() < 0.5 ? registry.get(token)! : pick(feedPool)
+        const row = { status: pick(statuses), token_in: token, price_feed: feed }
+        const live = row.status === 'active' || row.status === 'executing'
+        const trusted = classifyOrderTrust({ tokenIn: row.token_in, priceFeed: row.price_feed }, registry) !== UNTRUSTED
+        const inTrusted = trustedFilters.filter((f) => matchesFilter(row, f)).length
+        const inUntrusted = untrustedFilters.filter((f) => matchesFilter(row, f)).length
+        expect(inTrusted, `${size} tokens ${JSON.stringify(row)}`).toBe(live && trusted ? 1 : 0)
+        expect(inTrusted + inUntrusted, `${size} tokens ${JSON.stringify(row)}`).toBe(live ? 1 : 0)
+        if (live && trusted) trustedLive++
+      }
+      if (size > 0) expect(trustedLive).toBeGreaterThan(200)
+    }
+  })
+
+  it('one read per filter, 2,000 ids at most each; added, capped at 2,000; one failed read makes it unknown', async () => {
+    const registry = registryOf(45)
+    const filters = trustedPoolFilters(registry)
+    const { db, reads } = fakeDb(({ filter }) => ({ data: ids(filters.indexOf(filter) + 1), error: null }))
+    expect(await countTrustedLiveOrders(db, { chainId: 8453, registry })).toBe(1 + 2 + 3)
+    for (const r of reads) expect(r).toMatchObject({ cols: 'id', column: 'chain_id', value: 8453, limit: 2_000 })
+    const full = fakeDb(() => ({ data: ids(2_000), error: null }))
+    expect(await countTrustedLiveOrders(full.db, { chainId: 8453, registry })).toBe(2_000)
+    const broken = fakeDb(({ filter }) => (filter === filters[1] ? { data: null, error: { message: 'x' } } : { data: ids(1), error: null }))
+    expect(await countTrustedLiveOrders(broken.db, { chainId: 8453, registry })).toBeNull()
   })
 })
 

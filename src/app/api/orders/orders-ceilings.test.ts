@@ -66,7 +66,7 @@ import { POST } from './route'
 import { db } from '@/test-utils/orders-memory-db'
 import { ORDER_EIP712_TYPES, ORDER_V3_EIP712_TYPES } from '@/lib/order-engine/types'
 import { resetTrustRegistryForTests } from '@/lib/order-engine/trust-class'
-import { UNTRUSTED_POOL_FULL_MESSAGE, WALLET_ORDER_LIMIT_MESSAGE } from '@/lib/order-engine/order-ceilings'
+import { TRUSTED_POOL_FULL_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE, WALLET_ORDER_LIMIT_MESSAGE } from '@/lib/order-engine/order-ceilings'
 
 const account = privateKeyToAccount(keccak256(toBytes('goal 150 ceilings test wallet')))
 const WALLET = account.address.toLowerCase()
@@ -267,6 +267,54 @@ describe('ceiling 2: 400 live UNTRUSTED orders per chain', () => {
   })
 })
 
+describe('[goal 150b R1.1] ceiling 3: 2,000 live TRUSTED orders per chain', () => {
+  it('1,999 live trusted orders: a trusted order is accepted. 2,000: refused with 409, the owner-approved message, nothing inserted', async () => {
+    seed(1_000, { token_in: USDC })
+    seed(999, { token_in: WETH, price_feed: WETH_FEED })
+    expect((await post(await signedBody({ tokenIn: USDC }))).status).toBe(201)
+    expect(inserted()).toHaveLength(1)
+    // that one was the 2,000th
+    const res = await post(await signedBody({ tokenIn: WETH, priceFeed: WETH_FEED }))
+    expect(res.status).toBe(409)
+    expect(res.json).toEqual({ error: TRUSTED_POOL_FULL_MESSAGE, code: 'trusted_pool_full' })
+    expect(inserted()).toHaveLength(1)
+  })
+
+  it('an UNTRUSTED order is never refused by it: 2,000 trusted + 399 untrusted leaves room for one untrusted', async () => {
+    seed(2_000, { token_in: USDC })
+    seed(399)
+    expect((await post(await signedBody())).status).toBe(201)
+    expect((await post(await signedBody())).json.code).toBe('untrusted_pool_full')
+  })
+
+  it('`executing` counts; orders that are not live, on another chain, or untrusted do not', async () => {
+    seed(1_998, { token_in: USDC })
+    seed(1, { token_in: USDC, status: 'executing' })
+    for (const status of ['executed', 'cancelled', 'expired', 'failed']) seed(50, { token_in: USDC, status })
+    seed(500, { token_in: USDC, chain_id: 42161 })
+    seed(300, { token_in: USDC, price_feed: WETH_FEED }) // a foreign feed: untrusted
+    expect((await post(await signedBody({ tokenIn: USDC }))).status).toBe(201)
+    expect((await post(await signedBody({ tokenIn: USDC }))).json.code).toBe('trusted_pool_full')
+  })
+
+  it("a token registered on-chain but not in the file: its own rows count in the trusted pool when the new order names it", async () => {
+    seed(1_999, { token_in: OFF_FILE })
+    seed(1, { token_in: OFF_FILE, price_feed: OFF_FILE_FEED })
+    const res = await post(await signedBody({ tokenIn: OFF_FILE }))
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('trusted_pool_full')
+  })
+
+  it('the trusted-pool read fails: 503 order_limits_unavailable, nothing inserted', async () => {
+    seed(2_000, { token_in: USDC })
+    db.ceilingError = (r) => r.column === 'chain_id' && r.filter.startsWith('and(status.in.(active,executing),or(and(token_in.eq.')
+    const res = await post(await signedBody({ tokenIn: USDC }))
+    expect(res.status).toBe(503)
+    expect(res.json.code).toBe('order_limits_unavailable')
+    expect(inserted()).toHaveLength(0)
+  })
+})
+
 describe('a count that cannot be read is a 503, never a pass', () => {
   const cases: [string, (read: { column: string; filter: string }) => boolean, number][] = [
     ['the wallet read', (r) => r.column === 'wallet', 0],
@@ -315,9 +363,10 @@ describe('where the ceilings sit: after the signature and the existing gates, be
   })
 })
 
-describe('the two messages', () => {
+describe('the three messages', () => {
   it('fit the 120 characters the UI keeps and do not trip the text the UI treats specially', () => {
-    for (const text of [WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE]) {
+    expect(TRUSTED_POOL_FULL_MESSAGE).toBe('This network has too many open orders right now. Try again later.')
+    for (const text of [WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE, TRUSTED_POOL_FULL_MESSAGE]) {
       expect(text.length).toBeLessThanOrEqual(120)
       expect(text).not.toMatch(/^Acknowledgement required/)
       expect(text).not.toMatch(/temporarily paused/i)

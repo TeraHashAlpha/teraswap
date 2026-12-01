@@ -313,8 +313,9 @@ one, so 15 orders that never become executable hid every newer one. Now each cyc
    or that feed. Everything else is `UNTRUSTED`. The registry is asked per token (it is a mapping): on first
    sight and again every hour; while it cannot be read the last good answers stand, and a token with no
    answer yet is untrusted. A chain with no V3 executor has no registry: all its orders are untrusted.
-4. **Trusted orders: all of them, every cycle**, 100 per Multicall3 call, without a lock. Above 2,000 the ones
-   that have waited longest go first.
+4. **Trusted orders: all of them, every cycle**, 100 per Multicall3 call, without a lock. The API refuses a new
+   trusted order once the chain holds 2,000 live ones, so honest growth stays under the keeper's 2,000 per cycle;
+   above 2,000 (legacy rows) the ones that have waited longest go first.
 5. **Untrusted orders: one `eth_call` each, gas limit 300,000, 25 per cycle**, in a line (an asked order goes
    to the back; a new order joins at the back). An order whose own call runs out of gas or reverts three
    times in a row, with the RPC healthy in the same cycle, is marked `failed` with reason
@@ -334,7 +335,7 @@ scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 execute
 |---|---|---|
 | `trusted` / `asked` | trusted orders read / asked this cycle | `asked` is lower than `trusted`: over 2,000 (alert `trusted-ceiling`), or a registry or page problem |
 | `untrusted` / `asked` | untrusted orders that can be asked / asked alone this cycle (25 at most) | `asked` stays 0 with `untrusted` above 0 |
-| `pool=N/400` | active untrusted orders of the chain against the ceiling `POST /api/orders` enforces | above 320 (alert `untrusted-pool`): new untrusted orders are refused at 400 |
+| `pool=N/400` | active untrusted orders of the chain against the ceiling `POST /api/orders` enforces | above 200 (alert `untrusted-pool`): new untrusted orders are refused at 400 |
 | `ready` | orders that answered "executable" and are waiting to be executed | it grows cycle after cycle while `executed` stays 0 |
 | `executed` | fills this cycle (5 at most) | |
 | `failed_unexecutable` | orders marked `failed` / `unexecutable_token` this cycle | an honest token is being failed: check that token's `balanceOf` / feed on-chain |
@@ -349,7 +350,8 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 
 | Kind | Means | Do |
 |---|---|---|
-| `untrusted-pool` | more than 320 active untrusted orders on the chain | Look at who created them (`SELECT wallet, token_in, count(*) FROM orders WHERE chain_id = <id> AND status = 'active' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`). At 400 the API refuses new untrusted orders with a 409; trusted orders are never refused. Orders of a real token can be made trusted by registering its feed (ADR-013 timelock). |
+| `untrusted-pool` | more than 200 active untrusted orders on the chain (half the ceiling) | Look at who created them (`SELECT wallet, token_in, count(*) FROM orders WHERE chain_id = <id> AND status = 'active' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`). At 400 the API refuses new untrusted orders with a 409; trusted orders are never refused. Orders of a real token can be made trusted by registering its feed (ADR-013 timelock). |
+| `trusted-pool` | more than 1,000 active trusted orders on the chain (half the ceiling) | Look at who created them (the same query as `untrusted-pool`). At 2,000 the API refuses new trusted orders with a 409; untrusted orders are not refused by it. Every trusted order is still asked every cycle. |
 | `scan-read-failed` | the keeper could not read all its active orders this cycle | Supabase status; the service key. Orders it did read are still examined. |
 | `trusted-read-failed` | no trusted order got an answer from the RPC this cycle | The RPC: § 7 if the key is rejected. Nothing was changed; they are asked again next cycle. |
 | `trusted-ceiling` | more than 2,000 active trusted orders | Each is now asked every few cycles instead of every cycle. Find who created them. |
@@ -371,7 +373,8 @@ row exists and is readable with the keeper's service key:
 | Page of active orders | 500 rows, 10 s | `order-scan.js` |
 | Trusted batch / ceiling | 100 per call / 2,000 per cycle | `order-scan.js` |
 | Untrusted per cycle / gas limit / strikes | 25 / 300,000 / 3 | `untrusted-scan.js` |
-| Untrusted orders per chain, at creation | 400 (alert above 320) | `src/lib/order-engine/order-ceilings.ts` |
+| Untrusted orders per chain, at creation | 400 (alert above 200) | `src/lib/order-engine/order-ceilings.ts` |
+| Trusted orders per chain, at creation | 2,000 (alert above 1,000) | `src/lib/order-engine/order-ceilings.ts` |
 | Live orders per wallet per chain, at creation | 36 | `src/lib/order-engine/order-ceilings.ts` |
 | Rows the path takes / executes per cycle | 15 / 5 | `executor.js` (`MAX_BATCH`) |
 | Cycle watchdog | 5 min (alert only) | `cycle-loop.js` |

@@ -251,16 +251,19 @@ export async function readTrustRegistry(chainId: number, deps: TrustRegistryDeps
 export async function classifyNewOrder(
   params: { chainId: number; tokenIn: unknown; priceFeed: unknown },
   deps: TrustRegistryDeps = {},
-): Promise<{ trust: TrustClass; registry: TrustRegistry }> {
+): Promise<{ trust: TrustClass; registry: TrustRegistry; countRegistry: TrustRegistry }> {
   const registry = await readTrustRegistry(params.chainId, deps)
   const tokenIn = normalizeTrustAddress(params.tokenIn)
-  if (!tokenIn || tokenIn === ZERO_ADDRESS) return { trust: UNTRUSTED, registry }
+  if (!tokenIn || tokenIn === ZERO_ADDRESS) return { trust: UNTRUSTED, registry, countRegistry: registry }
   const nominated = deps.nominated ?? nominatedTokens(params.chainId)
-  if (nominated.includes(tokenIn)) return { trust: classifyOrderTrust(params, registry), registry }
+  if (nominated.includes(tokenIn)) return { trust: classifyOrderTrust(params, registry), registry, countRegistry: registry }
 
   const target = resolve(params.chainId, deps)
   const answer = target ? await within(askChain(target.reader, target.executor, tokenIn), deps.waitMs ?? TRUST_REGISTRY_WAIT_MS) : null
-  if (!answer || !answer.registered || !answer.feed) return { trust: UNTRUSTED, registry }
+  if (!answer || !answer.registered || !answer.feed) return { trust: UNTRUSTED, registry, countRegistry: registry }
   // Decided against the chain's answer for this one token; the returned registry stays the nominated set.
-  return { trust: classifyOrderTrust(params, new Map([[tokenIn, answer.feed]])), registry }
+  // [goal 150b R1.1] `countRegistry` adds this token's feed, so the trusted pool count includes the rows of the
+  // order's own token (a token registered on-chain but missing from the file).
+  const own = new Map([[tokenIn, answer.feed]])
+  return { trust: classifyOrderTrust(params, own), registry, countRegistry: new Map([...registry, ...own]) }
 }

@@ -237,21 +237,33 @@ describe("one `scan` line per cycle, and the same numbers in /health", () => {
 })
 
 describe("ops alerts: the untrusted pool, a read that failed, the trusted ceiling; one of a kind per hour", () => {
-  test("the untrusted pool above 320: one alert, not repeated inside the hour, repeated after it", async () => {
-    const rows = Array.from({ length: 321 }, (_, i) => untrustedRow(i + 1))
+  // [goal 150b R1.4] The threshold moved from 320 to 200 (half the ceiling of 400).
+  test("the untrusted pool above 200: one alert, not repeated inside the hour, repeated after it", async () => {
+    const rows = Array.from({ length: 201 }, (_, i) => untrustedRow(i + 1))
     const world = await setup(rows)
     for (let c = 0; c < 5; c++) await world.cycle()
     assert.equal(alertsOf(world, "untrusted-pool").length, 1)
-    assert.match(alertsOf(world, "untrusted-pool")[0], /holds 321 active untrusted orders \(alert above 320; new ones are refused at 400\)/)
+    assert.match(alertsOf(world, "untrusted-pool")[0], /holds 201 active untrusted orders \(alert above 200; new ones are refused at 400\)/)
     world.clock.now += 3_600_000
     await world.cycle()
     assert.equal(alertsOf(world, "untrusted-pool").length, 2)
   })
 
-  test("exactly 320 untrusted orders: no alert", async () => {
-    const world = await setup(Array.from({ length: 320 }, (_, i) => untrustedRow(i + 1)))
+  test("exactly 200 untrusted orders: no alert", async () => {
+    const world = await setup(Array.from({ length: 200 }, (_, i) => untrustedRow(i + 1)))
     await world.cycle()
     assert.equal(alertsOf(world, "untrusted-pool").length, 0)
+  })
+
+  test("[goal 150b R1.4] the trusted pool above 1,000: one alert inside the hour; exactly 1,000: none", async () => {
+    const over = await setup(Array.from({ length: 1_001 }, (_, i) => makeRow(i + 1)))
+    for (let c = 0; c < 3; c++) await over.cycle()
+    assert.equal(alertsOf(over, "trusted-pool").length, 1)
+    assert.match(alertsOf(over, "trusted-pool")[0], /holds 1001 active trusted orders \(alert above 1000; new ones are refused at 2000\)/)
+    assert.equal(alertsOf(over, "trusted-ceiling").length, 0, "1,001 trusted orders are all asked every cycle")
+    const at = await setup(Array.from({ length: 1_000 }, (_, i) => makeRow(i + 1)))
+    await at.cycle()
+    assert.equal(alertsOf(at, "trusted-pool").length, 0)
   })
 
   test("the active-orders read failed: one alert that says what was and was not examined", async () => {

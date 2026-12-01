@@ -124,7 +124,7 @@ import { createCycleLoop, CYCLE_WATCHDOG_MS } from "./cycle-loop.js"
 // through Multicall3 (order-scan.js); only rows that answer "executable" reach the execution path.
 import { TRUSTED, createFeedRegistry, normalizeAddress } from "./trust-class.js"
 import { createRegistryReader } from "./feed-registry-reader.js"
-import { ASK_ANSWERED, ASK_EXECUTION, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
+import { ASK_ANSWERED, ASK_EXECUTION, SCAN_READ_TIMEOUT_MS, TRUSTED_CEILING, TRUSTED_POOL_ALERT_ABOVE, TRUSTED_POOL_MAX, activeOrdersPath, askTrusted, buildOrderStruct, classifyAskError, readActiveRows, selectTrusted } from "./order-scan.js"
 // [ADR-028 §4.3] Every other row (UNTRUSTED: its tokenIn or priceFeed is a contract its signer chose) is
 // asked ALONE, with a gas limit, 25 per cycle in rotation; three failed calls in a row with a healthy RPC
 // make it `failed` / `unexecutable_token` (untrusted-scan.js).
@@ -1142,6 +1142,13 @@ async function scanOrders(publicClient, orders, complete) {
   for (const o of live) (registry.classify(o.order_data) === TRUSTED ? trusted : untrusted).push(o)
 
   for (const o of trusted) if (!scanState.firstSeen.has(o.id)) scanState.firstSeen.set(o.id, scanState.cycle)
+  // [goal 150b R1.4] The trusted pool passes half its creation ceiling: ops hears of it while there is room left.
+  if (trusted.length > TRUSTED_POOL_ALERT_ABOVE) {
+    await scanAlert(
+      "trusted-pool",
+      `Chain ${CHAIN_ID} holds ${trusted.length} active trusted orders (alert above ${TRUSTED_POOL_ALERT_ABOVE}; new ones are refused at ${TRUSTED_POOL_MAX}). All of them are asked every cycle up to ${TRUSTED_CEILING}.`,
+    )
+  }
   const { selected, over } = selectTrusted({ rows: trusted, lastExamined: scanState.lastExamined, firstSeen: scanState.firstSeen })
   if (over > 0) {
     await scanAlert(

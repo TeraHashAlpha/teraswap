@@ -41,8 +41,11 @@ export const STRIKES_TO_FAIL = 3
 export const READ_ERROR_TURNS = 3
 /** Ceiling of active untrusted orders per chain, enforced at creation by POST /api/orders (owner: 400). */
 export const UNTRUSTED_POOL_MAX = 400
-/** The untrusted pool size above which ops is alerted (details B.9: above 320, 80% of the ceiling). */
-export const UNTRUSTED_POOL_ALERT_ABOVE = 320
+/**
+ * The untrusted pool size above which ops is alerted. Goal 150b R1.4 (audit A114): above 200, half the ceiling
+ * (it was 320, 80%, in details B.9), so ops hears of a filling pool while there is room left.
+ */
+export const UNTRUSTED_POOL_ALERT_ABOVE = 200
 /** Untrusted single calls in flight at once. Each is still its own eth_call. */
 export const UNTRUSTED_CONCURRENCY = 5
 

@@ -25,6 +25,14 @@ export const SCAN_PAGE_SIZE = 500
 export const TRUSTED_CHUNK = 100
 /** Trusted rows asked per cycle at most (details B.3). */
 export const TRUSTED_CEILING = 2_000
+/**
+ * Live trusted orders per chain at most, enforced at creation by POST /api/orders (goal 150b R1.1, audit A114 S-2):
+ * with it, honest growth never passes TRUSTED_CEILING and every trusted row is asked every cycle (ADR-028 §4.2).
+ * TRUSTED_CEILING's turns stay as a backstop.
+ */
+export const TRUSTED_POOL_MAX = 2_000
+/** The trusted pool size above which ops is alerted (goal 150b R1.4: half the creation ceiling). */
+export const TRUSTED_POOL_ALERT_ABOVE = 1_000
 /** Time limit of one scan read from Supabase (details B.7: scan reads only). */
 export const SCAN_READ_TIMEOUT_MS = 10_000
 

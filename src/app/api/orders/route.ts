@@ -33,9 +33,9 @@ import {
 // [ADR-028 §4.4 / goal 150 details C] The class of a new order and the two ceilings at creation.
 import { classifyNewOrder, UNTRUSTED } from '@/lib/order-engine/trust-class'
 import {
-  countWalletLiveOrders, countChainLiveOrders, countUntrustedLiveOrders,
-  MAX_LIVE_ORDERS_PER_WALLET, MAX_LIVE_UNTRUSTED_ORDERS,
-  WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE,
+  countWalletLiveOrders, countChainLiveOrders, countUntrustedLiveOrders, countTrustedLiveOrders,
+  MAX_LIVE_ORDERS_PER_WALLET, MAX_LIVE_UNTRUSTED_ORDERS, MAX_LIVE_TRUSTED_ORDERS,
+  WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE, TRUSTED_POOL_FULL_MESSAGE,
   type OrdersDb,
 } from '@/lib/order-engine/order-ceilings'
 import { withOrderReadColumns } from './order-read-columns'
@@ -949,6 +949,13 @@ export async function POST(req: NextRequest) {
         if (untrustedLive === null) return ceilingUnavailable()
         if (untrustedLive >= MAX_LIVE_UNTRUSTED_ORDERS) {
           return NextResponse.json({ error: UNTRUSTED_POOL_FULL_MESSAGE, code: 'untrusted_pool_full' }, { status: 409 })
+        }
+      } else {
+        // [goal 150b R1.1] 2,000 live TRUSTED orders per chain (it can only bite once the chain holds 400 live orders).
+        const trustedLive = await countTrustedLiveOrders(ordersDb, { chainId, registry: orderTrust.countRegistry })
+        if (trustedLive === null) return ceilingUnavailable()
+        if (trustedLive >= MAX_LIVE_TRUSTED_ORDERS) {
+          return NextResponse.json({ error: TRUSTED_POOL_FULL_MESSAGE, code: 'trusted_pool_full' }, { status: 409 })
         }
       }
     }
