@@ -3,6 +3,253 @@
 Beside `fix-keeper-order-scan-adr028.md`. Line numbers are at the last code commit, `ca487c91`. Keeper paths are under
 `contracts/order-engine/executor/` unless they start with `src/` or `docs/`.
 
+## Round 2 (goal 150b, audit A114): line numbers at `795f7dee` (commits 8 and 9 change only tests and the mutation tool)
+
+Commits: merge of origin/main `e37f8fb2`; 1 R1 `21bd8c69`; 2 R2 `0b803c63`; 3 R3.1-3 `0d302234`; 4 R3.4-6 `4701246d`; 5 R4
+`c53e854f`; 6 R5 `c2028250`; 7 R6 `795f7dee`; 8 the mutation tool retargeted `c68ab8ca`; 9 the two-reads test, M3e, TAP
+counts `1d26f871`; merge of origin/main `451b2101` (the last code commit). All SSH-signed.
+
+### R2-1. Per finding
+
+| Finding | Code (file:line) | Tests | Failing-first at `91ff35cb`, or mutant |
+|---|---|---|---|
+| S-1 memory | `executor.js:828` `scanRecordOf`; `order-scan.js:42` `CALL_CACHE_MAX`; `ecosystem.config.cjs:49` (heap flags; `max_memory_restart` stays 256M); `executor.js:908` `checkProcessMemory`, `scan-housekeeping.js:51` (alert above 200 MB) | `scan-memory.test.mjs` (9) | Same harness, `91ff35cb`'s code: 257 MB at 2,400 rows and 273 MB at 5,000 without the flags (131 / 158 with them). The test file itself does not load there (no `CALL_CACHE_MAX`). |
+| S-1 stop and restart | `shutdown.js:19`; `executor.js:444`, `:2332` (the loop's one added line); `ecosystem.config.cjs:58` `kill_timeout` 200000; `boot-reconcile.js:43`; `executor.js:1694` `runBootReconcile`, `:1638` `unlockStaleOrders` (guarded) | `shutdown.test.mjs` (9), `boot-reconcile.test.mjs` (10), `restart-reconcile-cycle.test.mjs` (11) | `91ff35cb` exits at once on either signal (`executor.js:3312-3320` there). Probe (scratchpad, never committed): a keeper killed between its send and its record, then a new load of the same `executor.js` on the same world, 6 cycles. `91ff35cb`: 0 execution rows, status `active` in all 6 cycles. `795f7dee`: 1 execution row, `executed` from the first cycle. The committed tests do not load on `91ff35cb` (new modules). |
+| S-2 | `src/lib/order-engine/order-ceilings.ts:41` (2,000); the migration (S-3); `executor.js:1307` (`trusted-pool` alert above 1,000); `untrusted-scan.js:50` (`untrusted-pool` above 200) | `orders-ceilings.test.ts` "ceiling 3", `untrusted-scan.test.mjs`, `scan-visibility-cycle.test.mjs` | `orders-ceilings.test.ts` of `21bd8c69` against `91ff35cb`'s route: 4 of 5 "ceiling 3" tests FAIL (201 where 409 or 503 is due). |
+| S-3 | `supabase/migrations/20261201180000_add_create_order_within_ceilings.sql:84` (locks: chain, then wallet); `src/lib/order-engine/order-ceilings.ts:90`; `src/app/api/orders/route.ts:986`, `:175` (`checkRateLimitWithin`) | `orders-ceilings.test.ts` (the three parallel cases, the 503 cases), `src/lib/order-engine/create-order-within-ceilings.pg.test.ts` | The three parallel cases against `91ff35cb`'s route: 100, 20 and 50 accepted (1 due each). On Postgres 15.19 the old count-then-insert shape lets 33, 7 and 12 through (table R2-2). Mutants A2, A3, A4 killed; A7, A8 (no locks), A9 NOT RUN (table R2-9). |
+| S-4 | `ready-queue.js:37` (two complete reads); `order-scan.js:111` (`status=in.(active,executing)`); `untrusted-scan.js:170`; `executor.js:1356`, `:3105` | `ready-untrusted-sequence.test.mjs`, `ready-queue.test.mjs`, `scan-property.test.mjs`, `ready-queue-cycle.test.mjs` (two incomplete reads in a row, commit 9) | Sequence test on `91ff35cb`: FAIL, executed 18 cycles after the miss (control: 1) and it left the ready list. Here: 3 cycles (table R2-4). |
+| S-5 | `src/app/api/orders/route.ts:585` (R5.1 refusal); `pinned-route.js:47`; `executor.js:852` `failRouteNotCommitted`; `:2559`, `:2599` (R5.2); `alert.js:382` `createOpsAlertGate`, `executor.js:450`; `src/lib/order-engine/failed-reason.ts:42` | `own-refusals-cycle.test.mjs` (6), `ops-alert-cooldown.test.mjs` (6), `orders-create.validation.test.ts`, `execution-path-differential.test.mjs` | `own-refusals-cycle.test.mjs` on `91ff35cb`: 5 of 6 FAIL (the one that passes checks that DCA, real-hash and v3 orders are left alone); among the failures the R5.3 alert case. `ops-alert-cooldown.test.mjs` does not load there (no gate). |
+| L-1 | `multicall3.js:67` (unchanged) | `multicall3.test.mjs` (6) | Passes on `91ff35cb` (the check was right; the test was missing). Mutant B9 (`!==` to `<`, planted in a scratch copy): 3 of 6 FAIL. |
+| L-2 | `executor.js:814` `jsonOf` (the active-orders pages, the path's re-read, the boot read, the idle probe) | `scan-not-json.test.mjs` (2) | Both FAIL on `91ff35cb`: the line read `(SyntaxError: Unexpected token '<', "<html><tit"... is not valid JSON)`. |
+
+The failing-first runs used a detached scratch worktree at `91ff35cb` with this round's tests and fixture copied in (removed after).
+
+### R2-2. Parallel creations (R2.3)
+
+| Case | Route, function modelled (vitest, serialized per chain like the locks) | SQL on Postgres 15.19 (Docker `postgres:15`, already on the Mac, never pulled; a throwaway container, stopped) | Old count-then-insert shape, same Postgres | `91ff35cb`'s route |
+|---|---|---|---|---|
+| untrusted pool 399 + 100 parallel (4 wallets x 25) | 1 accepted, 99 `untrusted_pool_full` | 1 inserted | 33 inserted | 100 accepted |
+| wallet 35 + 20 parallel | 1 accepted, 19 `wallet_order_limit` | 1 inserted | 7 inserted | 20 accepted |
+| trusted pool 1,999 + 50 parallel (2 wallets x 25) | 1 accepted, 49 `trusted_pool_full` | 1 inserted | 12 inserted | 50 accepted |
+
+The repo has no local Postgres or PostgREST for tests, so the SQL case runs the function through psql with parallel connections
+started by a barrier (the details' second option). `anon` and `authenticated` cannot call it. Skipped without
+`ORDERS_SQL_TEST_DSN` (CI, and the verify's suite).
+
+### R2-3. Memory (R3.2): peak RSS of the shipped cycle, fixture world, a process of its own, pm2's node arguments
+
+| Run | Node | 2,400 rows (2,000 trusted + 400 untrusted, 20 cycles) | 5,000 rows (4,600 + 400, 10 cycles) |
+|---|---|---|---|
+| commit 5 (`keeper-c5b`) | 22.23.5 | 125.5 MB | 155.4 MB |
+| commit 6 (`keeper-c6b`) | 22.23.5 | 124.0 MB | 152.3 MB |
+| commit 7 | 20.20.2 | 121.7 MB | 144.0 MB |
+| commit 7 | 22.23.5 | 129.5 MB | 167.1 MB |
+| attempt 1, scan records without the flags | 22 | 216 MB | 362 MB |
+| `91ff35cb`'s code, no flags / flags | 22 | 257 / 131 MB | 273 / 158 MB |
+
+Target under 160 MB at 2,400: met from attempt 2 on (two attempts). The test asserts under 160 MB at 2,400 and under 256 MB at
+5,000. The commit-3 message says 140 to 156 MB at 5,000; the last Node 22 run measured 167.1 MB (under 256).
+
+### R2-4. Ready list sequence (R4.3) and section 9.2 (R4.4, R4.5)
+
+Sequence (`ready-untrusted-sequence.test.mjs`): miss at cycle 15; control executed at 16, refused-once executed at 18 (3 cycles
+after the miss, within 2 of the control), never left the ready list, 0 counted misses. `91ff35cb`: executed at 33, left the list.
+
+| Seed, 500 cycles | Honest untrusted executed | Above 9.2 | Above 9.2 without a refused read in the window | Worst (delay / bound) | RPC fault rate |
+|---|---|---|---|---|---|
+| `0x150a` | 75 | 0 | 0 | 16 / 16 | 2.17% |
+| `0x150b` | 79 | 0 | 0 | 15 / 15 | 2.18% |
+| `0x150c` | 79 | 1 | 0 | 20 / 17: refused orders reads in 2 cycles of its window (P=2), a cause 9.2 has no term for | 2.09% |
+| A114 at `91ff35cb` | 233 | 3 | | 21 / 17 | |
+
+Same seeds; the new reads draw from the same random stream, so the trajectories are not the audit's. New assertion: none above
+9.2 among rows whose window had no refused read (it holds on all three). Trusted bounds as round 1, fault-free windows: worst 0 / 1 / 0.
+
+L-3, measured for the Architect (one seed each, not asserted):
+
+| Fault | Trusted worst | Untrusted worst | Above 9.2 |
+|---|---|---|---|
+| 10% of the orders reads refused, every cycle (126 refused) | 4 cycles | 20 cycles | 7 of 75, all with refused reads in the window |
+| a restart every 10 cycles (49 restarts) | 0 | 51 cycles | 12 of 75: each new process starts the untrusted line at a random row (details B.4) |
+
+### R2-5. Execution-path differential (R5.2)
+
+origin/main's frozen `executor.js` and this one, 48 seeded tables, 288 ready orders, 141 transactions, `OPS_ALERT_COOLDOWN_MS=0`
+on this side (the cooldown changes which alerts are delivered, not a decision).
+
+```
+identical in every part (writes, path asks, transaction, execution rows, final row, log lines, alerts): every row but those below
+R5.2 (the order's own refusal walks the retry ladder): limit:bad-route 27, limit:bad-route (untrusted) 4
+  main: lock, then straight back to `active`, nothing counted
+  here: lock, then the ladder's patch (consecutive_failures 1, last_attempt_at) and its `transient miss k/8 cause=order:...` line
+```
+
+Text half (`execution-path-unchanged.test.mjs`): origin/main's loop but for the listed lines: 8 added (round 1's 7 and the
+shutdown line, R3.4) and 6 rewritten (round 1's 4 fill writes and the two R5.2 lines, main's `updateOrderStatus(dbOrder.id,
+"active") // Unlock` there).
+
+### R2-6. Runs this round (every one)
+
+| What | On | Result |
+|---|---|---|
+| Keeper suite, Node 22 (by hand; the outputs kept for commits 3 to 7) | each tree before its commit | reds, each fixed before the commit (the test changes are in table R2-7): commit 3: 1 then 1 (runbook kinds; the alert test), commit 4: 2 (the loop's line list; read_errors), commit 5: 3 (source anchors; the two-read rule; the page path), commit 6: 6 (the differential's heading; the line list; the scan-record keys). The run each commit was made on: 2,852 / 2,880 / 2,884 / 2,896 / 2,904, 0 failed |
+| Keeper suite, Node 20 and 22 | commit 7 | 2,904 / 0 failed each |
+| vitest `src/app/api/orders src/lib/order-engine`, `tsc`, eslint | commit 2 | passed, 0 errors (counts not kept) |
+| vitest `src/app/api/orders src/lib/order-engine` | commit 6 | 1,046 passed, 5 skipped (the Postgres file without a DSN), 0 failed |
+| Postgres test (`ORDERS_SQL_TEST_DSN` on the throwaway container) | commit 2 | 5 of 5 passed (table R2-2) |
+| eslint on every changed file, `tsc --noEmit` | commit 7 | 0 errors; 34 warnings, every one "File ignored because of a matching ignore pattern" (the keeper's files are outside eslint's scope); tsc 0 errors |
+| Failing-first, scratch worktree at `91ff35cb` | this round's tests | table R2-1 |
+| Mutant B9, scratch copy | `multicall3.test.mjs` | 3 of 6 FAIL |
+| `agent-verify.sh --codeql --keeper`, RUN 1 | `795f7dee` | PASS (table R2-8); then the mutation tool found the two defects below |
+| Mutation tool (`adr028-mutants.mjs`), after verify run 1 | `795f7dee` | **STOPPED AT M3c**: six of its 40 mutants named text round 2 replaced (M3c, M15, A2, A3, A4, A7). A code fix: commit `c68ab8ca` |
+| Docker for the three SQL mutants | `c68ab8ca` | the engine did not start in 20 minutes (two `docker info` calls hung); stopped, Docker quit, not repaired |
+| Mutation tool | `c68ab8ca` | 37 of 42 killed, **2 SURVIVED** (M3c, M3e), 3 NOT RUN (A7 to A9: no Postgres). A code fix: commit `1d26f871` (table R2-9) |
+| Mutation tool, the six retargeted mutants | `1d26f871` before it was committed | 6 of 6 killed |
+| Mutation tool | `1d26f871` | **39 of 42 killed, 0 survived, 3 NOT RUN** (A7 to A9) |
+| `agent-verify.sh --codeql --keeper`, RUN 2 (on the last code commit, the merge of origin/main) | `451b2101` | PASS |
+
+### R2-7. Changed expectations (existing tests)
+
+| Commit | Test | CHANGE |
+|---|---|---|
+| `21bd8c69` | `untrusted-scan.test.mjs`, `scan-visibility-cycle.test.mjs` | THE UNTRUSTED-POOL ALERT FIRES ABOVE 200, NO LONGER ABOVE 320 (R1.4). |
+| `21bd8c69`, `0d302234`, `4701246d` | `runbook-scan-section.test.mjs` | THE ALERT KINDS WITH A RUNBOOK ROW ADD `trusted-pool`, `memory`, `boot-reconcile-unresolved`; THE LIMITS TABLE ADDS THE TRUSTED CEILING. |
+| `0b803c63` | `orders-signature-lookup-deadline.test.ts` | ONE READ (THE SIGNATURE LOOKUP, UNCHANGED), THEN ONE CALL OF `create_order_within_ceilings`; NO LONGER THREE READS (THE TWO CEILING READS ARE INSIDE THE FUNCTION). |
+| `0b803c63` | 13 route test files (`route`, `route.hardening`, `orders-v3`, `-p1b`, `-create.validation`, `-freeze`, `-floor-consent`, `-token-on-chain`, `-v3-eligibility-integration`, `-server-order-hash`, `-server-builds-order-data`, `-order-data-differential`, `-signature-lookup-deadline`) | THE SAME INSERT STUB NOW ANSWERS `POST /rest/v1/rpc/create_order_within_ceilings`, NO LONGER `POST /rest/v1/orders`; `checkRateLimitWithin` IS MOCKED LIKE `checkRateLimit` (R2.5). NO ASSERTION ON THE STORED ROW CHANGED. |
+| `0b803c63` | `orders-ceilings.test.ts`, `src/lib/order-engine/order-ceilings.test.ts` | REWRITTEN AROUND THE FUNCTION'S ANSWERS (`refused`, `class_needed`, errors), NO LONGER TWO COUNT READS AND AN INSERT; THE COUNT-READ FAKE MOVED TO `archive/src/test-utils/order-ceiling-reads.ts`. |
+| `4701246d` | `execution-path-unchanged.test.mjs` | 8 ADDED LINES IN THE ORDER LOOP, NO LONGER 7 (THE SHUTDOWN CHECK, R3.4). |
+| `4701246d` | `scan-visibility-cycle.test.mjs` | `read_errors=2` AND `3` WHEN EVERY ORDERS READ FAILS, NO LONGER 1 AND 2: A PROCESS'S FIRST CYCLE ALSO MAKES THE BOOT READ (R3.5). |
+| `c53e854f` | `ready-queue.test.mjs` | A ROW LEAVES THE READY LIST AFTER TWO COMPLETE READS WITHOUT IT, NO LONGER ONE (R4.1). |
+| `c53e854f` | `order-scan.test.mjs`, `scan-trusted-cycle.test.mjs` | THE PAGE PATH READS `status=in.(active,executing)`, NO LONGER `status=eq.active` (R4.1). |
+| `c53e854f` | `infra-miss-prune.test.mjs` | THE STREAK PRUNING READS `present` (ACTIVE AND EXECUTING), NO LONGER THE ACTIVE ROWS (R4.1). |
+| `c2028250` | `retry-policy.test.mjs`, `src/lib/order-engine/failed-reason.test.ts` | 9 FAILURE CODES, NO LONGER 8 (`route_not_committed`, R5.1). |
+| `c2028250` | `route.test.ts`, `orders-create.validation.test.ts`, `orders-freeze.test.ts` | THE V2 LIMIT FIXTURES SIGN A NON-ZERO `routerDataHash`, NO LONGER ZERO: SUCH AN ORDER IS NOW REFUSED (R5.1). |
+| `c2028250` | `orders-order-data-differential.test.ts` | THE GENERATOR'S V2 NON-DCA ZERO-HASH ORDERS ARE ANSWERED 400, NO LONGER 201; THEIR STRUCTS STAY IN THE FOUNDRY DIGEST (`OrderDataVectors.sol` UNCHANGED). |
+| `c2028250` | `execution-path-differential.test.mjs` | `limit:bad-route` IS LISTED UNDER THE R5.2 HEADING, NO LONGER IDENTICAL; THIS SIDE RUNS WITH `OPS_ALERT_COOLDOWN_MS=0`. |
+| `c2028250` | `execution-path-unchanged.test.mjs` | 6 REWRITTEN LINES, NO LONGER 4 (THE TWO R5.2 LINES). |
+| `c2028250` | `scan-memory.test.mjs` (this round's own test) | THE SCAN RECORD HAS 10 KEYS, NO LONGER 9 (`routeNotCommitted`). LEFT OUT OF COMMIT 6'S MESSAGE. |
+
+Marked in CAPITALS in the test itself: `ready-queue`, `order-scan`, `scan-trusted-cycle`, `infra-miss-prune`,
+`scan-visibility-cycle` (read_errors), `retry-policy`, `execution-path-differential`, `execution-path-unchanged`,
+`orders-order-data-differential`, `orders-signature-lookup-deadline`. The others say it in a plain comment or not at all: this
+table is their record. Additions only, no expectation changed: `scan-property.test.mjs` (fault options whose defaults draw as
+before, assertion D1, the L-3 runs) and every new test file. No assertion was loosened, no bound, seed or ceiling changed to pass,
+no flaky test rerun or skipped, no wait added.
+
+### R2-8. The verify runs (two; no check was rerun inside either)
+
+Run 1 was the one run on the last code commit of the seven. The mutation tool, run after it, stopped on stale mutants and
+then showed two survivors: two code commits fixed them (`c68ab8ca`, `1d26f871`, tests and the tool only; no shipped code).
+origin/main had moved to `a0baa487` (PR #748: the audit gate, 4 files, none in common with this branch), and the
+verify's CodeQL base is origin/main itself, so the branch took an ordinary signed merge (`451b2101`, no conflict, state
+block current, AGENTS.md pin unchanged; no lockfile change, so no `npm ci`). Run 2 is on that merge, the last code commit.
+
+| Run | Commit | When (2026-12-01, WET) | 1-minute load, start / end | Other verify or CodeQL running | Result |
+|---|---|---|---|---|---|
+| 1 | `795f7dee` | 19:22:20 to 19:34:12 | 5.32 / 5.81 | none | PASS |
+| 2 | `451b2101` | 20:08:15 to 20:18:13 | 1.76 / 4.60 | none | PASS |
+
+Run 1:
+
+```
+=== EVIDENCE ===
+branch: fix/keeper-order-scan-adr028 @ 795f7dee (base origin/main @ 6160a38b)
+suite:       PASS 12515 tests passed, 0 failed, 590 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1268 files; head 0 err/89 warn, base 0 err/89 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/09gqdjehq3bi9.css (65960 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 123 tests passed, 0 failed, 11 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 11, base 11, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:2904-pass/0-fail/0-cancelled node22:2904-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD:
+ 88 files changed, 15344 insertions(+), 211 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-order-scan-adr028
+RESULT: PASS
+=== END EVIDENCE ===
+```
+
+Run 2:
+
+```
+=== EVIDENCE ===
+branch: fix/keeper-order-scan-adr028 @ 451b2101 (base origin/main @ a0baa487)
+suite:       PASS 12519 tests passed, 0 failed, 590 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1268 files; head 0 err/89 warn, base 0 err/89 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/09gqdjehq3bi9.css (65960 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 123 tests passed, 0 failed, 11 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 11, base 11, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:2905-pass/0-fail/0-cancelled node22:2905-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD:
+ 88 files changed, 15405 insertions(+), 211 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-order-scan-adr028
+RESULT: PASS
+=== END EVIDENCE ===
+```
+
+### R2-9. Mutation proof at `1d26f871` (`node contracts/order-engine/executor/adr028-mutants.mjs`, Node 22)
+
+The round-1 tool with six mutants retargeted (M3c, M15, A2, A3, A4, A7: their text was replaced by round 2), M3e planting
+both faults it now needs (since R4.2 its single edit is equivalent: a read error can only reach a row that is not on
+the ready list), and A8 / A9 new. A7 to A9 change the function's SQL, which only the Postgres test runs: NOT RUN without
+`ORDERS_SQL_TEST_DSN` (the Docker engine did not start this time; the same migration passed that test 5 of 5 at commit 2).
+
+ADR-028 mutation proof at 1d26f871, Node v22.23.5: 42 mutant(s)
+
+| id | fault planted | file | tests run | result |
+|---|---|---|---|---|
+| control | none | - | 17 keeper test file(s) | 318 pass, 0 fail |
+| M1a | D.5 batch an untrusted row: every row is classed trusted | executor.js | scan-untrusted-cycle.test.mjs, scan-trusted-cycle.test.mjs | KILLED (18 failing) |
+| M1b | D.5 batch an untrusted row: ONE untrusted row is put in the trusted batch | executor.js | scan-untrusted-cycle.test.mjs, scan-property.test.mjs | KILLED (9 failing) |
+| M2a | D.5 strike on an unhealthy RPC: a failed call always counts | untrusted-scan.js | untrusted-scan.test.mjs, scan-untrusted-cycle.test.mjs | KILLED (4 failing) |
+| M2b | D.5 strike on an unhealthy RPC: a read error is read as the contract failing | order-scan.js | order-scan.test.mjs, scan-untrusted-cycle.test.mjs, scan-property.test.mjs | KILLED (2 failing) |
+| M3a | D.5 reset the rotation on a read error: the row loses its place | untrusted-scan.js | untrusted-scan.test.mjs | KILLED (3 failing) |
+| M3b | D.5 reset the rotation on a read error: an outage moves the line | untrusted-scan.js | untrusted-scan.test.mjs, scan-untrusted-cycle.test.mjs | KILLED (2 failing) |
+| M3c | D.5 a read error clears the ready list: an incomplete read removes absent rows | executor.js | ready-queue-cycle.test.mjs | KILLED (1 failing) |
+| M3d | D.5 a scan call with no answer is read as `not executable` (drops the row from the ready list) | executor.js | ready-queue-cycle.test.mjs, scan-trusted-cycle.test.mjs | KILLED (3 failing) |
+| M3e | D.5 an untrusted row's read error is read as `not executable` (drops the row from the ready list), with ready rows asked again | executor.js | ready-queue-cycle.test.mjs | KILLED (1 failing) |
+| M4a | D.5 drop the reconcile step | executor.js | reconcile-cycle.test.mjs | KILLED (10 failing) |
+| M4b | D.5 a failed write after a fill is not handed to reconcile | executor.js | reconcile-cycle.test.mjs | KILLED (6 failing) |
+| M4c | a sent transaction with an unread receipt is not held (owner answer 4a) | executor.js | reconcile-cycle.test.mjs | KILLED (5 failing) |
+| M5a | D.5 freeze error read as not frozen (the read) | freeze-read.js | freeze-read.test.mjs, scan-visibility-cycle.test.mjs | KILLED (22 failing) |
+| M5b | D.5 freeze error read as not frozen (the cycle) | executor.js | scan-visibility-cycle.test.mjs, freeze-read.test.mjs | KILLED (6 failing) |
+| M6 | c1 the priceFeed is not part of the class | trust-class.js | trust-class.test.mjs | KILLED (7 failing) |
+| M7 | c1 a failed registry read drops the last good answer | trust-class.js | trust-class.test.mjs | KILLED (2 failing) |
+| M8 | c2 a tick starts while another runs | cycle-loop.js | cycle-loop.test.mjs | KILLED (15 failing) |
+| M9 | c2 the watchdog is never armed | cycle-loop.js | cycle-loop.test.mjs | KILLED (3 failing) |
+| M10 | c3 a page error drops the rows already read | order-scan.js | order-scan.test.mjs, scan-trusted-cycle.test.mjs | KILLED (2 failing) |
+| M11 | c3 a failed batch is not asked again as single calls | order-scan.js | order-scan.test.mjs, scan-trusted-cycle.test.mjs | KILLED (5 failing) |
+| M12 | c3 only the first page is read | order-scan.js | order-scan.test.mjs, scan-trusted-cycle.test.mjs | KILLED (9 failing) |
+| M13 | c4 an untrusted row is asked with no gas limit | untrusted-scan.js | untrusted-scan.test.mjs, scan-untrusted-cycle.test.mjs | KILLED (5 failing) |
+| M14 | c4b a new row joins the FRONT of the line | untrusted-scan.js | untrusted-scan.test.mjs, scan-untrusted-cycle.test.mjs | KILLED (15 failing) |
+| M15 | c4 strikes need not be consecutive (an answer does not reset them) | untrusted-scan.js | untrusted-scan.test.mjs, scan-untrusted-cycle.test.mjs | KILLED (2 failing) |
+| M16 | c5 a row the path tried and did not execute keeps the front of the list | ready-queue.js | ready-queue.test.mjs, ready-queue-cycle.test.mjs | KILLED (13 failing) |
+| M17 | c5 reconcile records without the chain's events for that order hash | reconcile.js | reconcile.test.mjs | KILLED (1 failing) |
+| M18 | c5 a write limit on EVERY Supabase request (also after a transaction was sent) | executor.js | scan-visibility-cycle.test.mjs, execution-path-unchanged.test.mjs | KILLED (2 failing) |
+| M19 | c5 the path's loop is changed (one gate removed: the floor breach no longer stops a fill) | executor.js | execution-path-unchanged.test.mjs, execution-path-differential.test.mjs | KILLED (3 failing) |
+| M20 | c6 state is dropped after ONE read without the order | scan-housekeeping.js | scan-housekeeping.test.mjs, scan-visibility-cycle.test.mjs | KILLED (7 failing) |
+| M21 | c6 an incomplete read prunes the ADR-026 streaks | executor.js | scan-visibility-cycle.test.mjs, infra-miss-prune.test.mjs | KILLED (2 failing) |
+| M22 | c6 an ops alert goes out every cycle | scan-housekeeping.js | scan-housekeeping.test.mjs, scan-visibility-cycle.test.mjs | KILLED (1 failing) |
+| M23 | c6 a failed read logs the provider's body | executor.js | scan-trusted-cycle.test.mjs, scan-visibility-cycle.test.mjs | KILLED (2 failing) |
+| M24 | c6 the scan reads have no time limit | executor.js | scan-visibility-cycle.test.mjs | KILLED (2 failing) |
+| A1 | c1 app: the priceFeed is not part of the class | src/lib/order-engine/trust-class.ts | src/lib/order-engine/trust-class.test.ts, src/lib/order-engine/order-ceilings.test.ts | KILLED (8 failing) |
+| A2 | c7 / 150b R2 the wallet ceiling counts `active` only (in the function) | supabase/migrations/20261201180000_add_create_order_within_ceilings.sql | src/lib/order-engine/order-ceilings.test.ts | KILLED (1 failing) |
+| A3 | c7 / 150b R2.2 an error of the function is read as created (fail open) | src/lib/order-engine/order-ceilings.ts | src/app/api/orders/orders-ceilings.test.ts, src/lib/order-engine/order-ceilings.test.ts | KILLED (5 failing) |
+| A4 | c7 / 150b R2.1 a trusted order is refused by the untrusted ceiling (the route passes every order as untrusted) | src/app/api/orders/route.ts | src/app/api/orders/orders-ceilings.test.ts | KILLED (6 failing) |
+| A5 | c7 the wallet ceiling is 37 | src/lib/order-engine/order-ceilings.ts | src/app/api/orders/orders-ceilings.test.ts, src/lib/order-engine/order-ceilings.test.ts | KILLED (2 failing) |
+| A6 | c7 the untrusted ceiling is 401 | src/lib/order-engine/order-ceilings.ts | src/app/api/orders/orders-ceilings.test.ts, src/lib/order-engine/order-ceilings.test.ts | KILLED (2 failing) |
+| A7 | c7 / 150b R2 the wallet ceiling is never enforced (in the function) | supabase/migrations/20261201180000_add_create_order_within_ceilings.sql | src/lib/order-engine/create-order-within-ceilings.pg.test.ts | NOT RUN (needs ORDERS_SQL_TEST_DSN) |
+| A8 | 150b R2.1 no locks: count, then insert, with nothing held (the A114 S-3 race) | supabase/migrations/20261201180000_add_create_order_within_ceilings.sql | src/lib/order-engine/create-order-within-ceilings.pg.test.ts | NOT RUN (needs ORDERS_SQL_TEST_DSN) |
+| A9 | 150b R2.1 the untrusted ceiling ignores the class (a trusted order refused by a full untrusted pool) | supabase/migrations/20261201180000_add_create_order_within_ceilings.sql | src/lib/order-engine/create-order-within-ceilings.pg.test.ts | NOT RUN (needs ORDERS_SQL_TEST_DSN) |
+
+39 of 42 killed, 3 NOT RUN (their variable is unset)
+
+## Round 1 (goal 150): line numbers at `ca487c91`
+
 ## 1. Per commit
 
 | # | Commit | Code (file:line) | Tests | Failing-first on origin/main, or mutants (table 6) |

@@ -5,14 +5,16 @@ Spec: `goals/150b-details.md` (binding, R1 to R6), `audits/A114-pr746-round1-fin
 first (`e37f8fb2`, ordinary merge, no file in common); `npm ci` at the root and in the keeper folder.
 
 ### Checklist (round 2)
-- [ ] 1. Trusted ceiling and pool alerts (R1)
-- [ ] 2. Atomic ceilings: migration, route, parallel-POST test, runbook (R2)
-- [ ] 3. Memory bounds, memory test and alert (R3.1 to R3.3)
-- [ ] 4. Shutdown, boot reconcile, guarded unlock (R3.4 to R3.6)
-- [ ] 5. Ready list two-read rule, kept turn, the sequence test, re-measured property test (R4)
-- [ ] 6. Own-reason refusals, creation refusal, alert cooldown (R5)
-- [ ] 7. Lows (R6); runbook lines for every new alert
-- [ ] One `scripts/agent-verify.sh --codeql --keeper` run on the last code commit, result here, push
+- [x] 1. Trusted ceiling and pool alerts (R1): `21bd8c69`
+- [x] 2. Atomic ceilings: migration, route, parallel-POST test, runbook (R2): `0b803c63`
+- [x] 3. Memory bounds, memory test and alert (R3.1 to R3.3): `0d302234`
+- [x] 4. Shutdown, boot reconcile, guarded unlock (R3.4 to R3.6): `4701246d`
+- [x] 5. Ready list two-read rule, kept turn, the sequence test, re-measured property test (R4): `c53e854f`
+- [x] 6. Own-reason refusals, creation refusal, alert cooldown (R5): `c2028250`
+- [x] 7. Lows (R6); runbook lines for every new alert: `795f7dee` (the alert rows went in with commits 1, 3, 4 and 6)
+- [x] One `scripts/agent-verify.sh --codeql --keeper` run on the last code commit, result here, push: run 1 on `795f7dee` PASS;
+  the mutation tool, run after it, found two defects, fixed in `c68ab8ca` and `1d26f871` (tests and the tool only); origin/main
+  `a0baa487` (PR #748, no file in common) merged in `451b2101`; run 2 on `451b2101` PASS (table R2-8)
 
 ### Owner answers (asked once, 2026-12-01, before any code of this round; they supersede the goal text)
 1. **R1.3, the trusted-pool 409.** The existing pool-full sentence is false for a trusted order. Text:
@@ -24,6 +26,55 @@ first (`e37f8fb2`, ordinary merge, no file in common); `npm ci` at the root and 
 4. **R2.3, Postgres.** None on this Mac (libpq has no server, no PGlite, Docker daemon off). Owner: start Docker Desktop, never pull;
    if a postgres image is already there, use it. `postgres:15` was already cached (Supabase runs 15): the cases run on it.
 
+### Evidence, round 2 (25 lines; tables R2-1 to R2-9 in `fix-keeper-order-scan-adr028.tables.md`)
+1. **Per finding** (R2-1, file:line and tests). Failing-first at `91ff35cb`, this round's tests in a scratch worktree: S-1 a keeper
+   killed between send and record, restarted: 0 execution rows, row `active` (here: recorded once, `executed`); signals exit at
+   once; 257 / 273 MB. S-2: 4 of 5 trusted-ceiling tests fail. S-3: 100 / 20 / 50 accepted. S-4: executed 18 cycles after the
+   miss, off the ready list. S-5: 5 of 6 fail. L-2: the line quotes the page. L-1: right already; mutant B9 fails 3 of 6 new tests.
+   Mutation tool at `1d26f871` (R2-9): 39 of 42 killed, 0 survived, 3 NOT RUN (A7 to A9: the function's SQL, no Postgres).
+2. **Parallel creations** (R2-2): exactly 1 accepted of 100 / 20 / 50, on the route (function modelled) AND on the function's SQL
+   in Postgres 15.19 (throwaway Docker container, `postgres:15` already on this Mac, never pulled, stopped after; the repo has no
+   Postgres or PostgREST for tests). The old count-then-insert shape on that Postgres: 33 / 7 / 12.
+3. **Memory** (R2-3): 121.7 to 129.5 MB at 2,400 rows (target 160: met on attempt 2, heap flags in `node_args`, `max_memory_restart`
+   unchanged), 144.0 to 167.1 MB at 5,000. Kill and restart (`restart-reconcile-cycle.test.mjs`, 11): Limit and DCA recorded once
+   over three processes; never sent: released, executed; pending: held, then recorded; chain unreadable: held.
+4. **Property test vs 9.2** (R2-4): above it 0 of 75, 0 of 79, 1 of 79 (A114: 3 of 233). The one: 20 cycles vs 17, refused orders
+   reads in 2 cycles of its window (no term in 9.2); none above without a refused read (now asserted). L-3, measured only: 10%
+   refused page reads: untrusted worst 20, trusted 4; a restart every 10 cycles: 51 and 0. Sequence (R4.3): control +1, refused +3.
+5. **Differential** (R2-5): 48 tables, 288 ready orders, 141 transactions. Under its own heading **R5.2, the order's own refusal
+   walks the retry ladder**: 31 rows (`limit:bad-route` 27, untrusted 4): lock, then the ladder's patch and line where main put the
+   row straight back. Every other row identical in every part. Text: 8 added, 6 rewritten lines, all listed.
+6. **CHANGED EXPECTATIONS**: R2-7, in CAPITALS. Verify (R2-8): run 1 `795f7dee` PASS; the mutation tool then found two defects
+   (fixed: `c68ab8ca`, `1d26f871`); run 2 on the merge of origin/main (PR #748) `451b2101`: **PASS**. SHAs: code `451b2101`, docs:
+   the commit adding this. Since `ca487c91`: 73 files, +5421 / -2228 (two merges, 6 files; this round 66, +3439 / -601). Compare:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-order-scan-adr028 Migration (never applied; BEFORE the merge):
+   `supabase/migrations/20261201180000_add_create_order_within_ceilings.sql`. NOT verified: the function through a real PostgREST
+   and on Supabase; mutants A7 to A9; the process manager and memory on the host; our providers' `getLogs` limits; fork test; CI;
+   the cooldown suffix as Telegram shows it; v1 and v2 showing the `route_not_committed` sentence (only its map entry is tested).
+
+### Feedback (round 2)
+- **Test gap (fixed, commit 9).** R4.1's two-read rule made the incomplete-read tests too weak: mutant M3c (an incomplete read
+  counted as complete) survived, because ONE incomplete read can no longer drop a row. New test: two in a row.
+- **Edge case (fixed, commits 8, 9).** Round 1's mutation tool stopped at M3c: six mutants named text round 2 replaced. Retargeted;
+  the tool now checks every mutant applies before it runs; its counts read TAP (`# pass`), they read 0 before. M3e's single
+  edit became equivalent with R4.2 (ready rows are never among the untrusted picks); it now plants both faults.
+- **Concern.** The alert cooldown lives in memory: a restart sends the next alert of a kind at once (at most one per restart).
+- **Concern.** Boot reconcile reads `getLogs` in 10,000-block chunks; a provider with a lower range cap answers an error, so those
+  rows stay held (fail closed) for up to 20 cycles and then raise `boot-reconcile-unresolved`. Not measured against our providers.
+- **Test gap.** `own-refusals-cycle.test.mjs:109`: the title says "before (the frozen main copy's behaviour ...): every cycle the
+  order is tried, it never fails", but the test asserts the NEW behaviour (attempts spaced by the backoff, misses counted). It
+  fails on `91ff35cb` as it should; only the title is wrong. Left as is: renaming it means another verify run.
+- **Edge case.** Commit 6's message leaves out one changed expectation (`scan-memory.test.mjs`: the scan record gains
+  `routeNotCommitted`); commit 3's says 140 to 156 MB at 5,000 rows, a later Node 22 run measured 167.1 (under the 256 MB the test
+  asserts). Both corrected in R2-7 and R2-3; no commit rewritten.
+- **Further reads** (outside the goal's list): the 14 route tests in `src/app/api/orders/`; `src/test-utils/orders-memory-db.ts`,
+  `order-ceiling-reads.ts`; `src/lib/kv-rate-limiter.ts`, `src/lib/kv.ts` (checkRateLimitWithin); `src/app/api/CLAUDE.md`;
+  `contracts/order-engine/schema.sql` (the Postgres test applies it); `contracts/order-engine/test/` (the order-hash vectors);
+  `scripts/orders/order-data-vectors.ts`; `scripts/agent-verify.sh`, `check-agents-parity.mjs`, `gen-claude-state.mjs`;
+  `CLAUDE.md`, `contracts/order-engine/CLAUDE.md`, `AGENTS.md`; the auditor's A114 probes (session scratchpad); PR #748's diff
+  (before the second merge); the memory note on main moving before a verify.
+
+## Round 1 (goal 150)
 Spec: `adr/ADR-028-keeper-order-scan.md` (Accepted 2026-11-30) and `goals/150-details.md` (binding, A to E) in the architect pack.
 Base: origin/main `03308a89` (PR #737) when the branch was cut; origin/main `6f463dcb` (PR #742) merged in. Tables: `fix-keeper-order-scan-adr028.tables.md`.
 
