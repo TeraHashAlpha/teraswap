@@ -14,6 +14,10 @@
 // tests that read ../../../ files still find them); nothing in the working tree is touched. App mutants (ids
 // starting with A) need the project's vitest, so the file is changed in place and restored right after, also
 // when the run is interrupted by an error.
+//
+// [goal 150b] A mutant with `needs` plants a fault only one test can see that runs on a real database (the
+// creation function's SQL): with that variable unset it is listed NOT RUN, counted apart, never as killed.
+// A mutant whose text is no longer in its file stops the run with that message: retarget it, never drop it.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -25,7 +29,11 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, "../../..")
 const KEEPER = "contracts/order-engine/executor"
 
-/** @type {{ id: string, what: string, file: string, edits: [string, string][], tests: string[] }[]} */
+const MIGRATION_FILE = "supabase/migrations/20261201180000_add_create_order_within_ceilings.sql"
+const SQL_TEST = "src/lib/order-engine/create-order-within-ceilings.pg.test.ts"
+const SQL_DSN = "ORDERS_SQL_TEST_DSN" // a THROWAWAY local Postgres; the test's header says how
+
+/** @type {{ id: string, what: string, file: string, edits: [string, string][], tests: string[], needs?: string }[]} */
 const MUTANTS = [
   // ── the five the details name ──
   { id: "M1a", what: "D.5 batch an untrusted row: every row is classed trusted", file: "executor.js",
@@ -47,7 +55,8 @@ const MUTANTS = [
     edits: [["      if (!nodeResponded && !trustedAnswered && rpcDown) return { toFail: [], struck: 0, readErrors, moved: false }", ""]],
     tests: ["untrusted-scan.test.mjs", "scan-untrusted-cycle.test.mjs"] },
   { id: "M3c", what: "D.5 a read error clears the ready list: an incomplete read removes absent rows", file: "executor.js",
-    edits: [["    present: complete ? new Set(orders.map((o) => o.id)) : null,", "    present: new Set(orders.map((o) => o.id)),"]],
+    // [goal 150b] retargeted: since R4.1 the scan is handed `present`, and the ready list's update reads it here
+    edits: [["    present: complete ? present : null,", "    present: present,"]],
     tests: ["ready-queue-cycle.test.mjs"] },
   { id: "M3d", what: "D.5 a scan call with no answer is read as `not executable` (drops the row from the ready list)", file: "executor.js",
     edits: [["    if (!answer) continue // no answer this cycle: unknown, never hostile; asked again next cycle", "    if (!answer) { notReady.push(it.id); continue }"]],
@@ -102,7 +111,8 @@ const MUTANTS = [
     edits: [["      for (const row of fresh) toBack(row.id)", "      for (const row of fresh) place.set(row.id, started && place.size > 0 ? -(nextPlace++) : nextPlace++)"]],
     tests: ["untrusted-scan.test.mjs", "scan-untrusted-cycle.test.mjs"] },
   { id: "M15", what: "c4 strikes need not be consecutive (an answer does not reset them)", file: "untrusted-scan.js",
-    edits: [["        if (kind === ASK_ANSWERED) {\n          strikes.delete(id)\n          continue\n        }", "        if (kind === ASK_ANSWERED) {\n          continue\n        }"]],
+    // [goal 150b] retargeted: since R4.2 the answered branch also decides the row's place in the line
+    edits: [["        if (kind === ASK_ANSWERED) {\n          strikes.delete(id)\n", "        if (kind === ASK_ANSWERED) {\n"]],
     tests: ["untrusted-scan.test.mjs", "scan-untrusted-cycle.test.mjs"] },
   // ── commit 5: ready list, reconcile ──
   { id: "M16", what: "c5 a row the path tried and did not execute keeps the front of the list", file: "ready-queue.js",
@@ -137,14 +147,16 @@ const MUTANTS = [
   { id: "A1", what: "c1 app: the priceFeed is not part of the class", file: "src/lib/order-engine/trust-class.ts",
     edits: [["  return priceFeed === ZERO_ADDRESS || priceFeed === feed ? TRUSTED : UNTRUSTED", "  return TRUSTED"]],
     tests: ["src/lib/order-engine/trust-class.test.ts", "src/lib/order-engine/order-ceilings.test.ts"] },
-  { id: "A2", what: "c7 the ceilings count `active` only", file: "src/lib/order-engine/order-ceilings.ts",
-    edits: [["const LIVE = 'status.in.(active,executing)'", "const LIVE = 'status.in.(active)'"]],
+  // [goal 150b R2] Since R2 the counts and the insert are one database function: A2, A3, A4 and A7 plant the same
+  // faults where that logic now lives (the migration, the call's answer mapping, the class the route passes).
+  { id: "A2", what: "c7 / 150b R2 the wallet ceiling counts `active` only (in the function)", file: MIGRATION_FILE,
+    edits: [["   WHERE wallet = v_wallet AND chain_id = v_chain AND status IN ('active', 'executing');", "   WHERE wallet = v_wallet AND chain_id = v_chain AND status IN ('active');"]],
+    tests: ["src/lib/order-engine/order-ceilings.test.ts"] },
+  { id: "A3", what: "c7 / 150b R2.2 an error of the function is read as created (fail open)", file: "src/lib/order-engine/order-ceilings.ts",
+    edits: [["    return { kind: 'unavailable' }\n  }\n  if (!data", "    return { kind: 'created', order: p.row }\n  }\n  if (!data"]],
     tests: ["src/app/api/orders/orders-ceilings.test.ts", "src/lib/order-engine/order-ceilings.test.ts"] },
-  { id: "A3", what: "c7 a count that cannot be read is 0 (fail open)", file: "src/lib/order-engine/order-ceilings.ts",
-    edits: [["    if (error || !Array.isArray(data)) return null\n    return data.length\n  } catch {\n    return null\n  }", "    if (error || !Array.isArray(data)) return 0\n    return data.length\n  } catch {\n    return 0\n  }"]],
-    tests: ["src/app/api/orders/orders-ceilings.test.ts", "src/lib/order-engine/order-ceilings.test.ts"] },
-  { id: "A4", what: "c7 a trusted order is refused by the untrusted ceiling", file: "src/app/api/orders/route.ts",
-    edits: [["      if (orderTrust.trust === UNTRUSTED) {", "      if (orderTrust.trust !== undefined) {"]],
+  { id: "A4", what: "c7 / 150b R2.1 a trusted order is refused by the untrusted ceiling (the route passes every order as untrusted)", file: "src/app/api/orders/route.ts",
+    edits: [["trust: orderTrust.trust, registry: orderTrust.countRegistry", "trust: 'untrusted', registry: orderTrust.countRegistry"]],
     tests: ["src/app/api/orders/orders-ceilings.test.ts"] },
   { id: "A5", what: "c7 the wallet ceiling is 37", file: "src/lib/order-engine/order-ceilings.ts",
     edits: [["export const MAX_LIVE_ORDERS_PER_WALLET = 36", "export const MAX_LIVE_ORDERS_PER_WALLET = 37"]],
@@ -152,9 +164,17 @@ const MUTANTS = [
   { id: "A6", what: "c7 the untrusted ceiling is 401", file: "src/lib/order-engine/order-ceilings.ts",
     edits: [["export const MAX_LIVE_UNTRUSTED_ORDERS = 400", "export const MAX_LIVE_UNTRUSTED_ORDERS = 401"]],
     tests: ["src/app/api/orders/orders-ceilings.test.ts", "src/lib/order-engine/order-ceilings.test.ts"] },
-  { id: "A7", what: "c7 the wallet ceiling is never enforced", file: "src/app/api/orders/route.ts",
-    edits: [["    if (walletLive >= MAX_LIVE_ORDERS_PER_WALLET) {", "    if (false) {"]],
-    tests: ["src/app/api/orders/orders-ceilings.test.ts"] },
+  // The three below change the function's logic, which only the Postgres test runs (`needs`): without
+  // ORDERS_SQL_TEST_DSN they are reported NOT RUN, never killed or survived.
+  { id: "A7", what: "c7 / 150b R2 the wallet ceiling is never enforced (in the function)", file: MIGRATION_FILE, needs: SQL_DSN,
+    edits: [["  IF v_live >= c_max_wallet THEN", "  IF false THEN"]],
+    tests: [SQL_TEST] },
+  { id: "A8", what: "150b R2.1 no locks: count, then insert, with nothing held (the A114 S-3 race)", file: MIGRATION_FILE, needs: SQL_DSN,
+    edits: [["  PERFORM pg_advisory_xact_lock(28001, v_chain);\n  PERFORM pg_advisory_xact_lock(28002, hashtext(v_chain::text || ':' || v_wallet));\n", ""]],
+    tests: [SQL_TEST] },
+  { id: "A9", what: "150b R2.1 the untrusted ceiling ignores the class (a trusted order refused by a full untrusted pool)", file: MIGRATION_FILE, needs: SQL_DSN,
+    edits: [["    IF p_trust = 'untrusted' AND v_live - v_trusted >= c_max_untrusted THEN", "    IF v_live - v_trusted >= c_max_untrusted THEN"]],
+    tests: [SQL_TEST] },
 ]
 
 function applyEdits(text, mutant) {
@@ -210,8 +230,13 @@ console.log(`ADR-028 mutation proof at ${head}, Node ${process.version}: ${chose
 console.log("| id | fault planted | file | tests run | result |")
 console.log("|---|---|---|---|---|")
 
+// Every chosen mutant's text must be in its file, exactly once, BEFORE any test runs (a stale one used to stop the
+// run halfway, after minutes of tests).
+for (const m of chosen) applyEdits(readFileSync(m.id.startsWith("A") ? join(REPO, m.file) : join(REPO, KEEPER, m.file), "utf8"), m)
+
 const scratch = scratchKeeper()
 let survived = 0
+let notRun = 0
 try {
   // control: the tests every keeper mutant names pass on the unmutated copy
   const keeperTests = [...new Set(chosen.filter((m) => !m.id.startsWith("A")).flatMap((m) => m.tests))]
@@ -222,6 +247,11 @@ try {
   }
   for (const m of chosen) {
     let result
+    if (m.needs && !process.env[m.needs]) {
+      notRun++
+      console.log(`| ${m.id} | ${m.what} | ${m.file} | ${m.tests.join(", ")} | NOT RUN (needs ${m.needs}) |`)
+      continue
+    }
     if (m.id.startsWith("A")) {
       const path = join(REPO, m.file)
       const original = readFileSync(path, "utf8")
@@ -249,5 +279,5 @@ try {
 } finally {
   rmSync(scratch, { recursive: true, force: true })
 }
-console.log(`\n${chosen.length - survived} of ${chosen.length} killed${survived ? `, ${survived} SURVIVED` : ""}`)
+console.log(`\n${chosen.length - survived - notRun} of ${chosen.length} killed${survived ? `, ${survived} SURVIVED` : ""}${notRun ? `, ${notRun} NOT RUN (their variable is unset)` : ""}`)
 process.exitCode = survived === 0 ? 0 : 1
