@@ -166,6 +166,41 @@ describe("audit-gate script — allowlist expiry", () => {
     expect(r.out).toContain("RESOLVED");
   });
 
+  // [chore/audit-gate-cross-spawn] the gate collects only high/critical for its VERDICT, but "resolved" is a claim about the
+  // whole `npm audit` report: an advisory still listed at a lower severity must never be offered for deletion as resolved.
+  it.each(["moderate", "low", "info"])("an advisory still in npm audit as %s is not called resolved, and does not block", (severity) => {
+    writeFileSync(
+      join(tree, "audit-lower.json"),
+      JSON.stringify({
+        vulnerabilities: {
+          pkgx: { via: [{ name: "pkgx", severity, url: `https://github.com/advisories/${ID}`, title: "t", source: 1 }] },
+          parent: { via: ["pkgx"] },
+        },
+      }),
+    );
+    for (const expires of ["2026-11-22", "2026-11-01"]) {
+      const r = runGate([entry({ expires })], { auditFile: "audit-lower.json" });
+      expect(r.out).toContain(
+        `NOT BLOCKING  pkgx (${ID}) is still in npm audit as ${severity} — the gate blocks only high/critical, so it does not use this entry. Not resolved.`,
+      );
+      expect(r.out).not.toContain("RESOLVED");
+      expect(r.out).not.toContain("no longer appears");
+      expect(r.out).not.toContain("delete this allowlist entry");
+      // the policy is what it was: lower severities are neither counted nor blocking, listed or not.
+      expect(r.out).toContain("0 high/critical advisories present, 0 allowlisted, 0 blocking.");
+      expect(r.code).toBe(0);
+    }
+    expect(runGate([], { auditFile: "audit-lower.json" }).code).toBe(0);
+  });
+
+  it("RESOLVED says which lockfile was audited: an entry may be about another one", () => {
+    const r = runGate([entry({ expires: "2026-11-22" })], { auditFile: "audit-none.json" });
+    expect(r.out).toContain(
+      `RESOLVED  pkgx (${ID}) no longer appears in npm audit of the root lockfile — delete this allowlist entry. The gate audits no other lockfile: if the entry names one, check it first.`,
+    );
+    expect(r.out).not.toContain("NOT BLOCKING");
+  });
+
   it("AUDIT_GATE_TODAY cannot un-expire an entry in CI", () => {
     const r = runGate([entry({ expires: "2026-11-01" })], { env: { CI: "true", AUDIT_GATE_TODAY: "2026-01-01" } });
     expect(r.code).toBe(1);
