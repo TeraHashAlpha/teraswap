@@ -7,6 +7,7 @@ import { useTokenImport } from '@/hooks/useTokenImport'
 import { explorerTokenUrl, isVerifiedToken } from '@/lib/chains/tokens'
 import { Button, Chip, Input } from '../primitives'
 import { shortAddress } from '../shell/format-address'
+import { ScrollRow } from './ScrollRow'
 import { Sheet } from './Sheet'
 import { useTokenList } from './use-token-list'
 
@@ -191,24 +192,24 @@ export function TokenSheet({ onSelect, onClose, disabledAddress, hideNativeInput
         />
 
         {list.availableCategories.length > 0 && (
-          <div role="group" aria-label="Filter tokens by category" className="ts-scroll-x mt-2">
+          <ScrollRow what="categories" contentKey={list.availableCategories} role="group" aria-label="Filter tokens by category" className="mt-2">
             {list.availableCategories.map((cat) => (
               <Chip key={cat} selected={activeCategory === cat} onClick={() => setActiveCategory((prev) => (prev === cat ? null : cat))} className="shrink-0">
                 {cat}
               </Chip>
             ))}
-          </div>
+          </ScrollRow>
         )}
 
         {!list.isSearching && activeCategory === null && list.popularTokens.length > 0 && (
-          <div data-popular="" className="ts-scroll-x mt-1">
+          <ScrollRow what="popular tokens" contentKey={list.popularTokens} data-popular="" className="mt-1">
             {list.popularTokens.map((token) => (
               <Chip key={token.address} onClick={() => handleSelect(token)} className="shrink-0 gap-1.5 !text-v2-text">
                 <TokenLogo token={token} size={16} className="rounded-full" />
                 {token.symbol}
               </Chip>
             ))}
-          </div>
+          </ScrollRow>
         )}
 
         <div ref={listRef} className="ts-sheet-list mt-2 ts-v2-rule-t" data-token-list="">

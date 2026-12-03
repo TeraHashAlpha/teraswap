@@ -11,7 +11,7 @@ import { useTokenImport } from '@/hooks/useTokenImport'
 import { useImportedTokens } from '@/hooks/useImportedTokens'
 import { useQuoteChainId } from '@/hooks/useChainId'
 import { DEFAULT_CHAIN_ID } from '@/lib/chains'
-import { getChainTokenList, getFullCatalog, getPopularTokens, getSearchCatalog, rankSearchMatches, computeLowLiquidityDemotions, SEARCH_RESULT_LIMIT } from '@/lib/chains/tokens'
+import { getChainTokenList, getFullCatalog, getPopularTokens, getSearchCatalog, rankSearchMatches, computeLowLiquidityDemotions, getStockTokens, withStockTokens, SEARCH_RESULT_LIMIT } from '@/lib/chains/tokens'
 
 // ── Popular tokens shown as quick-select chips ────────────
 const POPULAR_SYMBOLS = ['ETH', 'USDC', 'USDT', 'WBTC', 'DAI', 'WETH', 'LINK', 'UNI']
@@ -75,14 +75,22 @@ export default function TokenSelector({ selected, onSelect, disabledAddress, hid
     [activeChainId],
   )
 
+  // [feat/token-selector-arrows-stocks] The chain's tokenized stocks come from the full catalog; only the Stocks tab lists them.
+  const stockTokens = useMemo(() => getStockTokens(activeChainId), [activeChainId])
+  const browsed = useMemo(
+    () => (activeCategory === 'Stocks' ? withStockTokens(catalog, stockTokens) : catalog),
+    [activeCategory, catalog, stockTokens],
+  )
+
   // [SPRINT token-selector-ux P4] Categories actually present in the active catalog,
-  // ordered by CATEGORY_DISPLAY_ORDER. Empty categories (e.g. 'Stocks' — no tokens
-  // shipped) produce no chip. Drives the filter-chip row below the search input.
+  // ordered by CATEGORY_DISPLAY_ORDER. Empty categories produce no chip ('Stocks' also
+  // counts the full catalog, above). Drives the filter-chip row below the search input.
   const availableCategories = useMemo(() => {
     const present = new Set<string>()
     for (const token of catalog) present.add(token.category || 'Other')
+    if (stockTokens.length > 0) present.add('Stocks')
     return CATEGORY_DISPLAY_ORDER.filter((cat) => present.has(cat))
-  }, [catalog])
+  }, [catalog, stockTokens])
 
   // Focus input when modal opens
   useEffect(() => {
@@ -133,7 +141,7 @@ export default function TokenSelector({ selected, onSelect, disabledAddress, hid
   // Tokens with balance — sorted highest first, shown above categories
   const tokensWithBalance = useMemo(() => {
     const disabled = disabledAddress?.toLowerCase()
-    return catalog
+    return browsed
       .filter((t) => {
         const addr = t.address.toLowerCase()
         // [P4] Honor the active category filter so "Your Tokens" stays consistent.
@@ -149,7 +157,7 @@ export default function TokenSelector({ selected, onSelect, disabledAddress, hid
         if (balA > balB) return -1
         return 0
       })
-  }, [disabledAddress, balanceMap, catalog, activeCategory])
+  }, [disabledAddress, balanceMap, browsed, activeCategory])
 
   // Build category groups (only when not searching), excluding tokens already shown in "Your tokens"
   const groups = useMemo(() => {
@@ -157,7 +165,7 @@ export default function TokenSelector({ selected, onSelect, disabledAddress, hid
     const disabled = disabledAddress?.toLowerCase()
     const balanceAddrs = new Set(tokensWithBalance.map((t) => t.address.toLowerCase()))
     const categoryMap = new Map<string, Token[]>()
-    for (const token of catalog) {
+    for (const token of browsed) {
       const addr = token.address.toLowerCase()
       if (addr === disabled || balanceAddrs.has(addr)) continue
       const cat = token.category || 'Other'
@@ -169,7 +177,7 @@ export default function TokenSelector({ selected, onSelect, disabledAddress, hid
     return CATEGORY_DISPLAY_ORDER
       .filter((cat) => categoryMap.has(cat))
       .map((cat) => ({ label: cat, tokens: categoryMap.get(cat)! }))
-  }, [disabledAddress, isSearching, tokensWithBalance, catalog, activeCategory])
+  }, [disabledAddress, isSearching, tokensWithBalance, browsed, activeCategory])
 
   const popularTokens = useMemo(() => {
     const disabled = disabledAddress?.toLowerCase()

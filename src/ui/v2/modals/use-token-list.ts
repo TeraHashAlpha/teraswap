@@ -6,7 +6,7 @@ import { useTokenBalances } from '@/hooks/useTokenBalances'
 import { useImportedTokens } from '@/hooks/useImportedTokens'
 import { useQuoteChainId } from '@/hooks/useChainId'
 import { DEFAULT_CHAIN_ID } from '@/lib/chains'
-import { getChainTokenList, getFullCatalog, getPopularTokens, getSearchCatalog, rankSearchMatches, computeLowLiquidityDemotions, SEARCH_RESULT_LIMIT } from '@/lib/chains/tokens'
+import { getChainTokenList, getFullCatalog, getPopularTokens, getSearchCatalog, rankSearchMatches, computeLowLiquidityDemotions, getStockTokens, withStockTokens, SEARCH_RESULT_LIMIT } from '@/lib/chains/tokens'
 
 /** v1's quick-select symbols on mainnet (TokenSelector.tsx). */
 const POPULAR_SYMBOLS = ['ETH', 'USDC', 'USDT', 'WBTC', 'DAI', 'WETH', 'LINK', 'UNI']
@@ -38,11 +38,19 @@ export function useTokenList({ disabledAddress, hideNativeInput = false, search,
   const importedAddrs = useMemo(() => new Set(importedTokens.map((t) => t.address.toLowerCase())), [importedTokens])
   const catalogSymbols = useMemo(() => new Set(getFullCatalog(activeChainId).map((t) => t.symbol.toLowerCase())), [activeChainId])
 
+  // v1: the chain's tokenized stocks come from the full catalog; only the Stocks tab lists them.
+  const stockTokens = useMemo(() => getStockTokens(activeChainId), [activeChainId])
+  const browsed = useMemo(
+    () => (activeCategory === 'Stocks' ? withStockTokens(catalog, stockTokens) : catalog),
+    [activeCategory, catalog, stockTokens],
+  )
+
   const availableCategories = useMemo(() => {
     const present = new Set<string>()
     for (const token of catalog) present.add(token.category || 'Other')
+    if (stockTokens.length > 0) present.add('Stocks')
     return CATEGORY_DISPLAY_ORDER.filter((cat) => present.has(cat))
-  }, [catalog])
+  }, [catalog, stockTokens])
 
   // v1 re-validates saved imports once per token per page load, when the picker opens.
   useEffect(() => {
@@ -74,7 +82,7 @@ export function useTokenList({ disabledAddress, hideNativeInput = false, search,
 
   const tokensWithBalance = useMemo(() => {
     const disabled = disabledAddress?.toLowerCase()
-    return catalog
+    return browsed
       .filter((t) => {
         const addr = t.address.toLowerCase()
         if (activeCategory !== null && (t.category || 'Other') !== activeCategory) return false
@@ -87,14 +95,14 @@ export function useTokenList({ disabledAddress, hideNativeInput = false, search,
         if (balA > balB) return -1
         return 0
       })
-  }, [disabledAddress, balanceMap, catalog, activeCategory])
+  }, [disabledAddress, balanceMap, browsed, activeCategory])
 
   const groups = useMemo(() => {
     if (isSearching) return null
     const disabled = disabledAddress?.toLowerCase()
     const balanceAddrs = new Set(tokensWithBalance.map((t) => t.address.toLowerCase()))
     const categoryMap = new Map<string, Token[]>()
-    for (const token of catalog) {
+    for (const token of browsed) {
       const addr = token.address.toLowerCase()
       if (addr === disabled || balanceAddrs.has(addr)) continue
       const cat = token.category || 'Other'
@@ -103,7 +111,7 @@ export function useTokenList({ disabledAddress, hideNativeInput = false, search,
       categoryMap.get(cat)!.push(token)
     }
     return CATEGORY_DISPLAY_ORDER.filter((cat) => categoryMap.has(cat)).map((cat) => ({ label: cat, tokens: categoryMap.get(cat)! }))
-  }, [disabledAddress, isSearching, tokensWithBalance, catalog, activeCategory])
+  }, [disabledAddress, isSearching, tokensWithBalance, browsed, activeCategory])
 
   const popularTokens = useMemo(() => {
     const disabled = disabledAddress?.toLowerCase()
