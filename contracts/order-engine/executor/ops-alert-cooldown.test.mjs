@@ -44,10 +44,27 @@ describe("one alert of a kind per cooldown", () => {
   })
 
   test(`never suppressed: ${OPS_ALERT_NEVER_SUPPRESSED.join(", ")} (a sent transaction, a freeze, a reconcile)`, async () => {
-    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["boot-reconcile-unresolved", "failed-exec", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
+    // [goal 150c R2-1(c)] CHANGED EXPECTATION: "failed-exec" IS NO LONGER IN THE LIST (THE LADDER'S CAP ALERT, ONE PER
+    // ORDER, FOLLOWS THE COOLDOWN); THE DCA FREEZE HAS ITS OWN KIND, "dca-frozen", WHICH IS.
+    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["boot-reconcile-unresolved", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
     const { g, sent } = gate()
     for (const kind of OPS_ALERT_NEVER_SUPPRESSED) for (let i = 0; i < 3; i++) await g.alert({ kind, detail: `${kind} ${i}` }, 1)
     assert.equal(sent.length, OPS_ALERT_NEVER_SUPPRESSED.length * 3)
+  })
+
+  test("[goal 150c R2-1(c)] failed-exec follows the cooldown; dca-frozen never does", async () => {
+    const { g, sent, advance } = gate()
+    for (let i = 1; i <= 4; i++) await g.alert({ kind: "failed-exec", detail: `order ${i} at the cap` }, 7)
+    for (let i = 1; i <= 3; i++) await g.alert({ kind: "dca-frozen", detail: `frozen ${i}` }, 7)
+    advance(600_000)
+    await g.alert({ kind: "failed-exec", detail: "order 5 at the cap" }, 7)
+    assert.deepEqual(sent.map((s) => s.detail), [
+      "order 1 at the cap",
+      "frozen 1",
+      "frozen 2",
+      "frozen 3",
+      "order 5 at the cap (3 more alert(s) of this kind were suppressed since 12:00 UTC: one per 10 min)",
+    ])
   })
 
   test("a cooldown of 0 sends every alert (the behaviour before it)", async () => {

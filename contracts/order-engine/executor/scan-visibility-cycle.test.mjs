@@ -54,7 +54,10 @@ describe("the DCA freeze read fails CLOSED", () => {
       assert.ok(world.logs.some((l) => l.includes("DCA execution FROZEN -- delaying")))
       assert.ok(world.logs.some((l) => l.includes("freeze read failed") && l.includes("treating DCA as FROZEN this cycle")))
       assert.equal(world.db.row(dca.id).status, "active", "a frozen DCA order is delayed, never failed")
-      assert.equal(alertsOf(world, "failed-exec").length, 1)
+      // [goal 150c R2-1(c)] CHANGED EXPECTATION: THE FREEZE ALERT'S KIND IS "dca-frozen" (NEVER HELD BACK), NO LONGER
+      // "failed-exec" (WHICH NOW FOLLOWS THE COOLDOWN); still exactly one, and no failed-exec for a freeze.
+      assert.equal(alertsOf(world, "dca-frozen").length, 1)
+      assert.equal(alertsOf(world, "failed-exec").length, 0)
       world.db.fail = () => null
       await world.cycle()
       assert.deepEqual(world.chain.fills.map((f) => f.nonce), [nonceOf(limit), nonceOf(dca)])
@@ -78,7 +81,8 @@ describe("the DCA freeze read fails CLOSED", () => {
     world.db.tables.circuit_breaker[0] = { id: "dca", frozen: true, reason: "incident 42" }
     await world.cycle()
     assert.equal(world.chain.fills.length, 0)
-    assert.ok(alertsOf(world, "failed-exec")[0].includes("incident 42"))
+    // [goal 150c R2-1(c)] CHANGED EXPECTATION: THE FREEZE ALERT'S KIND IS "dca-frozen", NO LONGER "failed-exec".
+    assert.ok(alertsOf(world, "dca-frozen")[0].includes("incident 42"))
     assert.equal(world.logs.some((l) => l.includes("freeze read failed")), false)
     world.db.tables.circuit_breaker[0] = { id: "dca", frozen: false, reason: null }
     await world.cycle()

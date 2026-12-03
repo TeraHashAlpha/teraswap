@@ -15,7 +15,7 @@
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
-import { ABI_EXPORTS, DEFAULT_EXPORTS, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
+import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { MAX_CYCLE_FAILURES } from "./retry-policy.js"
 
 const ZERO_HASH = `0x${"00".repeat(32)}`
@@ -115,6 +115,44 @@ describe("R5.2: the order's own refusal in the path walks the retry ladder", () 
     for (let c = 0; c < 10; c++) await world.cycle()
     assert.ok(world.chain.calls.filter((x) => x.kind === "path").length < 10, "the backoff spaces the attempts")
     assert.ok(world.db.row(row.id).consecutive_failures >= 2)
+  })
+})
+
+describe("[goal 150c R2-1(c) / A114b] the DCA freeze has its own alert kind, never held back; failed-exec at the ladder's cap follows the cooldown", () => {
+  test("3 DCA orders reach the cap in one cycle: ONE failed-exec; freeze, unfreeze, freeze within 2 minutes: TWO dca-frozen; a 4th order at the cap 10 minutes later names the 2 held back", async () => {
+    const long = new Date(Date.parse("2026-11-30T00:00:00.000Z")).toISOString() // its backoff window is long over
+    const atTheCap = (n) => ({ ...makeRow(n, { type: "dca" }), consecutive_failures: MAX_CYCLE_FAILURES - 1, last_attempt_at: long })
+    const first = [atTheCap(1), atTheCap(2), atTheCap(3)]
+    const loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS], env: { TERASWAP_API_URL: FAKE_API_URL } })
+    const world = createWorld({ loaded, rows: [...first, makeRow(50)], abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+    for (const r of first) world.chain.set(r, { ready: true })
+    world.api.swap = () => ({ status: 422, json: { error: "No route found", code: "NO_ROUTE" } }) // the order's own miss
+    const freeze = (frozen, reason = null) => (world.db.tables.circuit_breaker[0] = { id: "dca", frozen, reason })
+
+    await world.cycle() // 00:00:00 UTC
+    for (const r of first) assert.deepEqual([world.db.row(r.id).status, world.db.row(r.id).error], ["failed", "no_route_after_retries"])
+    assert.equal(alertsOf(world, "failed-exec").length, 1, "three orders at the cap in one cycle: one alert, two held back")
+    freeze(true, "incident 7")
+    await world.cycle()
+    freeze(false)
+    await world.cycle()
+    freeze(true, "incident 8")
+    await world.cycle()
+    const frozen = alertsOf(world, "dca-frozen")
+    assert.equal(frozen.length, 2, "a freeze alert was held back by the cooldown")
+    assert.ok(frozen[0].includes("incident 7") && frozen[1].includes("incident 8"))
+    assert.equal(alertsOf(world, "failed-exec").length, 1, "a freeze was sent as failed-exec")
+
+    freeze(false)
+    world.clock.now += 600_000 // 10 minutes after the first failed-exec
+    const fourth = atTheCap(4)
+    world.db.tables.orders.push(structuredClone(fourth))
+    world.chain.set(fourth, { ready: true })
+    await world.cycle()
+    assert.equal(world.db.row(fourth.id).status, "failed")
+    const failedExec = alertsOf(world, "failed-exec")
+    assert.equal(failedExec.length, 2)
+    assert.match(failedExec[1], /\(2 more alert\(s\) of this kind were suppressed since 00:00 UTC: one per 10 min\)/)
   })
 })
 

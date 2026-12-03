@@ -355,8 +355,9 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 **Every ops alert kind of the keeper** (these and the path's: `pinned-route-unusable`, `submission-blocked`, `rpc`,
 `dca-floor-breach`, …) goes out at most once per 10 minutes (`OPS_ALERT_COOLDOWN_MS`, default 600000; `0` = every
 alert sends). The alerts held back meanwhile are counted, and the next one of that kind ends with
-`(N more alert(s) of this kind were suppressed since HH:MM UTC: one per 10 min)`. Never held back: `failed-exec` (the
-DCA freeze, an order failed at the retry cap), `pinned-route-revert` (a sent transaction reverted), `long-cycle`,
+`(N more alert(s) of this kind were suppressed since HH:MM UTC: one per 10 min)`; `failed-exec` (an order failed at the
+retry cap, one per order) is one of them. Never held back: `dca-frozen` (the DCA freeze), `pinned-route-revert` (a sent
+transaction reverted), `long-cycle`,
 `reconcile-pending`, `reconcile-unresolved`, `boot-reconcile-unresolved`.
 
 | Kind | Means | Do |

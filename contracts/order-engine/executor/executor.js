@@ -2083,7 +2083,8 @@ async function beginCycleObservability(publicClient, walletAddress, monitor) {
       freezeAlertedState = ctx.frozen
       if (ctx.frozen) {
         await alertOps(
-          { kind: "failed-exec", detail: `DCA execution is FROZEN (circuit_breaker). Reason: ${ctx.freezeReason || "n/a"}. Non-DCA orders still execute.` },
+          // [goal 150c R2-1(c) / A114b] its own kind, never held back by the cooldown (failed-exec, the ladder's, is)
+          { kind: "dca-frozen", detail: `DCA execution is FROZEN (circuit_breaker). Reason: ${ctx.freezeReason || "n/a"}. Non-DCA orders still execute.` },
           scoreFromContext(ctx),
         )
       }
