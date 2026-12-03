@@ -5,12 +5,14 @@ Spec: `goals/150c-details.md` (binding: four items, nothing else), `audits/A114b
 "Already up to date" (origin/main `a0baa487`, PR #748, was merged in round 2 as `451b2101`); `npm ci` at the root and in the keeper folder.
 
 ### Checklist (round 3)
-- [ ] 1. R2-2 (the High): a cycle test for `executor.js:1356` (ready rows never among the rotation's picks), its mutant in the tool
-- [ ] 2. R2-1: (a) creation refuses any non-DCA order without a usable stored route; (b) the keeper fails such a row at first contact;
-  (c) the DCA freeze gets its own alert kind (never suppressed), `failed-exec` follows the cooldown; the differential's heading
-- [ ] 3. R2-3: `dca-deviation` never suppressed
-- [ ] 4. R2-4: lock and statement timeouts of 2 s inside the SQL function; the Postgres test case (NOT run: no Postgres this round)
-- [ ] Mutation tool run, then ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (load under 10), result here, push
+- [x] 1. R2-2 (the High): a cycle test for `executor.js:1356` (ready rows never among the rotation's picks), its mutant in the tool: `03754d2a`
+- [x] 2. R2-1: (a) creation refuses any non-DCA order without a usable stored route: `d775c58d`; (b) the keeper fails such a row at
+  first contact: `9ceb5f50`; (c) the DCA freeze gets its own alert kind (never suppressed), `failed-exec` follows the cooldown:
+  `4139b7d9`; the differential's heading (R5.1): `9ceb5f50`
+- [x] 3. R2-3: `dca-deviation` never suppressed: `cda5ae36`
+- [x] 4. R2-4: a 2 s lock_timeout and an elapsed check inside the SQL function (owner answer 1); the Postgres cases (NOT run): `ff63efeb`
+- [x] Mutation tool run (`39b2e1b5`, mutants in that commit), origin/main merged (`296a05d4`), then ONE
+  `scripts/agent-verify.sh --codeql --keeper` on `296a05d4` (load 7.54): PASS; result here, push
 
 ### Owner answers (asked once, 2026-12-03; they supersede the goal text)
 1. **R2-4, statement_timeout.** Premise false: PostgreSQL arms the statement_timeout timer when a top-level statement starts
@@ -19,6 +21,20 @@ Spec: `goals/150c-details.md` (binding: four items, nothing else), `audits/A114b
    before the insert: more than 2 s since the call started raises `query_canceled` (57014), which the route maps to 503.
 2. **R2-1(b), the path's own "pinned route unusable" branch** (one alert per row, the ladder): unreachable once the scan fails
    such a row at first contact. Owner: leave it as audited (the text half unchanged; the differential differs under R5.1 only).
+
+### Evidence (round 3)
+1. **R2-2** `ready-queue-cycle.test.mjs:214`: untrusted pool of 400 (10 rows ready but held by a 30-min backoff, the honest order last): in no cycle is a row of the ready list among `rotation.select`'s picks; the honest order asked and executed in cycle 16 (bound ceil(399/25) = 16). Mutant **M3f** (`executor.js:1356` reverted): `AssertionError: cycle 2: rows waiting on the ready list were among the rotation's picks` (ids ...0001 to ...000a); with that assertion lifted, first asked in cycle 26 (bound 16).
+2. **R2-1** (a) `route.ts:595-614`: presence, then hash, for every non-DCA order (v3's 400 sentences), router check v3-only; tests `orders-create.validation.test.ts:557`. (b) `pinned-route.js:51` `isRouteNotCommitted` = the path's own `resolvePinnedRouterData` answer, used at `executor.js:841`, failed by `executor.js:852`; tests `pinned-route.test.mjs` (14 cases, each checked against the path's call too), `own-refusals-cycle.test.mjs:111`: 1,080 rows (no stored route / a route not signed / v3 without its route) + 3 honest: honest executed in cycles 1, 1, 1; all 1,080 failed in cycle 1 (11 writes, 11 log lines), never asked or locked; alerts per 10-min window 0, 0. (c) `executor.js:2087` kind `dca-frozen`, `alert.js:366`; tests `ops-alert-cooldown.test.mjs:56`, `own-refusals-cycle.test.mjs:193`. **Differential**: 48 tables, 288 ready orders, 141 fills; heading **R5.1** (`r51`): `limit:bad-route` 27 + `(untrusted)` 4; every other case identical to main (limit fills 143, tx-reverts 30, in-backoff 25, receipt-unreadable 16, untrusted 8/4/2/2; dca fills 7, api-503 6, floor-breach 4, drifted 4, no-quorum 3, api-no-route 3); no other heading (`r52` gone).
+3. **R2-3** `alert.js:366`, `ops-alert-cooldown.test.mjs:71` (5 in 2 min, all sent). **R2-4** (owner answer 1) migration `:80` `SET LOCAL lock_timeout = '2s'` first, no statement_timeout, `:135` the elapsed check (57014 before the insert); `order-ceilings.test.ts` pins the text and adds 55P03 to the fail-closed list (503); Postgres cases `create-order-within-ceilings.pg.test.ts:228` (chain lock held 3 s: 55P03 after ~2 s, nothing inserted) and `:242` (waits of ~1.2 + 1.4 s: 57014, nothing inserted): **NOT run**.
+4. **Mutation tool** at `39b2e1b5` (Node 26.13.1): control 376 pass; **50 of 55 killed, 0 survived, 5 NOT RUN** (A7, A8, A9, A13, A15: ORDERS_SQL_TEST_DSN unset); round 3's M3f, M25 to M30, A10 to A12, A14 killed. Keeper suite 2,926 / 0 failed on Node 20.20.2, 22.23.5, 26.13.1.
+5. **CHANGED EXPECTATIONS** (capitals in each file): 2(a) the default v2 Limit of `orders-create.validation`, `orders-freeze`, `route.test` stores the route it signs; `orders-server-builds-order-data` bad copy 201 -> 400; order_data differential `absent` v2 non-DCA 201 -> 400 (old branch `expect.unreachable`). 2(b) own-refusals R5.2 row -> a DCA with a non-zero hash (cause `router-data-mismatch`), R5.3 -> no alert, no path ask; `ready-queue-cycle` stuck rows -> path-read failures (assertions unchanged); differential `bad-route` R5.2 -> R5.1. 2(c) never-suppressed list: `failed-exec` out, `dca-frozen` in; `scan-visibility-cycle` reads `dca-frozen`. R2-3: `dca-deviation` in.
+   **Verify** on `296a05d4` (base origin/main `0f75b9c5`): **PASS**: suite 12582 / 0 failed (594 files), lint-delta +0/+0, tsc 0, build, v1-css, v1v2-parity 123, rpc-budget 36, codeql head 11 / base 11 / new 0 (pack 2.5.0, CLI 2.27.5), keeper node20 2926 / node22 2926, 0 failed. origin/main had moved (PRs #738, #747, #750; no file in common): merged in `296a05d4`, `npm ci` at the root and in the keeper folder; the mutation tool ran at `39b2e1b5`, before that merge. **Last code commit `296a05d4`**, docs commit: this one. `git diff --stat 451b2101..39b2e1b5`: 23 files, +967 / -126 (20 outside docs/: +621 / -108); `451b2101..296a05d4` with main's merge: 84 files, +2566 / -494. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-order-scan-adr028
+   **NOT verified:** the R2-4 SQL on Postgres (its 2 cases; mutants A13, A15, and A7 to A9), PostgREST's error codes as the route receives them, CI, production (the migration is applied nowhere yet), a live keeper.
+
+### Feedback (round 3)
+- **Concern:** `failed-exec` at the ladder's cap now follows the cooldown for every cause, a DCA order failed after mined reverts included: one per 10 minutes, the next counts those held back. As the spec asks; the Architect may want that cause kept loud.
+- **Edge case:** a non-DCA row whose routerDataHash is text but not a bytes32 is now failed at first contact as `route_not_committed`; creation has validated the hash's format since before ADR-028, so none should exist.
+- **Edge case:** the path's own `pinned route unusable` branch (an alert per row, the ladder) is unreachable for any row the scan has seen (owner: kept as audited); R5.2's ladder is now walked only by `router-data-mismatch` (a DCA that signed a non-zero hash).
 
 ## Round 2 (goal 150b, audit A114 0C/4H at `91ff35cb`)
 Spec: `goals/150b-details.md` (binding, R1 to R6), `audits/A114-pr746-round1-findings.md`. origin/main `6160a38b` (PR #745) merged
