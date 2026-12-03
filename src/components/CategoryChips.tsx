@@ -26,8 +26,12 @@
  *   • dynamic edge-fade affordances on EVERY viewport, toggled by scroll position,
  *     signalling there are more categories.
  * Filter behaviour (tap toggles; tap the active chip again clears) is unchanged.
+ *
+ * [feat/token-selector-arrows-stocks] Plus a left and a right arrow button beside the row, for a mouse. See useRowScroll.
+ * They are hidden on touch layouts by the (hover) + (fine pointer) media query.
  */
-import { useRef, useState, useEffect, useCallback } from 'react'
+import { useRef, useEffect, type Ref } from 'react'
+import { useRowScroll } from '@/hooks/useRowScroll'
 
 interface Props {
   categories: string[]
@@ -35,26 +39,28 @@ interface Props {
   onToggle: (cat: string) => void
 }
 
+function RowArrow({ side, shown, buttonRef, onClick }: { side: 'left' | 'right'; shown: boolean; buttonRef: Ref<HTMLButtonElement>; onClick: () => void }) {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-label={`Scroll categories ${side}`}
+      onClick={onClick}
+      style={{ visibility: shown ? 'visible' : 'hidden' }}
+      className="hidden h-11 w-8 shrink-0 items-center justify-center rounded-full text-cream-50 transition hover:bg-cream-05 hover:text-cream [@media(hover:hover)_and_(pointer:fine)]:flex"
+    >
+      <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
+        <path d={side === 'left' ? 'M10 3 5 8l5 5' : 'M6 3l5 5-5 5'} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  )
+}
+
 export default function CategoryChips({ categories, active, onToggle }: Props) {
-  const scrollerRef = useRef<HTMLDivElement>(null)
-  const [canLeft, setCanLeft] = useState(false)
-  const [canRight, setCanRight] = useState(false)
+  const { frameRef, scrollerRef, leftRef, rightRef, overflows, canLeft, canRight, scrollRow } = useRowScroll(categories)
   // Drag bookkeeping kept in a ref (no re-render per pointer move). `moved` gates the
   // click that ends a drag so a drag is never interpreted as a chip toggle.
   const drag = useRef({ active: false, startX: 0, startScroll: 0, moved: false })
-
-  const updateFades = useCallback(() => {
-    const el = scrollerRef.current
-    if (!el) return
-    const max = el.scrollWidth - el.clientWidth
-    setCanLeft(el.scrollLeft > 1)
-    setCanRight(max > 1 && el.scrollLeft < max - 1)
-  }, [])
-
-  // Re-evaluate the fades on mount and whenever the category set changes.
-  useEffect(() => {
-    updateFades()
-  }, [updateFades, categories])
 
   // Scroll INPUT handlers are all native: `wheel` must be non-passive so
   // preventDefault is honoured, and drag uses window-level move/up so a drag
@@ -63,8 +69,6 @@ export default function CategoryChips({ categories, active, onToggle }: Props) {
   useEffect(() => {
     const el = scrollerRef.current
     if (!el) return
-
-    const onScroll = () => updateFades()
 
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth) return
@@ -90,69 +94,69 @@ export default function CategoryChips({ categories, active, onToggle }: Props) {
       drag.current.active = false
     }
 
-    el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: false })
     el.addEventListener('pointerdown', onPointerDown)
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('resize', updateFades)
     return () => {
-      el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('pointerdown', onPointerDown)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('resize', updateFades)
     }
-  }, [updateFades])
+  }, [scrollerRef])
 
   return (
-    <div className="relative mb-3">
-      {/* Edge-fade affordances (every viewport) — purely visual; chips stay clickable
-          beneath the transparent gradient. */}
-      <div
-        aria-hidden="true"
-        data-testid="cat-fade-left"
-        className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-[#0F1318] to-transparent transition-opacity motion-reduce:transition-none ${canLeft ? 'opacity-100' : 'opacity-0'}`}
-      />
-      <div
-        aria-hidden="true"
-        data-testid="cat-fade-right"
-        className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-[#0F1318] to-transparent transition-opacity motion-reduce:transition-none ${canRight ? 'opacity-100' : 'opacity-0'}`}
-      />
-      <div
-        ref={scrollerRef}
-        role="group"
-        aria-label="Filter tokens by category"
-        data-testid="category-chips"
-        className="no-scrollbar flex w-full max-w-full cursor-grab flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain active:cursor-grabbing"
-      >
-        {categories.map((cat) => {
-          const isActive = active === cat
-          return (
-            <button
-              key={cat}
-              type="button"
-              aria-pressed={isActive}
-              onClick={() => {
-                // Swallow the click that terminates a drag → dragging never toggles.
-                if (drag.current.moved) {
-                  drag.current.moved = false
-                  return
-                }
-                onToggle(cat)
-              }}
-              className={`inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded-full border px-3.5 text-xs font-medium transition ${
-                isActive
-                  ? 'border-cream-gold text-cream'
-                  : 'border-cream-08 bg-surface-tertiary text-cream-80 hover:border-cream-35 hover:bg-cream-05 hover:text-cream'
-              }`}
-            >
-              {cat}
-            </button>
-          )
-        })}
+    <div ref={frameRef} className="mb-3 flex items-center">
+      {overflows && <RowArrow side="left" shown={canLeft} buttonRef={leftRef} onClick={() => scrollRow(-1)} />}
+      <div className="relative min-w-0 flex-1">
+        {/* Edge-fade affordances (every viewport) — purely visual; chips stay clickable
+            beneath the transparent gradient. */}
+        <div
+          aria-hidden="true"
+          data-testid="cat-fade-left"
+          className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-[#0F1318] to-transparent transition-opacity motion-reduce:transition-none ${canLeft ? 'opacity-100' : 'opacity-0'}`}
+        />
+        <div
+          aria-hidden="true"
+          data-testid="cat-fade-right"
+          className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-[#0F1318] to-transparent transition-opacity motion-reduce:transition-none ${canRight ? 'opacity-100' : 'opacity-0'}`}
+        />
+        <div
+          ref={scrollerRef}
+          role="group"
+          aria-label="Filter tokens by category"
+          data-testid="category-chips"
+          className="no-scrollbar flex w-full max-w-full cursor-grab flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain active:cursor-grabbing"
+        >
+          {categories.map((cat) => {
+            const isActive = active === cat
+            return (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => {
+                  // Swallow the click that terminates a drag → dragging never toggles.
+                  if (drag.current.moved) {
+                    drag.current.moved = false
+                    return
+                  }
+                  onToggle(cat)
+                }}
+                className={`inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded-full border px-3.5 text-xs font-medium transition ${
+                  isActive
+                    ? 'border-cream-gold text-cream'
+                    : 'border-cream-08 bg-surface-tertiary text-cream-80 hover:border-cream-35 hover:bg-cream-05 hover:text-cream'
+                }`}
+              >
+                {cat}
+              </button>
+            )
+          })}
+        </div>
       </div>
+      {overflows && <RowArrow side="right" shown={canRight} buttonRef={rightRef} onClick={() => scrollRow(1)} />}
     </div>
   )
 }

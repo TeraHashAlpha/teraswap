@@ -240,8 +240,8 @@ export interface AssembleInput {
   cores: CoreToken[]
   market: Map<string, MarketSignal>
   config: PipelineConfig
-  /** category resolver (seed category > overrides > heuristic > 'Other'). */
-  categoryFor: (chainId: number, address: string, symbol: string) => string
+  /** category resolver (seed category > overrides > tokenized-stock name > heuristic > 'Other'). */
+  categoryFor: (chainId: number, address: string, symbol: string, name: string) => string
   /** logo resolver — local core asset or /api/token-logo route (both CSP 'self'). */
   logoFor: (chainId: number, address: string, symbol: string) => string
   /** ISO date stamped onto every row's volumeFetchedAt (when volume24hUsd is non-null). */

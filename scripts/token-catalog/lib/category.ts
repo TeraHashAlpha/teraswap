@@ -1,6 +1,6 @@
 /**
  * [CHORE-TOKEN-CATALOG-PIPELINE] Category resolution:
- * seed (hand-curated DEFAULT_TOKENS) > token-category-overrides > symbol heuristic > 'Other'.
+ * seed (hand-curated DEFAULT_TOKENS) > token-category-overrides > tokenized-stock name > symbol heuristic > 'Other'.
  * Both maps are keyed `${chainId}:${lowercaseAddress}` — overrides are chain-scoped so a
  * colliding address on another chain never inherits a mainnet category.
  */
@@ -13,6 +13,18 @@ const STABLES = new Set([
 const LIQUID_STAKING = new Set([
   'cbETH', 'wstETH', 'stETH', 'rETH', 'weETH', 'rsETH', 'sfrxETH', 'ezETH', 'mETH', 'ETHx', 'swETH',
 ])
+
+// [feat/token-selector-arrows-stocks] Tokenized stocks, by the issuers' own naming. Each marker is a fixed phrase that an
+// ordinary token's name does not carry ("Rootstock", "Stock" and "xStocks Fan Token" miss all three). The Coinbase marker
+// stops at "Stoc": it covers "Stock)", "Stocks)" and a name cut at the 60-character limit.
+// Only catalog rows reach this resolver (assembleCatalog), never an imported or pasted token.
+function isTokenizedStock(name: string): boolean {
+  return (
+    name.endsWith(' xStock') ||
+    name.includes('(Coinbase Tokenized Stoc') ||
+    name.endsWith(' Tokenized Stock (Reality)')
+  )
+}
 
 function heuristic(symbol: string): string {
   if (symbol === 'ETH' || symbol === 'WETH') return 'Native'
@@ -28,10 +40,10 @@ function heuristic(symbol: string): string {
 export function makeCategoryResolver(opts: {
   seedCategories: Map<string, string>
   overrides: Map<string, string>
-}): (chainId: number, address: string, symbol: string) => string {
+}): (chainId: number, address: string, symbol: string, name?: string) => string {
   const { seedCategories, overrides } = opts
-  return (chainId, address, symbol) => {
+  return (chainId, address, symbol, name = '') => {
     const k = `${chainId}:${address.toLowerCase()}`
-    return seedCategories.get(k) ?? overrides.get(k) ?? heuristic(symbol)
+    return seedCategories.get(k) ?? overrides.get(k) ?? (isTokenizedStock(name) ? 'Stocks' : heuristic(symbol))
   }
 }

@@ -246,7 +246,8 @@ function writeDecisionArtifacts(chainId: number, decision: RefreshDecision, volu
   if (blocked) fs.writeFileSync(path.join(REPORT_DIR, `blocked.${chainId}.txt`), blocked)
 }
 
-function categoryResolver() {
+/** Exported so a category-only regeneration can use the pipeline's exact seed/override wiring without a network run. */
+export function categoryResolver() {
   const seedCategories = new Map<string, string>()
   for (const t of DEFAULT_TOKENS) seedCategories.set(`1:${t.address.toLowerCase()}`, t.category)
   for (const s of CURATED_BASE_SEEDS) {

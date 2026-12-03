@@ -107,7 +107,7 @@
       "symbol": "AAPLC",
       "name": "Apple (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000c2e324d24d7eecd1fb",
       "verified": true,
       "sources": [
@@ -563,7 +563,7 @@
       "symbol": "AMDC",
       "name": "Advanced Micro Devices, Inc. (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000000d8ce462e99ee7a47b",
       "verified": true,
       "sources": [
@@ -612,7 +612,7 @@
       "symbol": "AMZNC",
       "name": "Amazon (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000d9192b6b456483c2e8",
       "verified": true,
       "sources": [
@@ -1006,7 +1006,7 @@
       "symbol": "AVGOC",
       "name": "Broadcom Inc. (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000fc737aea6196ab5a4c",
       "verified": true,
       "sources": [
@@ -3756,7 +3756,7 @@
       "symbol": "GOOGLC",
       "name": "Alphabet (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000002d0ba3164cc74f58b7",
       "verified": true,
       "sources": [
@@ -3923,7 +3923,7 @@
       "symbol": "HIMSC",
       "name": "Hims & Hers Health, Inc. (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb20000000000000000000043a599976181bcf336",
       "verified": true,
       "sources": [
@@ -5055,7 +5055,7 @@
       "symbol": "METAC",
       "name": "Meta (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000008bc8786b856e61707c",
       "verified": true,
       "sources": [
@@ -5376,7 +5376,7 @@
       "symbol": "MSFTC",
       "name": "Microsoft (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000ab99cfa739e253872b",
       "verified": true,
       "sources": [
@@ -5407,7 +5407,7 @@
       "symbol": "MSTRC",
       "name": "MicroStrategy (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000004884b426556b92883d",
       "verified": true,
       "sources": [
@@ -5469,7 +5469,7 @@
       "symbol": "MUC",
       "name": "Micron Technology Inc. (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000fd2f87532b90095211",
       "verified": true,
       "sources": [
@@ -5600,7 +5600,7 @@
       "symbol": "NFLXC",
       "name": "Netflix Inc (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb20000000000000000000058b8c947e44011dfe6",
       "verified": true,
       "sources": [
@@ -5775,7 +5775,7 @@
       "symbol": "NVDAC",
       "name": "NVIDIA (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb20000000000000000000078ee7ce2fe4908108c",
       "verified": true,
       "sources": [
@@ -6017,7 +6017,7 @@
       "symbol": "ORCLC",
       "name": "Oracle Corporation (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000347afba223d7b6b63c",
       "verified": true,
       "sources": [
@@ -6316,7 +6316,7 @@
       "symbol": "PLTRC",
       "name": "Palantir (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000007d16372840df4dabbe",
       "verified": true,
       "sources": [
@@ -7514,7 +7514,7 @@
       "symbol": "SKHYC",
       "name": "SK hynix Inc. (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000187f7071d6e321a7d2",
       "verified": false,
       "sources": [
@@ -7673,7 +7673,7 @@
       "symbol": "SNDKC",
       "name": "SanDisk (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000397293cb8cda9a10c5",
       "verified": true,
       "sources": [
@@ -7857,7 +7857,7 @@
       "symbol": "SPCXC",
       "name": "SpaceX (Coinbase Tokenized Stock)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000007b9fcbd005511acbd5",
       "verified": true,
       "sources": [
@@ -8730,7 +8730,7 @@
       "symbol": "TSLAC",
       "name": "Tesla (Coinbase Tokenized Stocks)",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb2000000000000000000001e800a7f5189430cd0",
       "verified": true,
       "sources": [
@@ -8761,7 +8761,7 @@
       "symbol": "TTWOC",
       "name": "Take-Two Interactive Software, Inc. (Coinbase Tokenized Stoc",
       "decimals": 8,
-      "category": "Other",
+      "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=8453&address=0xb200000000000000000000f720c26062bc3067da",
       "verified": true,
       "sources": [
