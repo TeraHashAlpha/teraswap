@@ -37,18 +37,23 @@ export const ZERO_HASH = "0x" + "00".repeat(32)
 export const MAX_CONSECUTIVE_ROUTE_REVERTS = 5
 
 /**
- * [goal 150b R5.1 / audit A114 S-5] A v2 order (its order_data has no maxSlippageBps) that is not DCA and signed a ZERO
- * (or no) routerDataHash. It can never execute: resolvePinnedRouterData refuses it below on every attempt ("ZeroHash
- * landmine") and the v2 executor itself reverts RouterDataMismatch for it (TeraSwapOrderExecutor.sol:420). POST
- * /api/orders refuses such an order now; the scan marks one already stored `failed` / route_not_committed the first
- * time it meets it. `orderType` is the row's order_type, as the path reads it.
+ * [goal 150b R5.1 / audit A114 S-5; goal 150c R2-1(b) / audit A114b] A non-DCA order, v2 or v3, whose pinned route the
+ * path refuses: resolvePinnedRouterData below, given the signed hash the path gives it (executor.js builds
+ * orderStruct.routerDataHash as `order_data.routerDataHash || ZeroHash`), answers "not ok" (a zero hash, no stored
+ * routerData, stored bytes that are not calldata or do not hash to the signed hash). The keeper replays the stored bytes
+ * of every non-DCA order and never builds a route for one, so such an order can never execute, at any attempt: the scan
+ * marks it `failed` / route_not_committed the first time it meets it, and POST /api/orders refuses it at creation.
+ * (Round 2 caught only the v2 zero-hash case; A114b stored 1,080 v2 rows with a real hash and no stored route.)
+ * A hash that is not text is left to the path as before (no struct can be built for it: the row is flagged unroutable).
+ * `orderType` is the row's order_type, as the path reads it. Pure; never throws.
  * @returns {boolean}
  */
-export function isUncommittedV2Route(orderType, orderData) {
+export function isRouteNotCommitted(orderType, orderData) {
   if (orderType === "dca" || !orderData || typeof orderData !== "object") return false
-  if (Object.hasOwn(orderData, "maxSlippageBps")) return false // a v3 order: the creation checks refuse it since P1B
-  const hash = typeof orderData.routerDataHash === "string" ? orderData.routerDataHash.toLowerCase() : ""
-  return hash === "" || hash === ZERO_HASH
+  const signed = orderData.routerDataHash || ZERO_HASH
+  if (typeof signed !== "string") return false
+  const route = resolvePinnedRouterData({ orderType, orderData, signedRouterDataHash: signed })
+  return route.pinned && !route.ok
 }
 
 /**

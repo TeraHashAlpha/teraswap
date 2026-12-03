@@ -12,6 +12,14 @@ Spec: `goals/150c-details.md` (binding: four items, nothing else), `audits/A114b
 - [ ] 4. R2-4: lock and statement timeouts of 2 s inside the SQL function; the Postgres test case (NOT run: no Postgres this round)
 - [ ] Mutation tool run, then ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (load under 10), result here, push
 
+### Owner answers (asked once, 2026-12-03; they supersede the goal text)
+1. **R2-4, statement_timeout.** Premise false: PostgreSQL arms the statement_timeout timer when a top-level statement starts
+   (postgres.c `enable_statement_timeout`); a `SET LOCAL` inside the function does not re-arm it, so it would bound nothing in
+   this call. Owner: `lock_timeout = 2 s` ONLY (the statement_timeout line dropped, a comment says why), PLUS an elapsed check
+   before the insert: more than 2 s since the call started raises `query_canceled` (57014), which the route maps to 503.
+2. **R2-1(b), the path's own "pinned route unusable" branch** (one alert per row, the ladder): unreachable once the scan fails
+   such a row at first contact. Owner: leave it as audited (the text half unchanged; the differential differs under R5.1 only).
+
 ## Round 2 (goal 150b, audit A114 0C/4H at `91ff35cb`)
 Spec: `goals/150b-details.md` (binding, R1 to R6), `audits/A114-pr746-round1-findings.md`. origin/main `6160a38b` (PR #745) merged
 first (`e37f8fb2`, ordinary merge, no file in common); `npm ci` at the root and in the keeper folder.

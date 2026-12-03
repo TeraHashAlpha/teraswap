@@ -9,6 +9,12 @@
 //   R5.2  "pinned route unusable" (and a built route that does not hash to the signed hash) goes through the retry
 //         ladder: counted, backoff, `failed` at the cap;
 //   R5.3  their alerts: at most one of a kind per 10 minutes.
+// [goal 150c R2-1 / audit A114b] Round 2 failed only the v2 zero-hash rows at first contact; A114b stored 1,080 v2 Limit
+// rows with a real hash and NO stored route, which the scan let through to the path. Now every non-DCA order whose
+// pinned route the path would refuse (pinned-route.js isRouteNotCommitted) is failed at first contact, v2 or v3; the
+// path's own "pinned route unusable" branch is left as audited (owner, 2026-12-03) and no row the scan has seen reaches
+// it. R5.2's ladder is still met by the path's other own refusal: a DCA order with a non-zero hash whose built route
+// never hashes to it (router-data-mismatch).
 //
 // Run: node --test contracts/order-engine/executor/own-refusals-cycle.test.mjs
 
@@ -20,9 +26,19 @@ import { MAX_CYCLE_FAILURES } from "./retry-policy.js"
 
 const ZERO_HASH = `0x${"00".repeat(32)}`
 const nonceOf = (row) => String(row.order_data.nonce)
-async function setup(rows) {
-  const loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS] })
+async function setup(rows, env) {
+  const loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS], ...(env ? { env } : {}) })
   return createWorld({ loaded, rows, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+}
+/**
+ * [goal 150c R2-1(b)] A DCA order that signed a NON-ZERO routerDataHash: the keeper builds its route per chunk (the fake
+ * /api/swap answers 0xfeedface), and a built route never hashes to that hash, so the path refuses it every attempt
+ * (router-data-mismatch, executor.js): the path's own refusal that still walks the R5.2 ladder.
+ */
+function dcaWithSignedHash(n) {
+  const row = makeRow(n, { type: "dca" })
+  row.order_data.routerDataHash = `0x${"5a".repeat(32)}`
+  return row
 }
 /** A v2 Limit order signed with a zero routerDataHash and no stored route (what POST /api/orders accepted on Base). */
 function uncommittedV2(n) {
@@ -83,11 +99,66 @@ describe("R5.1: a stored v2 non-DCA order with a zero routerDataHash is failed o
   })
 })
 
+describe("[goal 150c R2-1(b) / A114b] every non-DCA order without a usable stored route is failed on first contact, v2 or v3", () => {
+  /** The three kinds A114b's flood is made of, one in three each: no stored route, a stored route the order did not sign, v3 without its route. */
+  function neverExecutable(n) {
+    const row = makeRow(n, { v3: n % 3 === 2 })
+    if (n % 3 === 1) row.order_data.routerData = "0xdeadbeef00" // stored, but not the route the order signed
+    else delete row.order_data.routerData // a real signed hash and no stored route (A114b's rows)
+    return row
+  }
+
+  test("1,080 of them and 3 honest orders, over 40 cycles (20 minutes): every honest order executed by cycle 1 + the honest rows ahead of it; the 1,080 failed in cycle 1 (11 writes, 11 log lines), never asked, never locked; at most one alert per 10-minute window", async (t) => {
+    const bad = Array.from({ length: 1_080 }, (_, i) => neverExecutable(i + 1))
+    const honest = [makeRow(5_000), makeRow(5_001, { v3: false }), makeRow(5_002)]
+    const world = await setup([...bad, ...honest])
+    world.db.keepRequests = true
+    for (const r of [...bad, ...honest]) world.chain.set(r, { ready: true })
+    const filledAt = new Map()
+    const alertsPerWindow = []
+    for (let c = 1; c <= 40; c++) {
+      const before = world.telegram.length
+      await world.cycle()
+      for (const f of world.chain.fills) if (!filledAt.has(f.nonce)) filledAt.set(f.nonce, c)
+      const w = Math.floor((c - 1) / 20) // 20 cycles of 30 s = one 10-minute cooldown window
+      alertsPerWindow[w] = (alertsPerWindow[w] ?? 0) + (world.telegram.length - before)
+      if (c === 1) assert.equal(bad.filter((r) => world.db.row(r.id).error === "route_not_committed").length, 1_080, "all failed in cycle 1")
+    }
+    t.diagnostic(`honest orders executed in cycles ${honest.map((r) => filledAt.get(nonceOf(r))).join(", ")}; alerts per 10-minute window ${alertsPerWindow.join(", ")}`)
+    honest.forEach((r, ahead) => {
+      const at = filledAt.get(nonceOf(r))
+      assert.ok(at !== undefined && at <= 1 + ahead, `honest order ${ahead + 1} executed in cycle ${at} (bound ${1 + ahead})`)
+    })
+    assert.equal(world.chain.fills.length, honest.length, "only the honest orders were sent")
+    for (const r of bad) assert.deepEqual([world.db.row(r.id).status, world.db.row(r.id).error], ["failed", "route_not_committed"], r.id)
+    const failWrites = world.db.writes().filter((w) => w.body?.error === "route_not_committed")
+    assert.equal(failWrites.length, 11, "one write per 100 orders")
+    assert.equal(world.logs.filter((l) => l.includes("FAILED -- reason=route_not_committed")).length, 11, "one log line per 100 orders")
+    const badNonces = new Set(bad.map(nonceOf))
+    assert.equal(world.chain.calls.filter((c) => c.ids.some((id) => badNonces.has(id))).length, 0, "never asked, by the scan or the path")
+    assert.equal(world.db.writes().filter((w) => w.body?.status === "executing").length, honest.length, "only the honest orders were locked")
+    for (const n of alertsPerWindow) assert.ok(n <= 1, `alerts per 10-minute window: ${alertsPerWindow.join(", ")}`)
+    assert.deepEqual(world.telegram.filter((t) => /route_not_committed|pinned-route-unusable|failed-exec/.test(t)), [])
+    assert.equal(world.mod.stats.failedRouteNotCommitted, 1_080)
+  })
+
+  test("not touched: a v2 and a v3 Limit and take-profit with the route they signed, a v2 and a v3 DCA with none", async () => {
+    const rows = [makeRow(1, { v3: false }), makeRow(2), makeRow(3, { type: "stop_loss", v3: false }), makeRow(4, { type: "stop_loss" }), makeRow(5, { type: "dca", v3: false }), makeRow(6, { type: "dca" })]
+    const world = await setup(rows)
+    await world.cycle()
+    for (const r of rows) assert.equal(world.db.row(r.id).status, "active", r.id)
+    assert.equal(world.db.writes().filter((w) => w.body?.error === "route_not_committed").length, 0)
+  })
+})
+
 describe("R5.2: the order's own refusal in the path walks the retry ladder", () => {
-  test("a pinned route that does not hash to the signed hash: counted, backed off, failed at the cap; never sent", async () => {
-    const row = makeRow(1)
-    row.order_data.routerData = "0xdeadbeef" // the stored route is not the one the order signed
-    const world = await setup([row])
+  // [goal 150c R2-1(b)] CHANGED SETUP: THE ROW IS NOW A DCA ORDER THAT SIGNED A NON-ZERO HASH (ITS BUILT ROUTE NEVER HASHES TO
+  // IT: router-data-mismatch). IT WAS A LIMIT ORDER WHOSE STORED ROUTE DOES NOT HASH TO THE SIGNED HASH, WHICH THE SCAN NOW
+  // FAILS AT FIRST CONTACT (route_not_committed, above): it never reaches the path's ladder. The assertions are unchanged
+  // except the logged cause, which names this refusal.
+  test("a built route that does not hash to the signed hash: counted, backed off, failed at the cap; never sent", async () => {
+    const row = dcaWithSignedHash(1)
+    const world = await setup([row], { TERASWAP_API_URL: FAKE_API_URL })
     world.chain.set(row, { ready: true })
     const attempts = []
     for (let c = 0; c < 400 && world.db.row(row.id).status !== "failed"; c++) {
@@ -102,15 +173,16 @@ describe("R5.2: the order's own refusal in the path walks the retry ladder", () 
     for (let i = 1; i < attempts.length; i++) assert.ok(attempts[i] - attempts[i - 1] >= 1)
     assert.ok(attempts.at(-1) - attempts[0] > MAX_CYCLE_FAILURES, `attempts spaced by the backoff: ${attempts.join(",")}`)
     assert.equal(world.chain.fills.length, 0)
-    assert.ok(world.logs.some((l) => l.includes("transient miss 1/8 cause=order:pinned-route-unusable")))
+    // [goal 150c R2-1(b)] CHANGED EXPECTATION: THE CAUSE IS router-data-mismatch (WAS pinned-route-unusable), the setup's refusal
+    assert.ok(world.logs.some((l) => l.includes("transient miss 1/8 cause=order:router-data-mismatch")))
     assert.equal(alertsOf(world, "failed-exec").length, 1, "the ladder's own alert at the cap")
   })
 
   test("before (the frozen main copy's behaviour, here by the numbers): every cycle the order is tried, it never fails", async () => {
     // documented by the differential (execution-path-differential.test.mjs, heading R5.2); here only the new count:
-    const row = makeRow(2)
-    row.order_data.routerData = "0xdeadbeef"
-    const world = await setup([row])
+    // [goal 150c R2-1(b)] CHANGED SETUP: A DCA ORDER THAT SIGNED A NON-ZERO HASH (WAS A LIMIT ORDER WITH routerData 0xdeadbeef)
+    const row = dcaWithSignedHash(2)
+    const world = await setup([row], { TERASWAP_API_URL: FAKE_API_URL })
     world.chain.set(row, { ready: true })
     for (let c = 0; c < 10; c++) await world.cycle()
     assert.ok(world.chain.calls.filter((x) => x.kind === "path").length < 10, "the backoff spaces the attempts")
@@ -157,7 +229,11 @@ describe("[goal 150c R2-1(c) / A114b] the DCA freeze has its own alert kind, nev
 })
 
 describe("R5.3: their alerts, at most one of a kind per 10 minutes", () => {
-  test("30 orders with an unusable pinned route: one `pinned-route-unusable` alert in the first 10 minutes, then one naming the suppressed count", async () => {
+  // [goal 150c R2-1(b)] CHANGED EXPECTATION: 30 ORDERS WITH AN UNUSABLE PINNED ROUTE NOW RAISE NO ALERT AT ALL AND THE PATH
+  // NEVER ASKS FOR THEM: THE SCAN FAILS THEM IN CYCLE 1 (route_not_committed, one write and one log line). Round 2 expected
+  // 2 or 3 `pinned-route-unusable` alerts in 30 minutes, 10 minutes apart, over 60 or more path refusals. The cooldown
+  // itself is met by ops-alert-cooldown.test.mjs and, on the cycle, by the R2-1(c) test above (failed-exec).
+  test("30 orders with an unusable pinned route: failed in cycle 1, no `pinned-route-unusable` alert and no path ask in 30 minutes", async () => {
     const rows = Array.from({ length: 30 }, (_, i) => {
       const r = makeRow(i + 1)
       r.order_data.routerData = "0xdeadbeef"
@@ -165,17 +241,10 @@ describe("R5.3: their alerts, at most one of a kind per 10 minutes", () => {
     })
     const world = await setup(rows)
     for (const r of rows) world.chain.set(r, { ready: true })
-    const sentAt = []
-    for (let c = 0; c < 60; c++) {
-      const before = alertsOf(world, "pinned-route-unusable").length
-      await world.cycle() // 30 minutes of 30 s cycles
-      if (alertsOf(world, "pinned-route-unusable").length > before) sentAt.push(c)
-    }
-    const attempts = world.chain.calls.filter((x) => x.kind === "path").length
-    const sent = alertsOf(world, "pinned-route-unusable")
-    assert.ok(attempts >= 60, `${attempts} refusals raised an alert each`)
-    assert.ok(sent.length >= 2 && sent.length <= 3, `${sent.length} alerts sent in 30 minutes`)
-    for (let i = 1; i < sentAt.length; i++) assert.ok(sentAt[i] - sentAt[i - 1] >= 20, `10 minutes apart: cycles ${sentAt.join(",")}`)
-    assert.match(sent[1], /\(\d+ more alert\(s\) of this kind were suppressed since 00:00 UTC: one per 10 min\)/)
+    for (let c = 0; c < 60; c++) await world.cycle() // 30 minutes of 30 s cycles
+    for (const r of rows) assert.equal(world.db.row(r.id).error, "route_not_committed", r.id)
+    assert.equal(world.chain.calls.filter((x) => x.kind === "path").length, 0)
+    assert.deepEqual(alertsOf(world, "pinned-route-unusable"), [])
+    assert.equal(world.logs.filter((l) => l.includes("FAILED -- reason=route_not_committed")).length, 1)
   })
 })

@@ -375,14 +375,17 @@ transaction reverted), `dca-deviation` (a DCA fill sent at its window's end, sti
 
 ### Orders that can never execute
 
-- **`route_not_committed`** (orders.error): a v2 order that is not DCA and signed a zero `routerDataHash`. The v2
-  executor reverts for it on every attempt. `POST /api/orders` refuses such an order (400); one already stored is
-  marked `failed` by the scan the first time it meets it: never asked, never locked, one write and one log line
-  (`… FAILED -- reason=route_not_committed`) per 100 orders, no alert. The site shows the owner-approved sentence.
-- **`pinned route unusable` / `routerData hash mismatch`** in the path (the order's own stored route cannot be used):
-  an `order` miss through the retry ladder (`transient miss k/8 cause=order:pinned-route-unusable`), backed off, then
-  `failed` / `no_route_after_retries` at the cap, with the ladder's one `failed-exec` alert. It used to go straight
-  back to `active` every cycle.
+- **`route_not_committed`** (orders.error): an order that is not DCA, v2 or v3, with no usable stored route: a zero
+  `routerDataHash`, no stored `order_data.routerData`, or one that does not hash to the signed `routerDataHash` (the
+  keeper replays the stored bytes of every non-DCA order and never builds a route for one). `POST /api/orders` refuses
+  such an order (400, the v3 sentences); one already stored is marked `failed` by the scan the first time it meets it:
+  never asked, never locked, one write and one log line (`… FAILED -- reason=route_not_committed`) per 100 orders, no
+  alert. The site shows the owner-approved sentence. (Round 2 caught only the zero-hash case; goal 150c, all of them.)
+- **`pinned route unusable`** in the path: no row the scan has seen reaches it any more (the line above); the branch
+  is kept as it was (owner, 2026-12-03). **`routerData hash mismatch`** in the path (a DCA order that signed a
+  non-zero hash: its built route never matches): an `order` miss through the retry ladder (`transient miss k/8
+  cause=order:router-data-mismatch`), backed off, then `failed` / `no_route_after_retries` at the cap, with the
+  ladder's `failed-exec` alert (at most one per 10 minutes; the next one counts those held back).
 
 ### Stops, restarts and the order in flight
 

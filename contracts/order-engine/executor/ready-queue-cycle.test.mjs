@@ -20,11 +20,19 @@ async function setup(rows) {
   for (const row of rows) if (row.token_in !== makeRow(0).token_in) world.chain.markUntrusted(row)
   return world
 }
-/** A limit row whose stored route does not hash to the signed hash: the path refuses it every time ("pinned route unusable"), with no backoff. */
+/**
+ * A limit row the scan finds executable whose path read fails every time (an RPC error, our own miss: no ladder, no
+ * backoff), so it is ready and never executes. `stuckPathReads(world, rows)` makes their path reads fail.
+ * [goal 150c R2-1(b)] CHANGED SETUP: THESE ROWS WERE "A STORED ROUTE THAT DOES NOT HASH TO THE SIGNED HASH" (routerData
+ * 0xdeadbeef), WHICH THE SCAN NOW MARKS failed / route_not_committed AT FIRST CONTACT (own-refusals-cycle.test.mjs), SO
+ * THEY NEVER REACH THE READY LIST. A path read that fails is the remaining way to be ready and not execute every cycle.
+ */
 function stuckReadyRow(n) {
-  const row = makeRow(n)
-  row.order_data.routerData = "0xdeadbeef"
-  return row
+  return makeRow(n)
+}
+function stuckPathReads(world, rows) {
+  const stuck = new Set(rows.map(nonceOf))
+  world.chain.fail = (info) => (info.kind === "path" && info.ids.some((id) => stuck.has(id)) ? transportError() : null)
 }
 
 const realRandom = Math.random
@@ -154,6 +162,7 @@ describe("rows that are ready but do not execute cannot hold the front of the li
     const honest = makeRow(100)
     const world = await setup([...stuck, honest])
     for (const row of [...stuck, honest]) world.chain.set(row, { ready: true })
+    stuckPathReads(world, stuck) // [goal 150c R2-1(b)] CHANGED SETUP (see stuckReadyRow)
     await world.cycle()
     assert.equal(pathAsks(world.chain.calls).length, 15, "the path takes MAX_BATCH * 3 rows per cycle, as it always did")
     assert.equal(world.chain.fills.length, 0)

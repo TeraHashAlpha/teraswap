@@ -256,7 +256,7 @@ import { resolveSubmissionPolicy } from "./submission-policy.js"
 // [SPRINT-V3-P2 / ADR-013 §1] Dual-executor (v2/v3) selection per order — pure, unit-tested.
 import { resolveExecutorRouting } from "./executor-routing.js"
 // [SPRINT-P1B / ADR-014 (a)] Pinned-route replay for non-DCA v3 orders (Limit / Take-Profit).
-import { resolvePinnedRouterData, planPinnedRouteRevert, isMarketRevert, isUncommittedV2Route } from "./pinned-route.js"
+import { resolvePinnedRouterData, planPinnedRouteRevert, isMarketRevert, isRouteNotCommitted } from "./pinned-route.js"
 // [FIX-KEEPER-GAS-TIER-BASE] Per-chain gas-tier resolution — mainnet byte-identical, Base gets
 // its own calibrated regime instead of the mainnet-scaled defaults.
 import { getGasTierConfig, resolveGasTier as resolveGasTierForChain, assertTierOrdering } from "./gas-tier.js"
@@ -837,16 +837,16 @@ function scanRecordOf(row) {
     last_attempt_at: row.last_attempt_at,
     order_data: od ? { tokenIn: od.tokenIn, priceFeed: od.priceFeed } : null,
     scanCall: canExecuteCallFor(row),
-    // [goal 150b R5.1] a v2 non-DCA order signed without its route: failed at first contact (failRouteNotCommitted)
-    routeNotCommitted: isUncommittedV2Route(row.order_type, od),
+    // [goal 150b R5.1, 150c R2-1(b)] a non-DCA order whose pinned route the path refuses: failed at first contact
+    routeNotCommitted: isRouteNotCommitted(row.order_type, od),
   }
 }
 
 /**
- * [goal 150b R5.1 / A114 S-5] Mark v2 non-DCA orders that signed a zero routerDataHash `failed` / route_not_committed:
- * they can never execute (the executor reverts for them; the path refuses them). ONE write and ONE log line per
- * ROUTE_NOT_COMMITTED_CHUNK orders (A114 measured a flood of 1,080 such orders), no alert. Only rows still active are
- * touched. Never throws; a write that fails is tried again next cycle.
+ * [goal 150b R5.1, 150c R2-1(b)] Mark non-DCA orders whose pinned route the path refuses (pinned-route.js
+ * isRouteNotCommitted) `failed` / route_not_committed: they can never execute. ONE write and ONE log line per
+ * ROUTE_NOT_COMMITTED_CHUNK orders (A114/A114b measured floods of 1,080 such orders), no alert. Only rows still active
+ * are touched. Never throws; a write that fails is tried again next cycle (the rows stay out of the scan meanwhile).
  */
 const ROUTE_NOT_COMMITTED_CHUNK = 100
 async function failRouteNotCommitted(records) {
@@ -875,7 +875,7 @@ async function failRouteNotCommitted(records) {
       clearInfraMisses(orderInfraMisses, r.id)
     }
     stats.failedRouteNotCommitted += chunk.length
-    log(`  ${what} FAILED -- reason=${FAILURE_REASON.ROUTE_NOT_COMMITTED}: v2 orders that are not DCA and signed a zero routerDataHash can never execute`)
+    log(`  ${what} FAILED -- reason=${FAILURE_REASON.ROUTE_NOT_COMMITTED}: orders that are not DCA and have no stored route matching the signed routerDataHash can never execute`)
   }
 }
 
@@ -1289,8 +1289,8 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
 
   const overdue = orders.filter((o) => !held.has(o.id) && Number(o.expiry) < nowSec)
   if (overdue.length > 0) await expireOverdueOrders(nowSec, overdue, held)
-  // [goal 150b R5.1] An order that can never execute (v2, not DCA, no committed route) is failed at first contact and
-  // takes no part in the rest of the scan.
+  // [goal 150b R5.1, 150c R2-1(b)] An order that can never execute (not DCA, no usable stored route) is failed at first
+  // contact and takes no part in the rest of the scan: never asked, never locked, never on the ready list.
   const notCommitted = orders.filter((o) => !held.has(o.id) && !(Number(o.expiry) < nowSec) && o.routeNotCommitted === true)
   if (notCommitted.length > 0) await failRouteNotCommitted(notCommitted)
   const live = orders.filter((o) => !held.has(o.id) && !(Number(o.expiry) < nowSec) && o.routeNotCommitted !== true)
@@ -3161,7 +3161,7 @@ const stats = {
   reconcileUnresolved: 0,
   // [goal 150b R3.5] fills found on the chain for rows a previous process left `executing` (then recorded by reconcile)
   bootReconciled: 0,
-  // [goal 150b R5.1] v2 non-DCA orders with a zero routerDataHash this process marked failed / route_not_committed
+  // [goal 150b R5.1, 150c R2-1(b)] non-DCA orders with no usable stored route this process marked route_not_committed
   failedRouteNotCommitted: 0,
   // [ADR-028 §4.8] the last cycle's `scan …` line as numbers (null before the first cycle), and the reads
   // that failed since this process started

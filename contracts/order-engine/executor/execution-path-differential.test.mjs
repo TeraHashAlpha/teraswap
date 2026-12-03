@@ -138,6 +138,8 @@ function decisionsFor(world, spec) {
   const fill = world.chain.fills.find((f) => f.nonce === nonce)
   return {
     writes: world.db.writes().filter((w) => w.table === "orders" && w.search.includes(`id=eq.${r.id}`)).map((w) => ({ search: w.search, body: w.body })),
+    // [goal 150c R2-1(b)] the scan's first-contact write names its rows in one `id=in.(...)` list (one write per 100 rows)
+    firstContact: world.db.writes().filter((w) => w.table === "orders" && w.search.includes("id=in.(") && decodeURIComponent(w.search).includes(r.id)).map((w) => ({ search: decodeURIComponent(w.search), body: w.body })),
     pathAsks: world.chain.calls.filter((c) => c.kind === "path" && c.ids[0] === nonce).map((c) => c.to),
     sent: fill ? JSON.parse(JSON.stringify({ to: fill.to, args: fill.args }, big)) : null,
     executions: world.db.tables.order_executions.filter((e) => e.order_id === r.id).map(({ id: _id, ...rest }) => rest),
@@ -163,7 +165,11 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
   // never be used ("pinned route unusable"; the case `bad-route`) walks the retry ladder (an `order` miss: counted,
   // backoff, failed at the cap) instead of going straight back to `active`. `r52` counts those rows; nothing else may
   // differ.
-  const totals = { scenarios: 0, ready: 0, byCase: {}, fills: 0, r52: {} }
+  // [goal 150c R2-1(b)] CHANGED HEADING: THE CASE `bad-route` NOW SITS UNDER R5.1 (`r51`): the scan fails such an order at
+  // first contact (failed / route_not_committed: one write per 100 rows, no lock, no path ask, no alert), so it never
+  // reaches the path and its R5.2 ladder. `r52` is gone: no row of these tables reaches R5.2's ladder (it is met on the
+  // cycle by own-refusals-cycle.test.mjs, router-data-mismatch). Nothing else may differ.
+  const totals = { scenarios: 0, ready: 0, byCase: {}, fills: 0, r51: {} }
 
   /** Run one cycle of each keeper on the scenario and compare every ready order's decisions. */
   async function compare(scenario, { compareFillOrder = false } = {}) {
@@ -196,25 +202,25 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
         totals.ready++
         const name = `${spec.isDca ? "dca" : "limit"}:${spec.kase}${spec.untrusted ? " (untrusted)" : ""}`
         if (spec.kase === "bad-route") {
-          // [goal 150b R5.2] main: lock, then straight back to `active`. Here: lock, then the retry ladder's patch: the
-          // same write with the miss counted (consecutive_failures 1, last_attempt_at), and the ladder's log line after
-          // main's. Everything else is main's: the path's asks, no transaction, no execution row, the same alert.
-          totals.r52[name] = (totals.r52[name] ?? 0) + 1
-          for (const part of ["pathAsks", "sent", "executions", "alerts"]) assert.deepEqual(b[part], a[part], `R5.2 ${name} ${spec.row.id}: ${part} differ from origin/main's`)
-          assert.equal(b.writes.length, 2)
-          assert.equal(a.writes.length, 2)
-          assert.deepEqual(b.writes[0], a.writes[0], "the lock")
-          assert.equal(b.writes[1].search, a.writes[1].search)
-          assert.deepEqual(b.writes[1].body, { ...a.writes[1].body, consecutive_failures: 1, last_attempt_at: a.writes[1].body.updated_at })
-          assert.deepEqual(b.logs.slice(0, a.logs.length), a.logs)
-          assert.deepEqual(b.logs.slice(a.logs.length).map((l) => l.replace(/^log \[\d\d:\d\d:\d\d\]\s+/, "")), [
-            `Order ${spec.row.id.slice(0, 8)}... transient miss 1/8 cause=order:pinned-route-unusable, retry in ~30s (left active)`,
-          ])
-          assert.deepEqual({ ...b.final, updated_at: 0, consecutive_failures: 0, last_attempt_at: null }, { ...a.final, updated_at: 0 })
-          assert.equal(b.final.status, "active")
-          assert.equal(b.final.consecutive_failures, 1)
+          // [goal 150c R2-1(b)] CHANGED EXPECTATION, UNDER R5.1: main locks it, asks the path, refuses the pinned route,
+          // alerts and puts it straight back to `active` (round 2: the same, through the ladder). Here the scan fails it
+          // at first contact: one `id=in.(...)` write, `failed` / route_not_committed; no lock, no path ask, no
+          // transaction, no execution row, no alert; at most the chunk's one log line names it (it names 3 rows).
+          totals.r51[name] = (totals.r51[name] ?? 0) + 1
+          assert.equal(a.writes.length, 2, "main: the lock and the unlock")
+          assert.equal(a.pathAsks.length, 1, "main: the path asked")
+          assert.ok(a.alerts.some((t) => t.includes("pinned-route-unusable")), "main: the alert")
+          assert.deepEqual([b.writes, b.pathAsks, b.sent, b.executions, b.alerts], [[], [], null, a.executions, []], `R5.1 ${name} ${spec.row.id}`)
+          assert.deepEqual(a.executions, [])
+          assert.equal(b.firstContact.length, 1, "one first-contact write names it")
+          assert.match(b.firstContact[0].search, /^\?id=in\.\([^)]+\)&status=eq\.active&chain_id=eq\.8453$/)
+          assert.deepEqual({ ...b.firstContact[0].body, updated_at: 0 }, { status: "failed", error: "route_not_committed", updated_at: 0 })
+          assert.deepEqual({ ...b.final, status: a.final.status, error: a.final.error, updated_at: 0 }, { ...a.final, updated_at: 0 })
+          assert.deepEqual([b.final.status, b.final.error], ["failed", "route_not_committed"])
+          assert.ok(b.logs.length <= 1 && b.logs.every((l) => l.includes("FAILED -- reason=route_not_committed")), b.logs.join("\n"))
           continue
         }
+        assert.deepEqual(b.firstContact, [], `${name} ${spec.row.id}: failed at first contact`)
         totals.byCase[name] = (totals.byCase[name] ?? 0) + 1
         for (const part of ["writes", "pathAsks", "sent", "executions", "final", "logs", "alerts"]) {
           assert.deepEqual(b[part], a[part], `${name} ${spec.row.id}: ${part} differ from origin/main's`)
@@ -288,6 +294,7 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
     assert.ok(totals.fills >= 100, `${totals.fills} transactions sent`)
     // [goal 150b R5.2] CHANGED EXPECTATION: "limit:bad-route" MOVED FROM THE LIST OF IDENTICAL CASES TO ITS OWN HEADING
     // (r52), where its one changed decision is asserted row by row.
+    // [goal 150c R2-1(b)] CHANGED EXPECTATION: THAT HEADING IS NOW R5.1 (r51), THE FIRST-CONTACT FAILURE.
     for (const name of [
       "limit:fills", "limit:tx-reverts", "limit:receipt-unreadable", "limit:in-backoff",
       "limit:fills (untrusted)", "limit:tx-reverts (untrusted)",
@@ -295,6 +302,7 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
     ]) {
       assert.ok((totals.byCase[name] ?? 0) >= 1, `no ready order of the case ${name} was compared`)
     }
-    assert.ok((totals.r52["limit:bad-route"] ?? 0) >= 1, "no R5.2 row (pinned route unusable) was compared")
+    assert.ok((totals.r51["limit:bad-route"] ?? 0) >= 1, "no R5.1 row (no usable stored route, failed at first contact) was compared")
+    assert.deepEqual(Object.keys(totals).sort(), ["byCase", "fills", "r51", "ready", "scenarios"], "a heading other than R5.1")
   })
 })
