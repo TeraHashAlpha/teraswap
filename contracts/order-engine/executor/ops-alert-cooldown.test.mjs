@@ -46,7 +46,8 @@ describe("one alert of a kind per cooldown", () => {
   test(`never suppressed: ${OPS_ALERT_NEVER_SUPPRESSED.join(", ")} (a sent transaction, a freeze, a reconcile)`, async () => {
     // [goal 150c R2-1(c)] CHANGED EXPECTATION: "failed-exec" IS NO LONGER IN THE LIST (THE LADDER'S CAP ALERT, ONE PER
     // ORDER, FOLLOWS THE COOLDOWN); THE DCA FREEZE HAS ITS OWN KIND, "dca-frozen", WHICH IS.
-    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["boot-reconcile-unresolved", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
+    // [goal 150c R2-3] CHANGED EXPECTATION: "dca-deviation" (ABOUT A FILL THE KEEPER SENDS) JOINS THE LIST.
+    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["boot-reconcile-unresolved", "dca-deviation", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
     const { g, sent } = gate()
     for (const kind of OPS_ALERT_NEVER_SUPPRESSED) for (let i = 0; i < 3; i++) await g.alert({ kind, detail: `${kind} ${i}` }, 1)
     assert.equal(sent.length, OPS_ALERT_NEVER_SUPPRESSED.length * 3)
@@ -65,6 +66,17 @@ describe("one alert of a kind per cooldown", () => {
       "frozen 3",
       "order 5 at the cap (3 more alert(s) of this kind were suppressed since 12:00 UTC: one per 10 min)",
     ])
+  })
+
+  test("[goal 150c R2-3 / A114b] dca-deviation (a DCA fill sent at its window's end, still below the best quote): every one is sent", async () => {
+    const { g, sent, advance } = gate()
+    for (let i = 1; i <= 5; i++) {
+      assert.equal(await g.alert({ kind: "dca-deviation", detail: `order ${i} executed at window-end still deviated 1.20%` }, 0), "sent")
+      advance(30_000)
+    }
+    assert.equal(sent.length, 5)
+    assert.equal(g.suppressedOf("dca-deviation"), 0)
+    assert.ok(sent.every((s) => !s.detail.includes("suppressed")))
   })
 
   test("a cooldown of 0 sends every alert (the behaviour before it)", async () => {

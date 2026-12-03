@@ -357,7 +357,7 @@ The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of
 alert sends). The alerts held back meanwhile are counted, and the next one of that kind ends with
 `(N more alert(s) of this kind were suppressed since HH:MM UTC: one per 10 min)`; `failed-exec` (an order failed at the
 retry cap, one per order) is one of them. Never held back: `dca-frozen` (the DCA freeze), `pinned-route-revert` (a sent
-transaction reverted), `long-cycle`,
+transaction reverted), `dca-deviation` (a DCA fill sent at its window's end, still below the best quote), `long-cycle`,
 `reconcile-pending`, `reconcile-unresolved`, `boot-reconcile-unresolved`.
 
 | Kind | Means | Do |

@@ -357,11 +357,13 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
 
 /**
  * The kinds the cooldown never holds back: `dca-frozen` (the DCA freeze), `pinned-route-revert` (a sent transaction
- * reverted), the reconcile kinds and `long-cycle` (a cycle that may be waiting for a transaction it sent).
+ * reverted), `dca-deviation` (a DCA fill sent at its window's end while still below the best quote), the reconcile
+ * kinds and `long-cycle` (a cycle that may be waiting for a transaction it sent).
  * [goal 150c R2-1(c) / audit A114b] The freeze has its own kind; `failed-exec` (an order failed at the retry ladder's
  * cap, one per order) follows the cooldown: A114b measured 1,080 of them, 15 per cycle, all sent.
+ * [goal 150c R2-3 / audit A114b] `dca-deviation` is about a fill the keeper sends: never held back.
  */
-export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "long-cycle"])
+export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "long-cycle"])
 
 /**
  * OPS_ALERT_COOLDOWN_MS from the env: a non-negative integer number of milliseconds (0 ⇒ every alert sends, the
