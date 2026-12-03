@@ -338,6 +338,20 @@ export function getFullCatalog(chainId: number): Token[] {
 }
 
 /**
+ * [feat/token-selector-arrows-stocks] The chain's tokenized stocks, from the FULL catalog. On Base and Arbitrum the selectors
+ * browse the curated "Suggested" subset, which lists none of them, so the Stocks tab reads this.
+ */
+export function getStockTokens(chainId: number): Token[] {
+  return getFullCatalog(chainId).filter((t) => t.category === 'Stocks')
+}
+
+/** The Stocks tab's list: `browse` plus the stock tokens it does not already hold (by address). */
+export function withStockTokens(browse: Token[], stocks: Token[]): Token[] {
+  const held = new Set(browse.map((t) => t.address.toLowerCase()))
+  return [...browse, ...stocks.filter((t) => !held.has(t.address.toLowerCase()))]
+}
+
+/**
  * [SPRINT-9Y] What the TokenSelector search filters over: the full pinned catalog plus
  * any custom tokens imported ON THIS chain (chain-scoped, 9P). Returns the stable
  * catalog reference unchanged when there are no custom tokens for the chain.

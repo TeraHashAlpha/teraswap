@@ -42,3 +42,9 @@
 .ts-token-row:hover .ts-token-sym { color: var(--cream); }
 .ts-scroll-x { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .ts-scroll-x::-webkit-scrollbar { display: none; }
+/* A chip row with an arrow at each end, for a mouse. The arrows sit beside the scroller (never over a chip), have no box or fill, and
+   exist only where the pointer is fine and can hover: a touch layout swipes the row. */
+.ts-scroll-row { display: flex; align-items: center; }
+.ts-scroll-row > .ts-scroll-x { flex: 1; min-width: 0; }
+.ts-scroll-arrow { display: none; flex: none; width: 32px; min-height: 44px; align-items: center; justify-content: center; }
+@media (hover: hover) and (pointer: fine) { .ts-scroll-arrow { display: inline-flex; } }
