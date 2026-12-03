@@ -71,6 +71,10 @@ const MUTANTS = [
       ["    else if (outcome?.kind === ASK_ANSWERED || outcome?.kind === ASK_EXECUTION) notReady.push(row.id)", "    else notReady.push(row.id)"],
     ],
     tests: ["ready-queue-cycle.test.mjs"] },
+  // [goal 150c R2-2 / audit A114b] The filter ALONE (A114b's mutant C4): round 2 had no test that failed without it.
+  { id: "M3f", what: "150c R2-2 a row waiting on the ready list takes rotation turns again (executor.js:1356 reverted)", file: "executor.js",
+    edits: [["  const picks = scanState.rotation.select(askable.filter((o) => !scanState.ready.has(o.id)))", "  const picks = scanState.rotation.select(askable)"]],
+    tests: ["ready-queue-cycle.test.mjs"] },
   { id: "M4a", what: "D.5 drop the reconcile step", file: "executor.js",
     edits: [["  if (scanState.reconcile.size > 0) await reconcilePending(publicClient)", ""]],
     tests: ["reconcile-cycle.test.mjs"] },

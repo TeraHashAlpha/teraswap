@@ -195,6 +195,57 @@ describe("rows that are ready but do not execute cannot hold the front of the li
   })
 })
 
+// [goal 150c R2-2 / audit A114b] executor.js keeps the rows on the ready list out of the untrusted rotation's picks
+// (`rotation.select(askable.filter((o) => !scanState.ready.has(o.id)))`). A114b reverted that filter (its mutant C4):
+// the keeper suite stayed green, and an honest untrusted order waited 17 to 74 cycles, because a ready row keeps its
+// place in the line (R4.2) and, asked again, it took a turn at the head every cycle. Here the rows that are ready but
+// never executed are rows inside a retry backoff (the path skips them, they keep their place on the list); A114b's
+// rows of that kind (no stored route) are failed at first contact since R2-1, so they cannot be used for it.
+describe("a row waiting on the ready list never takes one of the rotation's turns", () => {
+  test("full untrusted pool of 400: 10 rows ready but held back by a 30-min backoff, an honest order last in line: never a listed row among the picks; the honest one asked within ceil(399 / 25) = 16 cycles and executed", async (t) => {
+    const loaded = await loadExecutor({ exports: [...DEFAULT_EXPORTS, ...ABI_EXPORTS, "scanState"] })
+    const held = []
+    const rows = []
+    for (let n = 1; n <= 399; n++) {
+      const row = makeRow(n, { tokenIn: fakeToken(900 + (n % 40)) })
+      if (n <= 10) {
+        // the 7th miss in a row was just counted: its backoff is 30 s * 2^6, capped at 30 min (60 cycles of 30 s)
+        row.consecutive_failures = 7
+        row.last_attempt_at = new Date(loaded.clock.now).toISOString()
+        held.push(row)
+      }
+      rows.push(row)
+    }
+    const honest = makeRow(1_000, { tokenIn: fakeToken(1_000) }) // the newest row: last in the line (Math.random() = 0)
+    rows.push(honest)
+    const world = createWorld({ loaded, rows, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+    world.db.cacheRows = true
+    world.db.keepRequests = false
+    for (const row of rows) world.chain.markUntrusted(row)
+    for (const row of [...held, honest]) world.chain.set(row, { ready: true })
+    const nonceToId = new Map(rows.map((r) => [nonceOf(r), r.id]))
+    const { scanState } = loaded.mod
+
+    let askedAt = null
+    let filledAt = null
+    for (let cycle = 1; cycle <= 20 && filledAt === null; cycle++) {
+      const listed = new Set(scanState.ready.ids())
+      const from = world.chain.calls.length
+      await world.cycle()
+      const picked = world.callsSince(from).filter((c) => c.kind === "single").map((c) => nonceToId.get(c.ids[0]))
+      assert.deepEqual(picked.filter((id) => listed.has(id)), [], `cycle ${cycle}: rows waiting on the ready list were among the rotation's picks`)
+      assert.ok(picked.length <= 25)
+      if (askedAt === null && picked.includes(honest.id)) askedAt = cycle
+      if (world.chain.fills.some((f) => f.nonce === nonceOf(honest))) filledAt = cycle
+      if (cycle >= 2) for (const row of held) assert.ok(scanState.ready.has(row.id), `cycle ${cycle}: a held row left the ready list`)
+    }
+    t.diagnostic(`R2-2: the honest untrusted order was first asked in cycle ${askedAt}, executed in cycle ${filledAt}`)
+    assert.ok(askedAt !== null && askedAt <= 16, `the honest untrusted order was first asked in cycle ${askedAt} (bound 16)`)
+    assert.equal(filledAt, askedAt, "the honest order is executed in the cycle it answered `executable`")
+    assert.deepEqual(world.chain.fills.map((f) => f.nonce), [nonceOf(honest)], "a held row was executed")
+  })
+})
+
 describe("gas above the ceiling stops the cycle and moves nobody", () => {
   test("8 ready rows, gas above the chain's ceiling for one cycle: one row is tried, none executes, and the order is intact afterwards", async () => {
     const rows = Array.from({ length: 8 }, (_, i) => makeRow(i + 1))
