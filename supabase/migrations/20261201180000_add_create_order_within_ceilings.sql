@@ -13,7 +13,17 @@
 --         wallet     36 live orders per wallet per chain, any class            (owner decision 6.b)
 --         untrusted  400 live UNTRUSTED orders per chain                        (owner decision 6.a)
 --         trusted    2,000 live TRUSTED orders per chain                        (goal 150b R1.1)
---    3. the insert, with status 'active'. It returns {"order": <the row>} or {"refused": "<ceiling>"}.
+--    3. the time check: more than 2 s since the call started raises query_canceled (57014); nothing is inserted;
+--    4. the insert, with status 'active'. It returns {"order": <the row>} or {"refused": "<ceiling>"}.
+--
+--  Time bound [goal 150c R2-4 / audit A114b; owner answer 2026-12-03]: below the route's 3 s abort
+--  (ORDER_CEILING_TIMEOUT_MS), so a call the route gave up on cannot insert after it answered 503.
+--    lock_timeout = 2 s (SET LOCAL, first statement): EACH lock wait of the call, the two advisory locks and any
+--      row or index lock of the insert, gives up after 2 s with 55P03 (lock_not_available); nothing is inserted.
+--    No statement_timeout: PostgreSQL arms that timer when the top-level statement starts (postgres.c
+--      enable_statement_timeout) and a SET inside a function does not re-arm it, so it would bound nothing in this
+--      call. Step 3 bounds the whole call instead (two lock waits of 1.9 s each would otherwise pass).
+--    The route maps both codes to 503 (src/lib/order-engine/order-ceilings.ts: every code outside classes 22/23).
 --
 --  The class of an order (ADR-028 §4.1) is decided in the APP from the signed tokenIn and priceFeed and the
 --  chain's executor registry (src/lib/order-engine/trust-class.ts); the function never reads the chain:
@@ -64,7 +74,10 @@ DECLARE
   v_live    integer;
   v_trusted integer;
   v_row     orders;
+  v_started CONSTANT timestamptz := clock_timestamp(); -- [goal 150c R2-4] when this call started
 BEGIN
+  -- 0. [goal 150c R2-4] Each lock wait of this call gives up after 2 s (55P03). No statement_timeout: see the header.
+  SET LOCAL lock_timeout = '2s';
   IF p_order IS NULL OR jsonb_typeof(p_order) <> 'object' THEN
     RAISE EXCEPTION 'create_order_within_ceilings: p_order must be a JSON object' USING ERRCODE = '22023';
   END IF;
@@ -118,7 +131,13 @@ BEGIN
     END IF;
   END IF;
 
-  -- 3. The insert: the columns POST /api/orders writes, read from p_order; the status is always 'active'.
+  -- 3. [goal 150c R2-4] More than 2 s since the call started (the lock waits and the counts): give up, insert nothing.
+  IF clock_timestamp() - v_started > interval '2 seconds' THEN
+    RAISE EXCEPTION 'create_order_within_ceilings: % since the call started (bound 2 s), nothing inserted', clock_timestamp() - v_started
+      USING ERRCODE = 'query_canceled';
+  END IF;
+
+  -- 4. The insert: the columns POST /api/orders writes, read from p_order; the status is always 'active'.
   INSERT INTO orders (
     wallet, order_type, token_in, token_in_symbol, token_out, token_out_symbol, amount_in, min_amount_out,
     target_price, price_feed, price_condition, expiry, nonce, signature, order_hash, dca_interval, dca_total,
@@ -135,7 +154,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.create_order_within_ceilings(jsonb, text, jsonb) IS
-  'POST /api/orders: count and insert under advisory locks (chain, then wallet). Ceilings: 36 live per wallet per chain, 400 live untrusted and 2,000 live trusted per chain. Returns {"order": row} or {"refused": "wallet"|"untrusted"|"trusted"|"class_needed"}. goal 150b R2, audit A114 S-3.';
+  'POST /api/orders: count and insert under advisory locks (chain, then wallet). Ceilings: 36 live per wallet per chain, 400 live untrusted and 2,000 live trusted per chain. Returns {"order": row} or {"refused": "wallet"|"untrusted"|"trusted"|"class_needed"}. Each lock wait gives up after 2 s (55P03); past 2 s since the call started it raises 57014 and inserts nothing. goal 150b R2, audit A114 S-3; goal 150c R2-4.';
 
 REVOKE ALL ON FUNCTION public.create_order_within_ceilings(jsonb, text, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.create_order_within_ceilings(jsonb, text, jsonb) FROM anon, authenticated;

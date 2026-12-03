@@ -14,6 +14,11 @@
  *   trusted pool at 1,999 + 50 parallel creations   → exactly 1 inserted
  * Each case also runs the OLD shape (count, then insert, no lock) with the same barrier, as the control that shows the
  * race the function closes: more than one row passes. And: the browser's roles cannot call the function.
+ *
+ * [goal 150c R2-4 / audit A114b; owner answer 2026-12-03] The function's time bound, below the route's 3 s abort:
+ *   the chain lock held for 3 s by another session  → the call errors 55P03 after ~2 s (lock_timeout), nothing inserted
+ *   two lock waits of ~1.2 s and ~1.4 s (each < 2 s) → the call errors 57014 (the elapsed check), nothing inserted
+ * These two were NOT run when written (goal 150c: no Postgres that round); like the others they need the DSN.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
@@ -122,6 +127,25 @@ async function countThenInsert(order: string, scope: 'wallet' | 'untrusted' | 't
   return lastLine(out) === 'order' ? 'order' : 'refused'
 }
 
+/** [goal 150c R2-4] Wait until some session holds the two-key advisory lock (key1, …) the function takes. */
+async function lockTaken(key1: number) {
+  for (let i = 0; i < 100; i++) {
+    const held = await sql(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = ${key1} AND objsubid = 2 AND granted`)
+    if (Number(held.trim()) > 0) return
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  throw new Error(`advisory lock ${key1} was never taken`)
+}
+/** [goal 150c R2-4] One call, its SQLSTATE in the error text (VERBOSITY verbose): 'inserted' or the error, and how long it took. */
+async function timedCall(order: string): Promise<{ answer: string; took: number }> {
+  const started = Date.now()
+  const answer = await psql(inDb(), ['-v', 'VERBOSITY=verbose', '-c', `SELECT create_order_within_ceilings($j$${order}$j$::jsonb)`]).then(
+    (out) => (JSON.parse(lastLine(out)).order ? 'inserted' : lastLine(out)),
+    (err: Error) => err.message,
+  )
+  return { answer, took: Date.now() - started }
+}
+
 const wallets = (label: number, n: number) => Array.from({ length: n }, (_, i) => `0x${hex(label * 0x100 + i, 40)}`)
 const count = (answers: string[], what: string) => answers.filter((a) => a === what).length
 const measured: Record<string, unknown> = {}
@@ -200,6 +224,36 @@ describe.skipIf(!RUN)('create_order_within_ceilings on Postgres: parallel creati
     expect(await createAsRoute(orderJson(wallets(6, 1)[0], FAKE), 'untrusted')).toBe('untrusted')
     expect(await createAsRoute(orderJson(wallets(6, 1)[0], USDC), 'trusted')).toBe('trusted')
   }, 60_000)
+
+  it('[goal 150c R2-4] the chain lock held for 3 s by another session: the call errors 55P03 after about 2 s and inserts nothing', async () => {
+    await sql('TRUNCATE orders CASCADE')
+    const holder = psql(inDb(), ['-c', 'SELECT pg_advisory_lock(28001, 8453)', '-c', 'SELECT pg_sleep(3)'])
+    await lockTaken(28001)
+    const order = orderJson(wallets(7, 1)[0], FAKE)
+    const { answer, took } = await timedCall(order)
+    await holder
+    measured.lockTimeout = { took, answer: answer.slice(0, 120) }
+    expect(answer).toMatch(/ERROR:\s+55P03: canceling statement due to lock timeout/)
+    expect(took).toBeGreaterThanOrEqual(1_900)
+    expect(took).toBeLessThan(3_000)
+    expect(lastLine(await sql(`SELECT count(*) FROM orders WHERE order_hash = '${JSON.parse(order).order_hash}'`))).toBe('0')
+  }, 30_000)
+
+  it('[goal 150c R2-4] two lock waits under 2 s each that add up past 2 s: the call errors 57014 before the insert and inserts nothing', async () => {
+    await sql('TRUNCATE orders CASCADE')
+    const wallet = wallets(8, 1)[0]
+    const chainHolder = psql(inDb(), ['-c', 'SELECT pg_advisory_lock(28001, 8453)', '-c', 'SELECT pg_sleep(1.2)'])
+    const walletHolder = psql(inDb(), ['-c', `SELECT pg_advisory_lock(28002, hashtext('8453:${wallet}'))`, '-c', 'SELECT pg_sleep(2.6)'])
+    await lockTaken(28001)
+    await lockTaken(28002)
+    const order = orderJson(wallet, FAKE)
+    const { answer, took } = await timedCall(order)
+    await Promise.all([chainHolder, walletHolder])
+    measured.elapsedCheck = { took, answer: answer.slice(0, 160) }
+    expect(answer).toMatch(/ERROR:\s+57014: create_order_within_ceilings: .* since the call started \(bound 2 s\), nothing inserted/)
+    expect(took).toBeGreaterThan(2_000)
+    expect(lastLine(await sql(`SELECT count(*) FROM orders WHERE order_hash = '${JSON.parse(order).order_hash}'`))).toBe('0')
+  }, 30_000)
 
   it("the browser's roles cannot call it; service_role can", async () => {
     for (const role of ['anon', 'authenticated']) {

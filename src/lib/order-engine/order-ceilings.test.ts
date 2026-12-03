@@ -87,6 +87,9 @@ describe('createOrderWithinCeilings: every answer', () => {
       () => ({ data: null, error: { code: '42883', message: 'function does not exist' } }),
       () => ({ data: null, error: { code: '22023', message: 'p_order must be a JSON object' } }),
       () => ({ data: null, error: { code: '57014', message: 'statement timeout' } }),
+      // [goal 150c R2-4] the function's own bounds: a lock wait past 2 s, and more than 2 s since the call started
+      () => ({ data: null, error: { code: '55P03', message: 'canceling statement due to lock timeout' } }),
+      () => ({ data: null, error: { code: '57014', message: 'create_order_within_ceilings: 00:00:02.1 since the call started (bound 2 s), nothing inserted' } }),
       () => ({ data: null, error: { code: '40P01', message: 'deadlock' } }),
       () => ({ data: null, error: { message: 'fetch failed' } }),
       () => {
@@ -128,6 +131,23 @@ describe('the migration says what the app says', () => {
     const counts = MIGRATION.match(/status IN \('active', 'executing'\)/g) ?? []
     expect(counts).toHaveLength(3)
     expect(MIGRATION).toMatch(/r\.floor_tier, r\.floor_ack_at, 'active'\n/)
+  })
+
+  it('[goal 150c R2-4] its time bound, below the route\'s abort: lock_timeout 2 s first; no statement_timeout; past 2 s since the call started, 57014 before the insert', () => {
+    const body = MIGRATION.slice(MIGRATION.indexOf('BEGIN'), MIGRATION.indexOf('$$;'))
+    const code = body.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n') // the statements, not the comments
+    // the first statement of the body, before the two locks: every lock wait of the call is bounded
+    expect(code.split('\n')[1].trim()).toBe("SET LOCAL lock_timeout = '2s';")
+    expect(code.indexOf("SET LOCAL lock_timeout = '2s';")).toBeLessThan(code.indexOf('PERFORM pg_advisory_xact_lock(28001'))
+    expect(2_000).toBeLessThan(ORDER_CEILING_TIMEOUT_MS)
+    // owner, 2026-12-03: no statement_timeout (a SET inside the function does not re-arm the running statement's timer)
+    expect(code).not.toMatch(/statement_timeout/)
+    // the call's start, and the check after the last refusal, before the insert, that nothing is inserted past 2 s
+    expect(MIGRATION).toContain('v_started CONSTANT timestamptz := clock_timestamp();')
+    const check = code.indexOf("IF clock_timestamp() - v_started > interval '2 seconds' THEN")
+    expect(check).toBeGreaterThan(code.lastIndexOf("RETURN jsonb_build_object('refused'"))
+    expect(code.indexOf("USING ERRCODE = 'query_canceled';", check)).toBeGreaterThan(check)
+    expect(code.indexOf('INSERT INTO orders')).toBeGreaterThan(code.indexOf("USING ERRCODE = 'query_canceled';"))
   })
 
   it('closed to the browser: EXECUTE revoked from PUBLIC, anon and authenticated; granted to service_role; SECURITY INVOKER', () => {

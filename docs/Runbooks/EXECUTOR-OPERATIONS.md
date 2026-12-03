@@ -416,6 +416,12 @@ per wallet: requests that arrive together cannot pass a ceiling (36 per wallet p
 trusted per chain, live = `active` or `executing`). Without the function the route refuses EVERY new order with a
 503 (`order_limits_unavailable`); it never inserts without the ceilings.
 
+**Its time bound** (goal 150c R2-4), below the route's 3 s abort: each lock wait of a call gives up after 2 s
+(`lock_timeout`, SQLSTATE 55P03), and a call that has run more than 2 s by the time it would insert gives up too
+(57014); both insert nothing and the route answers 503. Many 503s at once mean creations queue behind each other on
+one chain's lock: look for a long-running transaction holding advisory lock 28001 in `pg_locks`. There is no
+`statement_timeout` in the function: set inside it, PostgreSQL would not apply it to the call already running.
+
 1. **Before the PR is merged**, in the Supabase SQL editor of the live project: check that
    `20261011120000_orders_floor_tier_consent.sql` is applied (`floor_tier` exists), then run the new migration
    file as it is. It creates one function and nothing else; it is safe to run twice.
