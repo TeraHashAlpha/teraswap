@@ -24,7 +24,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { privateKeyToAccount } from 'viem/accounts'
-import { zeroHash } from 'viem'
+import { keccak256, zeroHash } from 'viem'
 import { getOrderExecutorDomain } from '@/lib/order-engine/config'
 import { CREATE_ORDER_RPC, createOrderRpc, rpcResult } from '@/test-utils/order-create-rpc'
 
@@ -99,7 +99,22 @@ const TOKEN_OUT = '0x3333333333333333333333333333333333333333'
 const ROUTER = '0x4444444444444444444444444444444444444444'
 const PRICE_FEED = '0x5555555555555555555555555555555555555555'
 
+// [goal 150c R2-1(a)] CHANGED FIXTURE: THE DEFAULT v2 LIMIT NOW STORES THE ROUTE IT SIGNED (orderData with routerData whose
+// keccak256 is the signed routerDataHash; it was '0x5a' * 32 with no stored route, which creation refuses now: 400). The
+// copy is built after the overrides from the body's own fields (the M-07 check compares them), only for a non-DCA body.
+const ROUTE_DATA = `0x5a${'00'.repeat(35)}` as `0x${string}`
+const ROUTE_HASH = keccak256(ROUTE_DATA)
 function validBody(overrides: Record<string, unknown> = {}) {
+  const body = baseBody(overrides) as Record<string, unknown> & ReturnType<typeof baseBody>
+  if (!Object.hasOwn(overrides, 'orderData') && body.orderType !== 'dca' && body.routerDataHash === ROUTE_HASH) {
+    body.orderData = {
+      owner: body.wallet, tokenIn: body.tokenIn, tokenOut: body.tokenOut, amountIn: body.amountIn, minAmountOut: body.minAmountOut,
+      router: body.router, routerDataHash: ROUTE_HASH, routerData: ROUTE_DATA,
+    }
+  }
+  return body
+}
+function baseBody(overrides: Record<string, unknown>) {
   const expiry = Math.floor(Date.now() / 1000) + 3600 // 1h in the future
   return {
     wallet: '0x1111111111111111111111111111111111111111',
@@ -119,7 +134,8 @@ function validBody(overrides: Record<string, unknown> = {}) {
     nonce: 0,
     // [goal 150b R5.1] CHANGED FIXTURE: A NON-ZERO routerDataHash (WAS ZERO). This is a v2 LIMIT order, and a v2 non-DCA
     // order with a zero hash can never execute: the route now refuses it (400) after the signature checks.
-    routerDataHash: '0x' + '5a'.repeat(32),
+    // [goal 150c R2-1(a)] CHANGED FIXTURE: THE HASH OF THE STORED ROUTE (ROUTE_HASH, above), NO LONGER '0x5a' * 32.
+    routerDataHash: ROUTE_HASH,
     ...overrides,
   }
 }

@@ -293,7 +293,7 @@ describe('what the server builds, key by key [A86 S-4, Step 0]', () => {
     expect(logged('orders_order_data_differs')).toMatchObject([{ fields: ['amountIn'] }])
   })
 
-  it('routerData is kept only when it hashes to the SIGNED routerDataHash: kept on a v2 Limit, dropped on a DCA and on a bad copy', async () => {
+  it('routerData is kept only when it hashes to the SIGNED routerDataHash: kept on a v2 Limit, dropped on a DCA; a v2 Limit with a bad copy is refused', async () => {
     const v2 = await signOrder({ version: 2, chainId: 8453, kind: 'limit', salt: 'v2 limit' })
     expect((await post(v2.body)).status).toBe(201)
     expect((db.rows[0].order_data as Record<string, unknown>).routerData).toBe((v2.body.orderData as Record<string, unknown>).routerData)
@@ -301,9 +301,12 @@ describe('what the server builds, key by key [A86 S-4, Step 0]', () => {
     db.reset()
     const bad = await signOrder({ version: 2, chainId: 8453, kind: 'limit', salt: 'v2 limit bad' })
     const badBody = { ...bad.body, orderData: { ...(bad.body.orderData as object), routerData: '0x1234567800' } }
-    expect((await post(badBody)).status).toBe(201)
-    expect(db.rows[0].order_data).toEqual(bad.orderData)
-    expect(logged('orders_order_data_differs').at(-1)).toMatchObject({ fields: ['routerData'] })
+    // [goal 150c R2-1(a)] CHANGED EXPECTATION: A v2 LIMIT WHOSE STORED COPY DOES NOT HASH TO THE SIGNED HASH IS NOW REFUSED
+    // (400, v3's sentence) AND NOTHING IS STORED. It used to be stored with the copy dropped (201), and could never execute:
+    // the keeper replays the stored route of every non-DCA order. The builder's drop is still met on the DCA below.
+    const refused = await post(badBody)
+    expect([refused.status, refused.json.error]).toEqual([400, 'orderData.routerData does not hash to the signed routerDataHash'])
+    expect(db.rows).toHaveLength(0)
 
     db.reset()
     const dca = await signOrder({ version: 3, chainId: 8453, kind: 'dca', salt: 'dca with calldata' })

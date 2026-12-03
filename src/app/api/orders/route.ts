@@ -566,9 +566,8 @@ export async function POST(req: NextRequest) {
     //
     // The keeper replays these bytes verbatim and never rebuilds a route, so calldata that does
     // not match here would produce an order that can never fill. Reject at creation instead.
-    // Scoped to v3 specifically: v3 is where pinned routes exist and where the executor enforces
-    // the hash. The legacy v2 non-DCA path is left byte-identical (it is separately unexecutable
-    // — threat-model P1c — but that is not this sprint's to change).
+    // Scoped to v3 when it shipped; [goal 150b R5.1, goal 150c R2-1(a)] the hash and stored-route checks now hold for
+    // v2 non-DCA orders too (below), the router check stays v3-only.
     // [A86 S-4] Straight-line, so the hash check below runs ONCE for every order: a pinned (v3 non-DCA) order is refused
     // on it exactly as before (same checks, same order, same answers); for every order, the stored order_data keeps the
     // caller's routerData only when it holds (routerDataMatchesSigned, used where order_data is built).
@@ -592,24 +591,30 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       )
     }
+    // [goal 150c R2-1(a) / audit A114b] The two checks of the stored route below now hold for EVERY non-DCA order, v2 as
+    // well as v3: the keeper replays the stored bytes for any non-DCA order (pinned-route.js resolvePinnedRouterData)
+    // and never builds one, so a v2 order with a real hash and no stored routerData, or one that does not hash to it,
+    // could never execute (A114b: such orders were accepted, 201). Same checks, same order, same answers as v3's; the
+    // router check after them stays v3-only.
+    const nonDcaOrder = pinnedOrder || nonDcaV2
     // codeql[js/user-controlled-bypass] — presence precondition for the cryptographic check on the
     // next lines: verifyRouterDataHash compares these unsigned bytes against the SIGNED hash.
-    if (pinnedOrder && !storedRouterData) {
+    if (nonDcaOrder && !storedRouterData) {
       return NextResponse.json(
         { error: 'Non-DCA orders must include the pinned calldata in orderData.routerData' },
         { status: 400 },
       )
     }
-    // signedData.routerDataHash is the signed text: for a pinned order it is body.routerDataHash (non-zero, checked above).
+    // signedData.routerDataHash is the signed text: for a non-DCA order it is body.routerDataHash (non-zero, checked above).
     const routerDataMatchesSigned = typeof storedRouterData === 'string' &&
       verifyRouterDataHash(storedRouterData as `0x${string}`, signedData.routerDataHash as `0x${string}`)
+    if (nonDcaOrder && !routerDataMatchesSigned) {
+      return NextResponse.json(
+        { error: 'orderData.routerData does not hash to the signed routerDataHash' },
+        { status: 400 },
+      )
+    }
     if (pinnedOrder) {
-      if (!routerDataMatchesSigned) {
-        return NextResponse.json(
-          { error: 'orderData.routerData does not hash to the signed routerDataHash' },
-          { status: 400 },
-        )
-      }
       // The committed router must be one this chain actually serves. Never widens the executor's
       // on-chain whitelist — it only refuses a router we could not execute against.
       if (!isWhitelistedRouter(chainId, body.router)) {

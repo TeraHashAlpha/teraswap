@@ -59,6 +59,7 @@ vi.mock('@/lib/kv-rate-limiter', async () => {
 })
 
 import { POST } from './route'
+import { keccak256 } from 'viem'
 import { NATIVE_ETH } from '@/lib/constants'
 import { getWrappedNative } from '@/lib/chains/registry'
 
@@ -98,7 +99,31 @@ afterEach(() => {
   process.env = { ...ENV0 }
 })
 
+// [goal 150c R2-1(a)] CHANGED FIXTURE: THE DEFAULT v2 LIMIT NOW STORES THE ROUTE IT SIGNED: orderData carries routerData,
+// and the signed routerDataHash is ITS keccak256 (it was '0x5a' * 32, which no stored route can match). Every non-DCA
+// order, v2 as well as v3, without a usable stored route is refused at creation now (400). The orderData copy is built
+// AFTER the overrides, from the body's own fields (the M-07 check compares them), only for a v2 non-DCA body that kept
+// this hash and set no orderData of its own.
+const ROUTE_DATA = `0x5a${'00'.repeat(35)}` as `0x${string}`
+const ROUTE_HASH = keccak256(ROUTE_DATA)
+
 function validBody(overrides: Record<string, unknown> = {}) {
+  const body: Record<string, unknown> = baseBody(overrides)
+  if (!Object.hasOwn(overrides, 'orderData') && body.orderType !== 'dca' && typeof body.maxSlippageBps !== 'number' && body.routerDataHash === ROUTE_HASH) {
+    body.orderData = {
+      owner: body.wallet,
+      tokenIn: body.tokenIn,
+      tokenOut: body.tokenOut,
+      amountIn: body.amountIn,
+      minAmountOut: body.minAmountOut,
+      router: body.router,
+      routerDataHash: ROUTE_HASH,
+      routerData: ROUTE_DATA,
+    }
+  }
+  return body
+}
+function baseBody(overrides: Record<string, unknown>) {
   return {
     wallet: WALLET,
     chainId: 1, // [CHORE-ORDER-API-CHAIN-AWARE] verify domain is derived from this signed chainId
@@ -117,7 +142,8 @@ function validBody(overrides: Record<string, unknown> = {}) {
     nonce: 0,
     // [goal 150b R5.1] CHANGED FIXTURE: A NON-ZERO routerDataHash (WAS ZERO). This default is a v2 LIMIT order, and a v2
     // non-DCA order with a zero hash can never execute: the route now refuses it (400). The DCA fixtures keep zero.
-    routerDataHash: '0x' + '5a'.repeat(32),
+    // [goal 150c R2-1(a)] CHANGED FIXTURE: THE HASH OF THE STORED ROUTE (ROUTE_HASH, above), NO LONGER '0x5a' * 32.
+    routerDataHash: ROUTE_HASH,
     ...overrides,
   }
 }
@@ -528,6 +554,49 @@ describe('[goal 150b R5.1 / A114 S-5] a v2 order that is not DCA must sign a rea
   })
 })
 
+describe('[goal 150c R2-1(a) / A114b] a v2 order that is not DCA must store the route it signed, as a v3 one must', () => {
+  const NO_ROUTE = 'Non-DCA orders must include the pinned calldata in orderData.routerData'
+  const NOT_SIGNED = 'orderData.routerData does not hash to the signed routerDataHash'
+  const copy = (extra: Record<string, unknown>) => ({
+    owner: WALLET, tokenIn: TOKEN_IN, tokenOut: TOKEN_OUT, amountIn: '1000000000000000000', minAmountOut: '0', router: ROUTER,
+    routerDataHash: ROUTE_HASH, ...extra,
+  })
+
+  it('a real hash and NO stored route (no orderData; orderData without routerData; an empty one): 400, the v3 sentence, nothing written', async () => {
+    for (const body of [
+      validBody({ orderData: undefined }),
+      validBody({ orderData: copy({}) }),
+      validBody({ orderData: copy({ routerData: '' }) }),
+      validBody({ orderType: 'stop_loss', priceCondition: 'above', orderData: undefined }),
+    ]) {
+      const { status, json } = await post(body)
+      expect(status).toBe(400)
+      expect(json).toEqual({ error: NO_ROUTE })
+    }
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('a stored route that does not hash to the signed hash: 400, the v3 sentence, nothing written', async () => {
+    for (const routerData of ['0x5a' + '00'.repeat(34), '0xdeadbeef', ROUTE_DATA + '00']) {
+      const { status, json } = await post(validBody({ orderData: copy({ routerData }) }))
+      expect(status).toBe(400)
+      expect(json).toEqual({ error: NOT_SIGNED })
+    }
+    const tp = await post(validBody({ orderType: 'stop_loss', priceCondition: 'above', orderData: copy({ routerData: '0xdeadbeef' }) }))
+    expect([tp.status, tp.json.error]).toEqual([400, NOT_SIGNED])
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('the route it signed, stored: 201, and the row keeps it; a v2 DCA needs none (it builds its route per chunk)', async () => {
+    const ok = await post(validBody())
+    expect(ok.status).toBe(201)
+    const stored = (mockInsert.mock.calls.at(-1) as unknown[] | undefined)?.[0] as Record<string, unknown> | undefined
+    expect((stored?.order_data as Record<string, unknown> | undefined)?.routerData).toBe(ROUTE_DATA)
+    const dca = await post(validBody({ orderType: 'dca', priceFeed: ZERO_ADDR, dcaInterval: 3600, dcaTotal: 10, amountIn: '1000000', routerDataHash: '0x' + '00'.repeat(32), orderData: undefined }))
+    expect(dca.status).toBe(201)
+  })
+})
+
 describe('POST /api/orders — order_data blob mismatch [M-07]', () => {
   function odBody(odOverrides: Record<string, unknown> = {}) {
     return validBody({
@@ -539,7 +608,10 @@ describe('POST /api/orders — order_data blob mismatch [M-07]', () => {
         minAmountOut: '0',
         router: ROUTER,
         // [goal 150b R5.1] the fixture's signed hash is no longer zero (see validBody): a matching copy carries it
-        routerDataHash: '0x' + '5a'.repeat(32),
+        // [goal 150c R2-1(a)] CHANGED FIXTURE: THAT HASH IS NOW ROUTE_HASH, AND THE COPY CARRIES THE ROUTE ITSELF (a v2 Limit
+        // without its stored route is refused now).
+        routerDataHash: ROUTE_HASH,
+        routerData: ROUTE_DATA,
         ...odOverrides,
       },
     })
