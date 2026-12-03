@@ -1,5 +1,17 @@
 # fix/keeper-order-scan-adr028 (goal 150, ADR-028)
 
+## Round 3 (goal 150c, audit A114b 0C/1H at `898b7e40`)
+Spec: `goals/150c-details.md` (binding: four items, nothing else), `audits/A114b-pr746-round2-findings.md`. `git merge origin/main`:
+"Already up to date" (origin/main `a0baa487`, PR #748, was merged in round 2 as `451b2101`); `npm ci` at the root and in the keeper folder.
+
+### Checklist (round 3)
+- [ ] 1. R2-2 (the High): a cycle test for `executor.js:1356` (ready rows never among the rotation's picks), its mutant in the tool
+- [ ] 2. R2-1: (a) creation refuses any non-DCA order without a usable stored route; (b) the keeper fails such a row at first contact;
+  (c) the DCA freeze gets its own alert kind (never suppressed), `failed-exec` follows the cooldown; the differential's heading
+- [ ] 3. R2-3: `dca-deviation` never suppressed
+- [ ] 4. R2-4: lock and statement timeouts of 2 s inside the SQL function; the Postgres test case (NOT run: no Postgres this round)
+- [ ] Mutation tool run, then ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (load under 10), result here, push
+
 ## Round 2 (goal 150b, audit A114 0C/4H at `91ff35cb`)
 Spec: `goals/150b-details.md` (binding, R1 to R6), `audits/A114-pr746-round1-findings.md`. origin/main `6160a38b` (PR #745) merged
 first (`e37f8fb2`, ordinary merge, no file in common); `npm ci` at the root and in the keeper folder.
