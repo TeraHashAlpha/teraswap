@@ -52,8 +52,7 @@ export interface ConfirmButtonState {
  */
 export function confirmButtonState(i: { approvalStatus: ApprovalStatus; approvalReady: boolean; swapStatus: SwapStatus }): ConfirmButtonState {
   const busy = (label: string): ConfirmButtonState => ({ label, disabled: true, tone: 'loading', action: 'swap' })
-  if (i.approvalStatus === 'approving_permit2') return { ...busy('Approving...'), action: 'approve' }
-  if (i.approvalStatus === 'signing') return { ...busy('Signing...'), action: 'approve' }
+  if (i.approvalStatus === 'approving') return { ...busy('Approving...'), action: 'approve' }
   if (i.approvalStatus === 'error') return { label: 'Approval error: retry', disabled: false, tone: 'error', action: 'approve' }
   if (!i.approvalReady) return { label: 'Approve & Swap', disabled: false, tone: 'primary', action: 'approve' }
   if (i.swapStatus === 'fetching_swap') return busy('Preparing swap...')

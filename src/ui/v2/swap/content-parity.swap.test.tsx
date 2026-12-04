@@ -6,7 +6,7 @@
  *
  * Quote state = a priced pair, quiet oracle, one executable best, a runner-up, no split, no swap in flight. The conditional
  * v1 surfaces that need the wallet lifecycle (price-gate banners and consent boxes, split visualiser/progress, simulation,
- * tx links, share, slippage/permit2/review/consent modals) are B4/B5 and are not part of this fixture.
+ * tx links, share, slippage/review/consent modals) are B4/B5 and are not part of this fixture.
  */
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   balance: undefined as { value: bigint; decimals: number } | undefined,
   quote: { meta: null as unknown, loading: false, error: null as string | null, countdown: 12, refresh: () => {} },
   oracle: { chainlinkPrice: 2490, executionPrice: null, deviation: 0, level: 'none', message: null, oracleUnavailable: false } as Record<string, unknown>,
-  approval: { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 } as unknown, status: 'ready', error: null, approve: () => {}, isReady: true, needsPermit2Education: false, confirmPermit2Education: () => {}, cancelPermit2Education: () => {} },
+  approval: { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 } as unknown, status: 'ready', error: null, approve: () => {}, isReady: true },
   tier: { data: null as unknown, loading: false },
 }))
 

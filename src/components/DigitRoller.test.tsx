@@ -210,7 +210,6 @@ vi.mock('@/components/SlippageModal', () => ({
 }))
 vi.mock('@/components/SourceToggle', () => ({ default: () => <div data-testid="source-toggle" /> }))
 vi.mock('@/components/ActiveApprovals', () => ({ default: () => <div data-testid="active-approvals" /> }))
-vi.mock('@/components/Permit2EducationModal', () => ({ default: () => null, isPermit2Educated: () => true }))
 vi.mock('@/components/TokenAddressBadge', () => ({ default: () => null }))
 vi.mock('@/components/SplitRouteVisualizer', () => ({ default: () => <div data-testid="split-visualizer" /> }))
 vi.mock('@/components/BetaDisclaimer', () => ({ default: () => null }))
@@ -245,7 +244,6 @@ function setSwapHookDefaults() {
   })
   useApprovalMock.mockReturnValue({
     plan: null, status: 'idle', error: null, approve: vi.fn(), isReady: true,
-    needsPermit2Education: false, confirmPermit2Education: vi.fn(), cancelPermit2Education: vi.fn(),
   })
   useChainlinkPriceMock.mockReturnValue({
     chainlinkPrice: null, executionPrice: null, deviation: 0, level: 'none', message: null, oracleUnavailable: false,

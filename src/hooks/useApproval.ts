@@ -1,15 +1,13 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useAccount, useReadContract, useWriteContract, useWaitForTransactionReceipt } from 'wagmi'
 import { erc20Abi, parseUnits } from 'viem'
-import { PERMIT2_ADDRESS } from '@/lib/constants'
-import { eip2612DetectionAbi, type ApprovalPlan } from '@/lib/approvals'
+import type { ApprovalPlan } from '@/lib/approvals'
 import { isNativeETH, type Token } from '@/lib/tokens'
 import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
-import { isPermit2Educated } from '@/components/Permit2EducationModal'
 import { isTrustedSpender } from '@/lib/trusted-addresses'
 import { useActiveChainId } from './useChainId'
 
-export type ApprovalStatus = 'idle' | 'checking' | 'approving_permit2' | 'awaiting_permit2_education' | 'signing' | 'ready' | 'error'
+export type ApprovalStatus = 'idle' | 'checking' | 'approving' | 'ready' | 'error'
 
 interface UseApprovalResult {
   plan: ApprovalPlan | null
@@ -19,12 +17,6 @@ interface UseApprovalResult {
   approve: () => Promise<void>
   /** Is the token ready to be swapped? (no further approval needed) */
   isReady: boolean
-  /** True when Permit2 education modal should be shown */
-  needsPermit2Education: boolean
-  /** Call after user confirms the education modal */
-  confirmPermit2Education: () => void
-  /** Call when user cancels the education modal */
-  cancelPermit2Education: () => void
 }
 
 export function useApproval(
@@ -48,31 +40,7 @@ export function useApproval(
     // Invalid input (e.g. too many decimals) — treat as zero
   }
 
-  // ── Check 1: Does user have allowance to Permit2 contract? ──
-  const { data: permit2TokenAllowance } = useReadContract({
-    chainId, // [SPRINT-9Q] pin the allowance read to the active chain (was connected-chain only)
-    address: tokenIn?.address as `0x${string}`,
-    abi: erc20Abi,
-    functionName: 'allowance',
-    args: [address!, PERMIT2_ADDRESS],
-    query: { enabled: !!address && !!tokenIn && !isNative },
-  })
-
-  const hasPermit2Allowance = permit2TokenAllowance !== undefined && permit2TokenAllowance > 0n
-
-  // ── Check 2: Does token support EIP-2612? ──
-  const { data: nonces, isError: noncesError } = useReadContract({
-    chainId, // [SPRINT-9Q] pin to the active chain
-    address: tokenIn?.address as `0x${string}`,
-    abi: eip2612DetectionAbi,
-    functionName: 'nonces',
-    args: [address!],
-    query: { enabled: !!address && !!tokenIn && !isNative },
-  })
-
-  const tokenSupportsEip2612 = nonces !== undefined && !noncesError
-
-  // ── Check 3: Direct allowance to spender (for exact approve) ──
+  // ── Direct allowance to spender (for exact approve) ──
   const { data: directAllowance, refetch: refetchAllowance } = useReadContract({
     chainId, // [SPRINT-9Q] pin the spender-allowance read to the active chain — this drives the
     // approval gate; reading the wrong chain made the gate say "no approval needed" on Base.
@@ -104,9 +72,7 @@ export function useApproval(
       return
     }
 
-    // Always use exact approve to the actual spender.
-    // Permit2/EIP-2612 paths require swap-level signing integration which most
-    // DEX routers don't support. Direct exact approve is universally compatible.
+    // Always an exact approve to the actual spender: the contracts pull with a plain ERC-20 allowance.
     setPlan({
       method: 'exact',
       needsOnChainApprove: true,
@@ -114,21 +80,9 @@ export function useApproval(
       extraGas: 46_000,
     })
     setStatus('idle')
-  }, [tokenIn, rawAmount, hasPermit2Allowance, tokenSupportsEip2612, hasDirectAllowance, isNative])
+  }, [tokenIn, rawAmount, hasDirectAllowance, isNative])
 
-  // ── Approve to Permit2 contract (one-time per token) ──
-  const {
-    writeContract: writeApprovePermit2,
-    data: approvePermit2Hash,
-    error: approvePermit2Error,
-    reset: _resetApprovePermit2,
-  } = useWriteContract()
-
-  const { isSuccess: permit2ApproveConfirmed } = useWaitForTransactionReceipt({
-    hash: approvePermit2Hash,
-  })
-
-  // ── Direct exact approve (fallback) ──
+  // ── Direct exact approve ──
   const {
     writeContract: writeExactApprove,
     data: exactApproveHash,
@@ -139,27 +93,6 @@ export function useApproval(
   const { isSuccess: exactApproveConfirmed } = useWaitForTransactionReceipt({
     hash: exactApproveHash,
   })
-
-  // ── Permit2 education modal gate ──
-  const needsPermit2Education = status === 'awaiting_permit2_education'
-
-  const cancelPermit2Education = useCallback(() => {
-    if (status === 'awaiting_permit2_education') setStatus('idle')
-  }, [status])
-
-  const confirmPermit2Education = useCallback(() => {
-    if (status !== 'awaiting_permit2_education') return
-    // User confirmed — proceed with actual Permit2 approval
-    setStatus('approving_permit2')
-    if (tokenIn) {
-      writeApprovePermit2({
-        address: tokenIn.address as `0x${string}`,
-        abi: erc20Abi,
-        functionName: 'approve',
-        args: [PERMIT2_ADDRESS, BigInt('0xffffffffffffffffffffffffffffffffffffffff')],
-      })
-    }
-  }, [status, tokenIn, writeApprovePermit2])
 
   // ── Execute approval ──
   const approve = useCallback(async () => {
@@ -174,24 +107,7 @@ export function useApproval(
     })
 
     try {
-      if (plan.method === 'permit2' && !hasPermit2Allowance) {
-        // [R-UX-01] Show education modal before first Permit2 signature
-        if (!isPermit2Educated()) {
-          setStatus('awaiting_permit2_education')
-          return // Modal will call confirmPermit2Education when user confirms
-        }
-        // Step 1: approve token → Permit2 contract (max, since Permit2 manages permissions)
-        setStatus('approving_permit2')
-        writeApprovePermit2({
-          address: tokenIn.address as `0x${string}`,
-          abi: erc20Abi,
-          functionName: 'approve',
-          args: [PERMIT2_ADDRESS, BigInt('0xffffffffffffffffffffffffffffffffffffffff')], // uint160 max, not uint256 max
-        })
-        return // useEffect continues after confirmation
-      }
-
-      if (plan.method === 'exact' && plan.needsOnChainApprove && spenderAddress) {
+      if (plan.needsOnChainApprove && spenderAddress) {
         // [FULL-H-02] Defense-in-depth: reject approval to an untrusted
         // spender even if SwapBox's validation was bypassed. The user must
         // never sign approve() for an address outside the known allowlist.
@@ -200,7 +116,7 @@ export function useApproval(
           throw new Error('Approval blocked: untrusted spender address')
         }
         // Exact approve: ONLY the amount needed, never more
-        setStatus('approving_permit2') // reuse status
+        setStatus('approving')
         writeExactApprove({
           address: tokenIn.address as `0x${string}`,
           abi: erc20Abi,
@@ -210,29 +126,15 @@ export function useApproval(
         return
       }
 
-      // If permit2 allowance exists or EIP-2612, we sign off-chain later during swap
+      // Nothing to send: no approval is needed, or there is no spender yet
       setStatus('ready')
     } catch (err) {
       setStatus('error')
       setApprovalError(err instanceof Error ? err.message : 'Approval error')
     }
-  }, [plan, tokenIn, address, rawAmount, hasPermit2Allowance, spenderAddress, chainId])
+  }, [plan, tokenIn, address, rawAmount, spenderAddress, chainId])
 
   // ── React to approve confirmations ──
-  useEffect(() => {
-    if (permit2ApproveConfirmed && status === 'approving_permit2') {
-      setStatus('ready')
-      if (address && tokenIn) {
-        trackWalletActivity(address, {
-          category: 'approval', action: 'approval_confirmed',
-          token_in: tokenIn.symbol, success: true,
-          tx_hash: approvePermit2Hash,
-          metadata: { method: 'permit2' },
-        })
-      }
-    }
-  }, [permit2ApproveConfirmed])
-
   useEffect(() => {
     if (exactApproveConfirmed) {
       refetchAllowance()
@@ -250,22 +152,6 @@ export function useApproval(
 
   // ── React to errors ──
   useEffect(() => {
-    if (approvePermit2Error) {
-      setStatus('error')
-      const errMsg = parseApprovalError(approvePermit2Error)
-      setApprovalError(errMsg)
-      if (address && tokenIn) {
-        const isRejected = approvePermit2Error.message.toLowerCase().includes('user rejected') ||
-          approvePermit2Error.message.toLowerCase().includes('user denied')
-        trackWalletActivity(address, {
-          category: 'approval',
-          action: isRejected ? 'approval_rejected' : 'approval_failed',
-          token_in: tokenIn.symbol, success: false,
-          error_code: isRejected ? 'user_rejected' : 'tx_error',
-          error_msg: errMsg,
-        })
-      }
-    }
     if (exactApproveError) {
       setStatus('error')
       const errMsg = parseApprovalError(exactApproveError)
@@ -282,11 +168,11 @@ export function useApproval(
         })
       }
     }
-  }, [approvePermit2Error, exactApproveError])
+  }, [exactApproveError])
 
   const isReady = status === 'ready' || isNative || hasDirectAllowance
 
-  return { plan, status, error: approvalError, approve, isReady, needsPermit2Education, confirmPermit2Education, cancelPermit2Education }
+  return { plan, status, error: approvalError, approve, isReady }
 }
 
 function parseApprovalError(error: Error): string {

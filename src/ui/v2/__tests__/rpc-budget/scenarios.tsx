@@ -270,7 +270,7 @@ export async function runScenario(opts: { ui: Ui; state: State; hide?: boolean }
       if (config.state.status !== 'connected') throw new Error(`mock wallet failed to connect (status ${config.state.status})`)
     }
     if (state === 'c20') {
-      // ⇅ flips ETH→USDC into USDC→ETH: an ERC-20 sell, so the allowance / Permit2 reads are exercised.
+      // ⇅ flips ETH→USDC into USDC→ETH: an ERC-20 sell, so the allowance read is exercised.
       const flip = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('⇅'))
       if (!flip) throw new Error('flip button not found')
       fireEvent.click(flip)

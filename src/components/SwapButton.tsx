@@ -89,10 +89,8 @@ export default function SwapButton({
       const recoverable = blockReason === 'price-impact' || blockReason === 'depeg-consent'
       return { text: msg, disabled: true, onClick: () => {}, variant: recoverable ? 'warning' : 'error' }
     }
-    if (approvalStatus === 'approving_permit2')
+    if (approvalStatus === 'approving')
       return { text: 'Approving...', disabled: true, onClick: () => {}, variant: 'loading' }
-    if (approvalStatus === 'signing')
-      return { text: 'Signing...', disabled: true, onClick: () => {}, variant: 'loading' }
     if (approvalStatus === 'error')
       return { text: 'Approval error: retry', disabled: false, onClick: onApprove, variant: 'error' }
     if (!approvalReady)
@@ -128,12 +126,12 @@ export default function SwapButton({
     disabled: 'border-cream-08 text-cream-35 cursor-not-allowed opacity-50',
   }
 
-  const isSpinning = ['approving_permit2', 'signing'].includes(approvalStatus) ||
+  const approveActive = approvalStatus === 'approving'
+  const isSpinning = approveActive ||
     ['fetching_swap', 'simulating', 'confirming', 'swapping', 'cow_signing', 'cow_pending'].includes(swapStatus)
 
   const isCowFlow = swapStatus === 'cow_signing' || swapStatus === 'cow_pending'
-  const showStepper = isSpinning || approvalStatus === 'approving_permit2'
-  const approveActive = ['approving_permit2', 'signing'].includes(approvalStatus)
+  const showStepper = isSpinning
   const swapActive = ['fetching_swap', 'simulating', 'confirming', 'swapping', 'cow_signing', 'cow_pending'].includes(swapStatus)
   const approveDone = approvalReady && (swapActive || swapStatus === 'success')
 

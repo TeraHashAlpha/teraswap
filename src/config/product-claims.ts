@@ -153,7 +153,7 @@ export const PRIVACY_LOCAL_COPIES_NOTE =
 // (docs/feedback/fix-privacy-leftovers-a78b.md, "Evidence 2: storage-key table"). Not written, and said so: slippage (useState),
 // swap history (in-memory store), active approvals (no persist). Wallet libraries' own entries are described as theirs.
 export const PRIVACY_LOCAL_STORAGE_NOTE =
-  "Depending on the parts of the Interface you use, it writes these entries to your browser's local storage: your theme, the tokens you import (one entry per chain), your currency choice (dollars or euros), whether you have seen the Permit2 explainer, whether you turned on order notifications and whether you dismissed the notification prompt, the ids of orders you dismissed, and encrypted copies of your orders and of your order activity (the key is derived from your wallet address). " +
+  "Depending on the parts of the Interface you use, it writes these entries to your browser's local storage: your theme, the tokens you import (one entry per chain), your currency choice (dollars or euros), whether you turned on order notifications and whether you dismissed the notification prompt, the ids of orders you dismissed, and encrypted copies of your orders and of your order activity (the key is derived from your wallet address). " +
   "It writes these to session storage, which the browser clears when the session ends: the direction in which you read the exchange rate, whether the intro has played, the time of your last click, key press, scroll or touch while a wallet is connected (for the one-hour idle timeout), and the signature that authorises reads of your orders, which is sent to our server with those reads. " +
   "Slippage settings, swap history, and active approvals are held in memory only and are not written to your browser's storage. " +
   "A service worker keeps the site's own pages and static files in your browser's cache and does not cache requests to our API. " +
@@ -304,8 +304,7 @@ export interface VerificationCheck {
  * the wallet is asked to sign; verification-checks-applied.test.ts pins that path per check and fails on a check
  * without one.
  * [owner 2026-11-28] Nothing that runs after a swap is listed or claimed until something calls it
- * (no-post-execution-claim.test.tsx). The Permit2 deadline / expiry caps are not listed: nothing calls
- * getPermit2Deadline / getPermit2Expiration and the swap path signs no Permit2 message (same guard file).
+ * (no-post-execution-claim.test.tsx).
  */
 export const VERIFICATION_CHECKS: readonly VerificationCheck[] = [
   { id: 'chainlink-deviation', label: 'Chainlink price deviation (warn / block)', provedBy: 'src/lib/constants.ts' },
