@@ -511,7 +511,7 @@ export const COW_MAX_ORDER_DURATION_SEC = 30 * 60 // 1800 seconds
 /**
  * [goal 145] Age limit (1 hour) of a Chainlink price whose feed has NO recorded heartbeat, on the swap screens and the
  * server alike. A feed with a recorded heartbeat is rejected after 1.5 x that heartbeat instead: the one rule lives in
- * getFeedStalenessSec (src/lib/chains/chainlink-feeds.ts). price-monitor.ts (the v1 conditional-order panel) still applies
- * this flat hour to every feed.
+ * getFeedStalenessSec (src/lib/chains/chainlink-feeds.ts). [goal 145b S-2] price-monitor.ts (the v1 conditional-order panel)
+ * applies that rule too.
  */
 export const CHAINLINK_MAX_STALENESS_SEC = 3600

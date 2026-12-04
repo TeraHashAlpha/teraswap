@@ -11,6 +11,10 @@
  *
  * Before goal 145 the screens fell back to 25 h and the server to 60 min for a feed with no recorded heartbeat, and 24 mainnet
  * feeds had none: e.g. mainnet USDC/USD (published 82800 s) at 2 h was priced on the screen and refused by the server.
+ *
+ * [goal 145b S-2] A third reader: the v1 conditional-order panel's monitor (price-monitor.ts getChainlinkPriceUSD), which reads
+ * only a token's DIRECT feed (getChainlinkFeed) through viem clients. Where it prices a token it applies the same rule to that
+ * feed; where the token has no direct feed it prices nothing. Before 145b it applied a flat 60 minutes to every feed.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { encodeFunctionResult, decodeFunctionData } from 'viem'
@@ -39,11 +43,27 @@ vi.mock('@/lib/chains/sequencer-check', () => ({
   SEQUENCER_GRACE_PERIOD_SEC: 3600,
   _clearSequencerCache: () => {},
 }))
+// [goal 145b S-2] The monitor reads through viem clients (mainnet: getPrivateClient; L2: getPublicClientForChain); both answer
+// from the same legs. chainlink.ts uses getPublicClientForChain only for isSequencerUp, mocked above.
+function legClient() {
+  return {
+    readContract: async ({ address, functionName }: { address: string; functionName: string }) => {
+      const leg = LEGS[String(address).toLowerCase()]
+      if (!leg) throw new Error('execution reverted')
+      if (functionName === 'latestRoundData') return leg.round
+      if (functionName === 'decimals') return leg.decimals
+      throw new Error(`unexpected ${functionName}`)
+    },
+  }
+}
+vi.mock('@/lib/rpc', async (importOriginal) => ({ ...(await importOriginal<object>()), getPrivateClient: () => legClient() }))
+vi.mock('@/lib/chains/clients', async (importOriginal) => ({ ...(await importOriginal<object>()), getPublicClientForChain: () => legClient() }))
 
 import { renderHook } from '@testing-library/react'
 import { useChainlinkPrice } from '@/hooks/useChainlinkPrice'
 import { fetchChainlinkPriceRaw, chainlinkAggregatorAbi, _clearFeedIdentityCache } from '@/lib/chainlink'
-import { listConfiguredFeedTokens, resolveFeed, getFeedExpectation } from '@/lib/chains/chainlink-feeds'
+import { listConfiguredFeedTokens, resolveFeed, getFeedExpectation, getChainlinkFeed } from '@/lib/chains/chainlink-feeds'
+import { getChainlinkPriceUSD } from '@/lib/price-monitor'
 
 // ── The rule, from Chainlink's published heartbeats ──
 type Entry = { proxyAddress?: string | null; contractAddress?: string | null; heartbeat?: number | string | null }
@@ -127,7 +147,8 @@ async function verdicts(chainId: number, token: string) {
   const screen = result.current.chainlinkPrice != null && !result.current.oracleIntegrityFailed && !result.current.oracleUnavailable
   unmount()
   const server = (await fetchChainlinkPriceRaw(token, chainId)) != null
-  return { screen, server }
+  const monitor = (await getChainlinkPriceUSD(token, chainId)) != null
+  return { screen, server, monitor }
 }
 
 describe('price age: screen and server apply the one rule [goal 145]', () => {
@@ -135,6 +156,8 @@ describe('price age: screen and server apply the one rule [goal 145]', () => {
     const shapes = new Set<string>()
     let accepted = 0
     let refused = 0
+    let monitorAccepted = 0
+    let monitorRefused = 0
     for (let i = 0; i < 400; i++) {
       const r = mulberry32(0x145 + i)
       const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]
@@ -151,34 +174,54 @@ describe('price age: screen and server apply the one rule [goal 145]', () => {
       serve(legs, age)
       const v = await verdicts(chainId, token)
       const expected = age <= limit
-      expect({ screen: v.screen, server: v.server }, `${chainId} ${token} (${src.kind}) age ${age}s, limit ${limit}s`).toEqual({ screen: expected, server: expected })
+      // [goal 145b S-2] The monitor: the rule on the token's direct feed (every leg is served the same age); no direct feed
+      // among the served legs, no price.
+      const direct = getChainlinkFeed(token, chainId)?.toLowerCase() ?? null
+      const monitorExpected = direct != null && legs.some((a) => a.toLowerCase() === direct) ? age <= L(direct) : false
+      expect(v, `${chainId} ${token} (${src.kind}) age ${age}s, limit ${limit}s, direct ${direct}`).toEqual({ screen: expected, server: expected, monitor: monitorExpected })
+      if (src.kind === 'single') expect(v.monitor, `${chainId} ${token} single: the monitor reads the same feed`).toBe(expected)
       shapes.add(src.kind)
       if (expected) accepted++
       else refused++
+      if (direct != null) {
+        if (monitorExpected) monitorAccepted++
+        else monitorRefused++
+      }
     }
     expect(shapes).toEqual(new Set(['single', 'composed', 'preferred']))
     expect(accepted).toBeGreaterThan(50)
     expect(refused).toBeGreaterThan(50)
+    expect(monitorAccepted).toBeGreaterThan(50)
+    expect(monitorRefused).toBeGreaterThan(50)
   })
 
   it('a feed with no published heartbeat (mainnet PEPE/USD) is refused after 60 minutes on both sides', async () => {
     const PEPE_TOKEN = TOKENS.find((t) => t.chainId === 1 && resolveFeed(t.token, 1)?.kind === 'single' && getFeedExpectation((resolveFeed(t.token, 1) as { leg: { address: string } }).leg.address)?.description === 'PEPE / USD')!
     const feed = (resolveFeed(PEPE_TOKEN.token, 1) as { leg: { address: string } }).leg.address
     expect(published(1, feed)).toBeNull()
+    expect(getChainlinkFeed(PEPE_TOKEN.token, 1)?.toLowerCase()).toBe(feed.toLowerCase())
     serve([feed], 3600)
-    expect(await verdicts(1, PEPE_TOKEN.token)).toEqual({ screen: true, server: true })
+    expect(await verdicts(1, PEPE_TOKEN.token)).toEqual({ screen: true, server: true, monitor: true })
     serve([feed], 3601)
-    expect(await verdicts(1, PEPE_TOKEN.token)).toEqual({ screen: false, server: false })
+    expect(await verdicts(1, PEPE_TOKEN.token)).toEqual({ screen: false, server: false, monitor: false })
   })
 
   it('mainnet USDC/USD (published 82800 s): priced on both sides at 34 h 30 min, refused on both just after', async () => {
     const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
     const src = resolveFeed(USDC, 1) as { kind: 'single'; leg: { address: string } }
     expect(published(1, src.leg.address)).toBe(82800)
+    expect(getChainlinkFeed(USDC, 1)?.toLowerCase()).toBe(src.leg.address.toLowerCase())
     serve([src.leg.address], 124_200)
-    expect(await verdicts(1, USDC)).toEqual({ screen: true, server: true })
+    expect(await verdicts(1, USDC)).toEqual({ screen: true, server: true, monitor: true })
     serve([src.leg.address], 124_201)
-    expect(await verdicts(1, USDC)).toEqual({ screen: false, server: false })
+    expect(await verdicts(1, USDC)).toEqual({ screen: false, server: false, monitor: false })
+  })
+
+  it('[goal 145b S-2] mainnet USDC/USD at 2 h (inside its 82800 s heartbeat): the monitor prices it like the screen and server', async () => {
+    const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+    const src = resolveFeed(USDC, 1) as { kind: 'single'; leg: { address: string } }
+    serve([src.leg.address], 7200)
+    expect(await verdicts(1, USDC)).toEqual({ screen: true, server: true, monitor: true })
   })
 
   it('[goal 145b] 1.5 x a 255 s heartbeat is 382.5 s: priced at 382 s, refused at 383 s (never past the rule), on both sides', async () => {
@@ -186,9 +229,10 @@ describe('price age: screen and server apply the one rule [goal 145]', () => {
     const src = resolveFeed(ARB_USDC, 42161) as { kind: 'single'; leg: { address: string } }
     expect(src.kind).toBe('single')
     expect(published(42161, src.leg.address)).toBe(255)
+    expect(getChainlinkFeed(ARB_USDC, 42161)?.toLowerCase()).toBe(src.leg.address.toLowerCase())
     serve([src.leg.address], 382)
-    expect(await verdicts(42161, ARB_USDC)).toEqual({ screen: true, server: true })
+    expect(await verdicts(42161, ARB_USDC)).toEqual({ screen: true, server: true, monitor: true })
     serve([src.leg.address], 383)
-    expect(await verdicts(42161, ARB_USDC)).toEqual({ screen: false, server: false })
+    expect(await verdicts(42161, ARB_USDC)).toEqual({ screen: false, server: false, monitor: false })
   })
 })
