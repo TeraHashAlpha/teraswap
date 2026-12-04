@@ -90,3 +90,32 @@ Goal 145: SEC-11 and SEC-12 from A85 (`audits/A85-security-checklist-2026-11-17-
 - `token-decimals.test.ts` cannot fail by assertion on origin/main (the module is new); its proof is the route test and the mutant.
 
 Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/swap-validation-price-age
+
+---
+
+# Round 2 (goal 145b, audit A116 round 1 at 3546d0fa: blocked 1C/1H)
+
+Specification: `goals/145b-details.md` (BINDING). Merged origin/main 4bc9967e first (7b043ea9, ordinary signed merge, no conflict;
+`product-claims.ts` and `constants.ts` auto-merged; `gen-claude-state --check` and `check-agents-parity` OK), then `npm ci` (exit 0).
+
+## Owner answers (asked once, 2026-12-04; they supersede the goal text)
+- S-1, a side that HAS a reference price (DefiLlama or Chainlink) but no server decimals: the spec's consent path (409, and
+  `unpricedAck: true` executes unchecked) would move `unpricedAck` seeds from refused on main (422 PRICE_GUARD, deviation) to
+  executable, which the same spec forbids. Owner: "Priced, no decimals = 422". Such a side answers 422 ORACLE_UNAVAILABLE whatever
+  its value and ack (its value is unknown, so it is taken as above 10,000 USD; the existing body, whose text says "high-value
+  swap", is unchanged). The consent path applies only when the side without decimals has no price on either source; there a
+  valued other side above 10,000 USD is 422 ORACLE_UNAVAILABLE. A second branch test (both sides off-catalog and priced) flips
+  from 409 to 422.
+- S-2 scope: "Leave them, list as outside": the three display-only readers with no age check (v1 `OrderDashboard` LivePrice,
+  v2 `OrdersTab` LivePrice, `useEthGasCost`), the EUR/USD display (its own owner rule) and the sequencer grace are listed with
+  their rule and why they are outside; keeper and on-chain `maxStaleness` reported, not changed.
+
+## Checklist (round 2)
+- [x] 0. Merge origin/main, `npm ci`; read 145b, A116, 145, 145-details and the named sources; one question asked
+- [ ] 1. S-1: no server decimals fails closed (decision table), on-chain 0 accepted (0 to 36), test :139 flipped, five Auditor scenarios failing first on 2e10c6c6
+- [ ] 1b. Differential vs origin/main 4bc9967e, 1,200 seeds, truthful request decimals: no seed refused on main and executable here; every other class counted
+- [ ] 2. S-2: `price-monitor.ts:88` on getFeedStalenessSec, `getChainlinkPriceUSD` in price-age-agreement.test.ts; every reader listed
+- [ ] 3. S-3: the decimals read is aborted at its deadline (signal through rpcCall)
+- [ ] 4. Math.floor for 1.5 x heartbeat; 382 s / 383 s test for a 255 s heartbeat
+- [ ] 5. Mutants: no-decimals treated as fine, flat 60 minutes back, Math.round back
+- [ ] 6. One verify (`agent-verify.sh --codeql`) on the last code commit; evidence 1-5; push; compare link
