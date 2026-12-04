@@ -569,3 +569,86 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
     })
   })
 })
+
+describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while the server was out of reach, no read signature)', () => {
+  /** Finished on the server, the copy still active 1 of 3: X completed, W cancelled elsewhere. Y is live on both. */
+  const X = OWNERS_ORDER
+  const W: OrderSpec = { id: '8b3d4e5f-6071-4c8d-ae9f-2a3b4c5d6e7f', hash: `0x${'d00d'.repeat(16)}`, owner: A, server: { status: 'cancelled', executed: 1 }, local: { status: 'active', executed: 1 } }
+  const Y: OrderSpec = { id: '9c4e5f60-7182-4d9e-bfa0-3b4c5d6e7f80', hash: `0x${'be11'.repeat(16)}`, owner: A, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  const V3_BASE_EXECUTOR = '0x686b4f812291F4De238E59ED00BA6dD6129e60a0'
+
+  async function loadedStale(specs: OrderSpec[]) {
+    readPromptOnly('refuse')
+    h.net.offline = true
+    const view = await start(specs)
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    for (const s of specs) expect(progress(pick(view.result.current.orders, s.id))).toBe('active 1 of 3') // stale: nothing could be read
+    return view
+  }
+
+  it('only finished orders: no review, zero signatures, zero transactions, the screen says why', async () => {
+    const view = await loadedStale([X, W])
+    h.net.offline = false
+    const before = { signatures: signatureRequests(), transactions: transactions() }
+    await act(async () => { await view.result.current.cancelAllOrders() })
+    expect(view.result.current.pendingCancel).toBeNull()
+    await act(async () => { await view.result.current.confirmCancel() })
+    expect(signatureRequests() - before.signatures).toBe(0)
+    expect(transactions() - before.transactions).toBe(0)
+    expect(view.result.current.latestEvent?.type).toBe('order_already_finished')
+    expect(view.result.current.latestEvent).toMatchObject({ orderId: 'all' })
+    // One sentence per status, in the order the server listed the rows.
+    expect([
+      'This order had already completed. This order was already cancelled. Nothing was signed or sent.',
+      'This order was already cancelled. This order had already completed. Nothing was signed or sent.',
+    ]).toContain((view.result.current.latestEvent as { message: string }).message)
+    expect(progress(pick(view.result.current.orders, X.id))).toBe('filled 3 of 3')
+    expect(progress(pick(view.result.current.orders, W.id))).toBe('cancelled 1 of 3')
+    expect(view.result.current.activeOrders).toEqual([])
+    view.unmount()
+  })
+
+  it('mixed: the review lists only the live order, and Confirm sends ONE transaction, for it; none for the finished one', async () => {
+    const view = await loadedStale([X, Y])
+    h.net.offline = false
+    await act(async () => { await view.result.current.cancelAllOrders() })
+    const plan = view.result.current.pendingCancel
+    expect(plan?.action).toBe('invalidate')
+    if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
+    expect(plan.affectedOrders.map((o) => o.id)).toEqual([Y.id])
+    expect(plan.v3DcaOrders.map((d) => d.order.id)).toEqual([Y.id])
+    expect(plan.skippedOrders).toEqual([])
+    expect(progress(pick(view.result.current.orders, X.id))).toBe('filled 3 of 3') // its row was updated on the way
+    await act(async () => { await view.result.current.confirmCancel() })
+    expect(transactions()).toBe(1)
+    expect(h.write.mock.calls[0][0]).toMatchObject({ address: V3_BASE_EXECUTOR, functionName: 'cancelOrder' })
+    expect(pick(view.result.current.orders, Y.id)?.status).toBe('cancelled')
+    expect(progress(pick(view.result.current.orders, X.id))).toBe('filled 3 of 3')
+    view.unmount()
+  })
+
+  it('the finished read cannot be made (server still out of reach): the review opens as before, with every live copy', async () => {
+    const view = await loadedStale([X, Y])
+    await act(async () => { await view.result.current.cancelAllOrders() })
+    const plan = view.result.current.pendingCancel
+    expect(plan?.action).toBe('invalidate')
+    if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
+    expect(plan.affectedOrders.map((o) => o.id).sort()).toEqual([X.id, Y.id].sort())
+    expect(transactions()).toBe(0) // the review only: nothing is sent before Confirm
+    view.unmount()
+  })
+
+  it('[R2] a live-on-server copy the chain holds cancelled leaves the plan too; alone, nothing is asked or sent', async () => {
+    h.chain.cancelled.add(Y.hash)
+    const view = await loadedStale([Y])
+    h.net.offline = false
+    const before = { signatures: signatureRequests(), transactions: transactions() }
+    await act(async () => { await view.result.current.cancelAllOrders() })
+    expect(view.result.current.pendingCancel).toBeNull()
+    expect(signatureRequests() - before.signatures).toBe(0)
+    expect(transactions() - before.transactions).toBe(0)
+    expect(view.result.current.latestEvent).toEqual({ type: 'order_already_finished', orderId: 'all', message: 'This order was already cancelled. Nothing was signed or sent.' })
+    expect(pick(view.result.current.orders, Y.id)?.status).toBe('cancelled')
+    view.unmount()
+  })
+})

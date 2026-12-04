@@ -53,8 +53,8 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
 ## Checklist (round 2)
 - [x] R1 the store never loses an order: read-modify-write by id inside enqueueWrite; two-instance test, with and without the signature
 - [x] R2 "Cancelled" is the chain's fact (load, poll, before a cancel review, 60 s after this tab's own cancel)
-- [ ] R3 Cancel All hook tests (only finished, mixed, finished-read unreachable)
-- [ ] R4 the label tested on DCAOrderCard, OrderDashboard, DcaHistoryRow, OrdersTab
+- [x] R3 Cancel All hook tests (only finished, mixed, finished-read unreachable)
+- [x] R4 the label tested on DCAOrderCard, OrderDashboard, DcaHistoryRow, OrdersTab
 - [ ] R5 4 s deadline, busy state, clicks ignored while a pre-cancel read is in flight
 - [ ] R6 S-6 address/chain changed after the await, S-7 asked hashes only, M16, M29 to M33
 - [ ] Screenshots v1 and v2: cancel never mined; cancel mined with a live row
@@ -83,3 +83,7 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
 - rpc-budget: 36/36 unchanged. No budgeted state holds a copy cancelled here or presses Cancel, so R2 adds 0 there. Otherwise: at
   most one eth_call per chain per load (only when a copy cancelled here faces a live row, or has no finished row and no read
   signature), one per chain per Cancel / Cancel All click, and one per chain 60 s after this tab's own cancel.
+- R3: the audit's M10/M11 texts predate R2's `Promise.all` (server and chain read in parallel); the mutants run in their adapted
+  form, same intent (no server read in Cancel All; finished copies kept in the plan). Cancel All's v3 DCA leg sends no `chainId`
+  to writeContract (unchanged code, the single cancel does); the new test pins address and function only.
+- R4: a v1 test file may not even NAME the v2 tree in a comment (isolation.test.ts is a text match on `ui/v2`).
