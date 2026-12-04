@@ -1003,3 +1003,98 @@ describe('T1 (A115b R2-1): one order = one stored copy, by orderHash (a copy and
     view.unmount()
   })
 })
+
+describe('T3 (A115b R2-3): nothing of wallet A under wallet B (owner filter; the own-cancel timer after a switch)', () => {
+  const B_WALLET = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+  /** A's live order, 1 of 3; A cancels it without a read signature (its row stays live, as in production). */
+  const L: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  const readsOf = (hash: string) => h.chain.reads.filter((r) => r.calls.some((c) => c.includes(hash))).length
+  const offeredOfA = (view: { result: { current: { activeOrders: AutonomousOrder[] } } }) =>
+    view.result.current.activeOrders.filter((o) => o.order.owner.toLowerCase() === A.toLowerCase()).map((o) => o.orderHash)
+
+  /** A cancels L (the wallet returns the hash), then switches to B at once (well within 3 s). */
+  async function cancelThenSwitch() {
+    readPromptOnly('refuse')
+    h.interval = 40
+    h.ownCancelMs = 600
+    const view = await start([L])
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+    await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) })
+    let hashAt = 0
+    h.write.mockImplementationOnce(async () => { hashAt = performance.now(); return `0x${'ab'.repeat(32)}` })
+    await act(async () => { await view.result.current.confirmCancel() })
+    expect(transactions()).toBe(1)
+    const readsAtCancel = readsOf(L.hash)
+    h.wallet.address = B_WALLET
+    view.rerender()
+    expect(performance.now() - hashAt).toBeLessThan(3_000)
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    return { view, readsAtCancel, due: () => hashAt + h.ownCancelMs }
+  }
+  /** Until the minute's timer is past and several poll ticks have run after it (the scenario's time, not a retry). */
+  async function pastTheMinute(due: number) {
+    await until(() => expect(performance.now()).toBeGreaterThan(due + 6 * h.interval))
+    await act(async () => {})
+  }
+
+  it('under B, through the minute and the polls after it: zero chain reads for A\'s order, no row of A offered for Cancel, zero transactions', async () => {
+    const { view, readsAtCancel, due } = await cancelThenSwitch()
+    await pastTheMinute(due())
+    expect(readsOf(L.hash)).toBe(readsAtCancel)
+    expect(offeredOfA(view)).toEqual([])
+    expect(transactions()).toBe(1) // A's own cancel; none under B
+    view.unmount()
+  })
+
+  it('back on A within the minute: still Cancelled with no read until the minute, then ONE read, and live again with Cancel (never mined)', async () => {
+    const { view, readsAtCancel, due } = await cancelThenSwitch()
+    h.wallet.address = A
+    view.rerender()
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    expect(performance.now()).toBeLessThan(due())
+    expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled')
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash)) // the minute's read: live
+    expect(readsOf(L.hash)).toBe(readsAtCancel + 1)
+    expect(h.chain.reads[h.chain.reads.length - 1].at).toBeGreaterThanOrEqual(due() - 1)
+    expect(transactions()).toBe(1)
+    view.unmount()
+  })
+
+  it('back on A after the minute (its timer did nothing under B): ONE read on A\'s load, and the cancel that mined meanwhile shows Cancelled', async () => {
+    const { view, readsAtCancel, due } = await cancelThenSwitch()
+    h.chain.cancelled.add(L.hash) // it mines while B is connected
+    await pastTheMinute(due())
+    expect(readsOf(L.hash)).toBe(readsAtCancel)
+    h.wallet.address = A
+    view.rerender()
+    await until(() => expect(readsOf(L.hash)).toBe(readsAtCancel + 1))
+    await until(() => expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled'))
+    await pastTheMinute(performance.now())
+    expect(view.result.current.activeOrders).toEqual([])
+    expect(readsOf(L.hash)).toBe(readsAtCancel + 1)
+    expect(transactions()).toBe(1)
+    view.unmount()
+  })
+
+  it('the chain changes (same wallet) before the minute: the timer does nothing then, and the next poll reads ONCE (never mined: live with Cancel)', async () => {
+    readPromptOnly('refuse')
+    h.interval = 40
+    h.ownCancelMs = 600
+    const view = await start([L])
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+    await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) })
+    let hashAt = 0
+    h.write.mockImplementationOnce(async () => { hashAt = performance.now(); return `0x${'ab'.repeat(32)}` })
+    await act(async () => { await view.result.current.confirmCancel() })
+    const readsAtCancel = readsOf(L.hash)
+    h.wallet.chainId = 1
+    view.rerender()
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+    expect(readsOf(L.hash)).toBe(readsAtCancel + 1) // one read, by the poll, after the minute
+    expect(h.chain.reads[h.chain.reads.length - 1].at).toBeGreaterThanOrEqual(hashAt + h.ownCancelMs - 1)
+    await pastTheMinute(performance.now())
+    expect(readsOf(L.hash)).toBe(readsAtCancel + 1)
+    expect(transactions()).toBe(1)
+    view.unmount()
+  })
+})
