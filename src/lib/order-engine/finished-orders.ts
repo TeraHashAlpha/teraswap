@@ -65,7 +65,11 @@ export function applyServerRows(
     const keep = current.status === 'cancelled' && !isServerFinished(row.status as string) && keepCancelled.has(current.orderHash)
     const status = keep ? current.status : mapDbStatus(row.status as string)
     const executedAt = row.executed_at ? new Date(row.executed_at).getTime() : current.executedAt
+    // [round 3, T1, A115b R2-1] The row's id replaces the copy's own (confirmOrder's crypto.randomUUID) the first time a read sees
+    // the row: one order, one id, as the signed list at load already gives it (rowToOrder).
+    const id = row.id || current.id
     const same =
+      current.id === id &&
       current.status === status &&
       current.dcaExecuted === row.dca_executed &&
       current.txHash === row.tx_hash &&
@@ -75,9 +79,9 @@ export function applyServerRows(
     if (same) return current
     changed = true
     if (status === 'filled' && isLiveOrderStatus(current.status)) {
-      filled.push({ id: current.id, txHash: row.tx_hash ?? '', chainId: current.chainId })
+      filled.push({ id, txHash: row.tx_hash ?? '', chainId: current.chainId })
     }
-    return { ...current, status, dcaExecuted: row.dca_executed, txHash: row.tx_hash, amountOut: row.amount_out, error: row.error, executedAt }
+    return { ...current, id, status, dcaExecuted: row.dca_executed, txHash: row.tx_hash, amountOut: row.amount_out, error: row.error, executedAt }
   })
   return { orders: changed ? next : prev, filled }
 }

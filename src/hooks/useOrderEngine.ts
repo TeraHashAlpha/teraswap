@@ -285,17 +285,60 @@ export async function saveOrders(orders: AutonomousOrder[]): Promise<void> {
 }
 
 /**
- * [fix/dca-finished-order-shown-incomplete R1 / A115 S-1] One instance's changes to the stored list, by order id.
+ * [fix/dca-finished-order-shown-incomplete round 3, T1, A115b R2-1] The store's name for an order: its hash, lower case, never its
+ * id. A real order has two ids, the copy's (confirmOrder: crypto.randomUUID()) and its row's (gen_random_uuid()); round 2 merged by
+ * id, so after a signed load the store held the order twice, both copies were shown, and Cancel All sent two paid transactions. A
+ * copy with no hash at all (none is written today) keeps its id, so two of those are never merged into one.
+ */
+export function orderStoreKey(o: Pick<AutonomousOrder, 'id' | 'orderHash'>): string {
+  return (o.orderHash ? o.orderHash : `id:${o.id}`).toLowerCase()
+}
+
+/**
+ * [round 3, T1.2] A store that already holds two copies of one order (round 2 wrote them) is read as one: the first stored copy,
+ * which is where round 2 put the row's copy (persistOrderChanges wrote new copies first, and the row's copy came after the one
+ * confirmOrder made). A cancelled mark held by either copy stays on the one kept (T2: the mark is never lost). Orders with one copy
+ * come back as they are. `healed` names the orders that had more than one, so the load writes them back as one.
+ */
+function healDuplicateCopies(copies: readonly AutonomousOrder[]): { copies: AutonomousOrder[]; healed: Set<string> } {
+  const byKey = new Map<string, AutonomousOrder[]>()
+  for (const o of copies) {
+    const k = orderStoreKey(o)
+    const same = byKey.get(k)
+    if (same) same.push(o)
+    else byKey.set(k, [o])
+  }
+  const healed = new Set<string>()
+  const out: AutonomousOrder[] = []
+  for (const [k, same] of byKey) {
+    const [first] = same
+    if (same.length === 1) { out.push(first); continue }
+    healed.add(k)
+    const marked = same.some((o) => o.status === 'cancelled') && !ENDS_A_CANCEL_MARK.has(first.status)
+    out.push(marked ? { ...first, status: 'cancelled' } : first)
+  }
+  return { copies: out, healed }
+}
+
+/**
+ * [round 3, T2, A115b R2-2] The statuses a stored `cancelled` mark gives way to: the server finished the order (filled, expired,
+ * failed = `error`), or the user sent a new cancel. A live status never replaces it (see persistOrderChanges).
+ */
+const ENDS_A_CANCEL_MARK: ReadonlySet<AutonomousOrderStatus> = new Set<AutonomousOrderStatus>(['cancelled', 'filled', 'expired', 'error'])
+
+/**
+ * [fix/dca-finished-order-shown-incomplete R1 / A115 S-1] One instance's changes to the stored list, by order (orderStoreKey: the
+ * hash, round 3).
  * The store is ONE value shared by every tab and every mounted useOrderEngine. Each instance used to write its whole list
  * there, so a tab opened before an order was created elsewhere saved its older list over the newer one: the new LIVE order
  * vanished from the screen while the keeper kept executing it. Now a write is a read-modify-write: read what is stored, put in
- * the copies this instance changed or added (by id), drop the ids it removed (REMOVE, dismiss), keep every other stored copy as
- * it is. An instance never writes a list missing an id it did not remove.
+ * the copies this instance changed or added (by order), drop the orders it removed (REMOVE, dismiss), keep every other stored copy
+ * as it is. An instance never writes a list missing an order it did not remove.
  */
 export interface OrderStoreChanges {
   /** Copies this instance changed or added since it last read or wrote them. */
   upserts: readonly AutonomousOrder[]
-  /** Ids this instance removed (REMOVE). */
+  /** Orders this instance removed (REMOVE), by orderStoreKey. */
   removals: readonly string[]
 }
 
@@ -314,20 +357,32 @@ export async function persistOrderChanges(changes: OrderStoreChanges): Promise<v
   if (changes.upserts.length === 0 && changes.removals.length === 0) return
   // Snapshotted now (FIFO queue: a later call is applied after this one).
   const upserts: AutonomousOrder[] = JSON.parse(storedJson(changes.upserts))
-  const removals = new Set(changes.removals)
+  const removals = new Set(changes.removals.map((k) => k.toLowerCase()))
   await enqueueWrite(STORAGE_KEY, () =>
     withStoreLock(async () => {
       const stored = (await secureGet<AutonomousOrder[]>(STORAGE_KEY)) ?? []
-      const byId = new Map(upserts.filter((o) => !removals.has(o.id)).map((o) => [o.id, o]))
+      // [round 3, T1] By order: a copy and its row (two ids, one hash) are ONE entry. Every stored copy of an order this write
+      // names is replaced by the one copy written, in the first one's place (a second stored copy of it is healed away); a removal
+      // drops every copy of that order. No other order's entries are touched.
+      const changed = new Map<string, AutonomousOrder>()
+      for (const o of upserts) {
+        const k = orderStoreKey(o)
+        if (!removals.has(k)) changed.set(k, o)
+      }
+      const placed = new Set<string>()
       const kept: AutonomousOrder[] = []
       for (const o of stored) {
-        if (removals.has(o.id)) continue
-        const changed = byId.get(o.id)
-        if (changed) byId.delete(o.id)
-        kept.push(changed ?? o)
+        const k = orderStoreKey(o)
+        if (removals.has(k)) continue
+        const next = changed.get(k)
+        if (!next) { kept.push(o); continue }
+        if (placed.has(k)) continue
+        placed.add(k)
+        kept.push(next)
       }
       // New copies first, as the hook lists them (confirmOrder puts a new order at the top).
-      await secureSet(STORAGE_KEY, [...byId.values(), ...kept])
+      const added = [...changed].filter(([k]) => !placed.has(k)).map(([, o]) => o)
+      await secureSet(STORAGE_KEY, [...added, ...kept])
     }),
   )
 }
@@ -586,11 +641,11 @@ export function useOrderEngine() {
   // [P200] Guard: don't persist the initial empty array before the async load
   // resolves — otherwise the save effect would clobber the encrypted store.
   const hasLoadedRef = useRef(false)
-  // [fix/dca-finished-order-shown-incomplete R1] Each copy as this instance last read it from the store or wrote it there (by id,
-  // as stored), and the ids it removed and has not written yet. The save effect writes only the copies that differ from this
-  // record (persistOrderChanges): a copy this instance never touched keeps whatever another tab or mount stored for it.
-  const storedByIdRef = useRef<Map<string, string>>(new Map())
-  const removedIdsRef = useRef<Set<string>>(new Set())
+  // [fix/dca-finished-order-shown-incomplete R1] Each copy as this instance last read it from the store or wrote it there (by order:
+  // orderStoreKey, its hash, round 3 T1), and the orders it removed and has not written yet. The save effect writes only the copies
+  // that differ from this record (persistOrderChanges): a copy this instance never touched keeps whatever another tab or mount stored.
+  const storedByKeyRef = useRef<Map<string, string>>(new Map())
+  const removedKeysRef = useRef<Set<string>>(new Set())
 
   // [AUDIT-W6 / W6-M-01] Run an orders fetch; on the server's 401
   // READ_AUTH_REQUIRED, sign the session read message ONCE (deduped +
@@ -918,20 +973,22 @@ export function useOrderEngine() {
 
     void (async () => {
       // 1. Local (encrypted) cache — decrypt + filter to this wallet.
-      const local = (await loadOrders()).filter(o =>
+      // [round 3, T1.2] One copy per order: a store that already holds two copies of one hash is read as one (healDuplicateCopies).
+      const { copies: local, healed } = healDuplicateCopies((await loadOrders()).filter(o =>
         o.order?.owner?.toLowerCase() === address.toLowerCase(),
-      )
+      ))
       if (cancelled) return
-      // [R1] What this instance read: the save effect writes only what differs from it.
-      storedByIdRef.current = new Map(local.map(o => [o.id, storedJson(o)]))
+      // [R1] What this instance read: the save effect writes only what differs from it. A healed order is left out of the record,
+      // so the save effect writes its one copy back, and persistOrderChanges replaces every stored copy of that hash with it.
+      storedByKeyRef.current = new Map(local.filter(o => !healed.has(orderStoreKey(o))).map(o => [orderStoreKey(o), storedJson(o)]))
 
       // Merge-guard: if another effect (e.g. a realtime event) already
       // populated state during the await, append local-only orders instead of
-      // clobbering it.
+      // clobbering it. [round 3, T1] By order (hash), not id.
       setOrders(prev => {
         if (prev.length === 0) return local
-        const seen = new Set(prev.map(o => o.id))
-        return [...prev, ...local.filter(o => !seen.has(o.id))]
+        const seen = new Set(prev.map(orderStoreKey))
+        return [...prev, ...local.filter(o => !seen.has(orderStoreKey(o)))]
       })
       // Loading is done — allow the save effect to persist subsequent changes.
       hasLoadedRef.current = true
@@ -968,19 +1025,20 @@ export function useOrderEngine() {
     // [P200] Skip until the async load has populated state — otherwise the
     // initial empty array would overwrite the encrypted store.
     if (!hasLoadedRef.current) return
-    // [R1] Only this instance's changes, by id: the copies that differ from what it last read or wrote, and the ids it removed.
-    // A copy missing from `orders` that this instance did not remove stays in the store.
-    const record = storedByIdRef.current
+    // [R1] Only this instance's changes, by order (round 3: its hash): the copies that differ from what it last read or wrote, and
+    // the orders it removed. A copy missing from `orders` that this instance did not remove stays in the store.
+    const record = storedByKeyRef.current
     const upserts: AutonomousOrder[] = []
     for (const o of orders) {
+      const k = orderStoreKey(o)
       const json = storedJson(o)
-      if (record.get(o.id) === json) continue
-      record.set(o.id, json)
+      if (record.get(k) === json) continue
+      record.set(k, json)
       upserts.push(o)
     }
-    const removals = [...removedIdsRef.current]
-    removedIdsRef.current.clear()
-    for (const id of removals) record.delete(id)
+    const removals = [...removedKeysRef.current]
+    removedKeysRef.current.clear()
+    for (const k of removals) record.delete(k)
     void persistOrderChanges({ upserts, removals })
   }, [orders])
 
@@ -1647,8 +1705,10 @@ export function useOrderEngine() {
           return { signature, chainId: orderChainId }
         })
 
+        // [round 3, T1] By order (hash): a read may have given the copy its row's id since the review opened.
+        const cancelledKey = orderStoreKey(order)
         setOrders(prev => prev.map(o =>
-          o.id === orderId
+          orderStoreKey(o) === cancelledKey
             ? { ...o, status: 'cancelled' as AutonomousOrderStatus }
             : o
         ))
@@ -1739,9 +1799,10 @@ export function useOrderEngine() {
       }
 
       // Mark exactly the REVIEWED set locally — the UI matches what the modal showed.
-      const affectedIds = new Set(p.affectedOrders.map(o => o.id))
+      // [round 3, T1] By order (hash), as the single cancel above.
+      const affectedKeys = new Set(p.affectedOrders.map(orderStoreKey))
       setOrders(prev => prev.map(o =>
-        affectedIds.has(o.id)
+        affectedKeys.has(orderStoreKey(o))
           ? { ...o, status: 'cancelled' as AutonomousOrderStatus }
           : o
       ))
@@ -1771,8 +1832,9 @@ export function useOrderEngine() {
       // Persist the dismissal so a Supabase re-sync on reload doesn't
       // resurrect the order (the row stays in the DB for the audit trail).
       dismissOrder(orderId)
-      // [R1] The save effect drops this id from the store (and only this one): it no longer writes the whole list from here.
-      removedIdsRef.current.add(orderId)
+      // [R1] The save effect drops this order from the store (and only this one): it no longer writes the whole list from here.
+      // [round 3, T1] By order (hash): every stored copy of it. The dismissed list above keeps the id, as REMOVE always did.
+      removedKeysRef.current.add(orderStoreKey(target))
       return prev.filter(o => o.id !== orderId)
     })
   }, [])

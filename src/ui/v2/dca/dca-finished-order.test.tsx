@@ -146,7 +146,7 @@ import { _readAuthInternal } from '@/lib/order-engine/read-auth'
 import { GET as LIST } from '@/app/api/orders/route'
 import { GET as BY_ID, PATCH } from '@/app/api/orders/[id]/route'
 import { GET as EXECUTIONS } from '@/app/api/orders/[id]/executions/route'
-import { localCopy, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
+import { localCopy, localIdOf, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 const until = (check: () => void) => waitFor(check, { timeout: 15_000, interval: 20 })
@@ -171,8 +171,14 @@ function openPositions(tree: Tree) {
   fireEvent.click(tab)
 }
 /** The order's row (v1: its card; v2: `dca-order-row`), found by the pair it prints. */
+// [round 3, A115b R2-1] v2: by either of the order's ids. The copy has its own id (localIdOf) until a read sees its row, then the row's.
+const V2_ROW = `[data-order-id="${OWNERS_ORDER.id}"], [data-order-id="${localIdOf(OWNERS_ORDER)}"]`
 function rowText(tree: Tree): string {
-  if (tree === 'v2') return (document.querySelector(`[data-order-id="${OWNERS_ORDER.id}"]`) as HTMLElement | null)?.textContent ?? ''
+  if (tree === 'v2') {
+    const rows = document.querySelectorAll(V2_ROW)
+    if (rows.length > 1) throw new Error(`${rows.length} rows of the owner's order on screen`)
+    return (rows[0] as HTMLElement | undefined)?.textContent ?? ''
+  }
   const pair = screen.getAllByText((_, el) => !!el && /USDC/.test(el.textContent ?? '') && /ETHFI/.test(el.textContent ?? '') && /buys/.test(el.textContent ?? ''))
   return pair[pair.length - 1]?.textContent ?? ''
 }

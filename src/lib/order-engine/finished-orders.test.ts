@@ -20,15 +20,16 @@ function copy(i: number, over: Partial<AutonomousOrder> = {}): AutonomousOrder {
     createdAt: 0, executedAt: null, expiresAt: 0, error: null, amountOut: null, txHash: null, ...over,
   }
 }
+// [round 3, T1.3, A115b R2-1] A row has its own id (gen_random_uuid()), never its copy's (confirmOrder's crypto.randomUUID()).
 function row(i: number, status: string, dcaExecuted: number, over: Partial<OrderRow> = {}): OrderRow {
-  return { order_hash: hash(i), status, dca_executed: dcaExecuted, tx_hash: `0x${'cd'.repeat(32)}`, amount_out: '42', error: null, executed_at: '2026-11-16T16:47:00.000Z', ...over } as OrderRow
+  return { id: `row-${i}`, order_hash: hash(i), status, dca_executed: dcaExecuted, tx_hash: `0x${'cd'.repeat(32)}`, amount_out: '42', error: null, executed_at: '2026-11-16T16:47:00.000Z', ...over } as OrderRow
 }
 
 describe('applyServerRows: the server row is the truth for status and fill count', () => {
   it('no rows, or rows equal to the copies: the same array back (no re-render, no write)', () => {
     const prev = [copy(1)]
     expect(applyServerRows(prev, []).orders).toBe(prev)
-    const same = [copy(1, { status: 'filled', dcaExecuted: 3, txHash: `0x${'cd'.repeat(32)}`, amountOut: '42', executedAt: Date.parse('2026-11-16T16:47:00.000Z') })]
+    const same = [copy(1, { id: 'row-1', status: 'filled', dcaExecuted: 3, txHash: `0x${'cd'.repeat(32)}`, amountOut: '42', executedAt: Date.parse('2026-11-16T16:47:00.000Z') })]
     expect(applyServerRows(same, [row(1, 'executed', 3)]).orders).toBe(same)
   })
 
@@ -38,10 +39,19 @@ describe('applyServerRows: the server row is the truth for status and fill count
     expect(r.filled).toEqual([])
   })
 
-  it('a live copy that the server holds as executed: updated, and its fill is reported once', () => {
+  // CHANGED EXPECTATION (round 3, goal 154c T1, A115b R2-1): THE FILL IS REPORTED UNDER THE ROW'S ID ('row-1'), NOT THE COPY'S OWN
+  // ('id-1'): THE ROW'S ID REPLACES THE COPY'S WHEN A READ FIRST SEES THE ROW. The fixture gave both the same id before this round.
+  it('a live copy that the server holds as executed: updated, and its fill is reported once, UNDER THE ROW\'S ID', () => {
     const r = applyServerRows([copy(1), copy(2)], [row(1, 'executed', 3)])
     expect(r.orders[0]).toMatchObject({ status: 'filled', dcaExecuted: 3 })
-    expect(r.filled).toEqual([{ id: 'id-1', txHash: `0x${'cd'.repeat(32)}`, chainId: 8453 }])
+    expect(r.filled).toEqual([{ id: 'row-1', txHash: `0x${'cd'.repeat(32)}`, chainId: 8453 }])
+  })
+
+  it('T1: the row\'s id replaces the copy\'s own the first time a read sees the row; a copy with no row keeps its id', () => {
+    const live = applyServerRows([copy(1), copy(2)], [row(1, 'active', 1)])
+    expect(live.orders.map((o) => o.id)).toEqual(['row-1', 'id-2'])
+    expect(live.orders[0]).toMatchObject({ status: 'active', dcaExecuted: 1 }) // only the id changed
+    expect(applyServerRows(live.orders, [row(1, 'active', 1)]).orders).toBe(live.orders) // seen again: nothing changes
   })
 
   it('a copy with no row in the answer is left exactly as it was (the same object)', () => {

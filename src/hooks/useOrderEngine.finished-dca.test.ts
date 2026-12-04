@@ -104,7 +104,7 @@ import { OrderType, PriceCondition, type AutonomousOrder, type CreateOrderConfig
 import { GET as LIST } from '@/app/api/orders/route'
 import { GET as BY_ID, PATCH } from '@/app/api/orders/[id]/route'
 import { GET as EXECUTIONS } from '@/app/api/orders/[id]/executions/route'
-import { ETHFI_BASE, USDC_BASE, localCopy, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
+import { ETHFI_BASE, USDC_BASE, localCopy, localIdOf, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
 
 /** What Cancel says when the order had already completed: the owner's sentence (2026-12-04, "Status specific"). */
 const ALREADY_FINISHED_MESSAGE = 'This order had already completed. Nothing was signed or sent.'
@@ -126,12 +126,29 @@ async function plantLocal(specs: OrderSpec[]): Promise<void> {
   await saveOrders(specs.filter((s) => s.local).map(localCopy))
   await flushOrderWrites()
 }
-async function storedCopy(id: string): Promise<AutonomousOrder | undefined> {
+// [round 3, A115b R2-1] An order is named by its hash here, never by an id: a copy and its row have different ids
+// (finished-dca-fixture.ts localIdOf), and the copy takes the row's id once a read sees the row. Both helpers below fail on a second
+// copy of one order, so every case also checks "one order = one stored copy, one row on screen".
+async function storedCopies(): Promise<AutonomousOrder[]> {
   await flushOrderWrites()
-  const stored = (await secureGet<AutonomousOrder[]>('teraswap_orders_v4')) ?? []
-  return stored.find((o) => o.id === id)
+  return (await secureGet<AutonomousOrder[]>('teraswap_orders_v4')) ?? []
 }
-const pick = (orders: AutonomousOrder[], id: string) => orders.find((o) => o.id === id)
+async function storedCopy(hash: string): Promise<AutonomousOrder | undefined> {
+  const copies = (await storedCopies()).filter((o) => o.orderHash.toLowerCase() === hash.toLowerCase())
+  if (copies.length > 1) throw new Error(`${copies.length} stored copies of ${hash} (ids ${copies.map((o) => o.id).join(', ')})`)
+  return copies[0]
+}
+function pick(orders: AutonomousOrder[], hash: string): AutonomousOrder | undefined {
+  const shown = orders.filter((o) => o.orderHash.toLowerCase() === hash.toLowerCase())
+  if (shown.length > 1) throw new Error(`${shown.length} rows of ${hash} on screen`)
+  return shown[0]
+}
+/** The id the screens hold for this order now (what a click passes): the copy's own until a read sees its row, then the row's. */
+function idOf(view: { result: { current: { orders: AutonomousOrder[] } } }, spec: { hash: string }): string {
+  const o = pick(view.result.current.orders, spec.hash)
+  if (!o) throw new Error(`no row of ${spec.hash} on screen`)
+  return o.id
+}
 const progress = (o?: AutonomousOrder) => (o ? `${o.status} ${o.dcaExecuted} of ${o.dcaTotal}` : 'absent')
 /** Signature requests made by the wallet (read prompts and cancel proofs alike), and transactions. */
 const signatureRequests = () => h.sign.mock.calls.length
@@ -178,7 +195,7 @@ afterAll(() => vi.unstubAllEnvs())
 describe('control: with the session read signature, origin/main already heals the copy', () => {
   it('the list read at load replaces the copy with the server row: completed, 3 of 3 (passes before and after the fix)', async () => {
     const view = await start([OWNERS_ORDER])
-    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('filled 3 of 3'))
     expect(signatureRequests()).toBe(1) // the existing once-per-session read prompt, signed
     view.unmount()
   })
@@ -190,10 +207,10 @@ describe('the owner\'s order, read prompt refused (the session holds no read sig
   it('1. local copy active 1 of 3, server executed 3 of 3: after load it is completed, 3 of 3, and not cancellable', async () => {
     const view = await start([OWNERS_ORDER])
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
-    expect(view.result.current.activeOrders.map((o) => o.id)).not.toContain(OWNERS_ORDER.id) // no Cancel is offered for it
-    expect(view.result.current.historyOrders.map((o) => o.id)).toContain(OWNERS_ORDER.id)
-    expect(progress(await storedCopy(OWNERS_ORDER.id))).toBe('filled 3 of 3') // the stored copy is healed too
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('filled 3 of 3'))
+    expect(view.result.current.activeOrders.map((o) => o.orderHash)).not.toContain(OWNERS_ORDER.hash) // no Cancel is offered for it
+    expect(view.result.current.historyOrders.map((o) => o.orderHash)).toContain(OWNERS_ORDER.hash)
+    expect(progress(await storedCopy(OWNERS_ORDER.hash))).toBe('filled 3 of 3') // the stored copy is healed too
     expect(signatureRequests()).toBe(1) // only the existing read prompt (refused): nothing new was asked
     expect(transactions()).toBe(0)
     view.unmount()
@@ -202,8 +219,8 @@ describe('the owner\'s order, read prompt refused (the session holds no read sig
   it('2. local copy cancelled (the owner\'s Cancel), server executed 3 of 3: healed to completed, 3 of 3', async () => {
     const view = await start([{ ...OWNERS_ORDER, local: { status: 'cancelled', executed: 1 } }])
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
-    expect(progress(await storedCopy(OWNERS_ORDER.id))).toBe('filled 3 of 3')
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('filled 3 of 3'))
+    expect(progress(await storedCopy(OWNERS_ORDER.hash))).toBe('filled 3 of 3')
     expect(transactions()).toBe(0)
     view.unmount()
   })
@@ -219,8 +236,8 @@ describe('the owner\'s order, read prompt refused (the session holds no read sig
     }
     const view = await start([wasActive, wasCancelled])
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    await until(() => expect(progress(pick(view.result.current.orders, wasActive.id))).toBe('cancelled 1 of 3'))
-    expect(progress(pick(view.result.current.orders, wasCancelled.id))).toBe('cancelled 1 of 3')
+    await until(() => expect(progress(pick(view.result.current.orders, wasActive.hash))).toBe('cancelled 1 of 3'))
+    expect(progress(pick(view.result.current.orders, wasCancelled.hash))).toBe('cancelled 1 of 3')
     expect(view.result.current.activeOrders).toEqual([])
     view.unmount()
   })
@@ -231,11 +248,12 @@ describe('4. Cancel pressed on a stale active copy (the page loaded while the se
     h.net.offline = true
     const view = await start([OWNERS_ORDER])
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 1 of 3') // stale: nothing could be read
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('active 1 of 3') // stale: nothing could be read
     h.net.offline = false
     const before = { signatures: signatureRequests(), transactions: transactions() }
 
-    await act(async () => { await view.result.current.cancelOrder(OWNERS_ORDER.id) })
+    const clicked = idOf(view, OWNERS_ORDER) // the copy's own id: nothing could be read yet
+    await act(async () => { await view.result.current.cancelOrder(clicked) })
     // Nothing is frozen for review; were the review confirmed anyway, it would have nothing to send.
     expect(view.result.current.pendingCancel).toBeNull()
     await act(async () => { await view.result.current.confirmCancel() })
@@ -243,8 +261,8 @@ describe('4. Cancel pressed on a stale active copy (the page loaded while the se
     expect(signatureRequests() - before.signatures).toBe(0)
     expect(transactions() - before.transactions).toBe(0)
     expect(h.net.seen.filter((s) => s.method === 'PATCH')).toEqual([]) // nothing was cancelled server-side either
-    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3')
-    expect(view.result.current.latestEvent).toEqual({ type: 'order_already_finished', orderId: OWNERS_ORDER.id, message: ALREADY_FINISHED_MESSAGE })
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('filled 3 of 3')
+    expect(view.result.current.latestEvent).toEqual({ type: 'order_already_finished', orderId: clicked, message: ALREADY_FINISHED_MESSAGE })
     // The refresh needed no read signature: the only reads it made carried none.
     expect(h.net.seen.filter((s) => s.answer !== 0 && s.signed)).toEqual([])
     view.unmount()
@@ -259,11 +277,11 @@ describe('5. server unreachable', () => {
     await until(() => expect(view.result.current.isLoading).toBe(false))
     const from = h.net.seen.length
     await until(() => expect(h.net.seen.length).toBeGreaterThanOrEqual(from + 3)) // several poll ticks, all failing
-    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 1 of 3')
-    const stored = await storedCopy(OWNERS_ORDER.id)
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('active 1 of 3')
+    const stored = await storedCopy(OWNERS_ORDER.hash)
     expect(progress(stored)).toBe('active 1 of 3')
     // The row says its count could not be refreshed; that mark lives only on the hook's answer, never in the stored copy.
-    expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true)
+    expect(pick(view.result.current.orders, OWNERS_ORDER.hash)?.notRefreshed).toBe(true)
     expect(stored).not.toHaveProperty('notRefreshed')
     expect(signatureRequests()).toBe(0)
     expect(transactions()).toBe(0)
@@ -276,16 +294,16 @@ describe('item 1: a read that needs the read signature, with none in the session
     h.readPrompt = 'refuse'
     const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 } }])
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true))
-    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 1 of 3')
+    await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.hash)?.notRefreshed).toBe(true))
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('active 1 of 3')
     expect(signatureRequests()).toBe(1) // the existing once-per-session read prompt, refused: nothing new was asked
     view.unmount()
   })
 
   it('with the read signature, the same order is refreshed to 2 of 3 and not marked', async () => {
     const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 } }])
-    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 2 of 3'))
-    expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBeFalsy()
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('active 2 of 3'))
+    expect(pick(view.result.current.orders, OWNERS_ORDER.hash)?.notRefreshed).toBeFalsy()
     view.unmount()
   })
 })
@@ -294,7 +312,7 @@ describe('the store never carries the display mark', () => {
   it('saveOrders drops `notRefreshed` even when a copy handed to it carries one', async () => {
     initSecureStorage(A)
     await saveOrders([{ ...localCopy(OWNERS_ORDER), notRefreshed: true }])
-    const stored = await storedCopy(OWNERS_ORDER.id)
+    const stored = await storedCopy(OWNERS_ORDER.hash)
     expect(progress(stored)).toBe('active 1 of 3')
     expect(stored).not.toHaveProperty('notRefreshed')
   })
@@ -309,10 +327,10 @@ describe('a copy cancelled here while its row is still live (the cancel PATCH ne
   it('with the read signature: it stays cancelled (no Cancel offered again) and takes the row\'s fill count, 2 of 3, ONLY BECAUSE THE CHAIN SAYS CANCELLED', async () => {
     const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }])
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('cancelled 2 of 3'))
-    expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBeFalsy()
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('cancelled 2 of 3'))
+    expect(pick(view.result.current.orders, OWNERS_ORDER.hash)?.notRefreshed).toBeFalsy()
     expect(view.result.current.activeOrders).toEqual([])
-    expect(progress(await storedCopy(OWNERS_ORDER.id))).toBe('cancelled 2 of 3')
+    expect(progress(await storedCopy(OWNERS_ORDER.hash))).toBe('cancelled 2 of 3')
     expect(transactions()).toBe(0)
     view.unmount()
   })
@@ -320,8 +338,8 @@ describe('a copy cancelled here while its row is still live (the cancel PATCH ne
   it('without it: still cancelled, and its 1 of 3 is marked not refreshed (the public read finds no finished row), ONLY BECAUSE THE CHAIN SAYS CANCELLED', async () => {
     h.readPrompt = 'refuse'
     const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }])
-    await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true))
-    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('cancelled 1 of 3')
+    await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.hash)?.notRefreshed).toBe(true))
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('cancelled 1 of 3')
     expect(view.result.current.activeOrders).toEqual([])
     view.unmount()
   })
@@ -382,17 +400,17 @@ describe('R1 (A115 S-1): the stored list never loses an order another instance (
       await until(() => expect(a.result.current.isLoading).toBe(false))
       await act(async () => { await a.result.current.createOrder(Y_CONFIG) })
       await act(async () => { await a.result.current.confirmOrder() })
-      const y = a.result.current.orders.find((o) => o.id !== X.id)
+      const y = a.result.current.orders.find((o) => o.orderHash !== X.hash)
       expect(y?.status).toBe('active')
-      await until(async () => expect(await storedCopy(y!.id)).toBeDefined()) // A saved Y
+      await until(async () => expect(await storedCopy(y!.orderHash)).toBeDefined()) // A saved Y
       a.unmount()
 
       h.db.advance(X.hash, { status: 'executed', executed: 3 })
-      await until(() => expect(progress(pick(b.result.current.orders, X.id))).toBe('filled 3 of 3')) // B heals X
+      await until(() => expect(progress(pick(b.result.current.orders, X.hash))).toBe('filled 3 of 3')) // B heals X
       await flushOrderWrites()
-      expect(progress(await storedCopy(X.id))).toBe('filled 3 of 3')
-      expect(progress(await storedCopy(y!.id))).toBe('active 0 of 3') // B never saw Y and did not remove it
-      expect(b.result.current.orders.map((o) => o.id)).not.toContain(y!.id)
+      expect(progress(await storedCopy(X.hash))).toBe('filled 3 of 3')
+      expect(progress(await storedCopy(y!.orderHash))).toBe('active 0 of 3') // B never saw Y and did not remove it
+      expect(b.result.current.orders.map((o) => o.orderHash)).not.toContain(y!.orderHash)
       b.unmount()
     },
   )
@@ -410,20 +428,20 @@ describe('R1 (A115 S-1): the stored list never loses an order another instance (
       }
       const b = await start([X, W]) // no poll tick inside the case (60 s): B's X stays as B loaded it
       await until(() => expect(b.result.current.isLoading).toBe(false))
-      await until(() => expect(progress(pick(b.result.current.orders, X.id))).toBe('active 1 of 3'))
+      await until(() => expect(progress(pick(b.result.current.orders, X.hash))).toBe('active 1 of 3'))
 
       h.db.advance(X.hash, { status: 'executed', executed: 3 })
       const a = renderHook(() => useOrderEngine())
-      await until(() => expect(progress(pick(a.result.current.orders, X.id))).toBe('filled 3 of 3')) // A heals X
-      await until(async () => expect(progress(await storedCopy(X.id))).toBe('filled 3 of 3'))
+      await until(() => expect(progress(pick(a.result.current.orders, X.hash))).toBe('filled 3 of 3')) // A heals X
+      await until(async () => expect(progress(await storedCopy(X.hash))).toBe('filled 3 of 3'))
       a.unmount()
 
-      expect(progress(pick(b.result.current.orders, X.id))).toBe('active 1 of 3') // B still holds the older copy
-      act(() => { b.result.current.removeOrder(W.id) })
-      await until(() => expect(pick(b.result.current.orders, W.id)).toBeUndefined())
+      expect(progress(pick(b.result.current.orders, X.hash))).toBe('active 1 of 3') // B still holds the older copy
+      act(() => { b.result.current.removeOrder(idOf(b, W)) })
+      await until(() => expect(pick(b.result.current.orders, W.hash)).toBeUndefined())
       await flushOrderWrites()
-      expect(await storedCopy(W.id)).toBeUndefined() // B's removal is written
-      expect(progress(await storedCopy(X.id))).toBe('filled 3 of 3') // and B did not write its older X over A's
+      expect(await storedCopy(W.hash)).toBeUndefined() // B's removal is written
+      expect(progress(await storedCopy(X.hash))).toBe('filled 3 of 3') // and B did not write its older X over A's
       b.unmount()
     },
   )
@@ -442,22 +460,22 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
     it('cancel hash returned, then never mined (flag false): the row is live and Cancel is offered; ONE chain read this load, one more after a reload', async () => {
       h.interval = 40
       const view = await start([Z])
-      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe(liveCount))
-      expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id) // Cancel offered
-      expect(pick(view.result.current.orders, Z.id)?.notRefreshed ?? false).toBe(prompt === 'refuse') // count unconfirmed without it
+      await until(() => expect(progress(pick(view.result.current.orders, Z.hash))).toBe(liveCount))
+      expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(Z.hash) // Cancel offered
+      expect(pick(view.result.current.orders, Z.hash)?.notRefreshed ?? false).toBe(prompt === 'refuse') // count unconfirmed without it
       const from = byHashRequests()
       await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(from + 3)) // several poll ticks later
       expect(readsOf(Z.hash)).toBe(1)
       expect(h.chain.reads[0].chainId).toBe(8453) // the order's own chain, its own (V3) executor; a v3 DCA: the hash flag only
       expect(h.chain.reads[0].calls).toEqual([`cancelledOrders(${Z.hash})@0x686b4f812291F4De238E59ED00BA6dD6129e60a0`])
-      expect(progress(await storedCopy(Z.id))).toBe(liveCount)
+      expect(progress(await storedCopy(Z.hash))).toBe(liveCount)
       expect(transactions()).toBe(0)
       view.unmount()
       await flushOrderWrites()
       // A reload with the copy planted cancelled again: asked once more (one read per order per load).
       await plantLocal([Z])
       const again = renderHook(() => useOrderEngine())
-      await until(() => expect(progress(pick(again.result.current.orders, Z.id))).toBe(liveCount))
+      await until(() => expect(progress(pick(again.result.current.orders, Z.hash))).toBe(liveCount))
       expect(readsOf(Z.hash)).toBe(2)
       again.unmount()
     })
@@ -467,7 +485,7 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       const view = await start([Z])
       await until(() => expect(view.result.current.isLoading).toBe(false))
       await until(() => expect(readsOf(Z.hash)).toBe(1))
-      expect(pick(view.result.current.orders, Z.id)?.status).toBe('cancelled')
+      expect(pick(view.result.current.orders, Z.hash)?.status).toBe('cancelled')
       expect(view.result.current.activeOrders).toEqual([])
       expect(transactions()).toBe(0)
       view.unmount()
@@ -476,9 +494,9 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
     it('chain read fails: the row is live, labelled as not refreshed, Cancel offered', async () => {
       h.chain.mode = 'fail'
       const view = await start([Z])
-      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe(liveCount))
-      await until(() => expect(pick(view.result.current.orders, Z.id)?.notRefreshed).toBe(true))
-      expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id)
+      await until(() => expect(progress(pick(view.result.current.orders, Z.hash))).toBe(liveCount))
+      await until(() => expect(pick(view.result.current.orders, Z.hash)?.notRefreshed).toBe(true))
+      expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(Z.hash)
       view.unmount()
     })
 
@@ -486,9 +504,9 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       h.chain.mode = 'hang'
       h.deadlineMs = 60
       const view = await start([Z])
-      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe(liveCount))
-      expect(pick(view.result.current.orders, Z.id)?.notRefreshed).toBe(true)
-      expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id)
+      await until(() => expect(progress(pick(view.result.current.orders, Z.hash))).toBe(liveCount))
+      expect(pick(view.result.current.orders, Z.hash)?.notRefreshed).toBe(true)
+      expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(Z.hash)
       view.unmount()
     })
 
@@ -496,26 +514,27 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       h.chain.cancelled.add(Z.hash)
       const view = await start([{ ...Z, local: { status: 'active', executed: 1 } }])
       await until(() => expect(view.result.current.isLoading).toBe(false))
-      await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id))
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(Z.hash))
       const before = { signatures: signatureRequests(), transactions: transactions() }
-      await act(async () => { await view.result.current.cancelOrder(Z.id) })
+      const clicked = idOf(view, Z)
+      await act(async () => { await view.result.current.cancelOrder(clicked) })
       expect(view.result.current.pendingCancel).toBeNull()
       await act(async () => { await view.result.current.confirmCancel() })
       expect(signatureRequests() - before.signatures).toBe(0)
       expect(transactions() - before.transactions).toBe(0)
       expect(view.result.current.latestEvent).toEqual({
         type: 'order_already_finished',
-        orderId: Z.id,
+        orderId: clicked,
         message: 'This order was already cancelled. Nothing was signed or sent.',
       })
-      expect(pick(view.result.current.orders, Z.id)?.status).toBe('cancelled')
+      expect(pick(view.result.current.orders, Z.hash)?.status).toBe('cancelled')
       expect(view.result.current.activeOrders).toEqual([])
       view.unmount()
     })
 
     it('a row the server holds finished needs no chain read (the server row is the truth for a finished order)', async () => {
       const view = await start([{ ...Z, server: { status: 'executed', executed: 3 } }])
-      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe('filled 3 of 3'))
+      await until(() => expect(progress(pick(view.result.current.orders, Z.hash))).toBe('filled 3 of 3'))
       expect(h.chain.reads).toEqual([])
       view.unmount()
     })
@@ -530,15 +549,15 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       h.interval = 40
       h.ownCancelMs = 400
       const view = await start([L])
-      await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(L.id))
-      await act(async () => { await view.result.current.cancelOrder(L.id) })
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+      await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) })
       expect(view.result.current.pendingCancel).not.toBeNull() // the chain said live: the review opens as before
       const readsBefore = readsOf(L.hash)
       let hashAt = 0
       h.write.mockImplementationOnce(async () => { hashAt = performance.now(); return `0x${'ab'.repeat(32)}` })
       await act(async () => { await view.result.current.confirmCancel() })
       expect(transactions()).toBe(1)
-      expect(pick(view.result.current.orders, L.id)?.status).toBe('cancelled')
+      expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled')
       return { view, readsBefore, hashAt: () => hashAt }
     }
 
@@ -547,9 +566,9 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       const from = byHashRequests()
       await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(from + 3)) // poll ticks inside the minute
       expect(readsOf(L.hash)).toBe(readsBefore) // not at the next poll
-      expect(pick(view.result.current.orders, L.id)?.status).toBe('cancelled')
+      expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled')
       const first = h.chain.reads.length
-      await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(L.id))
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
       expect(readsOf(L.hash)).toBe(readsBefore + 1)
       expect(h.chain.reads[first].at - hashAt()).toBeGreaterThanOrEqual(h.ownCancelMs - 1)
       const after = byHashRequests()
@@ -565,7 +584,7 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       await until(() => expect(readsOf(L.hash)).toBe(readsBefore + 1))
       const after = byHashRequests()
       await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(after + 3))
-      expect(pick(view.result.current.orders, L.id)?.status).toBe('cancelled')
+      expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled')
       expect(view.result.current.activeOrders).toEqual([])
       expect(readsOf(L.hash)).toBe(readsBefore + 1)
       view.unmount()
@@ -585,7 +604,7 @@ describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while
     h.net.offline = true
     const view = await start(specs)
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    for (const s of specs) expect(progress(pick(view.result.current.orders, s.id))).toBe('active 1 of 3') // stale: nothing could be read
+    for (const s of specs) expect(progress(pick(view.result.current.orders, s.hash))).toBe('active 1 of 3') // stale: nothing could be read
     return view
   }
 
@@ -605,8 +624,8 @@ describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while
       'This order had already completed. This order was already cancelled. Nothing was signed or sent.',
       'This order was already cancelled. This order had already completed. Nothing was signed or sent.',
     ]).toContain((view.result.current.latestEvent as { message: string }).message)
-    expect(progress(pick(view.result.current.orders, X.id))).toBe('filled 3 of 3')
-    expect(progress(pick(view.result.current.orders, W.id))).toBe('cancelled 1 of 3')
+    expect(progress(pick(view.result.current.orders, X.hash))).toBe('filled 3 of 3')
+    expect(progress(pick(view.result.current.orders, W.hash))).toBe('cancelled 1 of 3')
     expect(view.result.current.activeOrders).toEqual([])
     view.unmount()
   })
@@ -618,15 +637,15 @@ describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while
     const plan = view.result.current.pendingCancel
     expect(plan?.action).toBe('invalidate')
     if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
-    expect(plan.affectedOrders.map((o) => o.id)).toEqual([Y.id])
-    expect(plan.v3DcaOrders.map((d) => d.order.id)).toEqual([Y.id])
+    expect(plan.affectedOrders.map((o) => o.orderHash)).toEqual([Y.hash])
+    expect(plan.v3DcaOrders.map((d) => d.order.orderHash)).toEqual([Y.hash])
     expect(plan.skippedOrders).toEqual([])
-    expect(progress(pick(view.result.current.orders, X.id))).toBe('filled 3 of 3') // its row was updated on the way
+    expect(progress(pick(view.result.current.orders, X.hash))).toBe('filled 3 of 3') // its row was updated on the way
     await act(async () => { await view.result.current.confirmCancel() })
     expect(transactions()).toBe(1)
     expect(h.write.mock.calls[0][0]).toMatchObject({ address: V3_BASE_EXECUTOR, functionName: 'cancelOrder' })
-    expect(pick(view.result.current.orders, Y.id)?.status).toBe('cancelled')
-    expect(progress(pick(view.result.current.orders, X.id))).toBe('filled 3 of 3')
+    expect(pick(view.result.current.orders, Y.hash)?.status).toBe('cancelled')
+    expect(progress(pick(view.result.current.orders, X.hash))).toBe('filled 3 of 3')
     view.unmount()
   })
 
@@ -636,7 +655,7 @@ describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while
     const plan = view.result.current.pendingCancel
     expect(plan?.action).toBe('invalidate')
     if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
-    expect(plan.affectedOrders.map((o) => o.id).sort()).toEqual([X.id, Y.id].sort())
+    expect(plan.affectedOrders.map((o) => o.orderHash).sort()).toEqual([X.hash, Y.hash].sort())
     expect(transactions()).toBe(0) // the review only: nothing is sent before Confirm
     view.unmount()
   })
@@ -651,7 +670,7 @@ describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while
     expect(signatureRequests() - before.signatures).toBe(0)
     expect(transactions() - before.transactions).toBe(0)
     expect(view.result.current.latestEvent).toEqual({ type: 'order_already_finished', orderId: 'all', message: 'This order was already cancelled. Nothing was signed or sent.' })
-    expect(pick(view.result.current.orders, Y.id)?.status).toBe('cancelled')
+    expect(pick(view.result.current.orders, Y.hash)?.status).toBe('cancelled')
     view.unmount()
   })
 })
@@ -679,7 +698,7 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
     readPromptOnly('refuse')
     const view = await start(specs)
     await until(() => expect(view.result.current.isLoading).toBe(false))
-    for (const s of specs) await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(s.id))
+    for (const s of specs) await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(s.hash))
     return view
   }
   /** From here on, setTimeout is the test's: the server's delay and the 4 s deadline both run on it. */
@@ -694,11 +713,12 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
       slowServer(delay)
       fakeClock()
       let settled = false
-      await act(async () => { void view.result.current.cancelOrder(L.id).then(() => { settled = true }) })
+      const clicked = idOf(view, L)
+      await act(async () => { void view.result.current.cancelOrder(clicked).then(() => { settled = true }) })
       await advance(100)
-      expect(view.result.current.cancelChecking).toBe(L.id) // the clicked control shows itself busy
-      await act(async () => { await view.result.current.cancelOrder(L.id) }) // ignored
-      await act(async () => { await view.result.current.cancelOrder(L2.id) }) // ignored
+      expect(view.result.current.cancelChecking).toBe(clicked) // the clicked control shows itself busy
+      await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) }) // ignored
+      await act(async () => { await view.result.current.cancelOrder(idOf(view, L2)) }) // ignored
       await act(async () => { await view.result.current.cancelAllOrders() }) // ignored
       expect(asked).toBe(1) // one read in flight
       await advance(3_890) // 3.99 s
@@ -706,10 +726,10 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
       expect(view.result.current.pendingCancel).toBeNull()
       await advance(20) // 4.01 s
       expect(settled).toBe(true)
-      expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: L.id }) // the review, as before
+      expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: clicked }) // the review, as before
       expect(view.result.current.cancelChecking).toBeNull()
       if (delay !== 'never') await advance(delay) // the late answer (live) changes nothing
-      expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: L.id })
+      expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: clicked })
       expect(asked).toBe(1)
       expect(transactions()).toBe(0)
       vi.useRealTimers()
@@ -722,13 +742,14 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
     h.chain.mode = 'hang'
     fakeClock()
     let settled = false
-    await act(async () => { void view.result.current.cancelOrder(L.id).then(() => { settled = true }) })
+    const clicked = idOf(view, L)
+    await act(async () => { void view.result.current.cancelOrder(clicked).then(() => { settled = true }) })
     await advance(3_990)
     expect(settled).toBe(false)
-    expect(view.result.current.cancelChecking).toBe(L.id)
+    expect(view.result.current.cancelChecking).toBe(clicked)
     await advance(20)
     expect(settled).toBe(true)
-    expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: L.id })
+    expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: clicked })
     expect(view.result.current.cancelChecking).toBeNull()
     vi.useRealTimers()
     view.unmount()
@@ -743,7 +764,7 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
     await advance(100)
     expect(view.result.current.cancelChecking).toBe('all')
     await act(async () => { await view.result.current.cancelAllOrders() }) // ignored
-    await act(async () => { await view.result.current.cancelOrder(L.id) }) // ignored
+    await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) }) // ignored
     expect(asked).toBe(1)
     await advance(3_890)
     expect(settled).toBe(false)
@@ -752,7 +773,7 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
     const plan = view.result.current.pendingCancel
     expect(plan?.action).toBe('invalidate')
     if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
-    expect(plan.affectedOrders.map((o) => o.id).sort()).toEqual([L.id, L2.id].sort())
+    expect(plan.affectedOrders.map((o) => o.orderHash).sort()).toEqual([L.hash, L2.hash].sort())
     expect(view.result.current.cancelChecking).toBeNull()
     expect(transactions()).toBe(0)
     vi.useRealTimers()
@@ -783,10 +804,10 @@ describe('R6 (A115 S-6): the wallet or its chain changes while the pre-cancel re
   ] as const)('%s, then the %s changes before the server answers', async (control, what) => {
     readPromptOnly('refuse')
     const view = await start([L, L2])
-    await until(() => expect(view.result.current.activeOrders.map((o) => o.id).sort()).toEqual([L.id, L2.id].sort()))
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash).sort()).toEqual([L.hash, L2.hash].sort()))
     const release = heldServer()
     let done!: Promise<void>
-    await act(async () => { done = control === 'Cancel' ? view.result.current.cancelOrder(L.id) : view.result.current.cancelAllOrders() })
+    await act(async () => { done = control === 'Cancel' ? view.result.current.cancelOrder(idOf(view, L)) : view.result.current.cancelAllOrders() })
     if (what === 'wallet') h.wallet.address = OTHER_WALLET
     else h.wallet.chainId = 1
     view.rerender()
@@ -810,8 +831,103 @@ describe('R6 (A115 S-8, M16): a heal by the public read never replays a completi
       events.push(engine.latestEvent)
       return engine
     })
-    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('filled 3 of 3'))
     expect(events.filter((e) => (e as { type?: string } | null)?.type === 'order_filled')).toEqual([])
+    view.unmount()
+  })
+})
+
+// ── Round 3 (goal 154c, audit A115b) ────────────────────────────────────────────────────────────────────────────────────────
+
+/** A new tab: no read signature in its sessionStorage (`_readAuthInternal.reset()` alone does not clear it), the prompt refused. */
+function newTabWithoutReadSignature() {
+  sessionStorage.clear()
+  _readAuthInternal.reset()
+  _readAuthInternal.clearSigner()
+  readPromptOnly('refuse')
+}
+
+describe('T1 (A115b R2-1): one order = one stored copy, by orderHash (a copy and its row have different ids)', () => {
+  /** Live on the server and in the copy, 1 of 3; the copy's id is its own (localIdOf), the row's is L.id. */
+  const L: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  /** An order the server holds no row for (a submission that failed here): no read may change its stored copy. */
+  const LOCAL_ONLY: OrderSpec = { id: 'cf6071a2-93b4-4c05-91d6-6e7f8091a2b3', hash: `0x${'10ca'.repeat(16)}`, owner: A, server: { status: 'active', executed: 0 }, local: { status: 'error', executed: 0 } }
+
+  it('a signed load, then a new tab without the read signature: ONE stored copy (the row\'s id), ONE row, and Cancel All sends ONE transaction', async () => {
+    readPromptOnly('sign')
+    const first = await start([L])
+    await until(() => expect(idOf(first, L)).toBe(L.id)) // the signed list: the row's id replaces the copy's
+    first.unmount()
+    expect((await storedCopies()).map((o) => o.id)).toEqual([L.id])
+
+    newTabWithoutReadSignature()
+    const second = renderHook(() => useOrderEngine())
+    await until(() => expect(second.result.current.isLoading).toBe(false))
+    await until(() => expect(second.result.current.activeOrders.map((o) => o.orderHash)).toEqual([L.hash]))
+    await act(async () => { await second.result.current.cancelAllOrders() })
+    const plan = second.result.current.pendingCancel
+    if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
+    expect(plan.v3DcaOrders.map((d) => d.order.orderHash)).toEqual([L.hash])
+    await act(async () => { await second.result.current.confirmCancel() })
+    expect(h.write.mock.calls.map(([call]) => call.functionName)).toEqual(['cancelOrder']) // ONE paid transaction
+    expect(pick(second.result.current.orders, L.hash)?.status).toBe('cancelled')
+    expect(await storedCopy(L.hash)).toBeDefined()
+    second.unmount()
+  })
+
+  it.each([['with', 'sign'], ['without', 'refuse']] as const)(
+    '%s the read signature: a store already holding two copies of one order is healed to one on load (the row\'s id); no other order is touched',
+    async (_label, prompt) => {
+      readPromptOnly(prompt)
+      h.db = makeFinishedDcaDb([OWNERS_ORDER]) // executed, 3 of 3: the public read sees it too
+      initSecureStorage(A)
+      // As round 2 left it: the signed load wrote the row's copy (row id) in front of the copy confirmOrder had made (own id).
+      await saveOrders([{ ...localCopy(OWNERS_ORDER), id: OWNERS_ORDER.id }, localCopy(LOCAL_ONLY), localCopy(OWNERS_ORDER)])
+      const before = JSON.stringify(await storedCopy(LOCAL_ONLY.hash))
+      const view = renderHook(() => useOrderEngine())
+      await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.hash))).toBe('filled 3 of 3')) // one row
+      expect(idOf(view, OWNERS_ORDER)).toBe(OWNERS_ORDER.id)
+      await flushOrderWrites()
+      const stored = await storedCopies()
+      expect(stored.filter((o) => o.orderHash === OWNERS_ORDER.hash).map((o) => `${o.id} ${progress(o)}`)).toEqual([`${OWNERS_ORDER.id} filled 3 of 3`])
+      expect(JSON.stringify(await storedCopy(LOCAL_ONLY.hash))).toBe(before)
+      expect(stored).toHaveLength(2)
+      view.unmount()
+    },
+  )
+
+  it('without the read signature, the row live (no row can be seen): one row, and the cancelled mark either copy held is kept', async () => {
+    readPromptOnly('refuse')
+    h.chain.cancelled.add(L.hash) // the cancel made in the other copy landed
+    h.db = makeFinishedDcaDb([L])
+    initSecureStorage(A)
+    await saveOrders([{ ...localCopy(L), id: L.id }, { ...localCopy(L), status: 'cancelled' }])
+    const view = renderHook(() => useOrderEngine())
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    await until(() => expect(h.chain.reads.length).toBe(1)) // the mark is asked about once, as any copy cancelled here
+    await until(() => expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled'))
+    expect(view.result.current.activeOrders).toEqual([])
+    await flushOrderWrites()
+    expect(progress(await storedCopy(L.hash))).toBe('cancelled 1 of 3')
+    view.unmount()
+  })
+
+  it('Confirm marks the order cancelled even when a read gave its copy the row\'s id after the review opened (by orderHash, not id)', async () => {
+    readPromptOnly('refuse')
+    const view = await start([L])
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toEqual([L.hash]))
+    expect(idOf(view, L)).toBe(localIdOf(L)) // no read could see the row yet
+    await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) })
+    expect(view.result.current.pendingCancel?.action).toBe('cancel')
+    // "Sign to view" while the review is open: the signed list gives the copy the row's id.
+    readPromptOnly('sign')
+    await act(async () => { await view.result.current.requestOrdersReadAuth() })
+    await until(() => expect(idOf(view, L)).toBe(L.id))
+    expect(view.result.current.pendingCancel?.action).toBe('cancel')
+    await act(async () => { await view.result.current.confirmCancel() })
+    expect(h.write.mock.calls.map(([call]) => call.functionName)).toEqual(['cancelOrder'])
+    expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled')
+    expect(view.result.current.activeOrders).toEqual([]) // Cancel is not offered a second time
     view.unmount()
   })
 })

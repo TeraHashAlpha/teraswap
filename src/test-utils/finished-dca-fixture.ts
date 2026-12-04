@@ -26,7 +26,14 @@ export const FILL_TIMES = ['2026-11-16T14:45:00.000Z', '2026-11-16T15:46:00.000Z
 const EXPIRY_S = Math.floor(Date.parse(CREATED_AT) / 1000) + 7 * 86_400
 
 export interface OrderSpec {
+  /** The database row's id (`orders.id`, gen_random_uuid()). */
   id: string
+  /**
+   * [round 3, A115b R2-1] The browser copy's own id. A real order has two: confirmOrder gives the copy crypto.randomUUID(), the
+   * database gives the row gen_random_uuid(). The fixture used to give both the same id, which hid the store holding two copies of
+   * one order. Default: `localIdOf(spec)`, never the row's.
+   */
+  localId?: string
   hash: string
   owner: string
   /** The database row's status and fill count. */
@@ -58,11 +65,18 @@ function onChainOrder(owner: string): OnChainOrder {
   }
 }
 
-/** The browser's stored copy of an order, as `rowToOrder` + the poll left it (useOrderEngine.ts:306-339). */
+/** The browser copy's id: `spec.localId`, else the row's id with its first 8 characters replaced (always a different id). */
+export function localIdOf(spec: Pick<OrderSpec, 'id' | 'localId'>): string {
+  const id = spec.localId ?? `c0c0c0c0${spec.id.slice(8)}`
+  if (id === spec.id) throw new Error(`${spec.id}: a copy and its row never share an id`)
+  return id
+}
+
+/** The browser's stored copy of an order, as confirmOrder made it (its own id) and the poll left it. */
 export function localCopy(spec: OrderSpec): AutonomousOrder {
   if (!spec.local) throw new Error(`${spec.id} has no local copy`)
   return {
-    id: spec.id,
+    id: localIdOf(spec),
     orderHash: spec.hash,
     order: onChainOrder(spec.owner),
     signature: '',

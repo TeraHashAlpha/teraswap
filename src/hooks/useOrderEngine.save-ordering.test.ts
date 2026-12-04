@@ -118,13 +118,15 @@ describe('saveOrders: serialised per storage key [fix/v1-maintenance C4]', () =>
   })
 })
 
-describe('persistOrderChanges: one instance\'s changes, read-modify-write by id [fix/dca-finished-order-shown-incomplete R1, A115 S-1]', () => {
-  const v = (id: string, version: string) => ({ id, version }) as unknown as AutonomousOrder
+describe('persistOrderChanges: one instance\'s changes, read-modify-write by order hash [fix/dca-finished-order-shown-incomplete R1, A115 S-1; round 3 A115b R2-1]', () => {
+  // [round 3] The store names an order by its hash: each copy here gets one (`0x` + its letter), as every real copy has.
+  const hashOf = (id: string) => `0x${id.toLowerCase()}`
+  const v = (id: string, version: string, over: Record<string, unknown> = {}) => ({ id, orderHash: hashOf(id), version, ...over }) as unknown as AutonomousOrder
   const versions = (val: unknown) => (val as Array<{ id: string; version?: string }>).map((o) => `${o.id}${o.version ? `:${o.version}` : ''}`)
 
   it('keeps every stored copy it was not given, replaces only the ones it changed, adds new ones first, drops only its removals', async () => {
     h.stored.set(KEY, [v('Y', 'other-tab'), v('X', 'old'), v('W', 'old'), v('Z', 'old')])
-    const p = persistOrderChanges({ upserts: [v('X', 'healed'), v('N', 'new')], removals: ['W'] })
+    const p = persistOrderChanges({ upserts: [v('X', 'healed'), v('N', 'new')], removals: [hashOf('W')] })
     await drainNewestFirst()
     await p
     expect(versions(h.stored.get(KEY))).toEqual(['N:new', 'Y:other-tab', 'X:healed', 'Z:old'])
@@ -172,5 +174,24 @@ describe('persistOrderChanges: one instance\'s changes, read-modify-write by id 
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  // ── [round 3, T1, A115b R2-1] a copy and its row are two ids of ONE order ────────────────────────────────────────────────────
+  it('T1: a copy and its server row (two ids, one hash, any letter case) are ONE entry: the upsert replaces every stored copy of the hash, in the first one\'s place', async () => {
+    const row = (version: string) => v('R', version, { orderHash: '0xAB' }) // the row's id, the hash as the server wrote it
+    const copy = (version: string) => v('L', version, { orderHash: '0xab' }) // confirmOrder's own id
+    h.stored.set(KEY, [v('Y', 'other-tab'), copy('local'), v('Z', 'old'), row('stale')])
+    const p = persistOrderChanges({ upserts: [row('signed-load')], removals: [] })
+    await drainNewestFirst()
+    await p
+    expect(versions(h.stored.get(KEY))).toEqual(['Y:other-tab', 'R:signed-load', 'Z:old'])
+  })
+
+  it('T1: a removal is by hash: every copy of that order goes, whatever its id; no other order is touched', async () => {
+    h.stored.set(KEY, [v('L', 'local', { orderHash: '0xab' }), v('Y', 'other-tab'), v('R', 'row', { orderHash: '0xAB' })])
+    const p = persistOrderChanges({ upserts: [], removals: ['0xAb'] })
+    await drainNewestFirst()
+    await p
+    expect(versions(h.stored.get(KEY))).toEqual(['Y:other-tab'])
   })
 })
