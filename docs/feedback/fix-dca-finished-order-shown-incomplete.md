@@ -44,3 +44,29 @@ Positions; Cancel then wrote `cancelled` over a server row that is `executed`, 3
 
 ## Further reads (beyond the goal's list)
 src/lib/order-engine/read-auth.ts, src/lib/secure-storage.ts, src/components/DCAPanel.tsx, LimitOrderPanel.tsx, ConditionalOrderPanel.tsx, dca/MissionControlCard.tsx, OrderCancelReviewModal.tsx, dca/SettlementReceiptModal.tsx, src/ui/v2/dca/ReceiptSheet.tsx, DcaCancelSheet.tsx, src/ui/v2/orders/OrdersTab.tsx, src/lib/dca/settlement-receipt.ts, src/lib/dca-launch.ts, src/app/page.tsx, src/ui/v2/shell/tab-paths.ts, src/test-utils/{fake-postgrest,orders-db-fixture,stub-chain-rpc}.ts, e2e/live-order-fills/{playwright.config,postgrest-stub,orders.pw}.ts, e2e/third-party-hosts/{rig,cow-flow}.ts.
+
+# Round 2 (goal 154b, audit A115 blocked 0C/4H at 5ff37127)
+
+Binding: `~/Desktop/teraswap-architect-pack/goals/154b-details.md` (R1 to R6); 154-details.md where 154b does not change it. Merged
+origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
+
+## Checklist (round 2)
+- [x] R1 the store never loses an order: read-modify-write by id inside enqueueWrite; two-instance test, with and without the signature
+- [ ] R2 "Cancelled" is the chain's fact (load, poll, before a cancel review, 60 s after this tab's own cancel)
+- [ ] R3 Cancel All hook tests (only finished, mixed, finished-read unreachable)
+- [ ] R4 the label tested on DCAOrderCard, OrderDashboard, DcaHistoryRow, OrdersTab
+- [ ] R5 4 s deadline, busy state, clicks ignored while a pre-cancel read is in flight
+- [ ] R6 S-6 address/chain changed after the await, S-7 asked hashes only, M16, M29 to M33
+- [ ] Screenshots v1 and v2: cancel never mined; cancel mined with a live row
+- [ ] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
+
+## Owner answers, round 2 (asked once, 2026-12-04 14:3x WET; they supersede the goal text)
+1. Chain records that count as "cancelled": the hash flag AND the nonce. v2: `cancelledOrders[hash]` or `order.nonce <
+   invalidatedNonces[owner]`; v3: `cancelledOrders[hash]`, and for non-DCA also `isNonceUsed(owner, nonce)` (also set by a fill).
+   One eth_call per chain (Multicall3 through /api/rpc).
+2. No read signature: a locally cancelled copy is checked on the chain too (once per load). Cancelled there: Cancelled. Not
+   cancelled, or the read failed: shown live (`active`), count labelled "Last known: N of M buys. Could not be refreshed.", Cancel offered.
+3. A cancel this tab just sent: trust the copy, then read the chain ONCE for it 60 s after the wallet returned the hash (not at the
+   next 10 s poll). Cancelled on chain: stays Cancelled. Not cancelled, or the read failed: the row goes live again with Cancel
+   offered, as in R2.1. No further read for it this session; the next load reads once as usual.
+4. The load-time chain read has the same 4 s deadline as the pre-cancel reads.

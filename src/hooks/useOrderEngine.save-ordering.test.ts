@@ -16,7 +16,8 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/secure-storage', () => ({
-  secureGet: vi.fn(async () => null),
+  // [R1] persistOrderChanges reads what is stored before it writes: the stored value, as the last settled write left it.
+  secureGet: vi.fn(async (key: string) => h.stored.get(key) ?? null),
   secureSet: vi.fn((key: string, value: unknown) => new Promise<void>((resolve, reject) => {
     const w: PendingWrite = {
       key, value,
@@ -27,7 +28,7 @@ vi.mock('@/lib/secure-storage', () => ({
   secureRemove: vi.fn(),
 }))
 
-import { saveOrders, flushOrderWrites } from './useOrderEngine'
+import { saveOrders, flushOrderWrites, persistOrderChanges } from './useOrderEngine'
 import type { AutonomousOrder } from '@/lib/order-engine/types'
 
 const KEY = 'teraswap_orders_v4'
@@ -114,5 +115,62 @@ describe('saveOrders: serialised per storage key [fix/v1-maintenance C4]', () =>
     await f
     expect(flushed).toBe(true)
     expect(ids(h.stored.get(KEY))).toEqual(['A', 'B', 'C'])
+  })
+})
+
+describe('persistOrderChanges: one instance\'s changes, read-modify-write by id [fix/dca-finished-order-shown-incomplete R1, A115 S-1]', () => {
+  const v = (id: string, version: string) => ({ id, version }) as unknown as AutonomousOrder
+  const versions = (val: unknown) => (val as Array<{ id: string; version?: string }>).map((o) => `${o.id}${o.version ? `:${o.version}` : ''}`)
+
+  it('keeps every stored copy it was not given, replaces only the ones it changed, adds new ones first, drops only its removals', async () => {
+    h.stored.set(KEY, [v('Y', 'other-tab'), v('X', 'old'), v('W', 'old'), v('Z', 'old')])
+    const p = persistOrderChanges({ upserts: [v('X', 'healed'), v('N', 'new')], removals: ['W'] })
+    await drainNewestFirst()
+    await p
+    expect(versions(h.stored.get(KEY))).toEqual(['N:new', 'Y:other-tab', 'X:healed', 'Z:old'])
+  })
+
+  it('two instances writing one after the other: both changes land (the second reads what the first wrote)', async () => {
+    h.stored.set(KEY, [v('X', 'old')])
+    const a = persistOrderChanges({ upserts: [v('Y', 'created-by-A')], removals: [] })
+    const b = persistOrderChanges({ upserts: [v('X', 'healed-by-B')], removals: [] })
+    await drainNewestFirst()
+    await Promise.all([a, b])
+    expect(versions(h.stored.get(KEY))).toEqual(['Y:created-by-A', 'X:healed-by-B'])
+  })
+
+  it('nothing to write: no read, no write', async () => {
+    await persistOrderChanges({ upserts: [], removals: [] })
+    expect(h.pending).toEqual([])
+  })
+
+  it('with Web Locks (another tab may hold the lock), the read and the write both run inside the one lock every tab shares', async () => {
+    h.stored.set(KEY, [v('Y', 'other-tab')])
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => { release = r })
+    const names: string[] = []
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      locks: {
+        request: vi.fn(async (name: string, cb: () => Promise<void>) => {
+          names.push(name)
+          await held // another tab is writing: nothing of ours may run yet
+          return cb()
+        }),
+      },
+    })
+    try {
+      const p = persistOrderChanges({ upserts: [v('X', 'mine')], removals: [] })
+      await flush()
+      expect(names).toEqual(['teraswap:teraswap_orders_v4'])
+      expect(h.pending).toEqual([]) // no write while the lock is held elsewhere
+      h.stored.set(KEY, [v('Y', 'other-tab'), v('Q', 'written-meanwhile')]) // the other tab's write lands first
+      release()
+      await drainNewestFirst()
+      await p
+      expect(versions(h.stored.get(KEY))).toEqual(['X:mine', 'Y:other-tab', 'Q:written-meanwhile'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

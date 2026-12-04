@@ -85,11 +85,32 @@ export function localCopy(spec: OrderSpec): AutonomousOrder {
   }
 }
 
-/** The database: one `orders` row per spec and one `confirmed` order_executions row per fill. */
+/**
+ * The database: one `orders` row per spec and one `confirmed` order_executions row per fill. `advance(hash, server)` moves a row
+ * on in place, as the keeper would (more fills, the order finishing): its status, its count and the fills it was missing.
+ */
 export function makeFinishedDcaDb(specs: OrderSpec[]) {
   const rand = prng(20261204)
   const orders: Row[] = []
   const fills: Row[] = []
+  const advance = (hash: string, server: OrderSpec['server']) => {
+    const row = orders.find((r) => r.order_hash === hash)
+    if (!row) throw new Error(`no row for ${hash}`)
+    const own = fills.filter((f) => f.order_id === row.id)
+    for (let n = own.length + 1; n <= server.executed; n++) {
+      const fill = makeExecutionRow(rand, row, n)
+      fill.created_at = FILL_TIMES[n - 1]
+      fill.amount_in = '10000000'
+      own.push(fill)
+      fills.push(fill)
+    }
+    const last = own[own.length - 1]
+    row.status = server.status
+    row.dca_executed = server.executed
+    row.tx_hash = last ? last.tx_hash : null
+    row.amount_out = last ? last.amount_out : null
+    row.executed_at = server.status === 'executed' && last ? last.created_at : null
+  }
   for (const spec of specs) {
     const row = makeOrderRow(rand, {
       id: spec.id,
@@ -135,7 +156,7 @@ export function makeFinishedDcaDb(specs: OrderSpec[]) {
     orders.push(row)
     fills.push(...own)
   }
-  return makeOrdersDb({ orders, order_executions: fills })
+  return Object.assign(makeOrdersDb({ orders, order_executions: fills }), { advance })
 }
 
 /** One request the browser made, as the server saw it (never a header value). */

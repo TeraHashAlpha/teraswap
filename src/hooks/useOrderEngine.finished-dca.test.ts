@@ -69,11 +69,11 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { useOrderEngine, saveOrders, flushOrderWrites } from './useOrderEngine'
 import { initSecureStorage, secureGet } from '@/lib/secure-storage'
 import { _readAuthInternal } from '@/lib/order-engine/read-auth'
-import type { AutonomousOrder } from '@/lib/order-engine'
+import { OrderType, PriceCondition, type AutonomousOrder, type CreateOrderConfig } from '@/lib/order-engine'
 import { GET as LIST } from '@/app/api/orders/route'
 import { GET as BY_ID, PATCH } from '@/app/api/orders/[id]/route'
 import { GET as EXECUTIONS } from '@/app/api/orders/[id]/executions/route'
-import { localCopy, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
+import { ETHFI_BASE, USDC_BASE, localCopy, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
 
 /** What Cancel says when the order had already completed: the owner's sentence (2026-12-04, "Status specific"). */
 const ALREADY_FINISHED_MESSAGE = 'This order had already completed. Nothing was signed or sent.'
@@ -281,4 +281,106 @@ describe('a copy cancelled here while its row is still live (the cancel PATCH ne
     expect(view.result.current.activeOrders).toEqual([])
     view.unmount()
   })
+})
+
+// ── Round 2 (goal 154b, audit A115) ─────────────────────────────────────────────────────────────────────────────────────────
+
+/** A second DCA of the same wallet, created through the REAL createOrder + confirmOrder (the order signature is the wallet's). */
+const Y_CONFIG: CreateOrderConfig = {
+  tokenIn: { address: USDC_BASE, symbol: 'USDC', decimals: 6 },
+  tokenOut: { address: ETHFI_BASE, symbol: 'ETHFI', decimals: 18 },
+  amountIn: '30000000',
+  minAmountOut: '1',
+  orderType: OrderType.DCA,
+  condition: PriceCondition.ABOVE,
+  targetPrice: '0',
+  priceFeed: '0x0000000000000000000000000000000000000000',
+  expirySeconds: 7 * 86_400,
+  router: '0x6A000F20005980200259B80c5102003040001068',
+  dcaInterval: 3600,
+  dcaTotal: 3,
+  maxSlippageBps: 300,
+}
+
+/**
+ * The read prompt is refused, every other signature (the order's own) is given: "no read signature in the session" while an order
+ * is still created. POST /api/orders answers as the route does on success (201 + the row's hash); the order routes' validation is
+ * not what these cases test, and nothing here reads the new row back from the server.
+ */
+function readPromptOnly(prompt: 'sign' | 'refuse') {
+  h.sign.mockImplementation(async (args) => {
+    if (prompt === 'refuse' && args.primaryType === 'OrdersReadAccess') throw new Error('User rejected the request')
+    const { account: _account, ...typed } = args
+    return KEY_A.signTypedData(typed as Parameters<typeof KEY_A.signTypedData>[0])
+  })
+  const routes = routeFetch({ LIST, BY_ID, PATCH, EXECUTIONS }, h.net)
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+    if (new URL(String(input), 'http://localhost').pathname === '/api/orders' && init?.method === 'POST') {
+      const body = JSON.parse(init.body ?? '{}') as { orderHash: string }
+      return new Response(JSON.stringify({ order: { order_hash: body.orderHash } }), { status: 201 })
+    }
+    return routes(input, init)
+  }))
+}
+
+describe('R1 (A115 S-1): the stored list never loses an order another instance (tab) wrote', () => {
+  const X: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+
+  it.each([['without', 'refuse'], ['with', 'sign']] as const)(
+    '%s the read signature: B open, A creates Y and goes away, X finishes, B heals X: the store holds X healed AND Y',
+    async (_label, prompt) => {
+      readPromptOnly(prompt)
+      h.interval = 40
+      const b = await start([X])
+      await until(() => expect(b.result.current.isLoading).toBe(false))
+
+      const a = renderHook(() => useOrderEngine())
+      await until(() => expect(a.result.current.isLoading).toBe(false))
+      await act(async () => { await a.result.current.createOrder(Y_CONFIG) })
+      await act(async () => { await a.result.current.confirmOrder() })
+      const y = a.result.current.orders.find((o) => o.id !== X.id)
+      expect(y?.status).toBe('active')
+      await until(async () => expect(await storedCopy(y!.id)).toBeDefined()) // A saved Y
+      a.unmount()
+
+      h.db.advance(X.hash, { status: 'executed', executed: 3 })
+      await until(() => expect(progress(pick(b.result.current.orders, X.id))).toBe('filled 3 of 3')) // B heals X
+      await flushOrderWrites()
+      expect(progress(await storedCopy(X.id))).toBe('filled 3 of 3')
+      expect(progress(await storedCopy(y!.id))).toBe('active 0 of 3') // B never saw Y and did not remove it
+      expect(b.result.current.orders.map((o) => o.id)).not.toContain(y!.id)
+      b.unmount()
+    },
+  )
+
+  it.each([['without', 'refuse'], ['with', 'sign']] as const)(
+    '%s the read signature: an instance writes only the copies it changed (A\'s newer heal of X survives B\'s REMOVE of W)',
+    async (_label, prompt) => {
+      readPromptOnly(prompt)
+      const W: OrderSpec = {
+        id: '8b3d4e5f-6071-4c8d-ae9f-2a3b4c5d6e7f',
+        hash: `0x${'0d0d'.repeat(16)}`,
+        owner: A,
+        server: { status: 'executed', executed: 3 },
+        local: { status: 'filled', executed: 3 },
+      }
+      const b = await start([X, W]) // no poll tick inside the case (60 s): B's X stays as B loaded it
+      await until(() => expect(b.result.current.isLoading).toBe(false))
+      await until(() => expect(progress(pick(b.result.current.orders, X.id))).toBe('active 1 of 3'))
+
+      h.db.advance(X.hash, { status: 'executed', executed: 3 })
+      const a = renderHook(() => useOrderEngine())
+      await until(() => expect(progress(pick(a.result.current.orders, X.id))).toBe('filled 3 of 3')) // A heals X
+      await until(async () => expect(progress(await storedCopy(X.id))).toBe('filled 3 of 3'))
+      a.unmount()
+
+      expect(progress(pick(b.result.current.orders, X.id))).toBe('active 1 of 3') // B still holds the older copy
+      act(() => { b.result.current.removeOrder(W.id) })
+      await until(() => expect(pick(b.result.current.orders, W.id)).toBeUndefined())
+      await flushOrderWrites()
+      expect(await storedCopy(W.id)).toBeUndefined() // B's removal is written
+      expect(progress(await storedCopy(X.id))).toBe('filled 3 of 3') // and B did not write its older X over A's
+      b.unmount()
+    },
+  )
 })

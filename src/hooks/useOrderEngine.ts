@@ -262,16 +262,67 @@ export async function flushOrderWrites(): Promise<void> {
   while (pendingWrites.size > 0) await Promise.allSettled([...pendingWrites.values()])
 }
 
-/** Encrypt + persist the order list under the v4 key. Exported for tests (write-ordering). */
+// Pre-serialise BigInt → string; SecureStorage's internal JSON.stringify cannot handle BigInt on its own.
+// [fix/dca-finished-order-shown-incomplete] `notRefreshed` is a display mark on the hook's answer, never stored.
+const storedJson = (value: unknown): string =>
+  JSON.stringify(value, (k, v) => (k === 'notRefreshed' ? undefined : typeof v === 'bigint' ? v.toString() : v))
+
+/**
+ * Encrypt + persist a WHOLE order list under the v4 key, replacing what is stored. Only the one-time v3 migration and tests use
+ * it; the hook writes through persistOrderChanges (below). Exported for tests (write-ordering, planting a stored copy).
+ */
 export async function saveOrders(orders: AutonomousOrder[]): Promise<void> {
   if (typeof window === 'undefined') return
-  // Pre-serialise BigInt → string; SecureStorage's internal JSON.stringify
-  // cannot handle BigInt on its own.
-  // [fix/dca-finished-order-shown-incomplete] `notRefreshed` is a display mark on the hook's answer, never stored.
-  const serialisable = JSON.parse(
-    JSON.stringify(orders, (k, v) => (k === 'notRefreshed' ? undefined : typeof v === 'bigint' ? v.toString() : v)),
-  )
+  const serialisable = JSON.parse(storedJson(orders))
   await enqueueWrite(STORAGE_KEY, () => secureSet(STORAGE_KEY, serialisable))
+}
+
+/**
+ * [fix/dca-finished-order-shown-incomplete R1 / A115 S-1] One instance's changes to the stored list, by order id.
+ * The store is ONE value shared by every tab and every mounted useOrderEngine. Each instance used to write its whole list
+ * there, so a tab opened before an order was created elsewhere saved its older list over the newer one: the new LIVE order
+ * vanished from the screen while the keeper kept executing it. Now a write is a read-modify-write: read what is stored, put in
+ * the copies this instance changed or added (by id), drop the ids it removed (REMOVE, dismiss), keep every other stored copy as
+ * it is. An instance never writes a list missing an id it did not remove.
+ */
+export interface OrderStoreChanges {
+  /** Copies this instance changed or added since it last read or wrote them. */
+  upserts: readonly AutonomousOrder[]
+  /** Ids this instance removed (REMOVE). */
+  removals: readonly string[]
+}
+
+/**
+ * The read-modify-write runs inside this tab's write queue (enqueueWrite) and, where the browser has Web Locks, inside a lock
+ * every tab of the site shares, so another tab cannot write between this read and this write.
+ */
+async function withStoreLock(write: () => Promise<void>): Promise<void> {
+  const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined
+  if (!locks || typeof locks.request !== 'function') return write()
+  await locks.request(`teraswap:${STORAGE_KEY}`, write)
+}
+
+export async function persistOrderChanges(changes: OrderStoreChanges): Promise<void> {
+  if (typeof window === 'undefined') return
+  if (changes.upserts.length === 0 && changes.removals.length === 0) return
+  // Snapshotted now (FIFO queue: a later call is applied after this one).
+  const upserts: AutonomousOrder[] = JSON.parse(storedJson(changes.upserts))
+  const removals = new Set(changes.removals)
+  await enqueueWrite(STORAGE_KEY, () =>
+    withStoreLock(async () => {
+      const stored = (await secureGet<AutonomousOrder[]>(STORAGE_KEY)) ?? []
+      const byId = new Map(upserts.filter((o) => !removals.has(o.id)).map((o) => [o.id, o]))
+      const kept: AutonomousOrder[] = []
+      for (const o of stored) {
+        if (removals.has(o.id)) continue
+        const changed = byId.get(o.id)
+        if (changed) byId.delete(o.id)
+        kept.push(changed ?? o)
+      }
+      // New copies first, as the hook lists them (confirmOrder puts a new order at the top).
+      await secureSet(STORAGE_KEY, [...byId.values(), ...kept])
+    }),
+  )
 }
 
 // ── Dismissed orders (UI-only soft-delete) ───────────────
@@ -528,6 +579,11 @@ export function useOrderEngine() {
   // [P200] Guard: don't persist the initial empty array before the async load
   // resolves — otherwise the save effect would clobber the encrypted store.
   const hasLoadedRef = useRef(false)
+  // [fix/dca-finished-order-shown-incomplete R1] Each copy as this instance last read it from the store or wrote it there (by id,
+  // as stored), and the ids it removed and has not written yet. The save effect writes only the copies that differ from this
+  // record (persistOrderChanges): a copy this instance never touched keeps whatever another tab or mount stored for it.
+  const storedByIdRef = useRef<Map<string, string>>(new Map())
+  const removedIdsRef = useRef<Set<string>>(new Set())
 
   // [AUDIT-W6 / W6-M-01] Run an orders fetch; on the server's 401
   // READ_AUTH_REQUIRED, sign the session read message ONCE (deduped +
@@ -714,6 +770,8 @@ export function useOrderEngine() {
         o.order?.owner?.toLowerCase() === address.toLowerCase(),
       )
       if (cancelled) return
+      // [R1] What this instance read: the save effect writes only what differs from it.
+      storedByIdRef.current = new Map(local.map(o => [o.id, storedJson(o)]))
 
       // Merge-guard: if another effect (e.g. a realtime event) already
       // populated state during the await, append local-only orders instead of
@@ -755,7 +813,20 @@ export function useOrderEngine() {
     // [P200] Skip until the async load has populated state — otherwise the
     // initial empty array would overwrite the encrypted store.
     if (!hasLoadedRef.current) return
-    void saveOrders(orders)
+    // [R1] Only this instance's changes, by id: the copies that differ from what it last read or wrote, and the ids it removed.
+    // A copy missing from `orders` that this instance did not remove stays in the store.
+    const record = storedByIdRef.current
+    const upserts: AutonomousOrder[] = []
+    for (const o of orders) {
+      const json = storedJson(o)
+      if (record.get(o.id) === json) continue
+      record.set(o.id, json)
+      upserts.push(o)
+    }
+    const removals = [...removedIdsRef.current]
+    removedIdsRef.current.clear()
+    for (const id of removals) record.delete(id)
+    void persistOrderChanges({ upserts, removals })
   }, [orders])
 
   // ── [P213/FULL-M-06] Reset session nonce tracking on account change ──
@@ -1518,9 +1589,9 @@ export function useOrderEngine() {
       // Persist the dismissal so a Supabase re-sync on reload doesn't
       // resurrect the order (the row stays in the DB for the audit trail).
       dismissOrder(orderId)
-      const updated = prev.filter(o => o.id !== orderId)
-      void saveOrders(updated)
-      return updated
+      // [R1] The save effect drops this id from the store (and only this one): it no longer writes the whole list from here.
+      removedIdsRef.current.add(orderId)
+      return prev.filter(o => o.id !== orderId)
     })
   }, [])
 
