@@ -129,13 +129,13 @@ Binding: `~/Desktop/teraswap-architect-pack/goals/154c-details.md` (T1 to T5); 1
 `git merge origin/main`: "Already up to date" (origin/main 4bc9967e was merged at a87311b9). `npm ci`: exit 0.
 
 ## Checklist (round 3)
-- [ ] Before code: the id list and the store-writer list (below; evidence 1)
-- [ ] T1 one order = one stored copy, by orderHash (lower case); duplicates healed on load; fixtures with different ids
-- [ ] T2 the cancelled mark is never lost (reopen is display only); reloads without re-planting
-- [ ] T3 nothing of wallet A under wallet B (owner filter; own-cancel timers do nothing after a wallet or chain change)
-- [ ] T4 the pre-cancel fresh read, tested with and without the read signature (kills B6)
-- [ ] T5 R2-6 reopen right after the 60 s check (kills B12); R2-7 rpc-budget with a cancelled copy against a live row
-- [ ] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
+- [x] Before code: the id list and the store-writer list (below; evidence 1)
+- [x] T1 one order = one stored copy, by orderHash (lower case); duplicates healed on load; fixtures with different ids
+- [x] T2 the cancelled mark is never lost (reopen is display only); reloads without re-planting
+- [x] T3 nothing of wallet A under wallet B (owner filter; own-cancel timers do nothing after a wallet or chain change)
+- [x] T4 the pre-cancel fresh read, tested with and without the read signature (kills B6)
+- [x] T5 R2-6 reopen right after the 60 s check (kills B12); R2-7 rpc-budget with a cancelled copy against a live row
+- [x] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
 
 ## Round 3 lists, made before any code (U = src/hooks/useOrderEngine.ts at 4a893542; evidence 1)
 Where the hook compares, finds, merges or removes orders by `id`, and whether it must become orderHash:
@@ -164,3 +164,52 @@ Every place that writes the store (`teraswap_orders_v4`; no other module names t
   applyRows (poll, public reads, pre-cancel read), U:728 reopen, U:742 markCancelled, U:907 no wallet (`[]`, before load: never
   written), U:931 load, U:951 signed load, U:1231 / U:1366 / U:1380 confirmOrder, U:1650 / U:1743 confirmCancel, U:1762 removeOrder,
   U:1815 requestOrdersReadAuth.
+
+## Notes as I go (round 3)
+- T1 decisions: the store key is `orderStoreKey` (hash, lower case; `id:<id>` only for a copy with no hash, none written today). A
+  store already holding two copies of one hash keeps the FIRST stored (round 2 wrote the row's copy first), carries a `cancelled`
+  mark either copy held (T2), and is written back as one; a read that sees the row then gives the copy the row's id
+  (finished-orders.ts:70). The dismissed list stays by id (REMOVE's own record; R2-5 not in this round).
+- T1 fixture: `localIdOf` gives every planted copy its own id (the row's id with its first 8 characters replaced); the hook tests
+  name an order by hash (`pick`, `storedCopy`), and both throw on a second copy, so every case also checks one copy and one row.
+  The v2 render test finds the row by either id and throws on two. useOrderEngine.v3-only-chain.test.ts: its Base and Arbitrum
+  rows shared one order hash (impossible: the EIP-712 hash covers the chain id), so the Base row got its own; no assertion changed.
+  e2e/live-order-fills/finished-dca.pw.ts plants no pair (its copy comes from the app's own signed load): unchanged.
+- T2 is enforced where the store is written (persistOrderChanges), so it holds for every writer: a reopen, the signed load's live
+  row, another tab's older copy. The mark gives way only to filled, expired, error (the server finished it) or a new cancel.
+- T2 test trap: "a reload before mining" PASSED on the unfixed code at first. A reopen's save effect can run after the assertion
+  read the store (a false pass); the T2 cases now let React's effects run (`act`) before flushing the write queue, and then fail
+  on the unfixed code as they should (t2-failing-first-at-f89e9721.log). Seen and fixed in the test before any code change.
+- T3 rule (`actsOn`): a flow acts on a copy only when the flow's wallet is the one connected now and the copy is not recorded as
+  another wallet's (`order.owner`; production rows always carry it, the keeper builds the struct from order_data; older test
+  mocks have `order_data: {}`, so a copy with no owner counts as the wallet's own). `check` also stops when the wallet changed
+  while its reads were out. The own-cancel timer, after a wallet or chain change, does nothing, drops its trust and forgets the
+  earlier answer: back on the wallet before the minute the trust still holds (the timer reads at the minute, on that wallet);
+  after it, the wallet's own load or poll reads once.
+- T5 R2-7: the rpc-budget harness gained `runOrdersScenario` (scenarios.tsx); the per-tab states and budgets are untouched. The
+  wallet refuses every prompt (wagmi mock `signTypedDataError`); signed = a read signature already cached in the session.
+- Probes and mutants were run from copies outside the repo (src/zz-a115b, moved back out after); both worktrees clean.
+
+### Concern
+- P-1 (not this round) now has one more consequence: A's leftover copies under B are never asked about on the chain, including
+  the pre-cancel read, so a Cancel pressed under B on A's leftover LIVE copy opens its review as on main (B's transaction would
+  revert NotOwner). Refusing a cancel of another wallet's order belongs with P-1.
+- R2-7: "one chain read per load" is held by two things at once, the reopen (no cancelled copy left to ask about) and the
+  once-per-load memory; removing either alone changes no count (the single mutant survives). The case catches both removed.
+
+## Further reads (round 3, beyond the goal's list)
+src/hooks/useOrderEngine.{save-ordering,v3-only-chain}.test.ts, src/lib/order-engine/finished-orders.test.ts, read-auth.ts,
+src/app/api/orders/{route.ts,order-read-columns.ts} (read only), src/lib/chains/clients.ts, src/test-utils/rpc-harness.ts,
+src/ui/v2/__tests__/rpc-budget/*, src/ui/v2/orders/OrdersTab.tsx, src/components/{OrderDashboard,ToastProvider}.tsx,
+src/lib/order-engine/config.ts (ORDER_POLL_INTERVAL_MS), node_modules/@wagmi/core connectors/mock.js, scripts/agent-verify.sh,
+the A115b mutant driver (mutants2.py) and probes (hook.r1, hook.r2, fixture), the A115 probe (hook.probe check 4).
+
+## Evidence (goal 154c, round 3, items 1-5; U = src/hooks/useOrderEngine.ts at aefac72d, T = useOrderEngine.finished-dca.test.ts, logs `~/ts-worktrees/dca-finished-order-shown-incomplete.logs/r3/`)
+1. Lists: "Round 3 lists, made before any code" above (2ec9ede2). Every MUST there is by `orderStoreKey` now (U:293); every "stays" is unchanged.
+2. R2-1: U:293 key, U:355 persistOrderChanges, U:309 + U:1021 the heal at load, U:1753 / U:1847 / U:1881 cancel marks and REMOVE's store removal, finished-orders.ts:70 the row's id; T:965 (signed load then a new tab: 1 copy, 1 row, Cancel All 1 tx; the heal signed and unsigned; Confirm after the id changed), save-ordering.test.ts:180; failing-first 11 of 11 at 4a893542 (t1-at-4a89.log). At 4a893542's code 32 of 123 round-3 tests fail, round 2's own cases among them once a copy and its row have two ids (round3-tests-at-4a893542-code.log).
+   R2-2: U:371 (U:301 the statuses that end a mark); T:640 (the 60 s check then mined then reload; a reload before mining; a failed read then reload; each reload signed and unsigned, nothing re-planted), save-ordering.test.ts:203-228; failing-first 10 of 10 at f89e9721 (T1 only; R2-2's code as at 4a893542).
+   R2-3: U:748 `actsOn` in askChain U:782, reopen U:816, decideCancelled U:832, check U:887-898; the timer U:846-861; T:1050 (under B: 0 chain reads for A's order, no row of A offered, 0 transactions; back on A before and after the minute; a chain change); failing-first 3 of 4 at 6954e60c (the chain-change case passes on both: it pins one read).
+   R2-4: T:537 (T4, with and without the signature), killed by B6 (U:1510 not fresh: mutant-B6.log, 2 of 2). R2-6: T:607, killed by B12 (U:864: mutant-B12.log). R2-7: rpc-budget/cancelled-copy.test.tsx (v1, v2, signed, unsigned): one eth_call on Base at load (4 vs 3), the minute equal to the control (6 polls, 0 on Base); single mutant "no once-per-load memory" survives (see Concern), the combined one (+ B1, B2, B11) is killed 4 of 4 (mutant-R27-read-every-tick.log).
+3. Cancel differential: the Auditor's hook.r1.probe check 4 (A115b's run of the A115 differential, unchanged) on origin/main 4bc9967e (~/ts-worktrees/dca-finished-base) and on aefac72d: 14 of 14 identical (the plan, every signature, transaction and switch with its arguments; expiry masked, it comes from the clock), and 14 of 14 identical to A115b's round-2 records. The row's label after the cancel differs from main as in round 2 (the probe's /api/rpc answers 404: a failed read).
+4. A115b hook.r2.probe check 1 on aefac72d: two and three tabs, cached and denied: X and Y both kept, one copy each (as round 2). Real ids, v3 DCA, v2 Limit, v3 Limit: ONE stored copy after the signed load (round 2: two) and ONE, cancelled, after Cancel All (round 2: a second copy left active). remove-vs-heal as round 2 (R2-5).
+5. CHANGED EXPECTATIONS: T:471 (THE STORED COPY STAYS CANCELLED; its reload is no longer re-planted); finished-orders.test.ts:42 (A FILL IS REPORTED UNDER THE ROW'S ID). Verify on aefac72d: PASS 18:56Z-19:06Z (load1 7.69 at the start, gate tested with 15.66 and 9.5 first): suite 12724 passed 0 failed (602 files), lint-delta errors +0 warnings +0, tsc 0, build ok, v1-css ok, v1v2-parity 123/0, rpc-budget 40/0 (4 files), codeql security-extended head 11 base 11 new 0 (pack 2.5.0, CLI 2.27.5). Code aefac72d, docs: the commit that adds this line (its SHA is in the report). `git diff --stat 4a893542..aefac72d`: 11 files, +960 -165. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/dca-finished-order-shown-incomplete. NOT verified: a real browser, wallet or chain; Cancel under B of A's leftover live copy (P-1); the e2e spec (not rerun this round).
