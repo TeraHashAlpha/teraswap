@@ -1,0 +1,252 @@
+// @vitest-environment jsdom
+/**
+ * [fix/dca-finished-order-shown-incomplete] The owner's DCA (USDC to ETHFI on Base, 3 buys, created 2026-11-16 14:44 UTC): the
+ * database holds it `executed`, 3 of 3, three confirmed fills; the browser's own copy (`teraswap_orders_v4`) still said 1 of 3, the
+ * v2 row offered Cancel, and pressing it wrote `cancelled` over a finished order.
+ *
+ * End to end in the hook: the REAL useOrderEngine, the REAL browser fetchers and read-auth, the REAL order routes
+ * (`/api/orders`, `/api/orders/:id`, `/api/orders/:id/executions`) over a fake PostgREST holding the owner's rows, real viem read
+ * signatures (Anvil account #0). wagmi is a mock: it signs with that key, or refuses (`readPrompt: 'refuse'`), and every
+ * signature request and every transaction it is asked for is counted.
+ *
+ * The cause, measured on origin/main (the control case below passes there, the five numbered cases fail there):
+ *   - every read the Orders/DCA surfaces make of a LIVE-looking order is a signed read: the list at load
+ *     (useOrderEngine.ts:636, GET /api/orders with no status = needs the read signature, route.ts:1010-1027) and the by-hash poll
+ *     (:704). With no read signature in the session (the prompt refused, or a signature that does not recover), both come back
+ *     empty and `if (rows.length > 0)` (:638) / `if (rows.length === 0) return` (:705) keep the stale copy, as fact;
+ *   - the poll asks only about orders the copy holds as live (:686-690), so once the copy says `cancelled` nothing ever asks again;
+ *   - meanwhile the fills read of a FINISHED order is public (executions route: PUBLIC_ORDER_STATUSES), which is why the receipt
+ *     listed all 3 fills under a row that said 1 of 3.
+ * No signature value is printed; requests are compared by route, status filter and whether a signature header was attached.
+ */
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { privateKeyToAccount } from 'viem/accounts'
+
+// Published Anvil/Hardhat default account #0 (value-allowlisted in .gitleaks.toml): NOT a secret.
+const KEY_A = privateKeyToAccount('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80')
+const A = KEY_A.address
+
+const h = vi.hoisted(() => {
+  // Base runs OrderExecutor V3 (docs/DEPLOYMENTS.md): the real config reads this at module load.
+  vi.stubEnv('NEXT_PUBLIC_ORDER_EXECUTOR_V3_ADDRESS_BASE', '0x686b4f812291F4De238E59ED00BA6dD6129e60a0')
+  vi.stubEnv('SUPABASE_URL', 'https://stub.supabase.co')
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-role-stub')
+  return {
+    interval: 60_000,
+    readPrompt: 'sign' as 'sign' | 'refuse',
+    net: { offline: false, seen: [] as import('@/test-utils/finished-dca-fixture').SeenRequest[] },
+    db: null as unknown as ReturnType<typeof import('@/test-utils/finished-dca-fixture').makeFinishedDcaDb>,
+    sign: null as unknown as ReturnType<typeof vi.fn<(args: Record<string, unknown>) => Promise<string>>>,
+    write: vi.fn<(args: Record<string, unknown>) => Promise<string>>(async () => `0x${'ab'.repeat(32)}`),
+  }
+})
+h.sign = vi.fn<(args: Record<string, unknown>) => Promise<string>>()
+
+vi.mock('wagmi', () => ({
+  useSwitchChain: () => ({ switchChainAsync: vi.fn().mockResolvedValue(undefined) }),
+  useAccount: () => ({ address: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266' }),
+  useChainId: () => 8453,
+  useSignTypedData: () => ({ signTypedDataAsync: h.sign }),
+  useWriteContract: () => ({ writeContractAsync: h.write }),
+  useReadContract: () => ({ data: 7n, isLoading: false, refetch: vi.fn().mockResolvedValue({ data: 7n }) }),
+}))
+vi.mock('@/lib/order-engine', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/order-engine')>('@/lib/order-engine')
+  return {
+    ...actual,
+    // Read at each use (the hook reads the binding when the poll effect runs): 60 s by default, so no tick lands inside a case
+    // unless the case shortens it.
+    get ORDER_POLL_INTERVAL_MS() { return h.interval },
+  }
+})
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => h.db.client }))
+vi.mock('@/lib/kv-rate-limiter', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')),
+  checkRateLimit: async () => ({ allowed: true, remaining: 9, resetAt: Date.now() + 60_000 }),
+}))
+
+import { renderHook, act, waitFor } from '@testing-library/react'
+import { useOrderEngine, saveOrders, flushOrderWrites } from './useOrderEngine'
+import { initSecureStorage, secureGet } from '@/lib/secure-storage'
+import { _readAuthInternal } from '@/lib/order-engine/read-auth'
+import type { AutonomousOrder } from '@/lib/order-engine'
+import { GET as LIST } from '@/app/api/orders/route'
+import { GET as BY_ID, PATCH } from '@/app/api/orders/[id]/route'
+import { GET as EXECUTIONS } from '@/app/api/orders/[id]/executions/route'
+import { localCopy, makeFinishedDcaDb, routeFetch, type OrderSpec } from '@/test-utils/finished-dca-fixture'
+
+/** What Cancel says when the order had already completed: the owner's sentence (2026-12-04, "Status specific"). */
+const ALREADY_FINISHED_MESSAGE = 'This order had already completed. Nothing was signed or sent.'
+
+vi.setConfig({ testTimeout: 60_000 })
+const until = (check: () => void) => waitFor(check, { timeout: 15_000, interval: 20 })
+
+const OWNERS_ORDER: OrderSpec = {
+  id: '6f1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d',
+  hash: `0x${'5a17'.repeat(16)}`,
+  owner: A,
+  server: { status: 'executed', executed: 3 },
+  local: { status: 'active', executed: 1 },
+}
+
+/** Plant the browser's encrypted copy, exactly as useOrderEngine writes it (saveOrders under the wallet's key). */
+async function plantLocal(specs: OrderSpec[]): Promise<void> {
+  initSecureStorage(A)
+  await saveOrders(specs.filter((s) => s.local).map(localCopy))
+  await flushOrderWrites()
+}
+async function storedCopy(id: string): Promise<AutonomousOrder | undefined> {
+  await flushOrderWrites()
+  const stored = (await secureGet<AutonomousOrder[]>('teraswap_orders_v4')) ?? []
+  return stored.find((o) => o.id === id)
+}
+const pick = (orders: AutonomousOrder[], id: string) => orders.find((o) => o.id === id)
+const progress = (o?: AutonomousOrder) => (o ? `${o.status} ${o.dcaExecuted} of ${o.dcaTotal}` : 'absent')
+/** Signature requests made by the wallet (read prompts and cancel proofs alike), and transactions. */
+const signatureRequests = () => h.sign.mock.calls.length
+const transactions = () => h.write.mock.calls.length
+
+async function start(specs: OrderSpec[]) {
+  h.db = makeFinishedDcaDb(specs)
+  await plantLocal(specs)
+  return renderHook(() => useOrderEngine())
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+  _readAuthInternal.reset()
+  _readAuthInternal.clearSigner()
+  h.interval = 60_000
+  h.readPrompt = 'sign'
+  h.net.offline = false
+  h.net.seen = []
+  h.write.mockClear()
+  h.sign.mockReset()
+  h.sign.mockImplementation(async (args) => {
+    if (h.readPrompt === 'refuse') throw new Error('User rejected the request')
+    const { account: _account, ...typed } = args
+    return KEY_A.signTypedData(typed as Parameters<typeof KEY_A.signTypedData>[0])
+  })
+  vi.stubGlobal('fetch', vi.fn(routeFetch({ LIST, BY_ID, PATCH, EXECUTIONS }, h.net)))
+})
+afterEach(async () => {
+  vi.unstubAllGlobals()
+  await flushOrderWrites()
+})
+afterAll(() => vi.unstubAllEnvs())
+
+describe('control: with the session read signature, origin/main already heals the copy', () => {
+  it('the list read at load replaces the copy with the server row: completed, 3 of 3 (passes before and after the fix)', async () => {
+    const view = await start([OWNERS_ORDER])
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
+    expect(signatureRequests()).toBe(1) // the existing once-per-session read prompt, signed
+    view.unmount()
+  })
+})
+
+describe('the owner\'s order, read prompt refused (the session holds no read signature)', () => {
+  beforeEach(() => { h.readPrompt = 'refuse' })
+
+  it('1. local copy active 1 of 3, server executed 3 of 3: after load it is completed, 3 of 3, and not cancellable', async () => {
+    const view = await start([OWNERS_ORDER])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
+    expect(view.result.current.activeOrders.map((o) => o.id)).not.toContain(OWNERS_ORDER.id) // no Cancel is offered for it
+    expect(view.result.current.historyOrders.map((o) => o.id)).toContain(OWNERS_ORDER.id)
+    expect(progress(await storedCopy(OWNERS_ORDER.id))).toBe('filled 3 of 3') // the stored copy is healed too
+    expect(signatureRequests()).toBe(1) // only the existing read prompt (refused): nothing new was asked
+    expect(transactions()).toBe(0)
+    view.unmount()
+  })
+
+  it('2. local copy cancelled (the owner\'s Cancel), server executed 3 of 3: healed to completed, 3 of 3', async () => {
+    const view = await start([{ ...OWNERS_ORDER, local: { status: 'cancelled', executed: 1 } }])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
+    expect(progress(await storedCopy(OWNERS_ORDER.id))).toBe('filled 3 of 3')
+    expect(transactions()).toBe(0)
+    view.unmount()
+  })
+
+  it('3. server really cancelled after 1 fill: stays cancelled, 1 of 3 (copy active, and copy already cancelled)', async () => {
+    const wasActive: OrderSpec = { ...OWNERS_ORDER, server: { status: 'cancelled', executed: 1 }, local: { status: 'active', executed: 1 } }
+    const wasCancelled: OrderSpec = {
+      id: '7a2c3d4e-5f60-4b7c-9d8e-1f2a3b4c5d6e',
+      hash: `0x${'c0ffee00'.repeat(8)}`,
+      owner: A,
+      server: { status: 'cancelled', executed: 1 },
+      local: { status: 'cancelled', executed: 1 },
+    }
+    const view = await start([wasActive, wasCancelled])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    await until(() => expect(progress(pick(view.result.current.orders, wasActive.id))).toBe('cancelled 1 of 3'))
+    expect(progress(pick(view.result.current.orders, wasCancelled.id))).toBe('cancelled 1 of 3')
+    expect(view.result.current.activeOrders).toEqual([])
+    view.unmount()
+  })
+})
+
+describe('4. Cancel pressed on a stale active copy (the page loaded while the server was out of reach)', () => {
+  it('refreshes the order first: it finished, so zero signature requests, zero transactions, the row is updated and says so', async () => {
+    h.net.offline = true
+    const view = await start([OWNERS_ORDER])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 1 of 3') // stale: nothing could be read
+    h.net.offline = false
+    const before = { signatures: signatureRequests(), transactions: transactions() }
+
+    await act(async () => { await view.result.current.cancelOrder(OWNERS_ORDER.id) })
+    // Nothing is frozen for review; were the review confirmed anyway, it would have nothing to send.
+    expect(view.result.current.pendingCancel).toBeNull()
+    await act(async () => { await view.result.current.confirmCancel() })
+
+    expect(signatureRequests() - before.signatures).toBe(0)
+    expect(transactions() - before.transactions).toBe(0)
+    expect(h.net.seen.filter((s) => s.method === 'PATCH')).toEqual([]) // nothing was cancelled server-side either
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3')
+    expect(view.result.current.latestEvent).toEqual({ type: 'order_already_finished', orderId: OWNERS_ORDER.id, message: ALREADY_FINISHED_MESSAGE })
+    // The refresh needed no read signature: the only reads it made carried none.
+    expect(h.net.seen.filter((s) => s.answer !== 0 && s.signed)).toEqual([])
+    view.unmount()
+  })
+})
+
+describe('5. server unreachable', () => {
+  it('no status invented, nothing overwritten: the copy stays active 1 of 3, the stored copy is untouched, the row is marked not refreshed', async () => {
+    h.net.offline = true
+    h.interval = 40
+    const view = await start([OWNERS_ORDER])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    const from = h.net.seen.length
+    await until(() => expect(h.net.seen.length).toBeGreaterThanOrEqual(from + 3)) // several poll ticks, all failing
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 1 of 3')
+    const stored = await storedCopy(OWNERS_ORDER.id)
+    expect(progress(stored)).toBe('active 1 of 3')
+    // The row says its count could not be refreshed; that mark lives only on the hook's answer, never in the stored copy.
+    expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true)
+    expect(stored).not.toHaveProperty('notRefreshed')
+    expect(signatureRequests()).toBe(0)
+    expect(transactions()).toBe(0)
+    view.unmount()
+  })
+})
+
+describe('item 1: a read that needs the read signature, with none in the session', () => {
+  it('server holds the order LIVE at 2 of 3: the copy is not overwritten, and its 1 of 3 is marked as not refreshed', async () => {
+    h.readPrompt = 'refuse'
+    const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 } }])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true))
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 1 of 3')
+    expect(signatureRequests()).toBe(1) // the existing once-per-session read prompt, refused: nothing new was asked
+    view.unmount()
+  })
+
+  it('with the read signature, the same order is refreshed to 2 of 3 and not marked', async () => {
+    const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 } }])
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('active 2 of 3'))
+    expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBeFalsy()
+    view.unmount()
+  })
+})
