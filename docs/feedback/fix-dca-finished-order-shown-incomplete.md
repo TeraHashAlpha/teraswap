@@ -5,15 +5,15 @@ Positions; Cancel then wrote `cancelled` over a server row that is `executed`, 3
 `~/Desktop/teraswap-architect-pack/goals/154-details.md`. Branch from origin/main 847af721.
 
 ## Checklist
-- [ ] Tests first, failing on origin/main: 1 stale active copy heals (hook + v1 + v2, row and receipt agree), 2 local cancelled
+- [x] Tests first, failing on origin/main: 1 stale active copy heals (hook + v1 + v2, row and receipt agree), 2 local cancelled
       heals, 3 really cancelled stays cancelled 1 of 3, 4 Cancel on a stale copy asks nothing and sends nothing, 5 server unreachable
-- [ ] Fix 1: server row is the truth (load + every poll; finished rows through the public read when no read signature)
-- [ ] Fix 2: existing wrong copies heal on load
-- [ ] Fix 3: Cancel (and Cancel All) refresh first; finished: nothing asked, row updated, the owner's sentence
-- [ ] Fix 4: row and receipt agree
-- [ ] Item 5: what the owner's Cancel did
-- [ ] Screenshots before/after, v1 and v2
-- [ ] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
+- [x] Fix 1: server row is the truth (load + every poll; finished rows through the public read when no read signature)
+- [x] Fix 2: existing wrong copies heal on load
+- [x] Fix 3: Cancel (and Cancel All) refresh first; finished: nothing asked, row updated, the owner's sentence
+- [x] Fix 4: row and receipt agree
+- [x] Item 5: what the owner's Cancel did
+- [x] Screenshots before/after, v1 and v2
+- [x] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
 
 ## Owner answers (asked once, 2026-12-04 10:27 WET; they supersede the goal text)
 1. Premise: the Architect's reading is half right (see Evidence 1). "Proceed": reconcile every stored order the server has not yet
@@ -25,3 +25,22 @@ Positions; Cancel then wrote `cancelled` over a server row that is `executed`, 3
    "Nothing was signed or sent."
 3. A row the server could not confirm: "Last known: 1 of 3 buys. Could not be refreshed." Status pill unchanged.
 4. Cancel when the pre-cancel check cannot reach the server: go on to the existing review, as today.
+
+## Evidence (goal 154, items 1-5)
+1. Cause, measured on origin/main 847af721 (failing first: 14 failed / 2 passed of 16, e.g. `expected 'active 1 of 3' to be 'filled 3 of 3'`, useOrderEngine.finished-dca.test.ts:154): a stored copy was corrected ONLY by signed reads. With no read signature in the session (new tab, prompt refused) the load read (useOrderEngine.ts:636-641 on main) and the poll (:705) got [] and the stale copy was shown as fact; the poll tracked only locally live copies (:686-690), so after the local Cancel nothing asked again. The receipt had 3 fills because the executions read of a finished order is public.
+2. Fix, shared (v1 needs it too, so src/lib and src/hooks): finished-orders.ts:44 applyServerRows, :80 keepCancelledCopies; supabase.ts:228 fetchFinishedOrders (the public finished-only read, no headers), :189 fetchActiveOrders `onFail`; useOrderEngine.ts:603 check (signed read, else the public read when there is no signature, else the row is marked), :738 heal on load, :793 tracks local `cancelled` copies too, :1170 / :1253 Cancel / Cancel All refresh first, :1531 `notRefreshed`; finished-copy.ts:11-43 the owner's sentences. v1: DCAPanel.tsx:202, LimitOrderPanel.tsx:116, ConditionalOrderPanel.tsx:112, OrderDashboard.tsx:58 :333, dca/DCAOrderCard.tsx:104, dca/MissionControlCard.tsx:164. v2: dca/DcaCard.tsx:487, dca/DcaOrdersList.tsx:135 :238, orders/OrdersTab.tsx:134 :236.
+3. Item 5: the owner's Cancel sent a TRANSACTION (cancelOrder on V3 Base 0x686b…60a0, useOrderEngine.ts:1277-1283 on main), asked for zero signatures and made no PATCH (supabase.ts:229-231 on main returns false on the 401 list read), then wrote `cancelled` locally (:1305-1309 on main).
+4. Screenshots: e2e/live-order-fills/finished-dca.pw.ts (local only) on production builds of both trees, no read signature, the wallet refusing; 28 PNG + 8 JSON in `~/ts-worktrees/dca-finished-order-shown-incomplete.logs/shots/` (not committed). Before, v1 and v2: (a) stale copy "ACTIVE, 1 of 3 buys" with Cancel (the review opens) beside "Fills 3/3 (100%)"; (b) copy cancelled while the order ran: "CANCELLED, 1 of 3 buys, REMOVE", receipt "Cancelled" with 3 fills, the owner's screen. After, v1 and v2, a and b: "COMPLETED, 3 of 3 buys", no Cancel, receipt "Completed" with 3 fills, 0 transactions, the same one refused read prompt as before.
+5. CHANGED EXPECTATIONS: NONE (orders.test.tsx and orders-a11y.test.tsx got toast-provider stubs only, no assertion changed). Verify on ef77907e: PASS 11:23-11:33Z: suite 12512 passed 0 failed (594 files), lint-delta errors +0 warnings +0, tsc 0, build ok, v1-css ok, v1v2-parity 123/0, rpc-budget 36/0, codeql security-extended head 11 base 11 new 0 (pack 2.5.0, CLI 2.27.5). SHAs: code ef77907e; docs = the commit adding this section. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/dca-finished-order-shown-incomplete. NOT verified: production, a real wallet, CI, Cancel All in a browser.
+
+## Decisions (inside the owner's answers)
+- The public read runs only when the session has NO read signature (withReadAuth `onNoSignature`); "Could not be refreshed" comes only from an explicit read failure (`onFail`), never from a missing callback.
+- A local `cancelled` copy keeps `cancelled` against a LIVE row (takes its count): confirmCancel writes it when the transaction is sent and the keeper never writes `cancelled` back. Against a finished row the server wins (fix 2).
+- Heals through the public read are silent: no "DCA complete!" toast, no replayed trade log. The "Nothing to cancel" toast is wired in every v1 and v2 surface that offers Cancel.
+- e2e spec: scenario b's setup PATCH (the removal message, first tab) is unmapped by the read-only PostgREST stub (postgrest-stub.ts:7); the stub check covers the new tab and the report lists the setup one. Receipt fill times there are the stub chain's block time.
+
+## Findings (not fixed, outside scope)
+- A Cancel without the session read signature leaves the server row live: cancelOrderInSupabase gives up on the 401 list read (supabase.ts:260 here) and no one writes `cancelled` (the keeper does not). The on-chain cancel still lands.
+
+## Further reads (beyond the goal's list)
+src/lib/order-engine/read-auth.ts, src/lib/secure-storage.ts, src/components/DCAPanel.tsx, LimitOrderPanel.tsx, ConditionalOrderPanel.tsx, dca/MissionControlCard.tsx, OrderCancelReviewModal.tsx, dca/SettlementReceiptModal.tsx, src/ui/v2/dca/ReceiptSheet.tsx, DcaCancelSheet.tsx, src/ui/v2/orders/OrdersTab.tsx, src/lib/dca/settlement-receipt.ts, src/lib/dca-launch.ts, src/app/page.tsx, src/ui/v2/shell/tab-paths.ts, src/test-utils/{fake-postgrest,orders-db-fixture,stub-chain-rpc}.ts, e2e/live-order-fills/{playwright.config,postgrest-stub,orders.pw}.ts, e2e/third-party-hosts/{rig,cow-flow}.ts.
