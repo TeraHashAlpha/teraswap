@@ -18768,16 +18768,6 @@
   },
   {
    "chainId": 42161,
-   "address": "0xD089B4cb88Dacf4e27be869A00e9f7e2E3C18193",
-   "symbol": "waArbGHO",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waArbGHO",
-   "decimals": 18
-  },
-  {
-   "chainId": 42161,
    "address": "0x7F6501d3B98eE91f9b9535E4b0ac710Fb0f9e0bc",
    "symbol": "waArbUSDCn",
    "inTrustedList": true,
@@ -18788,32 +18778,12 @@
   },
   {
    "chainId": 42161,
-   "address": "0xa6D12574eFB239FC1D2099732bd8b5dC6306897F",
-   "symbol": "waArbUSDT",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waArbUSDT",
-   "decimals": 6
-  },
-  {
-   "chainId": 42161,
    "address": "0x4cE13a79f45C1Be00BdABD38B764aC28C082704E",
    "symbol": "waArbWETH",
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "waArbWETH",
-   "decimals": 18
-  },
-  {
-   "chainId": 42161,
-   "address": "0xe98fc055c99DECD8Da0c111B090885d5d15C774E",
-   "symbol": "waArbwstETH",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waArbwstETH",
    "decimals": 18
   },
   {
