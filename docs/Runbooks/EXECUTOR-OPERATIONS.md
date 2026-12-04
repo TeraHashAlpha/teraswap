@@ -450,6 +450,39 @@ the migration, so nothing else is undone.
 
 ---
 
+## 10. Production column snapshot (`orders`)
+
+`schema.sql` and the migrations say what the database SHOULD have; CI never reads or migrates production. On
+2026-12-04 production's `orders` had no `error` column although `schema.sql` declares it, and every order read
+from the server failed (Postgres 42703). `supabase/production-columns/orders.json` is the column list read FROM
+PRODUCTION, and `scripts/orders/production-columns.test.ts` fails when the code names an `orders` column it lacks.
+
+**Before any merge that adds a column name to a read or a write** (a route, the keeper, the creation function):
+
+1. If the column is new, apply its migration to the live database first.
+2. In the Supabase SQL editor of the live project, run (read-only, one row back):
+
+   ```sql
+   select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'orders';
+   ```
+
+3. In `supabase/production-columns/orders.json`, replace `columns` with that result and set `readOn` to today.
+   Never add a name by hand: the file is only worth what was read.
+4. `npx vitest run scripts/orders/production-columns.test.ts`, and commit the file in the same PR.
+
+A red test means the code names a column production does not have: apply the migration, then refresh. `basket_id`
+(`20261116120000_baskets_split_dca.sql`) is not in production, by decision: code that names it stays red until
+that migration is applied.
+
+**Not covered:** column types, constraints, indexes, functions and every other table. `order_executions` has no
+snapshot yet; the read that would start one:
+
+```sql
+select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'order_executions';
+```
+
+---
+
 ## References
 
 - ADR — order engine architecture (see `docs/ADR/`)
