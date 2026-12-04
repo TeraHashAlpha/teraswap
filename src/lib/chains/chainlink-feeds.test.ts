@@ -99,11 +99,11 @@ describe('chainlink-feeds — Arbitrum (42161) [CHORE-47B-ARBITRUM-ADDRESS-REMED
     const daiFeed = getChainlinkFeed(ARBITRUM_TOKENS.DAI, 42161)!
     const usdtFeed = getChainlinkFeed(ARBITRUM_TOKENS.USDT, 42161)!
     const wbtcFeed = getChainlinkFeed(ARBITRUM_TOKENS.WBTC, 42161)!
-    expect(getFeedStalenessSec(ethFeed, 999)).toBe(Math.round(1755 * 1.5))
-    expect(getFeedStalenessSec(usdcFeed, 999)).toBe(Math.round(255 * 1.5))
-    expect(getFeedStalenessSec(daiFeed, 999)).toBe(Math.round(86400 * 1.5))
-    expect(getFeedStalenessSec(usdtFeed, 999)).toBe(Math.round(255 * 1.5))
-    expect(getFeedStalenessSec(wbtcFeed, 999)).toBe(Math.round(86400 * 1.5))
+    expect(getFeedStalenessSec(ethFeed)).toBe(Math.round(1755 * 1.5))
+    expect(getFeedStalenessSec(usdcFeed)).toBe(Math.round(255 * 1.5))
+    expect(getFeedStalenessSec(daiFeed)).toBe(Math.round(86400 * 1.5))
+    expect(getFeedStalenessSec(usdtFeed)).toBe(Math.round(255 * 1.5))
+    expect(getFeedStalenessSec(wbtcFeed)).toBe(Math.round(86400 * 1.5))
   })
 
   it('mainnet (1) and Base (8453) feed resolution is unaffected (byte-identical)', () => {
@@ -193,11 +193,12 @@ describe('FEED_EXPECTATIONS / getFeedExpectation [ADR-018]', () => {
     ]) {
       expect(getFeedHeartbeatSec(feed), feed).toBe(86400)
       // heartbeat x1.5 = 36h ceiling, comfortably above the observed ~23h worst case.
-      expect(getFeedStalenessSec(feed, 3600), feed).toBe(129600)
+      expect(getFeedStalenessSec(feed), feed).toBe(129600)
     }
-    // The fast-updating quote legs stay on the global (unchanged, still correct at 1h).
-    expect(getFeedHeartbeatSec(CHAINLINK_ETH_USD)).toBeNull()
-    expect(getFeedHeartbeatSec('0xF4030086522a5bEEa4988F8cA5B36dbC97BeE88c')).toBeNull()
+    // [goal 145] CHANGED EXPECTATION: the fast-updating quote legs now carry their PUBLISHED heartbeat (3600 s in
+    // feeds-mainnet.json) instead of none, so they are judged by 1.5 x heartbeat (5400 s) like every other feed.
+    expect(getFeedHeartbeatSec(CHAINLINK_ETH_USD)).toBe(3600)
+    expect(getFeedHeartbeatSec('0xF4030086522a5bEEa4988F8cA5B36dbC97BeE88c')).toBe(3600)
   })
 })
 
@@ -255,14 +256,14 @@ describe('resolveFeed — [ADR-018] exhaustive single/composed dispatch', () => 
 
   // [FIX-CBETH-DIRECT-FEED] The direct feed's whole second advantage is its 1200s heartbeat — 72x
   // tighter than the 86400s cbETH/ETH leg. Without a heartbeat entry it would fall back to the
-  // hook's 90000s global and the tightness would be silently thrown away.
+  // no-heartbeat limit (60 min since goal 145; the hook's 90000s before) and the tightness would be lost.
   it('the direct cbETH/USD feed carries its own 1200s heartbeat (1800s staleness ceiling)', () => {
     const feed = getPreferredDirectUsdFeed('0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22', 8453)!
     expect(getFeedHeartbeatSec(feed)).toBe(1200)
-    expect(getFeedStalenessSec(feed, 90_000)).toBe(1800)
+    expect(getFeedStalenessSec(feed)).toBe(1800)
     // The fallback leg keeps its own, much looser ceiling — preferring the direct feed must not
     // tighten the composition it falls back to.
-    expect(getFeedStalenessSec('0x806b4Ac04501c29769051e42783cF04dCE41440b', 90_000)).toBe(129_600)
+    expect(getFeedStalenessSec('0x806b4Ac04501c29769051e42783cF04dCE41440b')).toBe(129_600)
   })
 
   // [FIX-CBETH-DIRECT-FEED — ACCEPTANCE 2, registry half] The magnitude guard's structural twin:
@@ -413,7 +414,7 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
           }
         }
         expect(getFeedHeartbeatSec(r.feed), `${chainId} ${r.symbol} heartbeat`).toBe(r.heartbeat)
-        expect(getFeedStalenessSec(r.feed, 1), `${chainId} ${r.symbol} staleness`).toBe(Math.round(r.heartbeat * 1.5))
+        expect(getFeedStalenessSec(r.feed), `${chainId} ${r.symbol} staleness`).toBe(Math.round(r.heartbeat * 1.5))
         expect(getFeedExpectation(r.feed), `${chainId} ${r.symbol} expectation`).toEqual({ description: r.description, decimals: r.decimals })
         checked++
       }

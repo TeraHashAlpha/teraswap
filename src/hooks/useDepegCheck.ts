@@ -119,13 +119,13 @@ export function useDepegCheck(
   }
 
   const now = Math.floor(Date.now() / 1000)
-  // Each leg: 9G integrity + 9V per-feed staleness (heartbeat×1.5, else the 90_000 UI global —
-  // matching useChainlinkPrice), decimals applied per-leg. getFeedStalenessSec is the SINGLE source
+  // Each leg: 9G integrity + 9V per-feed staleness (heartbeat×1.5, else 60 min [goal 145] — the one
+  // rule useChainlinkPrice and the server reader apply too), decimals applied per-leg. getFeedStalenessSec is the SINGLE source
   // of truth for the threshold, shared with the raw gate and useChainlinkPrice; both cbETH legs have
   // a registered 86_400s heartbeat → 129_600s (36h). A failing leg → null → evaluateDepeg now
   // returns 'unverified' (blocking), where it previously returned 'ok' (fail-open).
-  const marketPrice = priceFromValidRound(market.data, marketDec.data, getFeedStalenessSec(pair.market, 90_000), now)
-  const erPrice = priceFromValidRound(er.data, erDec.data, getFeedStalenessSec(pair.exchangeRate, 90_000), now)
+  const marketPrice = priceFromValidRound(market.data, marketDec.data, getFeedStalenessSec(pair.market), now)
+  const erPrice = priceFromValidRound(er.data, erDec.data, getFeedStalenessSec(pair.exchangeRate), now)
 
   return evaluateDepeg(marketPrice, erPrice, pair.symbol)
 }

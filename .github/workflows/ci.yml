@@ -437,7 +437,26 @@ jobs:
           cache: "npm"
       - run: npm ci
       - name: Feed-resolution guard (direct-preferred ordering + magnitude + APPROX_PRICES scope)
-        run: npx vitest run src/lib/chains/chainlink-feeds.test.ts src/hooks/useChainlinkPrice.test.ts src/lib/chainlink.test.ts src/lib/order-engine/usd-scope-guard.test.ts
+        run: npx vitest run src/lib/chains/chainlink-feeds.test.ts src/hooks/useChainlinkPrice.test.ts src/lib/chainlink.test.ts src/lib/order-engine/usd-scope-guard.test.ts src/lib/chains/price-age-agreement.test.ts scripts/chainlink-heartbeats/lib.test.ts
+
+  chainlink-heartbeats:
+    # [goal 145] REPORT-ONLY. Every recorded Chainlink heartbeat (FEED_HEARTBEAT_SEC in src/lib/chains/chainlink-feeds.ts)
+    # sets that feed's price-age limit (1.5 x heartbeat, screen and server alike), so it must equal the heartbeat Chainlink
+    # publishes. This job compares the two against Chainlink's live reference-data directory: one HTTPS GET per chain to
+    # reference-data-directory.vercel.app, nothing else. Red = Chainlink changed a feed, or the directory could not be read
+    # (exit 2): read the log and regenerate docs/Reports/CHAINLINK-FEED-HEARTBEATS.md with --write. It never blocks a merge
+    # (continue-on-error); the recorded-vs-published claim itself is pinned on a fixture by feed-resolution-guard above.
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - name: Recorded heartbeats vs Chainlink's published directory (report-only)
+        run: npx --yes tsx --tsconfig tsconfig.json scripts/chainlink-heartbeats/check.ts
 
   full-suite:
     # [CHORE-CI-FULL-SUITE-JOB] Additive alongside the 14 per-file guard jobs above, not a

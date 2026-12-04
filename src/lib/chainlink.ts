@@ -3,7 +3,6 @@ import { fmtPct } from '@/lib/format'
 import {
   PRICE_DEVIATION_WARN,
   PRICE_DEVIATION_BLOCK,
-  CHAINLINK_MAX_STALENESS_SEC,
 } from './constants'
 import { getChainlinkFeed, getFeedStalenessSec, getFeedExpectation, resolveFeed } from './chains/chainlink-feeds'
 import { isSequencerUp } from './chains/sequencer-check'
@@ -343,9 +342,10 @@ export function verifyFeedIdentity(feed: string, description: string, decimals: 
 
 /**
  * [ADR-018] Evaluate ONE feed leg: self-identification → round integrity → per-feed staleness.
- * Pure; the caller supplies the values it read. `globalStalenessSec` is the caller's own fallback
- * ceiling for a feed with no declared heartbeat (raw gate 3600s, UI hook 90_000s — preserved
- * per-caller so neither path's behaviour shifts).
+ * Pure; the caller supplies the values it read. [goal 145] The staleness ceiling is getFeedStalenessSec(feed) for every
+ * caller (1.5 x the feed's heartbeat, else 60 min): the caller no longer passes a fallback of its own, so the swap screens
+ * (useChainlinkPrice) and the server reader (fetchSingleFeedRaw) apply one rule. Until goal 145 the screens passed 25 h and
+ * the server 1 h for a feed with no recorded heartbeat.
  */
 export function evaluateFeedLeg(opts: {
   feed: string
@@ -356,7 +356,6 @@ export function evaluateFeedLeg(opts: {
   startedAt: bigint
   updatedAt: bigint
   answeredInRound: bigint
-  globalStalenessSec: number
   nowSec?: number
 }): FeedLegVerdict {
   const { feed, description, decimals, roundId, answer, startedAt, updatedAt, answeredInRound } = opts
@@ -374,7 +373,7 @@ export function evaluateFeedLeg(opts: {
     return { ok: false, reason: 'incomplete-round', ageSeconds }
   }
 
-  if (ageSeconds > getFeedStalenessSec(feed, opts.globalStalenessSec)) {
+  if (ageSeconds > getFeedStalenessSec(feed)) {
     return { ok: false, reason: 'outdated', ageSeconds }
   }
 
@@ -455,14 +454,13 @@ async function fetchSingleFeedRaw(
   // [SPRINT-9G G8 / SPRINT-9V V1 / ADR-018] Round integrity + per-feed staleness, via the SHARED
   // evaluateFeedLeg — the same function the UI hook calls, so the two paths cannot diverge on what
   // counts as a valid leg. Covers answer<=0, answeredInRound<roundId, startedAt<=0, and
-  // heartbeat×1.5 staleness (else the global CHAINLINK_MAX_STALENESS_SEC, unchanged for mainnet).
+  // [goal 145] the one staleness rule: heartbeat×1.5, else 60 min (getFeedStalenessSec).
   // Decimals are normalised per-leg from the feed's own ON-CHAIN value inside the shared evaluator.
   const verdict = evaluateFeedLeg({
     feed,
     description: identity.description,
     decimals: identity.decimals,
     roundId, answer, startedAt, updatedAt, answeredInRound,
-    globalStalenessSec: CHAINLINK_MAX_STALENESS_SEC,
   })
   if (!verdict.ok) return null
 

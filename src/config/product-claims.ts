@@ -35,7 +35,7 @@ import {
   type AggregatorName,
 } from '@/lib/constants'
 import { CHAIN_CONFIGS, getSupportedChainIds } from '@/lib/chains/registry'
-import { listConfiguredFeedTokens } from '@/lib/chains/chainlink-feeds'
+import { listConfiguredFeedTokens, HEARTBEAT_STALENESS_FACTOR, NO_HEARTBEAT_STALENESS_SEC } from '@/lib/chains/chainlink-feeds'
 import { DCA_CHAINS, isDcaLive } from '@/lib/dca-launch'
 import { SPLIT_MIN_IMPROVEMENT_BPS } from '@/lib/split-routing-types'
 
@@ -309,7 +309,7 @@ export interface VerificationCheck {
  */
 export const VERIFICATION_CHECKS: readonly VerificationCheck[] = [
   { id: 'chainlink-deviation', label: 'Chainlink price deviation (warn / block)', provedBy: 'src/lib/constants.ts' },
-  { id: 'chainlink-staleness', label: 'Chainlink feed staleness limit', provedBy: 'src/lib/constants.ts' },
+  { id: 'chainlink-staleness', label: 'Chainlink feed staleness limit', provedBy: 'src/lib/chains/chainlink-feeds.ts' },
   { id: 'lst-depeg', label: 'Liquid-staking depeg divergence (warn / block)', provedBy: 'src/lib/constants.ts' },
   { id: 'unverified-swap-gate', label: 'Size gate on swaps without an independent price', provedBy: 'src/lib/constants.ts' },
 ]
@@ -344,9 +344,16 @@ export const SMART_COW_SELECTED_LABEL = '· auto-selected (gasless)'
 export const SMART_COW_SELECTED_TITLE =
   `CoW Protocol's quote was within ${SMART_COW_THRESHOLD_PCT} of the highest quote and its gasless route was recommended, so TeraSwap selected it.`
 
-/** "Prices older than 60 min are rejected" — a limit, not a polling cadence. */
+/**
+ * [goal 145, owner's decision 2026-11-30] The price-age rule as it is enforced, on the swap screens and the server alike
+ * (getFeedStalenessSec in src/lib/chains/chainlink-feeds.ts): rejected when older than 1.5 x the feed's published heartbeat,
+ * 60 minutes for a feed with no recorded heartbeat. A limit, not a polling cadence. Both numbers are the code's own
+ * constants; no per-feed number is stated, so no feed can contradict the sentence. Landing and Docs, v1 and v2, read it from here.
+ * Before goal 145: "Prices older than 60 min are rejected (feeds with a published heartbeat use a per-feed limit)."
+ */
+export const NO_HEARTBEAT_STALENESS_MIN = NO_HEARTBEAT_STALENESS_SEC / 60
 export const CHAINLINK_STALENESS_CLAIM =
-  `Prices older than ${CHAINLINK_MAX_STALENESS_MIN} min are rejected (feeds with a published heartbeat use a per-feed limit).`
+  `Prices are rejected when older than ${HEARTBEAT_STALENESS_FACTOR} times their feed's published heartbeat, or ${NO_HEARTBEAT_STALENESS_MIN} minutes for a feed with no recorded heartbeat.`
 
 // ── (f) Order-type copy slots ────────────────────────────────────────────────
 

@@ -5,7 +5,7 @@
  * gates that previously had zero coverage:
  *   - answer <= 0          → null   (invalid price)
  *   - answeredInRound < roundId → null   (stale round)
- *   - age > CHAINLINK_MAX_STALENESS_SEC → null   (expired data)
+ *   - age > 1.5 x the feed's heartbeat (else CHAINLINK_MAX_STALENESS_SEC) → null   (expired data) [goal 145]
  * plus the decimal-decoding math for 8- and 18-decimal feeds.
  *
  * Mocking strategy: the module's internal rpcCall() goes through global fetch
@@ -32,6 +32,9 @@ vi.mock('@/lib/chains/sequencer-check', () => ({
 }))
 
 // Derive the call selectors from the ABI rather than hardcoding them.
+// [goal 145] Mainnet ETH/USD (the feed NATIVE_ETH resolves to): published heartbeat 3600 s, so the one rule's limit is 5400 s.
+const ETH_USD_LIMIT_SEC = 5400
+
 const DECIMALS_SELECTOR = encodeFunctionData({ abi: chainlinkAggregatorAbi, functionName: 'decimals' }).slice(0, 10)
 const LATEST_ROUND_SELECTOR = encodeFunctionData({ abi: chainlinkAggregatorAbi, functionName: 'latestRoundData' }).slice(0, 10)
 const GET_ROUND_DATA_SELECTOR = encodeFunctionData({ abi: chainlinkAggregatorAbi, functionName: 'getRoundData', args: [1n] }).slice(0, 10)
@@ -134,8 +137,10 @@ describe('chainlink — fetchChainlinkPriceRaw [TEST-H-01]', () => {
     expect(await fetchChainlinkPriceRaw(NATIVE_ETH)).toBeNull()
   })
 
-  it('returns null for expired data (age > CHAINLINK_MAX_STALENESS_SEC)', async () => {
-    const stale = nowSec() - BigInt(CHAINLINK_MAX_STALENESS_SEC) - 1n
+  // [goal 145] CHANGED EXPECTATION: mainnet ETH/USD now has its published 3600 s heartbeat recorded, so the server
+  // rejects it past 1.5 x 3600 = 5400 s (before: past the 3600 s global). The no-heartbeat 60 min case is pinned below.
+  it('returns null for expired data (age > 1.5 x the ETH/USD heartbeat)', async () => {
+    const stale = nowSec() - BigInt(ETH_USD_LIMIT_SEC) - 1n
     mockChainlinkRpc({
       decimals: 8,
       roundId: 100n,
@@ -148,11 +153,11 @@ describe('chainlink — fetchChainlinkPriceRaw [TEST-H-01]', () => {
 
   it('accepts data exactly at the staleness boundary', async () => {
     // Pin the clock so the test's capture and the source's Date.now() read the
-    // same instant — otherwise a 1-second tick between them flips age from 3600
-    // to 3601 and flakes. Restored by the afterEach vi.restoreAllMocks().
+    // same instant — otherwise a 1-second tick between them flips age from 5400
+    // to 5401 and flakes. Restored by the afterEach vi.restoreAllMocks().
     vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
-    // age === CHAINLINK_MAX_STALENESS_SEC is NOT > max, so it must pass.
-    const boundary = nowSec() - BigInt(CHAINLINK_MAX_STALENESS_SEC)
+    // age === the feed's limit is NOT > max, so it must pass. [goal 145] CHANGED EXPECTATION: the limit is 5400 s (was 3600 s).
+    const boundary = nowSec() - BigInt(ETH_USD_LIMIT_SEC)
     mockChainlinkRpc({
       decimals: 8,
       roundId: 100n,
@@ -551,20 +556,22 @@ describe('getFeedStalenessSec [SPRINT-9V V1]', () => {
   const BASE_ETH_USD = '0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70'
   const MAINNET_ETH_USD = '0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419'
 
-  it('a 24h-heartbeat feed → 36h (heartbeat×1.5); raw gate and UI hook AGREE (global ignored when known)', () => {
-    expect(getFeedStalenessSec(BASE_USDC_USD, 3600)).toBe(129600)   // 86400 × 1.5
-    expect(getFeedStalenessSec(BASE_USDC_USD, 90_000)).toBe(129600) // same regardless of caller global
-    expect(getFeedStalenessSec(BASE_USDC_USD.toLowerCase(), 3600)).toBe(129600) // case-insensitive
+  it('a 24h-heartbeat feed → 36h (heartbeat×1.5), one value for every caller', () => {
+    expect(getFeedStalenessSec(BASE_USDC_USD)).toBe(129600)   // 86400 × 1.5
+    expect(getFeedStalenessSec(BASE_USDC_USD.toLowerCase())).toBe(129600) // case-insensitive
   })
 
   it('Base ETH/USD (20-min heartbeat) → 30 min (tightening from the 1h global is fine — more conservative)', () => {
-    expect(getFeedStalenessSec(BASE_ETH_USD, 3600)).toBe(1800) // 1200 × 1.5
+    expect(getFeedStalenessSec(BASE_ETH_USD)).toBe(1800) // 1200 × 1.5
   })
 
-  it('an unknown-heartbeat feed → the caller global fallback (fail-conservative; MAINNET byte-identical)', () => {
-    expect(getFeedStalenessSec(MAINNET_ETH_USD, 3600)).toBe(3600)   // mainnet has no per-feed heartbeat
-    expect(getFeedStalenessSec(MAINNET_ETH_USD, 90_000)).toBe(90_000)
-    expect(getFeedStalenessSec('0x000000000000000000000000000000000000dEaD', 3600)).toBe(3600)
+  // [goal 145] CHANGED EXPECTATION: mainnet ETH/USD has its published heartbeat (3600 s) recorded, so 5400 s, not the
+  // caller's fallback (3600 server / 90000 screen). A feed with no recorded heartbeat gets 60 min for every caller.
+  it('mainnet ETH/USD → 1.5 x its 3600 s heartbeat; a feed with no recorded heartbeat → 60 min', () => {
+    expect(getFeedStalenessSec(MAINNET_ETH_USD)).toBe(5400)
+    expect(CHAINLINK_MAX_STALENESS_SEC).toBe(3600)
+    expect(getFeedStalenessSec('0x000000000000000000000000000000000000dEaD')).toBe(CHAINLINK_MAX_STALENESS_SEC)
+    expect(getFeedStalenessSec('0x02DE28aB3C28A5B1E8236B1069a211b7494F0f35')).toBe(CHAINLINK_MAX_STALENESS_SEC) // mainnet PEPE/USD: not in the directory
   })
 })
 
