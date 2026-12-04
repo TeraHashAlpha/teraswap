@@ -194,4 +194,36 @@ describe('persistOrderChanges: one instance\'s changes, read-modify-write by ord
     await p
     expect(versions(h.stored.get(KEY))).toEqual(['Y:other-tab'])
   })
+
+  // ── [round 3, T2, A115b R2-2] the cancelled mark is never lost ───────────────────────────────────────────────────────────────
+  const withStatus = (id: string, version: string, status: string) => v(id, version, { status })
+  const statuses = (val: unknown) => (val as Array<{ id: string; status?: string }>).map((o) => `${o.id}:${o.status}`)
+
+  it.each(['active', 'executing', 'partially_filled'])(
+    'T2: a %s copy written over a stored `cancelled` one keeps `cancelled` (another tab\'s older copy, or a reopen shown live), and takes the rest',
+    async (live) => {
+      h.stored.set(KEY, [withStatus('X', 'cancelled-here', 'cancelled')])
+      const p = persistOrderChanges({ upserts: [withStatus('X', 'row-2-of-3', live)], removals: [] })
+      await drainNewestFirst()
+      await p
+      expect(statuses(h.stored.get(KEY))).toEqual(['X:cancelled'])
+      expect(versions(h.stored.get(KEY))).toEqual(['X:row-2-of-3'])
+    },
+  )
+
+  it.each(['filled', 'expired', 'error', 'cancelled'])('T2: a %s copy (the server finished it, or a new cancel) replaces the mark', async (finished) => {
+    h.stored.set(KEY, [withStatus('X', 'cancelled-here', 'cancelled')])
+    const p = persistOrderChanges({ upserts: [withStatus('X', 'server', finished)], removals: [] })
+    await drainNewestFirst()
+    await p
+    expect(statuses(h.stored.get(KEY))).toEqual([`X:${finished}`])
+  })
+
+  it('T2: the mark of either stored copy of one order survives the heal of the two into one', async () => {
+    h.stored.set(KEY, [v('R', 'row', { orderHash: '0xAB', status: 'active' }), v('L', 'local', { orderHash: '0xab', status: 'cancelled' })])
+    const p = persistOrderChanges({ upserts: [v('R', 'healed', { orderHash: '0xAB', status: 'active' })], removals: [] })
+    await drainNewestFirst()
+    await p
+    expect(statuses(h.stored.get(KEY))).toEqual(['R:cancelled'])
+  })
 })

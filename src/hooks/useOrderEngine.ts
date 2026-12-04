@@ -295,6 +295,12 @@ export function orderStoreKey(o: Pick<AutonomousOrder, 'id' | 'orderHash'>): str
 }
 
 /**
+ * [round 3, T2, A115b R2-2] The statuses a stored `cancelled` mark gives way to: the server finished the order (filled, expired,
+ * failed = `error`), or the user sent a new cancel. A live status never replaces it (see persistOrderChanges).
+ */
+const ENDS_A_CANCEL_MARK: ReadonlySet<AutonomousOrderStatus> = new Set<AutonomousOrderStatus>(['cancelled', 'filled', 'expired', 'error'])
+
+/**
  * [round 3, T1.2] A store that already holds two copies of one order (round 2 wrote them) is read as one: the first stored copy,
  * which is where round 2 put the row's copy (persistOrderChanges wrote new copies first, and the row's copy came after the one
  * confirmOrder made). A cancelled mark held by either copy stays on the one kept (T2: the mark is never lost). Orders with one copy
@@ -319,12 +325,6 @@ function healDuplicateCopies(copies: readonly AutonomousOrder[]): { copies: Auto
   }
   return { copies: out, healed }
 }
-
-/**
- * [round 3, T2, A115b R2-2] The statuses a stored `cancelled` mark gives way to: the server finished the order (filled, expired,
- * failed = `error`), or the user sent a new cancel. A live status never replaces it (see persistOrderChanges).
- */
-const ENDS_A_CANCEL_MARK: ReadonlySet<AutonomousOrderStatus> = new Set<AutonomousOrderStatus>(['cancelled', 'filled', 'expired', 'error'])
 
 /**
  * [fix/dca-finished-order-shown-incomplete R1 / A115 S-1] One instance's changes to the stored list, by order (orderStoreKey: the
@@ -364,10 +364,16 @@ export async function persistOrderChanges(changes: OrderStoreChanges): Promise<v
       // [round 3, T1] By order: a copy and its row (two ids, one hash) are ONE entry. Every stored copy of an order this write
       // names is replaced by the one copy written, in the first one's place (a second stored copy of it is healed away); a removal
       // drops every copy of that order. No other order's entries are touched.
+      // [round 3, T2, A115b R2-2] The cancelled mark is never lost. A stored `cancelled` copy (any copy of the order) is not
+      // overwritten by a live status: a reopen (the chain said "not cancelled" yet, or could not be asked) and another tab's older
+      // copy change only what is SHOWN. The new copy's other fields (its fill count) are written; the mark gives way only to a
+      // status in ENDS_A_CANCEL_MARK: the server finished the order, or a new cancel. The chain saying cancelled keeps it.
+      const marked = new Set(stored.filter((o) => o.status === 'cancelled').map(orderStoreKey))
       const changed = new Map<string, AutonomousOrder>()
       for (const o of upserts) {
         const k = orderStoreKey(o)
-        if (!removals.has(k)) changed.set(k, o)
+        if (removals.has(k)) continue
+        changed.set(k, marked.has(k) && !ENDS_A_CANCEL_MARK.has(o.status) ? { ...o, status: 'cancelled' } : o)
       }
       const placed = new Set<string>()
       const kept: AutonomousOrder[] = []
@@ -776,7 +782,11 @@ export function useOrderEngine() {
     })
     return out
   }, [])
-  /** Copies the chain does not hold cancelled (or could not be asked about), and the server does not hold finished: live again. */
+  /**
+   * Copies the chain does not hold cancelled (or could not be asked about), and the server does not hold finished: live again.
+   * [round 3, T2] On the screen only: the store keeps the cancelled mark (persistOrderChanges), so the next load asks the chain
+   * again, and a cancel that mined later shows Cancelled then.
+   */
   const reopen = useCallback((wallet: string, hashes: Iterable<string>) => {
     const open = new Set([...hashes].filter((h) => !settledRef.current.has(walletHashKey(wallet, h)) && !isTrusted(wallet, h)))
     if (open.size === 0) return

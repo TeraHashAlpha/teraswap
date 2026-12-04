@@ -468,12 +468,13 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       expect(readsOf(Z.hash)).toBe(1)
       expect(h.chain.reads[0].chainId).toBe(8453) // the order's own chain, its own (V3) executor; a v3 DCA: the hash flag only
       expect(h.chain.reads[0].calls).toEqual([`cancelledOrders(${Z.hash})@0x686b4f812291F4De238E59ED00BA6dD6129e60a0`])
-      expect(progress(await storedCopy(Z.hash))).toBe(liveCount)
+      // CHANGED EXPECTATION (round 3, goal 154c T2, A115b R2-2): THE STORED COPY KEEPS ITS CANCELLED MARK (WITH THE ROW'S COUNT); ONLY THE
+      // SCREEN SHOWS THE ORDER LIVE. Round 2 wrote the reopened copy back as live, so a cancel that mined later was lost from the store.
+      expect(progress(await storedCopy(Z.hash))).toBe(liveCount.replace('active', 'cancelled'))
       expect(transactions()).toBe(0)
       view.unmount()
       await flushOrderWrites()
-      // A reload with the copy planted cancelled again: asked once more (one read per order per load).
-      await plantLocal([Z])
+      // A reload, NOTHING RE-PLANTED (round 3): the stored mark is asked about once more (one read per order per load).
       const again = renderHook(() => useOrderEngine())
       await until(() => expect(progress(pick(again.result.current.orders, Z.hash))).toBe(liveCount))
       expect(readsOf(Z.hash)).toBe(2)
@@ -588,6 +589,77 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       expect(view.result.current.activeOrders).toEqual([])
       expect(readsOf(L.hash)).toBe(readsBefore + 1)
       view.unmount()
+    })
+
+    // ── [round 3, T2, A115b R2-2] the cancelled mark is never lost: a "live" or failed chain answer changes only the screen ──────
+    // Every reload below is a new mount over the store as the previous one left it: NOTHING IS RE-PLANTED. The reload is made with
+    // and without the read signature; the cancel itself is made without one (cancelHere), so its row stays live, as in production.
+    describe.each([['with', 'sign'], ['without', 'refuse']] as const)('T2: the reload %s the read signature', (_label, reloadPrompt) => {
+      /** Every write the mount has made so far has landed: React's effects run (the save effect queues its write), then the queue. */
+      async function written() {
+        await act(async () => {})
+        await flushOrderWrites()
+      }
+      async function reload() {
+        readPromptOnly(reloadPrompt)
+        const view = renderHook(() => useOrderEngine())
+        await until(() => expect(view.result.current.isLoading).toBe(false))
+        return view
+      }
+
+      it('the 60 s check while the cancel is pending (live again, Cancel offered, the store still cancelled), then mined, then a reload: Cancelled', async () => {
+        const { view, readsBefore } = await cancelHere()
+        await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash)) // the minute's read: live
+        expect(readsOf(L.hash)).toBe(readsBefore + 1)
+        await written()
+        expect((await storedCopy(L.hash))?.status).toBe('cancelled') // display only
+        view.unmount()
+        h.chain.cancelled.add(L.hash) // it mines
+        const reads = readsOf(L.hash)
+        const again = await reload()
+        await until(() => expect(readsOf(L.hash)).toBe(reads + 1)) // one read this load
+        await until(() => expect(pick(again.result.current.orders, L.hash)?.status).toBe('cancelled'))
+        expect(again.result.current.activeOrders).toEqual([])
+        expect(transactions()).toBe(1) // the one cancel
+        again.unmount()
+      })
+
+      it('a reload before mining (live again, the store still cancelled), then mined, then a reload: Cancelled', async () => {
+        const { view } = await cancelHere()
+        await written()
+        view.unmount() // before the minute's read
+        const pending = await reload()
+        await until(() => expect(pending.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+        await written()
+        expect((await storedCopy(L.hash))?.status).toBe('cancelled')
+        pending.unmount()
+        h.chain.cancelled.add(L.hash) // it mines
+        const reads = readsOf(L.hash)
+        const again = await reload()
+        await until(() => expect(readsOf(L.hash)).toBe(reads + 1))
+        await until(() => expect(pick(again.result.current.orders, L.hash)?.status).toBe('cancelled'))
+        expect(again.result.current.activeOrders).toEqual([])
+        expect(transactions()).toBe(1)
+        again.unmount()
+      })
+
+      it('a failed chain read (live, labelled, Cancel offered, the store still cancelled), then a reload once the chain answers: Cancelled', async () => {
+        readPromptOnly(reloadPrompt)
+        h.chain.mode = 'fail'
+        h.chain.cancelled.add(Z.hash) // mined, but the read fails
+        const view = await start([Z])
+        await until(() => expect(pick(view.result.current.orders, Z.hash)?.notRefreshed).toBe(true))
+        expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(Z.hash)
+        await written()
+        expect((await storedCopy(Z.hash))?.status).toBe('cancelled')
+        view.unmount()
+        h.chain.mode = 'ok'
+        const again = await reload()
+        await until(() => expect(pick(again.result.current.orders, Z.hash)?.status).toBe('cancelled'))
+        expect(again.result.current.activeOrders).toEqual([])
+        expect(transactions()).toBe(0)
+        again.unmount()
+      })
     })
   })
 })
