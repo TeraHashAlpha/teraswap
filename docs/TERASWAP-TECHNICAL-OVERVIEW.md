@@ -193,7 +193,7 @@ User sends 100 USDC
 
 ---
 
-## 5. Security Architecture (17 Layers)
+## 5. Security Architecture (17 numbered layers; Layer 5 does not run)
 
 ### Layer 1 — Smart Contract Security
 
@@ -247,22 +247,22 @@ Before wallet signature, users see a decoded transaction preview:
 
 CoW Protocol skips this (EIP-712 wallet dialog is already structured).
 
-### Layer 5 — Post-Execution Balance Validation (P45)
+### Layer 5 — Post-Execution Balance Validation (P45): NOT WIRED, does not run
+
+**Today:** the validator is not wired. Nothing calls it. `/api/monitor/validate-execution`, its one caller, answers 404 with an empty body on every method since PR #736. No P45 comparison runs after a swap or an order execution, so this layer raises no alert and disables no source.
 
 **Inspired by:** Rhea Finance exploit (April 2026, $7.6M) — pre-trade validation without post-trade enforcement.
 
-After each swap execution, an advisory validator compares actual output against expected minimum:
+The module `src/lib/post-execution-validator.ts` and its unit tests stay in the repository. The table is what its code would do if something called it:
 
-| Severity | Condition | Action |
-|----------|-----------|--------|
-| `ok` | actual ≥ expected | Log only |
-| `warning` | actual 0-2% below expected | Telegram INFO alert |
-| `critical` | actual >2% below expected | **P0 alert** (all channels) + **auto-disable source** |
-| `unknown` | RPC failure | Log, no action |
+| Severity | Condition | What the code would do |
+|----------|-----------|------------------------|
+| `ok` | actual ≥ expected minimum | Write a KV audit record |
+| `warning` | actual up to 2% below the expected minimum | Write a KV audit record (the module sends no alert for this case) |
+| `critical` | actual more than 2% below the expected minimum, or the transaction reverted | Write a KV audit record, force-disable the source, emit a state-transition alert |
+| `unknown` | the receipt or the output could not be read | Return the reason (the module sends no alert for this case) |
 
-**Extraction method:** Primary — parse ERC-20 `Transfer` events from TX receipt. Fallback — `balanceOf` delta if no Transfer logs.
-
-**Non-blocking:** Validation is advisory. The executor is never blocked. The validator is the last line of defense, not a gate.
+**Extraction method (in the module):** Primary — parse ERC-20 `Transfer` events from the TX receipt. Fallback — `balanceOf` delta if no Transfer logs.
 
 ### Layer 6 — Source Health Monitoring (60s cadence)
 
@@ -463,7 +463,7 @@ Seven reasons that block auto-recovery and trigger immediate full fan-out:
                     │  /api/swap ──────── 11 DEX Adapters         │
                     │  /api/orders ────── Supabase (storage)      │
                     │  /api/rpc ──────── Ethereum RPC Proxy       │
-                    │  /api/monitor/* ── Health + Validation      │
+                    │  /api/monitor/* ── Health                   │
                     │  /api/admin/* ──── Kill Switch              │
                     │  /api/telegram/* ─ Bot Webhook              │
                     │  /status ──────── Public Dashboard          │
@@ -478,8 +478,8 @@ Seven reasons that block auto-recovery and trigger immediate full fan-out:
 │  FeeCollector    │  │  Source states        │  │  Worker cron (60s) │
 │  OrderExecutor   │  │  Alert dedup          │  │  DNS + CDN         │
 │  11 DEX Routers  │  │  Tick lock            │  │  TLS termination   │
-│  Chainlink Oracle│  │  Execution audit      │  │  Security headers  │
-│                  │  │  Circuit breaker      │  │                    │
+│  Chainlink Oracle│  │  Circuit breaker      │  │  Security headers  │
+│                  │  │                       │  │                    │
 └──────────────────┘  └──────────────────────┘  └────────────────────┘
           │
           ▼
@@ -489,7 +489,7 @@ Seven reasons that block auto-recovery and trigger immediate full fan-out:
 │  H1: Health checks (10 sources, parallel)                        │
 │  H2: TLS fingerprint + DNS record validation                    │
 │  H5: Quorum cross-check (every 5th tick, IQR + median)          │
-│  P45: Post-execution balance validation                          │
+│  P45: Post-execution validation: NOT WIRED, does not run         │
 │  P46: Circuit breaker (majority + cascade detection)             │
 │  P47: On-chain event monitor (eth_getLogs, admin ops = critical) │
 │  H6: Telegram bot (alerts + operator commands)                   │

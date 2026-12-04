@@ -4,8 +4,8 @@
  * while nothing calls the validator (src/lib/post-execution-validator.ts stays in the repo, uncalled).
  *
  * Two reads, because each misses what the other sees:
- *   - every string and JSX text in the UI trees and in src/hooks, src/lib, src/config (comments are not read), so copy
- *     behind a wallet state or a modal, or built in a hook, counts;
+ *   - every string and JSX text in every non-test source under src (comments are not read), so copy behind a wallet state
+ *     or a modal, in the help text, or built in a hook, counts. Left out: src/app/api and the validator. No allow-list;
  *   - the rendered text of both landings and both Docs pages, so a phrase split across elements counts.
  *
  * [fix/remove-permit2, owner 2026-11-29] TeraSwap does not use Permit2, so no visible surface of v1 or v2 may say it does.
@@ -69,9 +69,11 @@ const ROOT = process.cwd()
 const noop = () => {}
 
 /** A verb that claims a check was made (not the bare imperative "check", which is an instruction to the reader). */
-const CHECK_VERB = String.raw`(?:verif|validat|compar|monitor|audit|reconcil)\w*|check(?:s|ed|ing)\b|we check\b`
-/** A moment after the trade. */
-const AFTER_TRADE = String.raw`\b(?:after|once) (?:the |your |each |every |a )?(?:swap|trade|execution|fill|settlement)s?\b`
+const CHECK_VERB = String.raw`(?:verif|validat|compar|monitor|audit|reconcil)\w*|check(?:s|ed|ing)\b|we check\b|double[\s-]?check\w*|(?:make|makes|made|making) sure\b`
+/** The trade, as the object of "after" or "once". */
+const TRADE_NOUN = String.raw`(?:the |your |each |every |a )?(?:swap|trade|execution|fill|settlement|transaction)s?`
+/** A moment after the trade: after / once the trade, "it settles" / "it lands", or "confirmation". */
+const AFTER_TRADE = String.raw`\b(?:after|once) (?:${TRADE_NOUN}|it (?:settles|lands)|(?:the )?confirmation)\b`
 
 /**
  * The wording of the retired claim: its name, its stage, its number's noun and its two effects, and (round 2) the
@@ -247,17 +249,10 @@ function plannedMethods(source: string): string[] {
 
 // ── Visible surfaces ─────────────────────────────────────────────────────────
 
-const UI_SOURCES = [
-  ...walk('src/components', /\.tsx?$/),
-  ...walk('src/ui', /\.tsx?$/),
-  // src/app/api answers machines, not visitors; the validator's own route lives there.
-  ...walk('src/app', /\.tsx?$/).filter((f) => !f.startsWith('src/app/api/')),
-  // Copy the UI gets from elsewhere: hooks (toasts, labels), lib (reasons, messages, constants), config (the claims module).
-  // The validator itself is the one file allowed to describe what it does.
-  ...walk('src/hooks', /\.tsx?$/),
-  ...walk('src/lib', /\.tsx?$/).filter((f) => f !== VALIDATOR),
-  ...walk('src/config', /\.tsx?$/),
-]
+// All of src, so a new folder is read without being listed here: screens, help text, hooks, lib, config, contexts.
+// src/app/api answers machines, not visitors (the validator's own route lives there). The validator itself is the one
+// file allowed to describe what it does.
+const UI_SOURCES = walk('src', /\.tsx?$/).filter((f) => !f.startsWith('src/app/api/') && f !== VALIDATOR)
 const PUBLIC_TEXT = walk('public', /\.(?:json|txt|html|webmanifest|md)$/)
 
 afterEach(cleanup)
@@ -268,7 +263,7 @@ describe('guard: no post-execution claim while nothing calls the validator', () 
     expect(CALLERS).toEqual([])
   })
 
-  it.runIf(CALLERS.length === 0)('no string or JSX text in the v1 / v2 UI sources, src/hooks, src/lib or src/config claims it', () => {
+  it.runIf(CALLERS.length === 0)('no string or JSX text in any UI source under src claims it', () => {
     expect(UI_SOURCES.length).toBeGreaterThan(400)
     for (const must of [
       'src/components/LandingBelowFold.tsx',
@@ -280,9 +275,18 @@ describe('guard: no post-execution claim while nothing calls the validator', () 
       'src/lib/constants.ts',
       'src/lib/api.ts',
       'src/config/product-claims.ts',
+      // help text and the swap screens, and code outside the six trees the guard used to list
+      'src/lib/help-content.ts',
+      'src/components/HelpDrawer.tsx',
+      'src/ui/v2/shell/HelpDrawer.tsx',
+      'src/components/SwapBox.tsx',
+      'src/ui/v2/swap/SwapCard.tsx',
+      'src/contexts/ThemeContext.tsx',
+      'src/proxy.ts',
     ]) {
       expect(UI_SOURCES).toContain(must)
     }
+    expect(UI_SOURCES.filter((f) => f.startsWith('src/app/api/') || /\.test\.|__tests__|\/test-utils\//.test(f))).toEqual([])
     expect(UI_SOURCES).not.toContain(VALIDATOR)
     const hits = UI_SOURCES.flatMap((rel) => {
       const source = readFileSync(join(ROOT, rel), 'utf8')
@@ -434,6 +438,26 @@ describe('the guard itself (so a green run means something)', () => {
     }
   })
 
+  it('flags the wordings A112b R2-4 found unmatched, verb before or after the moment', () => {
+    for (const reworded of [
+      'We verify your output after the transaction.',
+      'Once each transaction is mined, we check the amount.',
+      'We compare what you got after it settles.',
+      'Once it settles, the price is verified.',
+      'The price is validated after it lands.',
+      'Once it lands we audit the fill.',
+      'Every route is monitored after confirmation.',
+      'After the confirmation, balances are reconciled.',
+      'We double-check your balance after the swap.',
+      'Double check: once the trade settles',
+      'After each swap, we make sure the price was fair.',
+      'The app makes sure you were paid after it lands.',
+      'Making sure, after the transaction, that nothing was lost',
+    ]) {
+      expect(claimsIn([reworded]), reworded).toHaveLength(1)
+    }
+  })
+
   it('leaves the pre-trade copy alone', () => {
     expect(
       claimsIn([
@@ -444,6 +468,11 @@ describe('the guard itself (so a green run means something)', () => {
         'Check your wallet after the swap.',
         'Every quote is checked against Chainlink price feeds before execution.',
         'You received 1,000 USDC',
+        'Double-check the address before you send.',
+        'Make sure you have enough ETH for gas.',
+        'Make sure the amount is right. After the transaction you can see it in your wallet.',
+        'Your transaction was sent. Waiting for confirmation.',
+        'We check the price before your transaction.',
       ]),
     ).toEqual([])
   })

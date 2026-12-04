@@ -117,7 +117,7 @@ export interface ChainBuildDeps {
   seeds: Map<string, SeedToken>
   cores: CoreToken[]
   config: PipelineConfig
-  categoryFor: (chainId: number, address: string, symbol: string) => string
+  categoryFor: (chainId: number, address: string, symbol: string, name: string) => string
   logoFor: (chainId: number, address: string, symbol: string) => string
   log: (msg: string) => void
   /** [fix/token-search-ranking-squatting Task 3] The chain's PREVIOUSLY-committed catalog

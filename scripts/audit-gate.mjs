@@ -10,8 +10,12 @@
  *     `expires` is INVALID (blocks) unless it is explicitly `noPatch: true` with a `reviewDate`.
  *     The rules live in scripts/audit-gate-lib.mjs (unit-tested in audit-gate.test.mjs).
  *   - WARNS (does not fail) when an allowlist entry is stale (its fix has aged past
- *     min-release-age and should now be converted to an `overrides` pin), or when an
- *     allowlisted advisory is no longer present (entry can be deleted).
+ *     min-release-age and should now be converted to an `overrides` pin), when an
+ *     allowlisted advisory is no longer in the root lockfile's audit (entry can be deleted), or
+ *     when it is still there below high (the gate does not use the entry; it is NOT resolved).
+ *
+ * It also FAILS (exit 1, "the audit did not run") when `npm audit` itself failed: no output, output that is not JSON, an `error`
+ * report, or no `vulnerabilities` object. Such a run checked nothing, so it must never read as a pass.
  *
  * The allowlist exists ONLY for fixes that are published but temporarily un-installable
  * under .npmrc `min-release-age=7`. It never silences an un-triaged finding: anything not
@@ -20,7 +24,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { evaluateAllowlist, expiredLine, invalidLine, isIsoDate } from "./audit-gate-lib.mjs";
+import { didNotRunLine, evaluateAllowlist, expiredLine, invalidLine, isIsoDate, readAuditReport } from "./audit-gate-lib.mjs";
 
 const ROOT = new URL("../", import.meta.url);
 const allowlist = JSON.parse(readFileSync(new URL("audit-allowlist.json", ROOT), "utf8"));
@@ -28,7 +32,10 @@ const allow = allowlist.allow || [];
 
 // npm audit exits non-zero when vulnerabilities exist — capture stdout regardless.
 // Static argv + no shell (execFileSync): no command-injection surface.
-let raw = "{}";
+// [chore/audit-gate-ws] What came back is judged by readAuditReport, not assumed: a failed audit leaves `raw` empty or an error
+// report, and that used to read as "no advisories". `how` only describes the run in the failure message.
+let raw = "";
+let how = "";
 try {
   raw = execFileSync("npm", ["audit", "--json"], {
     cwd: fileURLToPath(ROOT),
@@ -37,29 +44,30 @@ try {
     stdio: ["ignore", "pipe", "ignore"],
   });
 } catch (err) {
-  raw = err.stdout || "{}";
+  raw = typeof err.stdout === "string" ? err.stdout : "";
+  how = typeof err.status === "number" ? `exit ${err.status}` : /^[A-Z0-9_]{1,40}$/.test(String(err.code)) ? String(err.code) : "did not finish";
 }
 
 // [fix/script-stdout-truncated-on-exit] The gate returns its exit code instead of calling process.exit: a failing run prints one
 // block per blocking advisory on stderr, and process.exit drops what a slow pipe has not taken yet.
 function run() {
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    console.error("audit-gate: could not parse `npm audit --json` output — failing closed.");
+  const report = readAuditReport(raw);
+  if (!report.ok) {
+    console.error(didNotRunLine(how ? `${report.reason} (${how})` : report.reason));
     return 1;
   }
+  const data = report.data;
 
   const BLOCKING = new Set(["high", "critical"]);
-  const found = new Map(); // GHSA id -> { pkg, severity, url, title }
+  const found = new Map(); // GHSA id -> { pkg, severity, url, title }; high/critical only: this decides the verdict
+  const reported = new Map(); // GHSA id -> severity, at ANY severity: only for the wording of the nudges below
   for (const vuln of Object.values(data.vulnerabilities || {})) {
     for (const via of vuln.via || []) {
-      if (typeof via === "object" && BLOCKING.has(via.severity)) {
-        const id = (via.url || "").split("/").pop() || String(via.source);
-        if (!found.has(id)) {
-          found.set(id, { pkg: via.name, severity: via.severity, url: via.url, title: via.title });
-        }
+      if (typeof via !== "object") continue;
+      const id = (via.url || "").split("/").pop() || String(via.source);
+      reported.set(id, via.severity);
+      if (BLOCKING.has(via.severity) && !found.has(id)) {
+        found.set(id, { pkg: via.name, severity: via.severity, url: via.url, title: via.title });
       }
     }
   }
@@ -90,8 +98,15 @@ function run() {
         `  ⚠ STALE     ${a.package} (${a.id}) aged in on ${a.ageInOn} — replace this allowlist entry with an \`overrides\` pin "${a.package}": "${a.fixedIn}".`
       );
     }
-    if (!found.has(a.id)) {
-      console.log(`  ⓘ RESOLVED  ${a.package} (${a.id}) no longer appears in npm audit — delete this allowlist entry.`);
+    if (found.has(a.id)) continue;
+    if (reported.has(a.id)) {
+      console.log(
+        `  ⓘ NOT BLOCKING  ${a.package} (${a.id}) is still in npm audit as ${reported.get(a.id)} — the gate blocks only high/critical, so it does not use this entry. Not resolved.`
+      );
+    } else {
+      console.log(
+        `  ⓘ RESOLVED  ${a.package} (${a.id}) no longer appears in npm audit of the root lockfile — delete this allowlist entry. The gate audits no other lockfile: if the entry names one, check it first.`
+      );
     }
   }
 

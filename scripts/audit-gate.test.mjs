@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryStatus, evaluateAllowlist, isIsoDate } from "./audit-gate-lib.mjs";
+import { entryStatus, evaluateAllowlist, isIsoDate, readAuditReport } from "./audit-gate-lib.mjs";
 
 const TODAY = "2026-11-02";
 const ID = "GHSA-aaaa-bbbb-cccc";
@@ -71,8 +71,8 @@ beforeAll(() => {
   mkdirSync(join(tree, "scripts"));
   mkdirSync(join(tree, "bin"));
   for (const f of ["audit-gate.mjs", "audit-gate-lib.mjs"]) copyFileSync(join(here, f), join(tree, "scripts", f));
-  // Stub npm: print the canned audit JSON and exit non-zero like the real `npm audit`.
-  writeFileSync(join(tree, "bin", "npm"), '#!/bin/sh\ncat "$AUDIT_GATE_TEST_AUDIT_JSON"\nexit 1\n');
+  // Stub npm: print the canned audit JSON and exit non-zero like the real `npm audit` (AUDIT_GATE_TEST_AUDIT_EXIT overrides the code).
+  writeFileSync(join(tree, "bin", "npm"), '#!/bin/sh\ncat "$AUDIT_GATE_TEST_AUDIT_JSON"\nexit "${AUDIT_GATE_TEST_AUDIT_EXIT:-1}"\n');
   chmodSync(join(tree, "bin", "npm"), 0o755);
   writeFileSync(
     join(tree, "audit.json"),
@@ -166,9 +166,136 @@ describe("audit-gate script — allowlist expiry", () => {
     expect(r.out).toContain("RESOLVED");
   });
 
+  // [chore/audit-gate-cross-spawn] the gate collects only high/critical for its VERDICT, but "resolved" is a claim about the
+  // whole `npm audit` report: an advisory still listed at a lower severity must never be offered for deletion as resolved.
+  it.each(["moderate", "low", "info"])("an advisory still in npm audit as %s is not called resolved, and does not block", (severity) => {
+    writeFileSync(
+      join(tree, "audit-lower.json"),
+      JSON.stringify({
+        vulnerabilities: {
+          pkgx: { via: [{ name: "pkgx", severity, url: `https://github.com/advisories/${ID}`, title: "t", source: 1 }] },
+          parent: { via: ["pkgx"] },
+        },
+      }),
+    );
+    for (const expires of ["2026-11-22", "2026-11-01"]) {
+      const r = runGate([entry({ expires })], { auditFile: "audit-lower.json" });
+      expect(r.out).toContain(
+        `NOT BLOCKING  pkgx (${ID}) is still in npm audit as ${severity} — the gate blocks only high/critical, so it does not use this entry. Not resolved.`,
+      );
+      expect(r.out).not.toContain("RESOLVED");
+      expect(r.out).not.toContain("no longer appears");
+      expect(r.out).not.toContain("delete this allowlist entry");
+      // the policy is what it was: lower severities are neither counted nor blocking, listed or not.
+      expect(r.out).toContain("0 high/critical advisories present, 0 allowlisted, 0 blocking.");
+      expect(r.code).toBe(0);
+    }
+    expect(runGate([], { auditFile: "audit-lower.json" }).code).toBe(0);
+  });
+
+  it("RESOLVED says which lockfile was audited: an entry may be about another one", () => {
+    const r = runGate([entry({ expires: "2026-11-22" })], { auditFile: "audit-none.json" });
+    expect(r.out).toContain(
+      `RESOLVED  pkgx (${ID}) no longer appears in npm audit of the root lockfile — delete this allowlist entry. The gate audits no other lockfile: if the entry names one, check it first.`,
+    );
+    expect(r.out).not.toContain("NOT BLOCKING");
+  });
+
   it("AUDIT_GATE_TODAY cannot un-expire an entry in CI", () => {
     const r = runGate([entry({ expires: "2026-11-01" })], { env: { CI: "true", AUDIT_GATE_TODAY: "2026-01-01" } });
     expect(r.code).toBe(1);
     expect(r.err).toContain(`EXPIRED allowlist entry ${ID}`);
+  });
+});
+
+// [chore/audit-gate-ws] 2026-12-01: a stub `npm audit` that printed a registry-error JSON and exited 1 gave `0 high/critical ... PASSED`.
+// The gate's verdict is only worth something if the audit ran: any other shape of answer fails closed and says so.
+const DID_NOT_RUN = "audit-gate FAILED — the audit did not run:";
+
+describe("audit-gate-lib readAuditReport", () => {
+  it("accepts the report npm prints with and without advisories", () => {
+    expect(readAuditReport(JSON.stringify({ auditReportVersion: 2, vulnerabilities: {} })).ok).toBe(true);
+    expect(readAuditReport(JSON.stringify({ vulnerabilities: { a: { via: [] } } })).ok).toBe(true);
+  });
+
+  it.each([
+    ["empty output", ""],
+    ["whitespace only", " \n"],
+    ["text that is not JSON", "npm ERR! network"],
+    ["JSON that is not an object", "[]"],
+    ["JSON null", "null"],
+    ["an error report", JSON.stringify({ error: { code: "ENOTFOUND", summary: "request failed" } })],
+    ["an error report next to a vulnerabilities key", JSON.stringify({ error: { code: "E500" }, vulnerabilities: {} })],
+    ["JSON without a vulnerabilities key", JSON.stringify({ message: "ok" })],
+    ["vulnerabilities that is not an object", JSON.stringify({ vulnerabilities: [] })],
+  ])("refuses %s", (_name, raw) => {
+    const r = readAuditReport(raw);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toEqual(expect.any(String));
+  });
+
+  it("names the npm error code, and only a code-shaped one", () => {
+    expect(readAuditReport(JSON.stringify({ error: { code: "ENOTFOUND" } })).reason).toContain("ENOTFOUND");
+    const odd = readAuditReport(JSON.stringify({ error: { code: "https://user:pw@host/x", summary: "s" } })).reason;
+    expect(odd).not.toContain("pw@host");
+  });
+});
+
+describe("audit-gate script — the audit did not run", () => {
+  const cases = [
+    // shape 1: npm audit exits non-zero and prints no JSON at all
+    ["a non-zero exit with no JSON", "empty.json", "1"],
+    // shape 2: npm audit prints nothing and exits 0
+    ["empty output with exit 0", "empty.json", "0"],
+    // shape 3: npm audit prints its error report
+    ["a JSON error report", "error.json", "1"],
+    ["a JSON error report with exit 0", "error.json", "0"],
+    ["text that is not JSON", "garbage.txt", "1"],
+    ["JSON with no vulnerabilities key", "nokey.json", "0"],
+  ];
+
+  beforeAll(() => {
+    writeFileSync(join(tree, "empty.json"), "");
+    writeFileSync(
+      join(tree, "error.json"),
+      JSON.stringify({ message: "x", error: { code: "ENOTFOUND", summary: "request to the registry failed", detail: "" } }),
+    );
+    writeFileSync(join(tree, "garbage.txt"), "npm ERR! network request failed\n");
+    writeFileSync(join(tree, "nokey.json"), JSON.stringify({ message: "ok" }));
+  });
+
+  it.each(cases)("%s: exit 1, says the audit did not run, never PASSED", (_name, auditFile, exit) => {
+    // an allowlist that would otherwise pass everything: only the missing audit can fail this run
+    const r = runGate([entry({ expires: "2026-11-22" })], { auditFile, env: { AUDIT_GATE_TEST_AUDIT_EXIT: exit } });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(DID_NOT_RUN);
+    expect(r.err).toContain("No advisory was checked.");
+    expect(r.out).not.toContain("audit-gate PASSED");
+    expect(r.out).not.toContain("RESOLVED");
+  });
+
+  it("names the npm error code from a JSON error report", () => {
+    const r = runGate([], { auditFile: "error.json" });
+    expect(r.err).toContain("ENOTFOUND");
+  });
+
+  it("the normal case is unchanged: advisories present and exit 1 still reach the verdict", () => {
+    const r = runGate([entry({ expires: "2026-11-22" })], { env: { AUDIT_GATE_TEST_AUDIT_EXIT: "1" } });
+    expect(r.code).toBe(0);
+    expect(r.err).not.toContain(DID_NOT_RUN);
+    const clean = runGate([], { auditFile: "audit-none.json", env: { AUDIT_GATE_TEST_AUDIT_EXIT: "0" } });
+    expect(clean.code).toBe(0);
+    expect(clean.out).toContain("audit-gate PASSED");
+  });
+
+  it("npm itself missing is also an audit that did not run", () => {
+    writeFileSync(join(tree, "audit-allowlist.json"), JSON.stringify({ allow: [] }));
+    const r = spawnSync(process.execPath, [join(tree, "scripts", "audit-gate.mjs")], {
+      encoding: "utf8",
+      env: { PATH: join(tree, "no-such-bin"), AUDIT_GATE_TODAY: TODAY },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(DID_NOT_RUN);
+    expect(r.stdout).not.toContain("audit-gate PASSED");
   });
 });

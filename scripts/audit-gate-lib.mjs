@@ -77,3 +77,39 @@ export function expiredLine(id, date) {
 export function invalidLine(id, detail) {
   return `INVALID allowlist entry ${id} — ${detail}`;
 }
+
+/**
+ * [chore/audit-gate-ws] The gate's verdict ("no un-allowlisted high/critical") only means something if `npm audit` ran. npm exits
+ * non-zero both when it FOUND advisories (valid report on stdout) and when it FAILED (registry error: an `error` report, or nothing
+ * at all), so the exit code cannot tell them apart; the shape of the report does. A report is a JSON object with a `vulnerabilities`
+ * object (empty when clean) and no `error`. Anything else is an audit that did not run.
+ *
+ * @param {string} raw  what `npm audit --json` wrote to stdout
+ * @returns {{ok: true, data: object} | {ok: false, reason: string}}
+ */
+export function readAuditReport(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return { ok: false, reason: "npm audit printed nothing" };
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: "npm audit output is not JSON" };
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, reason: "npm audit output is not a JSON object" };
+  }
+  if (data.error) {
+    // Only a code-shaped value is echoed (ENOTFOUND, E500): never free text from the registry or a URL.
+    const code = data.error && typeof data.error.code === "string" ? data.error.code : "";
+    return { ok: false, reason: `npm audit reported an error${/^[A-Za-z0-9_.-]{1,40}$/.test(code) ? ` (${code})` : ""}` };
+  }
+  const v = data.vulnerabilities;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    return { ok: false, reason: "npm audit output has no `vulnerabilities` object" };
+  }
+  return { ok: true, data };
+}
+
+export function didNotRunLine(reason) {
+  return `audit-gate FAILED — the audit did not run: ${reason}. No advisory was checked.`;
+}

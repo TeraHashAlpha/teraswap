@@ -69,7 +69,9 @@ TeraSwapOrderExecutor v2 deployed with all audit findings resolved.
   (Sprints 43–45 + 9C), per-chain Uniswap V3 registry, FeeCollector + routers whitelisted on Base,
   gas/fee in ETH+USD, Base/mainnet UI parity (9E). **11 sources incl. Bebop** (ADR-010, 9D; was 12 — Odos permanently disabled 2026-07-30, vendor shutdown).
   **Safety/oracle gates chain-aware** (9G: Chainlink + L2 sequencer, DefiLlama >$10k guard,
-  post-execution validator, server-side activation gate — all per-chain; rule #9 satisfied on Base).
+  server-side activation gate — all per-chain; rule #9 satisfied on Base. 9G also made the
+  post-execution validator chain-aware, but today the validator is not wired: nothing calls it,
+  and its route answers 404 since PR #736).
   **Source-execution fixed** (9H: Velora/Augustus V6.2 Curve selectors, Bebop fail-soft).
   Verified in prod: Velora + Kyber execute, multi-source Compare + USD, mainnet byte-identical.
 - [ ] Arbitrum support (adapt FeeCollector + aggregation APIs) — next chain
