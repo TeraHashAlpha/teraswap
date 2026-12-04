@@ -122,3 +122,45 @@ tsconfig.json, the A115 audit's probes and c4.js (~/ts-worktrees/audit-a115.logs
 3. Cancel differential: the audit's own probe (A115 hook.probe.test.ts check 4, unchanged, run from src/zz-a115 and removed after) on origin/main 4bc9967e and on 3afe71dc (the app code of 4a893542): 14 live-order cases (Cancel of each of 5 live orders, v2 and v3, DCA and Limit, x2 read-auth states; Cancel All, 2 order sets x2) give the same plan and the same wallet calls (address, function, args, chainId, typed-data domain and message), once the fixture's wall-clock expiry is masked (fixture.ts:18 `Date.now() + 30 d`; the runs were 15 s apart; no other field differs). Degraded pre-cancel read: main opens the review at ~24 ms whatever the server does (it has no pre-read); the branch: 500, offline and 8 wrong bodies (an executed row of another hash included) ~25 ms, slow 5 s and 30 s at 4021 / 4023 ms, never at 4 s.
 4. Screenshots: e2e/live-order-fills/finished-dca.pw.ts scenarios c and d (new, local only) on a production build of 3afe71dc's app code (the 4 DCA build vars; 4a893542 changes only the spec), 8/8 passed with a and b rerun as in round 1. The first tab confirms Cancel (the stub wallet returns the hash), the row stays live at 1 of 3, a new tab with no read signature and every prompt refused; the stub chain answers `cancelledOrders[hash]` in the app's Multicall3 eth_call. c, never mined (flag false), v1 and v2: "ACTIVE", "Last known: 1 of 3 buys. Could not be refreshed.", Cancel offered and pressed: the review opens, not confirmed; 2 chain reads (the load, the click). d, mined (flag true): "CANCELLED", Remove, no Cancel; 1 chain read. Both: the one refused read prompt as before, 0 transactions in the new tab. 30 PNG + 8 JSON in `~/ts-worktrees/dca-finished-order-shown-incomplete.logs/r2/shots/` (not committed), e.g. `after-v1-c-2-new-tab-row-still-live.png`, `after-v2-d-2-new-tab-row-still-live.png`.
 5. CHANGED EXPECTATIONS (round 2): R2's only, in CAPITALS in the test files and in the notes above (finished-orders.test.ts x2; useOrderEngine.finished-dca.test.ts "a copy cancelled here while its row is still live" x2); every other changed test file has new cases or harness changes only (notes above). Verify: `scripts/agent-verify.sh --codeql` ONCE on 4a893542, 15:45:10Z to 15:53:47Z, started at load 1.88 (awk `$2+0 < 10`, tested first: 15.66 WAIT, 9.5 GO): PASS, suite 12690 passed 0 failed (601 files), lint-delta errors +0 warnings +0 (87/87), tsc 0, build ok, v1-css ok, v1v2-parity 123/0, rpc-budget 36/0, codeql security-extended head 11 base 11 new 0 (pack 2.5.0, CLI 2.27.5). SHAs: code 4a893542 (round 2: b774ea5a R1, 4bfd2d0c R2, dcfa03b6 R3+R4, 49135bc2 R5, 3afe71dc R6, 4a893542 evidence spec); docs = the commit adding this section. diff --stat ef77907e..4a893542: 195 files, +20723 -907, of which the origin/main merge a87311b9 brings 166 files, +18524 -812; the round's own a87311b9..4a893542: 30 files, +2199 -95. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/dca-finished-order-shown-incomplete. NOT verified: production, a real wallet, a real chain (the executor reads ran on stubs: vitest fakes, the e2e JSON-RPC stub), CI, Cancel All and the busy state in a browser, the 60 s own-cancel read in a browser.
+
+# Round 3 (goal 154c, audit A115b blocked 0C/4H at a8ab81bc)
+
+Binding: `~/Desktop/teraswap-architect-pack/goals/154c-details.md` (T1 to T5); 154b and 154 where 154c does not change them.
+`git merge origin/main`: "Already up to date" (origin/main 4bc9967e was merged at a87311b9). `npm ci`: exit 0.
+
+## Checklist (round 3)
+- [ ] Before code: the id list and the store-writer list (below; evidence 1)
+- [ ] T1 one order = one stored copy, by orderHash (lower case); duplicates healed on load; fixtures with different ids
+- [ ] T2 the cancelled mark is never lost (reopen is display only); reloads without re-planting
+- [ ] T3 nothing of wallet A under wallet B (owner filter; own-cancel timers do nothing after a wallet or chain change)
+- [ ] T4 the pre-cancel fresh read, tested with and without the read signature (kills B6)
+- [ ] T5 R2-6 reopen right after the 60 s check (kills B12); R2-7 rpc-budget with a cancelled copy against a live row
+- [ ] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
+
+## Round 3 lists, made before any code (U = src/hooks/useOrderEngine.ts at 4a893542; evidence 1)
+Where the hook compares, finds, merges or removes orders by `id`, and whether it must become orderHash:
+- U:321-327 persistOrderChanges `byId` / `removals.has(o.id)` / `byId.get(o.id)`: MUST (R2-1's cause: a local copy and its row are two ids).
+- U:592 `storedByIdRef`, filled U:926, read and set U:977-978, deleted U:983 (the save record): MUST.
+- U:593 `removedIdsRef`, U:981-983 removals handed to persist, U:1775 added by removeOrder: MUST (the store's removal). The dismissed
+  list `teraswap_dismissed_orders` (U:352-361, U:1773) stays by id: it is REMOVE's own record, and REMOVE's behaviour is not this round's.
+- U:933-934 load merge-guard (`seen` of prev ids, local copies whose id is not seen): MUST.
+- U:946, U:1813 `remote.filter(o => !dismissed.includes(o.id))`: stays id (the dismissed list, as above; R2-5 is not in this round).
+- U:1366-1370, U:1380-1384 confirmOrder `o.id === orderId`: stays id. The copy is made there with a fresh crypto.randomUUID, and no read
+  tracks a `signing` copy (trackedHashesKey U:1021), so nothing can replace its id before these two maps.
+- U:1398 cancelOrder `orders.find(o => o.id === orderId)`: stays id. The screens pass the clicked row's id, from this same list (no
+  screen change is allowed); after T1 the list holds one copy per hash.
+- U:1650-1654 confirmCancel (one order) `o.id === orderId`: MUST. Under T1 a read that sees the row gives the copy the row's id, which
+  can happen between the review and Confirm.
+- U:1742-1747 confirmCancel (Cancel All) `affectedIds.has(o.id)`: MUST, same reason.
+- U:1763, U:1776 removeOrder find/filter of the clicked row: stay id (the screen's id; one copy per hash); its store removal: MUST (above).
+- Not comparisons: U:661 the fill event's `orderId: f.id`, U:1407 / U:1499 `beginCancelCheck` (the key the screen compares with its own
+  row's id), every `setLatestEvent({ orderId })`: stay.
+- lib/order-engine/finished-orders.ts already matches by order_hash: applyServerRows :53-57, keepCancelledCopies :95-97,
+  cancelledAgainstLive :101-103 (T1 adds: the row's id replaces the copy's id there).
+Every place that writes the store (`teraswap_orders_v4`; no other module names the key):
+- U:281-285 saveOrders (whole list): only the one-time v3 to v4 migration (U:239) and tests.
+- U:312-333 persistOrderChanges (read-modify-write inside enqueueWrite and the Web Lock): called only by the save effect U:967-985.
+- The save effect U:967-985 writes after any `orders` change once the load has run, so every setOrders is a store write: U:659
+  applyRows (poll, public reads, pre-cancel read), U:728 reopen, U:742 markCancelled, U:907 no wallet (`[]`, before load: never
+  written), U:931 load, U:951 signed load, U:1231 / U:1366 / U:1380 confirmOrder, U:1650 / U:1743 confirmCancel, U:1762 removeOrder,
+  U:1815 requestOrdersReadAuth.
