@@ -215,10 +215,11 @@ const FEED_HEARTBEAT_SEC: Record<string, number> = {
   '0x3f3f5df88dc9f13eac63df89ec16ef6e7e25dde7': 255,   // USDT/USD
   '0xd0c7101eacbb49f3decccc166d238410d6d46d57': 86400, // WBTC/USD
   // ── Ethereum mainnet (1) [FIX-MAINNET-FEED-REMEDIATION] ──
-  // The header above says mainnet feeds are deliberately omitted because the 1h global matches
-  // mainnet MAJORS' ~1h heartbeat. That reasoning holds for ETH/USD, BTC/USD and the stablecoins
-  // (all 3600s, still omitted, still on the global) — but NOT for these long-tail feeds, which
-  // Chainlink publishes at a 86400s (24h) heartbeat. Judged against the 3600s global they read as
+  // When these six were added, the other mainnet feeds were left out on the belief that the 1h global
+  // matched mainnet MAJORS' ~1h heartbeat. These long-tail feeds were the first exception:
+  // Chainlink publishes them at a 86400s (24h) heartbeat. [goal 145] The belief was wrong for the
+  // stablecoins too (USDC 82800s, USDT 86400s): every listed mainnet feed is now recorded (the header
+  // above, and the block after these six). Judged against the 3600s global these six read as
   // permanently stale: at the time of writing WBTC/BTC was 22.6h old, GRT/ETH 17.4h, APE/USD 10.5h
   // — every one of them >1h, so the remediation would have shipped feeds that resolve to null
   // ~always. Values are the exact `heartbeat` field from Chainlink's official reference-data
