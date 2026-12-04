@@ -42,11 +42,26 @@ function ilike(value: unknown, pattern: string): boolean {
 }
 
 // In-memory `orders` with the one constraint that matters here: UNIQUE (order_hash).
+const fakeInsert = (row: Record<string, unknown>) => ({
+  select: () => ({
+    single: async () => {
+      if (fake.rows.some((r) => r.order_hash === row.order_hash)) {
+        return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "unique_order_hash"' } }
+      }
+      const stored = { id: `row-${fake.rows.length + 1}`, ...row }
+      fake.rows.push(stored)
+      return { data: stored, error: null }
+    },
+  }),
+})
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
-    rpc: async (fn: string) => {
+    // [goal 150b R2] The insert goes through the creation function (order-create-rpc.ts), answered by the same insert
+    // and its UNIQUE (order_hash): no ceiling is near in this file.
+    rpc: (fn: string, args: Record<string, unknown>) => {
+      if (fn === CREATE_ORDER_RPC) return createOrderRpc(fakeInsert, args)
       if (fn !== 'check_order_rate_limit') throw new Error(`unexpected rpc ${fn}`)
-      return { data: true, error: null }
+      return rpcResult(() => ({ data: true, error: null }))
     },
     from: (table: string) => {
       if (table !== 'orders') throw new Error(`unexpected table ${table}`)
@@ -59,8 +74,8 @@ vi.mock('@supabase/supabase-js', () => ({
               limit: (n: number) => ({
                 abortSignal: async (signal: AbortSignal) => {
                   if (cols !== 'id') throw new Error(`unexpected select ${cols}`)
-                  if (column !== 'wallet') throw new Error(`unexpected eq column ${column}`)
                   if (!(signal instanceof AbortSignal)) throw new Error('the lookup must carry an AbortSignal')
+                  if (column !== 'wallet') throw new Error(`unexpected eq column ${column}`)
                   const terms = filter.split(',').map((term) => {
                     const m = /^signature\.ilike\.(.*)$/s.exec(term)
                     if (!m) throw new Error(`unexpected filter term ${term}`)
@@ -81,25 +96,17 @@ vi.mock('@supabase/supabase-js', () => ({
             }),
           }),
         }),
-        insert: (row: Record<string, unknown>) => ({
-          select: () => ({
-            single: async () => {
-              if (fake.rows.some((r) => r.order_hash === row.order_hash)) {
-                return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "unique_order_hash"' } }
-              }
-              const stored = { id: `row-${fake.rows.length + 1}`, ...row }
-              fake.rows.push(stored)
-              return { data: stored, error: null }
-            },
-          }),
-        }),
+        insert: () => {
+          throw new Error('POST /api/orders must insert through create_order_within_ceilings, never directly')
+        },
       }
     },
   }),
 }))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })) }
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
+  return { ...actual, checkRateLimit: vi.fn(allow), checkRateLimitWithin: vi.fn(allow) }
 })
 vi.mock('@/lib/dca-freeze', () => ({ getDcaFreezeState: vi.fn(async () => ({ frozen: false })) }))
 vi.mock('@/lib/order-engine/token-on-chain', () => ({
@@ -118,6 +125,7 @@ vi.mock('@/lib/chainlink', () => ({
 }))
 
 import { POST } from './route'
+import { CREATE_ORDER_RPC, createOrderRpc, rpcResult } from '@/test-utils/order-create-rpc'
 import { ORDER_EIP712_TYPES, ORDER_V3_EIP712_TYPES, ORDER_V3_TYPE_STRING } from '@/lib/order-engine/types'
 
 // Derived at run time: no key material in the source.

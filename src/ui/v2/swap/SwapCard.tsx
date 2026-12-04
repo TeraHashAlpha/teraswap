@@ -43,7 +43,6 @@ import { SourcesMenu } from './SourcesMenu'
 import { TokenButton } from './TokenButton'
 import { SlippageSheet } from '../modals/SlippageSheet'
 import { TokenSheet } from '../modals/TokenSheet'
-import { Permit2Sheet } from '../modals/Permit2Sheet'
 import { ReviewSheet } from '../modals/ReviewSheet'
 import { ConsentSheet } from '../modals/ConsentSheet'
 import { CowOrderReviewSheet } from '../modals/CowOrderReviewSheet'
@@ -93,7 +92,7 @@ function TokenIdentity({ token, chainId }: { token: Token; chainId: number }) {
 }
 
 /**
- * [ADR-025] The Swap tab: round7 frames 20 / 21a / 21b (B3), the review / consent / Permit2 sheets (B4) and — B5 — the wallet
+ * [ADR-025] The Swap tab: round7 frames 20 / 21a / 21b (B3), the review / consent sheets (B4) and — B5 — the wallet
  * lifecycle. It reuses v1's hooks UNCHANGED: the same quote, oracle, gas and approval reads SwapBox makes, and the same
  * `useSwap` / `useSplitSwap` / `useApproval` calls (see `lifecycle/use-swap-lifecycle.ts`). The card never computes an amount,
  * a minimum output or calldata: it hands the hooks the quote and renders what they freeze.
@@ -206,7 +205,7 @@ export function SwapCard() {
   // An answer only counts for the (source, chain) it was fetched for — the "clear when there is no quote" of v1, derived.
   const spender = spenderAnswer && spenderAnswer.key === spenderKey ? spenderAnswer.spender : undefined
   const approval = useApproval(tokenIn, amountIn, spender)
-  const { plan: approvalPlan, needsPermit2Education, confirmPermit2Education, cancelPermit2Education } = approval
+  const { plan: approvalPlan } = approval
 
   // Direction-agnostic execution price (SwapBox, SPRINT-9S S2): the non-stable side priced off the stable side.
   const { execIn, execOut } =
@@ -387,12 +386,8 @@ export function SwapCard() {
   const sheetModel = baseModel && frozenSwap ? withFrozenSwap(baseModel, frozenSwap, AGGREGATOR_META[frozenSwap.source]?.label ?? frozenSwap.source) : baseModel
   const swapSt = lc.swap.status
   // The single-route review is on screen from the CTA until the signature is requested; a split has no such review (v1 goes straight to the plan).
-  // [A69 L-3] The Permit2 explainer takes the screen INSTEAD of the review (it used to render underneath it, unreachable): v1 puts it before any
-  // review too — `<Permit2EducationModal open={needsPermit2Education}>` (SwapBox.tsx:1242) opens off the approve click, and TransactionPreview
-  // (SwapBox.tsx:1252) only exists once the hook has frozen the transaction. Continue / Cancel bring the review back (it stays requested).
   const singleReviewOpen =
     !lc.isSplitActive &&
-    !needsPermit2Education &&
     reviewOpen({ requested: reviewRequested, ackRequired: lc.swap.unpricedAckRequired }) &&
     !SIGNING_STATUSES.has(swapSt) &&
     swapSt !== 'success' &&
@@ -400,7 +395,7 @@ export function SwapCard() {
   const splitConsentOpen = lc.isSplitActive && (lc.consentRequested || lc.split.unpricedAckRequired)
   const splitReviewOpen = lc.isSplitActive && lc.split.status === 'awaiting-review' && !!address
   const cowReviewOpen = lc.swap.status === 'cow_awaiting_review' && !!lc.swap.pendingCowOrder && !!address
-  const anySheetOpen = showSlippage || tokenPicker !== null || needsPermit2Education || singleReviewOpen || splitConsentOpen || splitReviewOpen || cowReviewOpen
+  const anySheetOpen = showSlippage || tokenPicker !== null || singleReviewOpen || splitConsentOpen || splitReviewOpen || cowReviewOpen
   const confirmBtn = confirmButtonState({ approvalStatus: approval.status, approvalReady: approval.isReady, swapStatus: swapSt })
   // [A69 L-1] Confirm is gated like the CTA behind it (v1's SwapButton order): a price-gate block lands, or the quote it would execute is gone. It says
   // the CTA's own words and is disabled — never a press that silently does nothing. A hook already working keeps its in-flight label, and a frozen
@@ -643,9 +638,6 @@ export function SwapCard() {
           tokenOutSymbol={tokenOut?.symbol}
           chainId={activeChainId}
         />
-      )}
-      {needsPermit2Education && (
-        <Permit2Sheet amount={amountIn} tokenSymbol={tokenIn?.symbol} onConfirm={confirmPermit2Education} onCancel={cancelPermit2Education} />
       )}
       {singleReviewOpen && sheetModel && tokenIn && tokenOut && (
         <ReviewSheet

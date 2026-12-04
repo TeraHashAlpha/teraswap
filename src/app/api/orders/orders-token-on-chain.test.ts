@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { CREATE_ORDER_RPC, createOrderRpc } from '@/test-utils/order-create-rpc'
 
 const mockRecover = vi.fn()
 vi.mock('viem', async () => {
@@ -17,12 +18,17 @@ const mockInsert = vi.fn((_row: Record<string, unknown>) => ({ select: () => ({ 
 const mockRpc = vi.fn()
 // [A86 S-3] The route's pre-insert lookup by signature (.select('id').eq('wallet', …).or(...).limit(1).abortSignal(…) [A89 R2-3/R2-4]): no existing row.
 const mockLookup = vi.fn(() => ({ eq: () => ({ or: () => ({ limit: () => ({ abortSignal: async () => ({ data: [], error: null }) }) }) }) }))
+// [goal 150b R2] The insert goes through the creation function: answered by mockInsert (order-create-rpc.ts).
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({ rpc: (...a: unknown[]) => mockRpc(...a), from: () => ({ insert: mockInsert, select: mockLookup }) }),
+  createClient: () => ({
+    rpc: (...a: unknown[]) => (a[0] === CREATE_ORDER_RPC ? createOrderRpc(mockInsert, a[1] as Record<string, unknown>) : mockRpc(...a)),
+    from: () => ({ insert: mockInsert, select: mockLookup }),
+  }),
 }))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })) }
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
+  return { ...actual, checkRateLimit: vi.fn(allow), checkRateLimitWithin: vi.fn(allow) }
 })
 
 const V3 = '0x3333333333333333333333333333333333333333'

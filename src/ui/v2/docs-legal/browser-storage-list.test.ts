@@ -33,8 +33,6 @@ const WRITERS: Writer[] = [
   { file: 'src/contexts/ThemeContext.tsx', store: 'local', keys: ['teraswap-theme'], words: ['your theme'] },
   { file: 'src/lib/imported-tokens.ts', store: 'local', keys: ['ts:imported-tokens:v1:'], words: ['the tokens you import'] },
   { file: v2('fiat', 'fiat-preference.ts'), store: 'local', keys: ['teraswap:v2:fiat-currency'], words: ['your currency choice'] },
-  { file: 'src/components/Permit2EducationModal.tsx', store: 'local', keys: ['teraswap:permit2-educated:v1'], words: ['the Permit2 explainer'] },
-  { file: v2('modals', 'Permit2Sheet.tsx'), store: 'local', keys: ['teraswap:permit2-educated:v1'], words: ['the Permit2 explainer'] },
   { file: 'src/hooks/useOrderNotifications.ts', store: 'local', keys: ['teraswap_notifications_enabled', 'teraswap_notif_prompt_dismissed'], words: ['order notifications', 'dismissed the notification prompt'] },
   { file: 'src/hooks/useOrderEngine.ts', store: 'secure-local', keys: ['teraswap_orders_v4', 'teraswap_dismissed_orders'], words: ['encrypted copies of your orders', 'the ids of orders you dismissed'] },
   { file: 'src/lib/analytics-tracker.ts', store: 'secure-local', keys: ['_v2'], words: ['of your order activity'] },

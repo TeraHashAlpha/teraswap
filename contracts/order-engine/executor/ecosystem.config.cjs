@@ -41,11 +41,21 @@
 const shared = {
   script: 'executor.js',
   interpreter: 'node',
-  node_args: '--experimental-vm-modules',
+  // [goal 150b R3 / audit A114 S-1] V8's heap is capped well under pm2's 256M restart: 160 MB of old space and 4 MB
+  // semi-spaces make V8 collect garbage before the process grows, instead of growing towards 256M first (measured in
+  // scan-memory.test.mjs, which runs the cycle with exactly these arguments: peak 116-127 MB at 2,400 orders, 140-156 MB
+  // at 5,000; without them 216 and 362 MB). What the keeper keeps between cycles is ~31 MB at 2,400 orders. An RSS above
+  // 200 MB pages ops (alert `memory`) before V8 or pm2 would stop the process.
+  node_args: '--experimental-vm-modules --max-old-space-size=160 --max-semi-space-size=4',
   instances: 1,                 // Single instance (prevent duplicate execution)
   autorestart: true,
   watch: false,
-  max_memory_restart: '256M',
+  max_memory_restart: '256M',   // unchanged (goal 150b: never raised)
+  // [goal 150b R3.4] On stop / restart pm2 sends SIGINT and waits this long before it kills the process. The keeper
+  // then starts no new order and lets the one in flight finish its send, its receipt and its writes (shutdown.js).
+  // 200 s (owner, 2026-12-01): viem's receipt wait gives up after 180 s, plus 20 s for the two writes. A normal stop
+  // exits within seconds, as soon as the running cycle ends. A process killed anyway is reconciled at the next boot.
+  kill_timeout: 200000,
   // Logging
   log_date_format: 'YYYY-MM-DD HH:mm:ss',
   merge_logs: true,

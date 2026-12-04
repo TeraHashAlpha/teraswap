@@ -30,10 +30,17 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
   ORDER_POLL_MAX_HASHES,
 } from '@/lib/order-engine/read-auth'
+// [ADR-028 §4.4 / goal 150 details C, goal 150b R1-R2] The class of a new order and the three ceilings at creation.
+import { classifyNewOrder } from '@/lib/order-engine/trust-class'
+import {
+  createOrderWithinCeilings,
+  WALLET_ORDER_LIMIT_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE, TRUSTED_POOL_FULL_MESSAGE,
+  type OrdersRpcDb,
+} from '@/lib/order-engine/order-ceilings'
 import { withOrderReadColumns } from './order-read-columns'
 import { withOrdersReadCacheControl } from './read-cache'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
-import { checkRateLimit, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
+import { checkRateLimitWithin, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { bodySizeGuard, clientIp } from '@/lib/body-limit'
 import { NATIVE_ETH } from '@/lib/constants'
 import { fetchDefiLlamaPrice } from '@/lib/defillama'
@@ -163,7 +170,9 @@ export async function POST(req: NextRequest) {
     // [W6-M-02] Per-IP creation limit BEFORE body parse / signature work.
     // Complements the per-wallet DB limit below (self-signed spam needs
     // neither a new wallet nor a new signature to hammer this route).
-    const rate = await checkRateLimit(
+    // [goal 150b R2.5] checkRateLimitWithin, as src/app/api/CLAUDE.md asks of a touched route: a hung KV is waited
+    // for 1 s at most, then the in-memory fallback decides (degraded, never unlimited).
+    const rate = await checkRateLimitWithin(
       `orders:${clientIp(req)}`,
       ORDER_CREATE_RATE_LIMIT.limit,
       ORDER_CREATE_RATE_LIMIT.windowMs,
@@ -557,18 +566,22 @@ export async function POST(req: NextRequest) {
     //
     // The keeper replays these bytes verbatim and never rebuilds a route, so calldata that does
     // not match here would produce an order that can never fill. Reject at creation instead.
-    // Scoped to v3 specifically: v3 is where pinned routes exist and where the executor enforces
-    // the hash. The legacy v2 non-DCA path is left byte-identical (it is separately unexecutable
-    // — threat-model P1c — but that is not this sprint's to change).
+    // Scoped to v3 when it shipped; [goal 150b R5.1, goal 150c R2-1(a)] the hash and stored-route checks now hold for
+    // v2 non-DCA orders too (below), the router check stays v3-only.
     // [A86 S-4] Straight-line, so the hash check below runs ONCE for every order: a pinned (v3 non-DCA) order is refused
     // on it exactly as before (same checks, same order, same answers); for every order, the stored order_data keeps the
     // caller's routerData only when it holds (routerDataMatchesSigned, used where order_data is built).
     const pinnedOrder = isV3Order && orderTypeEnum !== ORDER_TYPE_DCA
     const storedRouterData = body.orderData?.routerData
 
+    // [goal 150b R5.1 / A114 S-5] A v2 order that is not DCA and signed a ZERO routerDataHash can never execute either:
+    // the v2 executor reverts RouterDataMismatch for it (TeraSwapOrderExecutor.sol:420), and the keeper refuses to send
+    // it. It used to be stored (the checks below are v3-only) and then reached the keeper every cycle. Refused here with
+    // the same answer as the v3 one (its parenthesis names v3's revert; the UI never signs such a v2 order).
+    const nonDcaV2 = !isV3Order && orderTypeEnum !== ORDER_TYPE_DCA
     // codeql[js/user-controlled-bypass] — routerDataHash is part of the EIP-712 message just
     // verified, so this reads a signature-bound value; the contract re-enforces RouterDataRequired.
-    if (pinnedOrder && (!body.routerDataHash || body.routerDataHash === zeroHash)) {
+    if ((pinnedOrder || nonDcaV2) && (!body.routerDataHash || body.routerDataHash === zeroHash)) {
       return NextResponse.json(
         {
           error:
@@ -578,24 +591,30 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       )
     }
+    // [goal 150c R2-1(a) / audit A114b] The two checks of the stored route below now hold for EVERY non-DCA order, v2 as
+    // well as v3: the keeper replays the stored bytes for any non-DCA order (pinned-route.js resolvePinnedRouterData)
+    // and never builds one, so a v2 order with a real hash and no stored routerData, or one that does not hash to it,
+    // could never execute (A114b: such orders were accepted, 201). Same checks, same order, same answers as v3's; the
+    // router check after them stays v3-only.
+    const nonDcaOrder = pinnedOrder || nonDcaV2
     // codeql[js/user-controlled-bypass] — presence precondition for the cryptographic check on the
     // next lines: verifyRouterDataHash compares these unsigned bytes against the SIGNED hash.
-    if (pinnedOrder && !storedRouterData) {
+    if (nonDcaOrder && !storedRouterData) {
       return NextResponse.json(
         { error: 'Non-DCA orders must include the pinned calldata in orderData.routerData' },
         { status: 400 },
       )
     }
-    // signedData.routerDataHash is the signed text: for a pinned order it is body.routerDataHash (non-zero, checked above).
+    // signedData.routerDataHash is the signed text: for a non-DCA order it is body.routerDataHash (non-zero, checked above).
     const routerDataMatchesSigned = typeof storedRouterData === 'string' &&
       verifyRouterDataHash(storedRouterData as `0x${string}`, signedData.routerDataHash as `0x${string}`)
+    if (nonDcaOrder && !routerDataMatchesSigned) {
+      return NextResponse.json(
+        { error: 'orderData.routerData does not hash to the signed routerDataHash' },
+        { status: 400 },
+      )
+    }
     if (pinnedOrder) {
-      if (!routerDataMatchesSigned) {
-        return NextResponse.json(
-          { error: 'orderData.routerData does not hash to the signed routerDataHash' },
-          { status: 400 },
-        )
-      }
       // The committed router must be one this chain actually serves. Never widens the executor's
       // on-chain whitelist — it only refuses a router we could not execute against.
       if (!isWhitelistedRouter(chainId, body.router)) {
@@ -905,10 +924,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Order already exists' }, { status: 409 })
     }
 
-    // Insert
-    const { data, error } = await supabase
-      .from('orders')
-      .insert({
+    // ── [ADR-028 §4.4 / goal 150 details C, goal 150b R1-R2] Three ceilings and the insert, ATOMIC ────────
+    // Anyone can create orders for free (this route checks the signature and the rate limits, never funds), and
+    // the keeper has to ask the chain about every active order. Three ceilings bound that work:
+    //   1. a wallet holds at most 36 live orders on a chain, whatever their class;
+    //   2. a chain holds at most 400 live UNTRUSTED orders (tokenIn has no feed registered in the chain's
+    //      executor, or priceFeed is neither zero nor that feed: trust-class.ts). The keeper asks those one at
+    //      a time, 25 per cycle, so 400 keeps an honest one's wait at 16 cycles;
+    //   3. a chain holds at most 2,000 live TRUSTED orders, the number the keeper asks every cycle.
+    // "Live" = active or executing. [goal 150b R2 / A114 S-3] The counts and the insert are ONE database function
+    // (create_order_within_ceilings, order-ceilings.ts) under advisory locks per chain and per wallet: requests that
+    // arrive together cannot all pass a ceiling. It fails CLOSED: missing, an error or a timeout is a 503, never an
+    // insert without the ceilings.
+    // The class is decided from the SIGNED tokenIn and priceFeed (the message the signer was recovered from), and
+    // only when the function says it is needed (the chain holds 400 live orders of any class): below that no pool
+    // can be full, so the class (an on-chain read of the executor's feed registry) is not read.
+    // The 503 answer reuses the sentence of the lookup above on purpose (no new text on the site); its `code`
+    // tells the two apart.
+    const ceilingUnavailable = () => {
+      logOutcome('error')
+      return NextResponse.json(
+        { error: 'Could not check for an existing order. Try again shortly.', code: 'order_limits_unavailable' },
+        { status: 503 },
+      )
+    }
+    const newRow: Record<string, unknown> = {
         wallet: body.wallet.toLowerCase(),
         order_type: orderTypeLabel,
         token_in: body.tokenIn.toLowerCase(),
@@ -943,25 +983,42 @@ export async function POST(req: NextRequest) {
         ...(floorTier !== null && floorTier !== 'onchain-feed'
           ? { floor_tier: floorTier, floor_ack_at: floorAckAt }
           : {}),
+        // The function writes 'active' whatever this says; kept so the row reads as it always did.
         status: 'active',
-      })
-      .select()
-      .single()
-
-    if (error) {
-      // [S-5] unique_order_hash (schema.sql) fires when a row already holds this SERVER hash: one written by this
-      // code, including a concurrent request for the same order that passed the signature lookup at the same time.
-      // A row written before PR #708 under other text does not fire it; the lookup above refuses that case [A86 S-3].
-      if (error.code === '23505') {
-        logOutcome('exists')
-        return NextResponse.json({ error: 'Order already exists (duplicate hash)' }, { status: 409 })
-      }
-      logOutcome('error')
-      return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    logOutcome('stored')
-    return NextResponse.json({ order: data }, { status: 201 })
+    const ordersDb = supabase as unknown as OrdersRpcDb
+    let created = await createOrderWithinCeilings(ordersDb, { row: newRow, trust: null })
+    if (created.kind === 'class_needed') {
+      const orderTrust = await classifyNewOrder({ chainId, tokenIn: body.tokenIn, priceFeed: body.priceFeed })
+      created = await createOrderWithinCeilings(ordersDb, { row: newRow, trust: orderTrust.trust, registry: orderTrust.countRegistry })
+    }
+    switch (created.kind) {
+      case 'created':
+        logOutcome('stored')
+        return NextResponse.json({ order: created.order }, { status: 201 })
+      case 'refused':
+        if (created.ceiling === 'wallet') {
+          return NextResponse.json({ error: WALLET_ORDER_LIMIT_MESSAGE, code: 'wallet_order_limit' }, { status: 409 })
+        }
+        if (created.ceiling === 'untrusted') {
+          return NextResponse.json({ error: UNTRUSTED_POOL_FULL_MESSAGE, code: 'untrusted_pool_full' }, { status: 409 })
+        }
+        return NextResponse.json({ error: TRUSTED_POOL_FULL_MESSAGE, code: 'trusted_pool_full' }, { status: 409 })
+      case 'duplicate':
+        // [S-5] unique_order_hash (schema.sql) fires when a row already holds this SERVER hash: one written by this
+        // code, including a concurrent request for the same order that passed the signature lookup at the same time.
+        // A row written before PR #708 under other text does not fire it; the lookup above refuses that case [A86 S-3].
+        logOutcome('exists')
+        return NextResponse.json({ error: 'Order already exists (duplicate hash)' }, { status: 409 })
+      case 'insert_error':
+        // The insert refused the row's own data: answered as before the function, with the database's message.
+        logOutcome('error')
+        return NextResponse.json({ error: created.message }, { status: 500 })
+      default:
+        // unavailable, or a second `class_needed` (the class was given): fail closed.
+        return ceilingUnavailable()
+    }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal error'
     return NextResponse.json({ error: msg }, { status: 500 })

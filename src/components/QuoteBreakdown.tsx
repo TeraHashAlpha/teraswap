@@ -509,13 +509,6 @@ export default function QuoteBreakdown({
           </div>
         )}
 
-        {/* Permit2 security note — anti-phishing awareness */}
-        {approvalPlan?.method === 'permit2' && (
-          <div className="mb-1 rounded bg-blue-500/8 px-2 py-1.5 text-[10px] leading-relaxed text-cream-50">
-            <span className="font-semibold text-blue-400">Permit2 Signature</span>: Deadline capped at 30 min. Never sign Permit2 requests from unknown dApps.
-          </div>
-        )}
-
         {/* Price impact estimate */}
         {priceCheck.chainlinkPrice != null && priceCheck.executionPrice != null && priceCheck.deviation > 0.005 && (
           <div className={`mb-1 flex items-center justify-between ${

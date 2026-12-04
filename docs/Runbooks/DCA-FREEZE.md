@@ -22,9 +22,21 @@ the **server** enforces the Bearer secret, exactly like `/api/admin/kill-switch`
 | Keeper (`executor.js`) | reads `circuit_breaker?id=eq.dca` each cycle | **skips** `order_type='dca'` execution; `limit` / `stop_loss` still execute |
 | Storage | Supabase table `circuit_breaker`, single row `id='dca'` | `frozen=true` is the switch |
 
-**Fail-open by design.** If the table is missing, the row is missing, or the read errors, **both** the API
-and the keeper treat the system as **NOT frozen**. The breaker can only *stop* execution when it is
-explicitly set and readable. The on-chain `pause()` (§4) is the real fail-safe.
+**The two layers read the flag differently (since ADR-028, owner decision 2026-11-18).**
+
+- **Keeper: fails CLOSED.** Any error, a timeout (10 s), a missing table, a missing row or a value that is not
+  a boolean means **FROZEN for that cycle** (`contracts/order-engine/executor/freeze-read.js`). Only a readable
+  row saying `frozen = false` lets DCA chunks through. The keeper logs
+  `freeze read failed (<cause>) -- treating DCA as FROZEN this cycle` and sends one "DCA execution is FROZEN"
+  alert when the state changes. DCA orders are delayed, never failed; `limit` / `stop_loss` still execute.
+- **App API (create): fails open, unchanged.** If the read errors, new DCA orders are still accepted
+  (`getDcaFreezeState()`).
+
+The on-chain `pause()` (§4) is the real fail-safe.
+
+> **Before deploying a keeper with this change:** the row `id = 'dca'` MUST exist and be readable with the
+> keeper's service key (§1). With no table or no row, the keeper treats every cycle as frozen and no DCA chunk
+> executes until the row is there.
 
 **What freeze does NOT do:** no order cancellation, no fund movement, no approval/allowance change, no
 contract state change. It is purely a "don't start new DCA chunks this cycle" gate.
@@ -47,8 +59,9 @@ SELECT id, frozen, reason, updated_at, updated_by FROM circuit_breaker WHERE id 
 -- expect: dca | f | (null) | <ts> | seed
 ```
 
-> The keeper and API both **fail open** until the table exists, so applying the SQL is what *enables* the
-> freeze capability — it does not change behaviour on its own (row seeds as `frozen=false`).
+> The API **fails open** until the table exists. The keeper **fails closed** (ADR-028): until the table and
+> the seed row exist it treats DCA as frozen every cycle, so apply the SQL **before** the keeper is deployed.
+> The row seeds as `frozen=false`, which is the only value that lets DCA chunks execute.
 
 ---
 
@@ -136,6 +149,8 @@ cast send <ORDER_EXECUTOR_ADDRESS> "unpause()" \
 ## 6. Invariants (do not violate)
 
 - **No auto-freeze.** The monitoring bot **never** sets the flag; freezing is always a human decision.
-- **Fail-open reads.** Missing table / missing row / read error ⇒ NOT frozen, on both API and keeper.
+- **Keeper reads fail closed; API reads fail open.** Missing table / missing row / read error / timeout /
+  malformed value ⇒ the KEEPER treats DCA as frozen for that cycle (ADR-028, owner 2026-11-18); the API's
+  create route still treats it as not frozen.
 - **No secrets in this repo.** `DCA_FREEZE_SECRET` and admin keys live in env / KMS only.
 - **Freeze = delay, never loss.** No cancel, no fund movement, no approval change at any layer.

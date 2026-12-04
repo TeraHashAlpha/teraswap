@@ -467,15 +467,20 @@ describe("executor.js wiring (source anchors) — the loop backs RPC off, not th
     assert.ok(tick.includes("watcher.setIdle(cadence.isIdle())"), "and pushed to the event watcher")
   })
 
-  test("the interval still fires every POLL_INTERVAL_MS (the probe cadence) and runs the tick, not executeCycle directly", () => {
+  // [ADR-028 §4.6] CHANGED EXPECTATION: the tick used to be run by `setInterval(…, POLL_INTERVAL_MS)` (and once
+  // by a bare `await runTick()` at boot); it is now run by the cycle loop, which waits for a tick to end before
+  // it schedules the next. Still every POLL_INTERVAL_MS, still the tick and never executeCycle directly.
+  test("the loop runs the tick every POLL_INTERVAL_MS (the probe cadence), not executeCycle directly", () => {
     const main = sliceBetween(executorSource(), "async function main() {", "\n}\n")
     // [fix/executor-alert-masking-rpc-auth] + the RPC-auth monitor as the watcher's 4th argument.
     assert.ok(main.includes("const watcher = startEventWatcher(publicClient, watchedContracts, monitor, rpcAuthMonitor)"))
     assert.ok(main.includes("const cadence = createIdleCadence()"))
-    assert.ok(main.includes("await runTick()"), "boot runs the tick (ACTIVE ⇒ a full cycle)")
-    const interval = sliceBetween(main, "setInterval(async () => {", "}, POLL_INTERVAL_MS)")
-    assert.ok(interval.includes("await runTick()"))
-    assert.equal(interval.includes("executeCycle("), false)
+    const loop = sliceBetween(main, "const cycleLoop = createCycleLoop({", "\n  })\n")
+    assert.ok(loop.includes("\n    runTick,\n"), "the loop runs the tick")
+    assert.ok(loop.includes("intervalMs: POLL_INTERVAL_MS,"), "every POLL_INTERVAL_MS")
+    assert.equal(loop.includes("executeCycle("), false)
+    assert.ok(main.includes("await cycleLoop.runFirst()"), "boot runs the tick (ACTIVE ⇒ a full cycle)")
+    assert.equal(main.includes("setInterval("), false, "no tick is started without waiting for the previous one")
   })
 })
 

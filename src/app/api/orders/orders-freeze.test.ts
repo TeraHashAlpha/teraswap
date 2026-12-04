@@ -22,6 +22,7 @@ import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { CREATE_ORDER_RPC, createOrderRpc } from '@/test-utils/order-create-rpc'
 
 // ── dca-freeze mock — getDcaFreezeState is fully controllable per-test ──
 const mockGetDcaFreezeState = vi.fn()
@@ -54,9 +55,11 @@ const mockFrom = vi.fn((..._args: unknown[]) => ({
   delete: mockDelete,
   select: mockLookup,
 }))
+// [goal 150b R2] The insert goes through the creation function: answered by mockInsert (order-create-rpc.ts), so
+// "insert is never called" still says "nothing was written".
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
-    rpc: (...args: unknown[]) => mockRpc(...args),
+    rpc: (...args: unknown[]) => (args[0] === CREATE_ORDER_RPC ? createOrderRpc(mockInsert, args[1] as Record<string, unknown>) : mockRpc(...args)),
     from: (...args: unknown[]) => mockFrom(...args),
   }),
 }))
@@ -65,15 +68,19 @@ vi.mock('@supabase/supabase-js', () => ({
 // work. Stub the limiter as "allowed" — the 429/413 paths are pinned by
 // route.hardening.test.ts; the real KV client stalls on its unconfigured
 // endpoint in tests (and the in-memory fallback would 429 multi-POST suites).
+// [goal 150b R2.5] The route calls checkRateLimitWithin.
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
   return {
     ...actual,
-    checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })),
+    checkRateLimit: vi.fn(allow),
+    checkRateLimitWithin: vi.fn(allow),
   }
 })
 
 import { POST } from './route'
+import { keccak256 } from 'viem'
 
 const WALLET = '0x1111111111111111111111111111111111111111'
 const TOKEN_IN = '0x2222222222222222222222222222222222222222'
@@ -108,7 +115,22 @@ afterEach(() => {
   process.env = { ...ENV0 }
 })
 
+// [goal 150c R2-1(a)] CHANGED FIXTURE: THE DEFAULT v2 LIMIT NOW STORES THE ROUTE IT SIGNED (orderData with routerData whose
+// keccak256 is the signed routerDataHash; it was '0x5a' * 32 with no stored route, which creation refuses now: 400). The
+// copy is built after the overrides from the body's own fields (the M-07 check compares them), only for a non-DCA body.
+const ROUTE_DATA = `0x5a${'00'.repeat(35)}` as `0x${string}`
+const ROUTE_HASH = keccak256(ROUTE_DATA)
 function validBody(overrides: Record<string, unknown> = {}) {
+  const body: Record<string, unknown> = baseBody(overrides)
+  if (!Object.hasOwn(overrides, 'orderData') && body.orderType !== 'dca' && body.routerDataHash === ROUTE_HASH) {
+    body.orderData = {
+      owner: body.wallet, tokenIn: body.tokenIn, tokenOut: body.tokenOut, amountIn: body.amountIn, minAmountOut: body.minAmountOut,
+      router: body.router, routerDataHash: ROUTE_HASH, routerData: ROUTE_DATA,
+    }
+  }
+  return body
+}
+function baseBody(overrides: Record<string, unknown>) {
   return {
     wallet: WALLET,
     chainId: 1, // [CHORE-ORDER-API-CHAIN-AWARE] verify domain is derived from this signed chainId
@@ -125,7 +147,10 @@ function validBody(overrides: Record<string, unknown> = {}) {
     priceFeed: PRICE_FEED,
     expiry: NOW_S + 3600, // 1h in the future
     nonce: 0,
-    routerDataHash: '0x' + '00'.repeat(32),
+    // [goal 150b R5.1] CHANGED FIXTURE: A NON-ZERO routerDataHash (WAS ZERO). This default is a v2 LIMIT order, and a v2
+    // non-DCA order with a zero hash can never execute: the route now refuses it (400). The DCA fixture keeps zero.
+    // [goal 150c R2-1(a)] CHANGED FIXTURE: THE HASH OF THE STORED ROUTE (ROUTE_HASH, above), NO LONGER '0x5a' * 32.
+    routerDataHash: ROUTE_HASH,
     ...overrides,
   }
 }
@@ -136,6 +161,7 @@ function dcaBody(overrides: Record<string, unknown> = {}) {
     dcaInterval: 3600,
     dcaTotal: 10,
     amountIn: '1000000', // 1e6 / 10 = 1e5 >= MIN(1e4)
+    routerDataHash: '0x' + '00'.repeat(32), // a DCA signs ZeroHash (as before)
     ...overrides,
   })
 }

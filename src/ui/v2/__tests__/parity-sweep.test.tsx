@@ -148,7 +148,7 @@ vi.mock('@/hooks/usePersonalAnalytics', () => ({ usePersonalAnalytics: () => h.p
 // swap-only hooks
 vi.mock('@/hooks/useEthGasCost', () => ({ useEthGasCost: () => ({ ethPrice: 2490, gasPriceGwei: 0.1, estimate: () => ({ eth: 0.000012, usd: 0.03 }) }) }))
 vi.mock('@/hooks/useApproval', () => ({
-  useApproval: () => ({ plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, approve: () => {}, isReady: true, needsPermit2Education: false, confirmPermit2Education: () => {}, cancelPermit2Education: () => {} }),
+  useApproval: () => ({ plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, approve: () => {}, isReady: true }),
 }))
 vi.mock('@/hooks/useSwapPriceTier', () => ({ useSwapPriceTier: () => h.tier }))
 vi.mock('@/hooks/useSwap', () => ({

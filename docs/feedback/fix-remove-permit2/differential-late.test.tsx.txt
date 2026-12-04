@@ -1,0 +1,44 @@
+// @vitest-environment jsdom
+/** The one timing case the matrix cannot show: a read that only origin/main makes answers AFTER approve() was pressed. */
+import { act, renderHook } from '@testing-library/react'
+import { it, vi } from 'vitest'
+
+const w = vi.hoisted(() => ({ nonces: undefined as bigint | undefined, other: undefined as bigint | undefined }))
+vi.mock('wagmi', async () => {
+  const React = await import('react')
+  return {
+    useAccount: () => ({ address: '0x1111111111111111111111111111111111111111', chain: { id: 1 } }),
+    useChainId: () => 1,
+    useReadContract: (o: { functionName: string; args?: unknown[] }) => {
+      if (o.functionName === 'nonces') return { data: w.nonces, isError: false, refetch: () => {} }
+      const toPermit2 = String(o.args?.[1]).toLowerCase() === '0x000000000022d473030f116ddee9f6b43ac78ba3'
+      return { data: toPermit2 ? w.other : 0n, isError: false, refetch: () => {} }
+    },
+    useWriteContract: () => {
+      const [data, setData] = React.useState<string | undefined>()
+      return { writeContract: () => setData('0xhash'), data, error: null, reset: () => {} }
+    },
+    useWaitForTransactionReceipt: () => ({ isSuccess: false, isError: false }),
+  }
+})
+vi.mock('@/lib/wallet-activity-tracker', () => ({ trackWalletActivity: () => {} }))
+
+import { useApproval } from '@/hooks/useApproval'
+
+const USDC = { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', symbol: 'USDC', name: 'USD Coin', decimals: 6 } as never
+
+it('late reads', async () => {
+  for (const which of ['nonces', 'other-allowance'] as const) {
+    Object.assign(w, { nonces: undefined, other: undefined })
+    const { result, rerender, unmount } = renderHook(() => useApproval(USDC, '1000', '0x111111125421cA6dc452d289314280a0f8842A65'))
+    await act(async () => {
+      await result.current.approve()
+    })
+    const before = result.current.status
+    if (which === 'nonces') w.nonces = 0n
+    else w.other = 5n
+    await act(async () => rerender())
+    console.log(`LATE ${process.env.DIFF_SIDE} ${which}: ${before} -> ${result.current.status}`)
+    unmount()
+  }
+})

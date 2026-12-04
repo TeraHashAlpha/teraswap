@@ -146,7 +146,7 @@ describe.each(LEGAL)('Privacy Policy §3.3 — %s', (_ui, mount) => {
       'your theme',
       'the tokens you import',
       'your currency choice',
-      'the Permit2 explainer',
+      'your currency choice (dollars or euros), whether you turned on order notifications',
       'order notifications',
       'the ids of orders you dismissed',
       'encrypted copies of your orders and of your order activity',
@@ -159,6 +159,8 @@ describe.each(LEGAL)('Privacy Policy §3.3 — %s', (_ui, mount) => {
       // [S-18] Said once, with IndexedDB named and the before-you-connect writes owned up to.
       "The wallet libraries the Interface uses keep their own entries in your browser's storage and IndexedDB, such as the wallet you last connected, and some write theirs when the page loads, before you connect a wallet; those entries are theirs.",
     ]) expect(collect, phrase).toContain(phrase)
+    // [fix/remove-permit2] The app writes no Permit2 explainer entry (the explainer is gone), so the list names none.
+    expect(collect).not.toMatch(/Permit2|explainer/i)
     // The old list named three things the app does not store.
     expect(collect).not.toMatch(/remember your preferences, such as imported tokens, slippage settings, swap history/i)
   })
