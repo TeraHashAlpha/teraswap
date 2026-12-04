@@ -46,6 +46,29 @@ vi.mock('@/lib/circuit-breaker', () => ({
   isSystemHalted: () => mockIsSystemHalted(),
 }))
 
+// [SEC-11 / goal 145] v1 now runs /api/swap's checks (src/lib/swap-checks.ts). These mocks keep every test in this file on
+// the path it always took: the fixture calldata's selector counts as known, DefiLlama prices WETH/ETH and USDC (so the trade
+// is priced, no 409), the deviation check has no verdict, and the Chainlink leg prices nothing. Plain functions, not vi.fn,
+// so the vi.resetAllMocks() in each describe leaves them in place. route.checks.test.ts covers the checks themselves.
+vi.mock('@/lib/swap-selectors', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swap-selectors')>()
+  return { ...actual, isKnownSwapSelector: () => true }
+})
+vi.mock('@/lib/defillama', () => ({
+  HIGH_VALUE_THRESHOLD_USD: 10_000,
+  validateSwapPrice: async () => null,
+  fetchDefiLlamaPrice: async (token: string) => {
+    const t = token.toLowerCase()
+    if (t === '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2' || t === '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee') return { price: 3000, confidence: 0.99 }
+    if (t === '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48') return { price: 1, confidence: 0.99 }
+    return null
+  },
+}))
+vi.mock('@/lib/chainlink', () => ({
+  computeTokenAmountUsd: async () => null,
+  fetchErc20Decimals: async () => null,
+}))
+
 // ── Import route after mocks ─────────────────────────────
 
 import { POST, OPTIONS } from './route'
