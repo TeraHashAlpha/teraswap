@@ -13,7 +13,7 @@
 
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   setOrdersReadSigner,
   OrdersReadSignerUnavailableError,
@@ -39,6 +39,20 @@ import {
   createOrderInSupabase,
   fetchUserOrders,
   fetchActiveOrders,
+  // [fix/dca-finished-order-shown-incomplete] The server row is the truth for status and fill count.
+  fetchFinishedOrders,
+  applyServerRows,
+  keepCancelledCopies,
+  cancelledAgainstLive,
+  // [fix/dca-finished-order-shown-incomplete R2] "Cancelled" is the chain's fact (the executor's own record, via /api/rpc).
+  readChainCancelled,
+  withDeadline,
+  CANCEL_CHECK_DEADLINE_MS,
+  OWN_CANCEL_CHAIN_CHECK_MS,
+  mapDbStatus,
+  isServerFinished,
+  alreadyFinishedMessage,
+  ORDER_HASH_RE,
   cancelOrderInSupabase,
   ensureOrdersReadAuth,
   retryOrdersReadAuth,
@@ -58,6 +72,7 @@ import type {
   CreateOrderConfig,
   OrderEngineEvent,
   OrderRow,
+  ChainCancelAnswer,
 } from '@/lib/order-engine'
 import { formatMinBuyMessage, formatMinBuyUnit } from '@/lib/dca-quick-fill'
 import { initSecureStorage, secureGet, secureSet } from '@/lib/secure-storage'
@@ -254,15 +269,128 @@ export async function flushOrderWrites(): Promise<void> {
   while (pendingWrites.size > 0) await Promise.allSettled([...pendingWrites.values()])
 }
 
-/** Encrypt + persist the order list under the v4 key. Exported for tests (write-ordering). */
+// Pre-serialise BigInt → string; SecureStorage's internal JSON.stringify cannot handle BigInt on its own.
+// [fix/dca-finished-order-shown-incomplete] `notRefreshed` is a display mark on the hook's answer, never stored.
+const storedJson = (value: unknown): string =>
+  JSON.stringify(value, (k, v) => (k === 'notRefreshed' ? undefined : typeof v === 'bigint' ? v.toString() : v))
+
+/**
+ * Encrypt + persist a WHOLE order list under the v4 key, replacing what is stored. Only the one-time v3 migration and tests use
+ * it; the hook writes through persistOrderChanges (below). Exported for tests (write-ordering, planting a stored copy).
+ */
 export async function saveOrders(orders: AutonomousOrder[]): Promise<void> {
   if (typeof window === 'undefined') return
-  // Pre-serialise BigInt → string; SecureStorage's internal JSON.stringify
-  // cannot handle BigInt on its own.
-  const serialisable = JSON.parse(
-    JSON.stringify(orders, (_, v) => (typeof v === 'bigint' ? v.toString() : v)),
-  )
+  const serialisable = JSON.parse(storedJson(orders))
   await enqueueWrite(STORAGE_KEY, () => secureSet(STORAGE_KEY, serialisable))
+}
+
+/**
+ * [fix/dca-finished-order-shown-incomplete round 3, T1, A115b R2-1] The store's name for an order: its hash, lower case, never its
+ * id. A real order has two ids, the copy's (confirmOrder: crypto.randomUUID()) and its row's (gen_random_uuid()); round 2 merged by
+ * id, so after a signed load the store held the order twice, both copies were shown, and Cancel All sent two paid transactions. A
+ * copy with no hash at all (none is written today) keeps its id, so two of those are never merged into one.
+ */
+export function orderStoreKey(o: Pick<AutonomousOrder, 'id' | 'orderHash'>): string {
+  return (o.orderHash ? o.orderHash : `id:${o.id}`).toLowerCase()
+}
+
+/**
+ * [round 3, T2, A115b R2-2] The statuses a stored `cancelled` mark gives way to: the server finished the order (filled, expired,
+ * failed = `error`), or the user sent a new cancel. A live status never replaces it (see persistOrderChanges).
+ */
+const ENDS_A_CANCEL_MARK: ReadonlySet<AutonomousOrderStatus> = new Set<AutonomousOrderStatus>(['cancelled', 'filled', 'expired', 'error'])
+
+/**
+ * [round 3, T1.2] A store that already holds two copies of one order (round 2 wrote them) is read as one: the first stored copy,
+ * which is where round 2 put the row's copy (persistOrderChanges wrote new copies first, and the row's copy came after the one
+ * confirmOrder made). A cancelled mark held by either copy stays on the one kept (T2: the mark is never lost). Orders with one copy
+ * come back as they are. `healed` names the orders that had more than one, so the load writes them back as one.
+ */
+function healDuplicateCopies(copies: readonly AutonomousOrder[]): { copies: AutonomousOrder[]; healed: Set<string> } {
+  const byKey = new Map<string, AutonomousOrder[]>()
+  for (const o of copies) {
+    const k = orderStoreKey(o)
+    const same = byKey.get(k)
+    if (same) same.push(o)
+    else byKey.set(k, [o])
+  }
+  const healed = new Set<string>()
+  const out: AutonomousOrder[] = []
+  for (const [k, same] of byKey) {
+    const [first] = same
+    if (same.length === 1) { out.push(first); continue }
+    healed.add(k)
+    const marked = same.some((o) => o.status === 'cancelled') && !ENDS_A_CANCEL_MARK.has(first.status)
+    out.push(marked ? { ...first, status: 'cancelled' } : first)
+  }
+  return { copies: out, healed }
+}
+
+/**
+ * [fix/dca-finished-order-shown-incomplete R1 / A115 S-1] One instance's changes to the stored list, by order (orderStoreKey: the
+ * hash, round 3).
+ * The store is ONE value shared by every tab and every mounted useOrderEngine. Each instance used to write its whole list
+ * there, so a tab opened before an order was created elsewhere saved its older list over the newer one: the new LIVE order
+ * vanished from the screen while the keeper kept executing it. Now a write is a read-modify-write: read what is stored, put in
+ * the copies this instance changed or added (by order), drop the orders it removed (REMOVE, dismiss), keep every other stored copy
+ * as it is. An instance never writes a list missing an order it did not remove.
+ */
+export interface OrderStoreChanges {
+  /** Copies this instance changed or added since it last read or wrote them. */
+  upserts: readonly AutonomousOrder[]
+  /** Orders this instance removed (REMOVE), by orderStoreKey. */
+  removals: readonly string[]
+}
+
+/**
+ * The read-modify-write runs inside this tab's write queue (enqueueWrite) and, where the browser has Web Locks, inside a lock
+ * every tab of the site shares, so another tab cannot write between this read and this write.
+ */
+async function withStoreLock(write: () => Promise<void>): Promise<void> {
+  const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined
+  if (!locks || typeof locks.request !== 'function') return write()
+  await locks.request(`teraswap:${STORAGE_KEY}`, write)
+}
+
+export async function persistOrderChanges(changes: OrderStoreChanges): Promise<void> {
+  if (typeof window === 'undefined') return
+  if (changes.upserts.length === 0 && changes.removals.length === 0) return
+  // Snapshotted now (FIFO queue: a later call is applied after this one).
+  const upserts: AutonomousOrder[] = JSON.parse(storedJson(changes.upserts))
+  const removals = new Set(changes.removals.map((k) => k.toLowerCase()))
+  await enqueueWrite(STORAGE_KEY, () =>
+    withStoreLock(async () => {
+      const stored = (await secureGet<AutonomousOrder[]>(STORAGE_KEY)) ?? []
+      // [round 3, T1] By order: a copy and its row (two ids, one hash) are ONE entry. Every stored copy of an order this write
+      // names is replaced by the one copy written, in the first one's place (a second stored copy of it is healed away); a removal
+      // drops every copy of that order. No other order's entries are touched.
+      // [round 3, T2, A115b R2-2] The cancelled mark is never lost. A stored `cancelled` copy (any copy of the order) is not
+      // overwritten by a live status: a reopen (the chain said "not cancelled" yet, or could not be asked) and another tab's older
+      // copy change only what is SHOWN. The new copy's other fields (its fill count) are written; the mark gives way only to a
+      // status in ENDS_A_CANCEL_MARK: the server finished the order, or a new cancel. The chain saying cancelled keeps it.
+      const marked = new Set(stored.filter((o) => o.status === 'cancelled').map(orderStoreKey))
+      const changed = new Map<string, AutonomousOrder>()
+      for (const o of upserts) {
+        const k = orderStoreKey(o)
+        if (removals.has(k)) continue
+        changed.set(k, marked.has(k) && !ENDS_A_CANCEL_MARK.has(o.status) ? { ...o, status: 'cancelled' } : o)
+      }
+      const placed = new Set<string>()
+      const kept: AutonomousOrder[] = []
+      for (const o of stored) {
+        const k = orderStoreKey(o)
+        if (removals.has(k)) continue
+        const next = changed.get(k)
+        if (!next) { kept.push(o); continue }
+        if (placed.has(k)) continue
+        placed.add(k)
+        kept.push(next)
+      }
+      // New copies first, as the hook lists them (confirmOrder puts a new order at the top).
+      const added = [...changed].filter(([k]) => !placed.has(k)).map(([, o]) => o)
+      await secureSet(STORAGE_KEY, [...added, ...kept])
+    }),
+  )
 }
 
 // ── Dismissed orders (UI-only soft-delete) ───────────────
@@ -294,14 +422,10 @@ function dismissOrder(orderId: string): void {
 }
 
 // ── Convert Supabase row → UI order ──────────────────────
+// (mapDbStatus moved to lib/order-engine/finished-orders.ts, unchanged, so the reconcile there maps the same way.)
 
-/** Map DB status strings to UI status strings.
- *  DB uses 'executed'/'failed', UI uses 'filled'/'error'. */
-function mapDbStatus(dbStatus: string): AutonomousOrderStatus {
-  if (dbStatus === 'executed') return 'filled'
-  if (dbStatus === 'failed') return 'error'
-  return dbStatus as AutonomousOrderStatus
-}
+/** [fix/dca-finished-order-shown-incomplete] Keys of the per-wallet, memory-only sets below: `${wallet}:${orderHash}`. */
+const walletHashKey = (wallet: string, hash: string) => `${wallet.toLowerCase()}:${hash}`
 
 function rowToOrder(row: OrderRow): AutonomousOrder {
   const typeMap: Record<string, OrderType> = {
@@ -523,15 +647,22 @@ export function useOrderEngine() {
   // [P200] Guard: don't persist the initial empty array before the async load
   // resolves — otherwise the save effect would clobber the encrypted store.
   const hasLoadedRef = useRef(false)
+  // [fix/dca-finished-order-shown-incomplete R1] Each copy as this instance last read it from the store or wrote it there (by order:
+  // orderStoreKey, its hash, round 3 T1), and the orders it removed and has not written yet. The save effect writes only the copies
+  // that differ from this record (persistOrderChanges): a copy this instance never touched keeps whatever another tab or mount stored.
+  const storedByKeyRef = useRef<Map<string, string>>(new Map())
+  const removedKeysRef = useRef<Set<string>>(new Set())
 
   // [AUDIT-W6 / W6-M-01] Run an orders fetch; on the server's 401
   // READ_AUTH_REQUIRED, sign the session read message ONCE (deduped +
   // denial-remembered in read-auth.ts) and retry. Kept in a ref so the load
   // and poll effects don't gain re-run dependencies.
-  const withReadAuthRef = useRef<(fetchFn: () => Promise<OrderRow[]>) => Promise<OrderRow[]>>(
+  // [fix/dca-finished-order-shown-incomplete] `onNoSignature`: told when the read came back empty because the session holds no
+  // read signature for this wallet (refused or mismatched), so the caller can use the public read of finished rows instead.
+  const withReadAuthRef = useRef<(fetchFn: () => Promise<OrderRow[]>, onNoSignature?: () => void) => Promise<OrderRow[]>>(
     async (fetchFn) => fetchFn(),
   )
-  withReadAuthRef.current = async (fetchFn) => {
+  withReadAuthRef.current = async (fetchFn, onNoSignature) => {
     try {
       return await fetchFn()
     } catch (err) {
@@ -543,12 +674,282 @@ export function useOrderEngine() {
       // for THIS wallet; read-auth.ts remembers both, so the next read or poll comes back here without a prompt.
       if (outcome !== 'ok') {
         raiseReadAuthDenied(address)
+        onNoSignature?.()
         return []
       }
       lowerReadAuthDenied(address)
       return fetchFn()
     }
   }
+
+  // ── [fix/dca-finished-order-shown-incomplete] The server row is the truth for status and fill count ──────────────────
+  // The copy in `teraswap_orders_v4` used to be corrected only by SIGNED reads (the list at load, the by-hash poll), and the poll
+  // asked only about orders the copy held as live: with no read signature in the session the owner's finished DCA stayed
+  // "1 of 3 buys" with a Cancel button, and once the copy said `cancelled` nothing asked again. Now every live or locally
+  // cancelled copy is checked against its server row until the server says it is finished. Both sets are per wallet, in memory:
+  //   settled     the server answered it finished (no status leaves a finished one): not asked about again this session;
+  //   unconfirmed the last check could not confirm the copy: no read signature in the session and no finished row for it, or
+  //               the signed read failed (server unreachable, an error answer). The copy is kept as it is and handed to the
+  //               screens marked `notRefreshed`.
+  // [R2] A copy cancelled here keeps `cancelled` against a live row only when the chain says so (below); it takes the row's count.
+  const [settled, setSettled] = useState<ReadonlySet<string>>(() => new Set<string>())
+  const [unconfirmed, setUnconfirmed] = useState<ReadonlySet<string>>(() => new Set<string>())
+  // The same set as `settled`, for the async flows below (a timer, an awaited read) that must see it as it is now.
+  const settledRef = useRef<Set<string>>(new Set())
+  const settle = useCallback((wallet: string, hashes: Iterable<string>) => {
+    const keys = [...hashes].map((h) => walletHashKey(wallet, h))
+    for (const k of keys) settledRef.current.add(k)
+    setSettled((prev) => (keys.every((k) => prev.has(k)) ? prev : new Set([...prev, ...keys])))
+  }, [])
+  const noteChecked = useCallback((wallet: string, confirmedHashes: Iterable<string>, unconfirmedHashes: Iterable<string>) => {
+    const ok = [...confirmedHashes].map((h) => walletHashKey(wallet, h))
+    const not = [...unconfirmedHashes].map((h) => walletHashKey(wallet, h))
+    setUnconfirmed((prev) => {
+      if (ok.every((k) => !prev.has(k)) && not.every((k) => prev.has(k))) return prev // unchanged: no re-render per tick
+      const next = new Set(prev)
+      for (const k of ok) next.delete(k)
+      for (const k of not) next.add(k)
+      return next
+    })
+  }, [])
+  // Overwrite copies with their server rows (lib/order-engine/finished-orders.ts). On the signed poll read the fill event still
+  // fires once, on a move from a live status into 'filled', as it always did; the public reads pass announceFills=false (see
+  // their call sites).
+  const applyRows = useCallback((rows: readonly OrderRow[], announceFills = true, keepCancelled?: ReadonlySet<string>) => {
+    if (rows.length === 0) return
+    setOrders((prev) => {
+      const applied = applyServerRows(prev, rows, keepCancelled)
+      if (announceFills) for (const f of applied.filled) setLatestEvent({ type: 'order_filled', orderId: f.id, txHash: f.txHash, chainId: f.chainId })
+      return applied.orders
+    })
+  }, [])
+  // ── [fix/dca-finished-order-shown-incomplete R2, A115 S-2] "Cancelled" is the chain's fact ─────────────────────────────────
+  // confirmCancel marks a copy `cancelled` when the wallet returns the transaction's hash (no receipt), and the keeper never writes
+  // `cancelled` back: a copy alone cannot say whether the cancel landed. The executor's own record decides (chain-cancelled.ts,
+  // one eth_call per chain through /api/rpc, CANCEL_CHECK_DEADLINE_MS), keyed `${wallet}:${hash}`:
+  //   chainAsked     this load's read per copy (at most one per order per load; reset when the wallet's orders are loaded);
+  //   chainAnswers   their answers; `cancelled` keeps the copy cancelled against a live row;
+  //   trustedCancels copies this tab cancelled, kept cancelled until ONE read OWN_CANCEL_CHAIN_CHECK_MS after the hash (owner
+  //                  answer 3), never at the next poll, which could find the transaction still pending;
+  //   chainUnknown   the read failed: the server row wins, and the row is labelled as not refreshed (Cancel offered).
+  // Owner answer 2: with no read signature (no live row to see) a copy cancelled here and not finished on the server is asked
+  // about too; not cancelled on chain, or no answer, and it is shown live again with Cancel.
+  // [R6, A115 S-6] The wallet and chain as they are now, for a click whose reads were still out when either changed.
+  const walletNowRef = useRef<{ address: string | undefined; chainId: number }>({ address, chainId })
+  useEffect(() => { walletNowRef.current = { address, chainId } }, [address, chainId])
+  const stillCurrent = useCallback((wallet: string, chain: number) => {
+    const now = walletNowRef.current
+    return !!now.address && now.address.toLowerCase() === wallet.toLowerCase() && now.chainId === chain
+  }, [])
+  // [round 3, T3, A115b R2-3] The chain check acts only on the connected wallet's orders. A copy is acted on when the flow's
+  // wallet is the one connected now and the copy is not recorded as another wallet's (`order.owner`; the keeper builds the on-chain
+  // struct from order_data, so every row carries it; a copy with none came from this wallet's own read). Another wallet's copies
+  // can sit in the list after a switch (P-1, not this round): they are never read about, reopened or kept cancelled from here.
+  const actsOn = useCallback((wallet: string, o: AutonomousOrder) => {
+    const now = walletNowRef.current.address?.toLowerCase()
+    if (!now || now !== wallet.toLowerCase()) return false
+    const owner = o.order?.owner
+    return !owner || owner.toLowerCase() === now
+  }, [])
+  const isWalletNow = useCallback((wallet: string) => walletNowRef.current.address?.toLowerCase() === wallet.toLowerCase(), [])
+  const chainAskedRef = useRef<Map<string, Promise<ChainCancelAnswer>>>(new Map())
+  const chainAnswersRef = useRef<Map<string, ChainCancelAnswer>>(new Map())
+  const trustedCancelsRef = useRef<Set<string>>(new Set())
+  const ownCancelTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+  const [chainUnknown, setChainUnknown] = useState<ReadonlySet<string>>(() => new Set<string>())
+  // The latest committed `orders`, for the async flows below.
+  const ordersRef = useRef<AutonomousOrder[]>([])
+  useEffect(() => { ordersRef.current = orders }, [orders])
+  useEffect(() => {
+    const timers = ownCancelTimersRef.current
+    return () => { for (const t of timers) clearTimeout(t); timers.clear() }
+  }, [])
+  const isTrusted = useCallback((wallet: string, hash: string) => trustedCancelsRef.current.has(walletHashKey(wallet, hash)), [])
+  /** The hashes whose copies stay `cancelled` against a live row: the chain said cancelled, or this tab's cancel is still trusted. */
+  const keepCancelledFor = useCallback((wallet: string): Set<string> => {
+    const prefix = `${wallet.toLowerCase()}:`
+    const keep = new Set<string>()
+    for (const [k, a] of chainAnswersRef.current) if (a === 'cancelled' && k.startsWith(prefix)) keep.add(k.slice(prefix.length))
+    for (const k of trustedCancelsRef.current) if (k.startsWith(prefix)) keep.add(k.slice(prefix.length))
+    return keep
+  }, [])
+  /**
+   * The chain's answer for each copy. A copy already asked this load gets that answer (a read still in flight is awaited, not
+   * repeated); `fresh` (before a cancel review, and a cancel's own read) always reads, and its answer replaces the earlier one.
+   */
+  const askChain = useCallback(async (wallet: string, all: readonly AutonomousOrder[], fresh = false): Promise<Map<string, ChainCancelAnswer>> => {
+    // [round 3, T3] Only the connected wallet's copies are asked about; any other copy gets no answer (and no read).
+    const copies = all.filter((o) => actsOn(wallet, o))
+    const asked = chainAskedRef.current
+    const todo = copies.filter((o) => fresh || !asked.has(walletHashKey(wallet, o.orderHash)))
+    if (todo.length > 0) {
+      const read = readChainCancelled(todo, { deadlineMs: CANCEL_CHECK_DEADLINE_MS })
+      for (const o of todo) asked.set(walletHashKey(wallet, o.orderHash), read.then((m) => m.get(o.orderHash) ?? 'failed'))
+    }
+    const out = new Map<string, ChainCancelAnswer>()
+    for (const o of copies) {
+      const key = walletHashKey(wallet, o.orderHash)
+      const answer = await (asked.get(key) ?? Promise.resolve<ChainCancelAnswer>('failed'))
+      chainAnswersRef.current.set(key, answer)
+      out.set(o.orderHash, answer)
+    }
+    const keys = [...out].map(([h, a]) => [walletHashKey(wallet, h), a] as const)
+    setChainUnknown((prev) => {
+      if (keys.every(([k, a]) => (a === 'failed') === prev.has(k))) return prev
+      const next = new Set(prev)
+      for (const [k, a] of keys) { if (a === 'failed') next.add(k); else next.delete(k) }
+      return next
+    })
+    return out
+  }, [actsOn])
+  /**
+   * Copies the chain does not hold cancelled (or could not be asked about), and the server does not hold finished: live again.
+   * [round 3, T2] On the screen only: the store keeps the cancelled mark (persistOrderChanges), so the next load asks the chain
+   * again, and a cancel that mined later shows Cancelled then.
+   */
+  const reopen = useCallback((wallet: string, hashes: Iterable<string>) => {
+    const open = new Set([...hashes].filter((h) => !settledRef.current.has(walletHashKey(wallet, h)) && !isTrusted(wallet, h)))
+    if (open.size === 0) return
+    setOrders((prev) => {
+      let changed = false
+      const next = prev.map((o) => {
+        if (o.status !== 'cancelled' || !open.has(o.orderHash) || !actsOn(wallet, o)) return o // [round 3, T3] owner filter
+        changed = true
+        return { ...o, status: 'active' as AutonomousOrderStatus }
+      })
+      return changed ? next : prev
+    })
+  }, [isTrusted, actsOn])
+  /** The chain holds these orders cancelled (a check before Cancel): their copies say so. */
+  const markCancelled = useCallback((hashes: readonly string[]) => {
+    if (hashes.length === 0) return
+    const set = new Set(hashes)
+    setOrders((prev) => prev.map((o) => (set.has(o.orderHash) && o.status !== 'cancelled' ? { ...o, status: 'cancelled' as AutonomousOrderStatus } : o)))
+  }, [])
+  /** Copies cancelled here against these live rows: ask the chain (once per load), except a cancel this tab still trusts. */
+  const decideCancelled = useCallback(async (wallet: string, copies: readonly AutonomousOrder[], rows: readonly OrderRow[]) => {
+    // [round 3, T3] Only the connected wallet's copies.
+    const own = copies.filter((o) => actsOn(wallet, o))
+    const conflicts = cancelledAgainstLive(own, rows).filter((o) => !isTrusted(wallet, o.orderHash))
+    if (conflicts.length > 0) await askChain(wallet, conflicts)
+    return keepCancelledFor(wallet)
+  }, [askChain, isTrusted, keepCancelledFor, actsOn])
+  /**
+   * Owner answer 3: a cancel this tab just sent keeps its copy `cancelled` until ONE chain read, OWN_CANCEL_CHAIN_CHECK_MS after
+   * the wallet returned the hash. Cancelled there: it stays. Not cancelled, or no answer: live again, Cancel offered (as R2.1),
+   * unless the server holds it finished. No further read for it this session (that read is this load's answer).
+   */
+  const trustOwnCancel = useCallback((wallet: string, copies: readonly AutonomousOrder[]) => {
+    const asked = copies.filter((o) => ORDER_HASH_RE.test(o.orderHash))
+    if (asked.length === 0) return
+    for (const o of asked) trustedCancelsRef.current.add(walletHashKey(wallet, o.orderHash))
+    const chainAtCancel = walletNowRef.current.chainId
+    const timer = setTimeout(() => {
+      ownCancelTimersRef.current.delete(timer)
+      // [round 3, T3, A115b R2-3] The wallet or its chain changed since the cancel: this timer does nothing (no read, no reopen).
+      // It drops its trust and forgets the earlier answer, so the wallet's own next load or poll asks the chain once: back on the
+      // wallet before the minute, a later timer is not needed (the trust still holds until this one fires on that wallet).
+      if (!stillCurrent(wallet, chainAtCancel)) {
+        for (const o of asked) {
+          const key = walletHashKey(wallet, o.orderHash)
+          trustedCancelsRef.current.delete(key)
+          chainAskedRef.current.delete(key)
+          chainAnswersRef.current.delete(key)
+        }
+        return
+      }
+      void (async () => {
+        const answers = await askChain(wallet, asked, true)
+        for (const o of asked) trustedCancelsRef.current.delete(walletHashKey(wallet, o.orderHash))
+        reopen(wallet, asked.filter((o) => answers.get(o.orderHash) !== 'cancelled').map((o) => o.orderHash))
+      })()
+    }, OWN_CANCEL_CHAIN_CHECK_MS)
+    ownCancelTimersRef.current.add(timer)
+  }, [askChain, reopen, stillCurrent])
+
+  // One check of these copies. The signed by-hash read first, as the poll always made it (it answers live and finished rows
+  // alike, and the existing once-per-session read prompt lives there: nothing new is asked). When it comes back empty because the
+  // session holds no read signature, the PUBLIC read of finished rows (no signature, no prompt: owner answer 1). Stable (every
+  // input is a stable callback; the signed read is taken from its ref at call time), so the poll effect gains no re-run.
+  const check = useCallback(async (wallet: string, hashes: string[]) => {
+    const signal = { noSignature: false }
+    const failed = new Set<string>()
+    let signedRows: OrderRow[] = []
+    try {
+      signedRows = (await withReadAuthRef.current(() => {
+        failed.clear()
+        return fetchActiveOrders(wallet, hashes, () => lowerReadAuthDenied(wallet), (chunk) => { for (const h of chunk) failed.add(h) })
+      }, () => { signal.noSignature = true })) ?? []
+    } catch {
+      for (const h of hashes) failed.add(h) // no signed answer this time
+    }
+    // [round 3, T3] The wallet changed while the read was out: its answer is not applied to the list the new wallet sees.
+    if (!isWalletNow(wallet)) return
+    // [R2] A copy cancelled here facing a live row keeps `cancelled` only when the chain says so.
+    const keep = await decideCancelled(wallet, ordersRef.current, signedRows)
+    if (!isWalletNow(wallet)) return
+    applyRows(signedRows, true, keep)
+    const seen = new Set(signedRows.map((r) => r.order_hash))
+    const finished = signedRows.filter((r) => isServerFinished(r.status as string)).map((r) => r.order_hash)
+    const notConfirmed: string[] = []
+    if (signal.noSignature) {
+      const rest = hashes.filter((h) => !seen.has(h))
+      const pub = await fetchFinishedOrders(wallet, rest)
+      if (!isWalletNow(wallet)) return // [round 3, T3]
+      // Silent: this read cannot tell a fill made a moment ago from one made weeks ago (it never sees a live row), so it does not
+      // replay "DCA complete!", its sound or its trade record for a copy that missed its fill.
+      applyRows(pub.rows, false)
+      const pubFinished = new Set(pub.rows.map((r) => r.order_hash))
+      finished.push(...pubFinished)
+      notConfirmed.push(...rest.filter((h) => !pubFinished.has(h)))
+      // [R2, owner answer 2] No live row can be seen here: a copy cancelled here that the server does not hold finished is asked
+      // about on the chain (once per load); not cancelled there, or no answer, and it is shown live again, with Cancel.
+      const open = ordersRef.current.filter(
+        (o) => o.status === 'cancelled' && rest.includes(o.orderHash) && !pubFinished.has(o.orderHash) && !isTrusted(wallet, o.orderHash) &&
+          actsOn(wallet, o), // [round 3, T3] only the connected wallet's copies
+      )
+      if (open.length > 0) {
+        const answers = await askChain(wallet, open)
+        reopen(wallet, open.filter((o) => answers.get(o.orderHash) !== 'cancelled').map((o) => o.orderHash))
+      }
+    } else {
+      notConfirmed.push(...[...failed].filter((h) => !seen.has(h)))
+    }
+    settle(wallet, finished)
+    const nc = new Set(notConfirmed)
+    noteChecked(wallet, hashes.filter((h) => !nc.has(h)), nc)
+  }, [applyRows, settle, noteChecked, lowerReadAuthDenied, decideCancelled, askChain, reopen, isTrusted, actsOn, isWalletNow])
+  // [fix/dca-finished-order-shown-incomplete R5, A115 S-5] One pre-cancel check (server + chain, each at most
+  // CANCEL_CHECK_DEADLINE_MS) at a time. `cancelChecking` names what is being checked (an order id, or 'all' for Cancel All) so
+  // the control that was clicked can show itself busy; any Cancel / Cancel All click while a check is in flight is ignored.
+  const cancelCheckRef = useRef<string | null>(null)
+  const [cancelChecking, setCancelChecking] = useState<string | null>(null)
+  const beginCancelCheck = useCallback((key: string): boolean => {
+    if (cancelCheckRef.current !== null) return false
+    cancelCheckRef.current = key
+    setCancelChecking(key)
+    return true
+  }, [])
+  const endCancelCheck = useCallback(() => {
+    cancelCheckRef.current = null
+    setCancelChecking(null)
+  }, [])
+  // Item 3: the read Cancel and Cancel All make first. Public (no signature, no prompt); returns the rows the server holds as
+  // finished among these copies, already applied to them. No answer = [] (the caller goes on as it always did). Silent: the
+  // click is told there was nothing to cancel (one message, not a fill toast as well).
+  const refreshFinished = useCallback(async (wallet: string, copies: readonly AutonomousOrder[]): Promise<OrderRow[]> => {
+    const hashes = copies.map((o) => o.orderHash).filter((h) => ORDER_HASH_RE.test(h))
+    if (hashes.length === 0) return []
+    // [R5] At most CANCEL_CHECK_DEADLINE_MS: a slow or silent server is no answer, and the review opens as it always did.
+    const answer = await withDeadline(fetchFinishedOrders(wallet, hashes), CANCEL_CHECK_DEADLINE_MS)
+    if (answer === 'timeout') return []
+    const { rows } = answer
+    if (rows.length === 0) return []
+    applyRows(rows, false)
+    settle(wallet, rows.map((r) => r.order_hash))
+    noteChecked(wallet, rows.map((r) => r.order_hash), [])
+    return rows
+  }, [applyRows, settle, noteChecked])
 
   // [P213/FULL-M-06] Local session nonce tracking. Two orders created before
   // wagmi re-fetches `nonces(user)` would otherwise read the same on-chain
@@ -609,23 +1010,29 @@ export function useOrderEngine() {
 
     // Derive this wallet's AES-GCM key before any secure read/write.
     initSecureStorage(address)
+    // [R2] A new load: each copy may be asked about on the chain once again.
+    chainAskedRef.current = new Map()
 
     let cancelled = false
 
     void (async () => {
       // 1. Local (encrypted) cache — decrypt + filter to this wallet.
-      const local = (await loadOrders()).filter(o =>
+      // [round 3, T1.2] One copy per order: a store that already holds two copies of one hash is read as one (healDuplicateCopies).
+      const { copies: local, healed } = healDuplicateCopies((await loadOrders()).filter(o =>
         o.order?.owner?.toLowerCase() === address.toLowerCase(),
-      )
+      ))
       if (cancelled) return
+      // [R1] What this instance read: the save effect writes only what differs from it. A healed order is left out of the record,
+      // so the save effect writes its one copy back, and persistOrderChanges replaces every stored copy of that hash with it.
+      storedByKeyRef.current = new Map(local.filter(o => !healed.has(orderStoreKey(o))).map(o => [orderStoreKey(o), storedJson(o)]))
 
       // Merge-guard: if another effect (e.g. a realtime event) already
       // populated state during the await, append local-only orders instead of
-      // clobbering it.
+      // clobbering it. [round 3, T1] By order (hash), not id.
       setOrders(prev => {
         if (prev.length === 0) return local
-        const seen = new Set(prev.map(o => o.id))
-        return [...prev, ...local.filter(o => !seen.has(o.id))]
+        const seen = new Set(prev.map(orderStoreKey))
+        return [...prev, ...local.filter(o => !seen.has(orderStoreKey(o)))]
       })
       // Loading is done — allow the save effect to persist subsequent changes.
       hasLoadedRef.current = true
@@ -638,7 +1045,14 @@ export function useOrderEngine() {
         if (rows.length > 0) {
           const dismissed = getDismissedOrderIds()
           const remote = rows.map(rowToOrder).filter(o => !dismissed.includes(o.id))
-          setOrders(remote)
+          // [fix/dca-finished-order-shown-incomplete R2] A copy cancelled here keeps `cancelled` while its row is still live only
+          // when the chain says it is cancelled (one read per order per load, 4 s). The copies as stored and as now held.
+          const keep = await decideCancelled(address, [...local, ...ordersRef.current], rows)
+          if (cancelled) return
+          setOrders(prev => keepCancelledCopies(prev, remote, keep))
+          // [fix/dca-finished-order-shown-incomplete] These rows came from the server: the finished ones need no further check.
+          settle(address, rows.filter(r => isServerFinished(r.status as string)).map(r => r.order_hash))
+          noteChecked(address, rows.map(r => r.order_hash), [])
         }
       } catch {
         /* keep the local cache on network error */
@@ -648,14 +1062,28 @@ export function useOrderEngine() {
     })()
 
     return () => { cancelled = true }
-  }, [address, lowerReadAuthDenied])
+  }, [address, lowerReadAuthDenied, settle, noteChecked, decideCancelled])
 
   // ── Save on change (including clearing when empty) ─────
   useEffect(() => {
     // [P200] Skip until the async load has populated state — otherwise the
     // initial empty array would overwrite the encrypted store.
     if (!hasLoadedRef.current) return
-    void saveOrders(orders)
+    // [R1] Only this instance's changes, by order (round 3: its hash): the copies that differ from what it last read or wrote, and
+    // the orders it removed. A copy missing from `orders` that this instance did not remove stays in the store.
+    const record = storedByKeyRef.current
+    const upserts: AutonomousOrder[] = []
+    for (const o of orders) {
+      const k = orderStoreKey(o)
+      const json = storedJson(o)
+      if (record.get(k) === json) continue
+      record.set(k, json)
+      upserts.push(o)
+    }
+    const removals = [...removedKeysRef.current]
+    removedKeysRef.current.clear()
+    for (const k of removals) record.delete(k)
+    void persistOrderChanges({ upserts, removals })
   }, [orders])
 
   // ── [P213/FULL-M-06] Reset session nonce tracking on account change ──
@@ -679,20 +1107,30 @@ export function useOrderEngine() {
     return next
   }, [currentNonce])
 
-  // ── Poll active orders ─────────────────────────────────
+  // ── Poll the orders the server has not settled ─────────
   // [BUGFIX] Compute outside useEffect to avoid inline .filter() in deps
   // [fix/user-ip-privacy A76 S-6] The poll asks the server for THESE orders, by hash (fetchActiveOrders) — not for
   // the wallet's 50 newest rows. A stable, sorted key so the effect restarts only when the tracked set changes.
-  const activeHashesKey = orders
-    .filter(o => o.status === 'active' || o.status === 'executing' || o.status === 'partially_filled')
-    .map(o => o.orderHash)
-    .sort()
-    .join(',')
+  // [fix/dca-finished-order-shown-incomplete] It used to track only copies the browser held as live, so a copy that went
+  // wrong (the owner's local Cancel on an order the keeper had finished) was never asked about again. It now tracks, until the
+  // server says finished, the live copies and the copies cancelled here (confirmCancel writes `cancelled` without the server).
+  // `filled` and `expired` are only ever written from a server row, and no status leaves either; a local `error` is a submission
+  // that failed here (the server may hold no row for it), not asked about, as before.
+  // The fields the poll applies are unchanged ([fix/user-ip-privacy]: every field the old realtime socket pushed, not only
+  // on a status change), now in applyServerRows (lib/order-engine/finished-orders.ts).
+  const trackedHashesKey = address
+    ? orders
+      .filter(o => o.status === 'active' || o.status === 'executing' || o.status === 'partially_filled' || o.status === 'cancelled')
+      .map(o => o.orderHash)
+      .filter(h => ORDER_HASH_RE.test(h) && !settled.has(walletHashKey(address, h)))
+      .sort()
+      .join(',')
+    : ''
   useEffect(() => {
     if (!address) return
-    const activeHashes = activeHashesKey ? activeHashesKey.split(',') : []
+    const trackedHashes = trackedHashesKey ? trackedHashesKey.split(',') : []
 
-    if (activeHashes.length === 0) {
+    if (trackedHashes.length === 0) {
       if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
       return
     }
@@ -700,49 +1138,15 @@ export function useOrderEngine() {
     async function pollStatus() {
       if (!address) return
       try {
-        // [W6-M-01] Uses the cached session signature; signs once if missing.
-        const rows = await withReadAuthRef.current(() => fetchActiveOrders(address!, activeHashes, () => lowerReadAuthDenied(address!)))
-        if (rows.length === 0) return
-
-        setOrders(prev => {
-          const updated = [...prev]
-          for (const row of rows) {
-            const idx = updated.findIndex(o => o.orderHash === row.order_hash)
-            if (idx >= 0) {
-              const current = updated[idx]
-              const newStatus = mapDbStatus(row.status as string)
-              const executedAt = row.executed_at ? new Date(row.executed_at).getTime() : current.executedAt
-              const statusChanged = current.status !== newStatus
-              // [fix/user-ip-privacy] The poll is now the ONLY source of order updates (the browser-side
-              // Supabase realtime socket is gone), so it applies every field that socket used to push —
-              // not just on a status change. A DCA stays 'partially_filled' from its 2nd fill to its
-              // last one; without this its fill count and tx hash would freeze between those two.
-              const changed =
-                statusChanged ||
-                current.dcaExecuted !== row.dca_executed ||
-                current.txHash !== row.tx_hash ||
-                current.amountOut !== row.amount_out ||
-                current.error !== row.error ||
-                current.executedAt !== executedAt
-              if (changed) {
-                updated[idx] = { ...current, status: newStatus, dcaExecuted: row.dca_executed, txHash: row.tx_hash, amountOut: row.amount_out, error: row.error, executedAt }
-
-                // The fill event still fires once, on the transition into 'filled'.
-                if (statusChanged && newStatus === 'filled') {
-                  setLatestEvent({ type: 'order_filled', orderId: updated[idx].id, txHash: row.tx_hash ?? '', chainId: updated[idx].chainId })
-                }
-              }
-            }
-          }
-          return updated
-        })
+        // [W6-M-01] Uses the cached session signature; signs once if missing (the existing prompt: nothing new is asked).
+        await check(address, trackedHashes)
       } catch { /* retry next tick */ }
     }
 
     pollStatus()
     pollRef.current = setInterval(pollStatus, ORDER_POLL_INTERVAL_MS)
     return () => { if (pollRef.current) clearInterval(pollRef.current) }
-  }, [address, activeHashesKey, lowerReadAuthDenied])
+  }, [address, trackedHashesKey, check])
 
   // ── [SPRINT-9U U2] Create order = Phase A: build + FREEZE for review (NO signature here) ────────
   const createOrder = useCallback(async (config: CreateOrderConfig) => {
@@ -1096,6 +1500,27 @@ export function useOrderEngine() {
     const order = orders.find(o => o.id === orderId)
     if (!order) return
 
+    // [fix/dca-finished-order-shown-incomplete] Item 3: before any review, signature, chain switch or transaction, ask the
+    // server about THIS order (the public read of finished rows: no signature). Finished there: nothing is asked or sent,
+    // the row takes the server's status and count, and the screen says so (the owner's sentence). No answer, or not
+    // finished: the review opens as it always did (owner answer 2026-12-04).
+    // [R2] The chain is asked at the same time: an order its executor holds as cancelled gets no review and no transaction either.
+    // [R5] Both reads are bounded (4 s); a click while a check is in flight is ignored.
+    if (!beginCancelCheck(orderId)) return
+    const [finished, onChain] = await Promise.all([refreshFinished(address, [order]), askChain(address, [order], true)])
+      .finally(endCancelCheck)
+    // [R6, A115 S-6] The wallet or its chain changed while the reads were out: this click was the old one's; nothing opens.
+    if (!stillCurrent(address, chainId)) return
+    if (finished.length > 0) {
+      setLatestEvent({ type: 'order_already_finished', orderId, message: alreadyFinishedMessage(finished.map(r => r.status as string)) })
+      return
+    }
+    if (onChain.get(order.orderHash) === 'cancelled') {
+      markCancelled([order.orderHash])
+      setLatestEvent({ type: 'order_already_finished', orderId, message: alreadyFinishedMessage(['cancelled']) })
+      return
+    }
+
     // [fix/cross-chain-order-cancel] THE RULE: cancel resolves its executor + domain from the
     // ORDER's own chain, never the wallet's active one. `orders` is fetched per-wallet
     // (fetchUserOrders(address)), not per-chain, so a Base order and an Arbitrum order sit side by
@@ -1161,14 +1586,36 @@ export function useOrderEngine() {
       const errorMsg = err instanceof Error ? err.message.slice(0, 120) : 'Cancel failed'
       setLatestEvent({ type: 'order_error', orderId, error: errorMsg })
     }
-  }, [address, orders, chainId, orderExecutorV3, switchChainAsync])
+  }, [address, orders, chainId, orderExecutorV3, switchChainAsync, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck, stillCurrent])
 
   // ── [CANCEL-REVIEW] Cancel ALL = Phase A: FREEZE the invalidate plan for review (NO tx) ──
   const cancelAllOrders = useCallback(async () => {
     if (!address) return
-    const activeAll = orders.filter(o =>
+    const liveCopies = orders.filter(o =>
       o.status === 'active' || o.status === 'executing' || o.status === 'partially_filled'
     )
+    // [fix/dca-finished-order-shown-incomplete] Item 3 for Cancel All: the copies the server holds as finished leave the plan
+    // (their rows are updated); when none is left, nothing is asked or sent and the screen says why.
+    // [R2] So do the copies the chain holds as cancelled, among those this plan could send a transaction for (this chain's).
+    // [R5] Both reads are bounded (4 s); a click while a check is in flight is ignored.
+    if (!beginCancelCheck('all')) return
+    const [finished, onChain] = await Promise.all([
+      refreshFinished(address, liveCopies),
+      askChain(address, liveCopies.filter(o => (o.chainId ?? DEFAULT_CHAIN_ID) === chainId), true),
+    ]).finally(endCancelCheck)
+    if (!stillCurrent(address, chainId)) return // [R6, A115 S-6] as in cancelOrder
+    const finishedHashes = new Set(finished.map(r => r.order_hash))
+    const chainCancelled = liveCopies
+      .filter(o => !finishedHashes.has(o.orderHash) && onChain.get(o.orderHash) === 'cancelled')
+      .map(o => o.orderHash)
+    markCancelled(chainCancelled)
+    const gone = new Set([...finishedHashes, ...chainCancelled])
+    const activeAll = liveCopies.filter(o => !gone.has(o.orderHash))
+    if (activeAll.length === 0 && gone.size > 0) {
+      const statuses = [...finished.map(r => r.status as string), ...chainCancelled.map(() => 'cancelled')]
+      setLatestEvent({ type: 'order_already_finished', orderId: 'all', message: alreadyFinishedMessage(statuses) })
+      return
+    }
     // [fix/cross-chain-order-cancel] `orders` spans every chain the wallet has ever created an
     // order on, but the wallet is connected to exactly ONE chain, and a chain switch clears this
     // whole frozen plan (the [9R defense] reset effect) — so a single confirmCancel can only ever
@@ -1221,7 +1668,7 @@ export function useOrderEngine() {
       chainId,
       account: address,
     })
-  }, [address, orders, currentNonce, currentInvalidatedNonce, chainId, orderExecutorV3])
+  }, [address, orders, currentNonce, currentInvalidatedNonce, chainId, orderExecutorV3, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck, stillCurrent])
 
   // ── [CANCEL-REVIEW] Phase B: execute the FROZEN plan (reachable ONLY via the review modal) ──
   const confirmCancel = useCallback(async () => {
@@ -1302,11 +1749,15 @@ export function useOrderEngine() {
           return { signature, chainId: orderChainId }
         })
 
+        // [round 3, T1] By order (hash): a read may have given the copy its row's id since the review opened.
+        const cancelledKey = orderStoreKey(order)
         setOrders(prev => prev.map(o =>
-          o.id === orderId
+          orderStoreKey(o) === cancelledKey
             ? { ...o, status: 'cancelled' as AutonomousOrderStatus }
             : o
         ))
+        // [R2, owner answer 3] Kept cancelled until one chain read a minute after the hash; then the chain decides.
+        trustOwnCancel(address, [order])
         setLatestEvent({ type: 'order_cancelled', orderId })
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message.slice(0, 120) : 'Cancel failed'
@@ -1392,19 +1843,21 @@ export function useOrderEngine() {
       }
 
       // Mark exactly the REVIEWED set locally — the UI matches what the modal showed.
-      const affectedIds = new Set(p.affectedOrders.map(o => o.id))
+      // [round 3, T1] By order (hash), as the single cancel above.
+      const affectedKeys = new Set(p.affectedOrders.map(orderStoreKey))
       setOrders(prev => prev.map(o =>
-        affectedIds.has(o.id)
+        affectedKeys.has(orderStoreKey(o))
           ? { ...o, status: 'cancelled' as AutonomousOrderStatus }
           : o
       ))
+      trustOwnCancel(address, p.affectedOrders) // [R2, owner answer 3]
 
       setLatestEvent({ type: 'order_cancelled', orderId: 'all' })
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message.slice(0, 120) : 'Cancel all failed'
       setLatestEvent({ type: 'order_error', orderId: 'all', error: errorMsg })
     }
-  }, [pendingCancel, address, chainId, orderExecutor, orderExecutorV3, writeContractAsync, signTypedDataAsync])
+  }, [pendingCancel, address, chainId, orderExecutor, orderExecutorV3, writeContractAsync, signTypedDataAsync, trustOwnCancel])
 
   // [CANCEL-REVIEW] Dismiss a pending cancel review without executing (modal "Keep order(s)").
   const clearPendingCancel = useCallback(() => setPendingCancel(null), [])
@@ -1423,22 +1876,32 @@ export function useOrderEngine() {
       // Persist the dismissal so a Supabase re-sync on reload doesn't
       // resurrect the order (the row stays in the DB for the audit trail).
       dismissOrder(orderId)
-      const updated = prev.filter(o => o.id !== orderId)
-      void saveOrders(updated)
-      return updated
+      // [R1] The save effect drops this order from the store (and only this one): it no longer writes the whole list from here.
+      // [round 3, T1] By order (hash): every stored copy of it. The dismissed list above keeps the id, as REMOVE always did.
+      removedKeysRef.current.add(orderStoreKey(target))
+      return prev.filter(o => o.id !== orderId)
     })
   }, [])
 
   // ── Derived data ───────────────────────────────────────
-  const activeOrders = orders.filter(o =>
+  // [fix/dca-finished-order-shown-incomplete] The screens get the copies with `notRefreshed` on those the last check could not
+  // confirm (item 1: the row says so instead of showing a stale count as fact). Only here: `orders` state, and the store, never
+  // carry it.
+  // [R2] Also a copy whose chain read failed (the server row won; whether its cancel landed is unknown), until the server finishes it.
+  const shownOrders = useMemo(() => {
+    if (!address || (unconfirmed.size === 0 && chainUnknown.size === 0)) return orders
+    const notRefreshed = (k: string) => unconfirmed.has(k) || (chainUnknown.has(k) && !settled.has(k))
+    return orders.map(o => (notRefreshed(walletHashKey(address, o.orderHash)) ? { ...o, notRefreshed: true as const } : o))
+  }, [orders, unconfirmed, chainUnknown, settled, address])
+  const activeOrders = shownOrders.filter(o =>
     o.status === 'active' || o.status === 'executing' || o.status === 'partially_filled' || o.status === 'signing'
   )
-  const historyOrders = orders.filter(o =>
+  const historyOrders = shownOrders.filter(o =>
     o.status === 'filled' || o.status === 'expired' || o.status === 'cancelled' || o.status === 'error'
   )
-  const limitOrders = orders.filter(o => o.orderType === OrderType.LIMIT)
-  const stopLossOrders = orders.filter(o => o.orderType === OrderType.STOP_LOSS)
-  const dcaOrders = orders.filter(o => o.orderType === OrderType.DCA)
+  const limitOrders = shownOrders.filter(o => o.orderType === OrderType.LIMIT)
+  const stopLossOrders = shownOrders.filter(o => o.orderType === OrderType.STOP_LOSS)
+  const dcaOrders = shownOrders.filter(o => o.orderType === OrderType.DCA)
 
   // [AUDIT-W6 / W6-M-01] Explicit user retry after a rejected read-signature
   // prompt: forget the session denial, sign, and reload the list.
@@ -1453,15 +1916,19 @@ export function useOrderEngine() {
       const rows = await fetchUserOrders(address)
       if (rows.length > 0) {
         const dismissed = getDismissedOrderIds()
-        setOrders(rows.map(rowToOrder).filter(o => !dismissed.includes(o.id)))
+        const remote = rows.map(rowToOrder).filter(o => !dismissed.includes(o.id))
+        const keep = await decideCancelled(address, ordersRef.current, rows) // [R2] as at load
+        setOrders(prev => keepCancelledCopies(prev, remote, keep))
+        settle(address, rows.filter(r => isServerFinished(r.status as string)).map(r => r.order_hash))
+        noteChecked(address, rows.map(r => r.order_hash), [])
       }
     } catch {
       /* the poll will pick the list up on its next tick */
     }
-  }, [address, readSignerFor, lowerReadAuthDenied])
+  }, [address, readSignerFor, lowerReadAuthDenied, settle, noteChecked, decideCancelled])
 
   return {
-    orders,
+    orders: shownOrders,
     activeOrders,
     historyOrders,
     limitOrders,
@@ -1485,6 +1952,8 @@ export function useOrderEngine() {
     clearPendingCancel,
     cancelOrder,
     cancelAllOrders,
+    // [R5] The pre-cancel check in flight: the clicked order's id, 'all' for Cancel All, null when none.
+    cancelChecking,
     removeOrder,
   }
 }

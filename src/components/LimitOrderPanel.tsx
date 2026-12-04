@@ -31,6 +31,7 @@ import {
   checkMinOutEconomicFloor,
   pickCanonicalFeeTier,
 } from '@/lib/order-engine'
+import { alreadyFinishedToast } from '@/lib/order-engine/finished-copy'
 import type { CreateOrderConfig, AutonomousOrder } from '@/lib/order-engine'
 import { playClick, playTouchMP3, playSwapConfirmMP3, playCancelOrderMP3, startWaitingSound, stopWaitingSound } from '@/lib/sounds'
 import { trackTrade } from '@/lib/analytics-tracker'
@@ -99,7 +100,7 @@ const PRICE_PERCENT_PRESETS = [
 // ══════════════════════════════════════════════════════════
 export default function LimitOrderPanel() {
   const [tab, setTab] = useState<'create' | 'orders'>('create')
-  const { limitOrders, latestEvent, isSubmitting, createOrder, pendingOrder, confirmOrder, clearPendingOrder, cancelOrder, cancelAllOrders, removeOrder, pendingCancel, confirmCancel, clearPendingCancel } = useOrderEngine()
+  const { limitOrders, latestEvent, isSubmitting, createOrder, pendingOrder, confirmOrder, clearPendingOrder, cancelOrder, cancelAllOrders, cancelChecking, removeOrder, pendingCancel, confirmCancel, clearPendingCancel } = useOrderEngine()
   const { address } = useAccount()
   const _chainId = useChainId()
 
@@ -111,6 +112,9 @@ export default function LimitOrderPanel() {
   // Sound effects + toasts on events
   useEffect(() => {
     if (!latestEvent) return
+    // [fix/dca-finished-order-shown-incomplete] Cancel found the order already finished on the server: nothing was asked or sent.
+    const finishedToast = alreadyFinishedToast(latestEvent)
+    if (finishedToast) toast(finishedToast)
     if (latestEvent.type === 'order_created') {
       stopWaitingSound()
       playSwapConfirmMP3()
@@ -187,6 +191,7 @@ export default function LimitOrderPanel() {
           history={historyLimit}
           onCancel={cancelOrder}
           onCancelAll={cancelAllOrders}
+          cancelChecking={cancelChecking}
           onRemove={removeOrder}
         />
       )}
@@ -809,12 +814,15 @@ function OrdersList({
   history,
   onCancel,
   onCancelAll,
+  cancelChecking = null,
   onRemove,
 }: {
   active: AutonomousOrder[]
   history: AutonomousOrder[]
   onCancel: (id: string) => void
   onCancelAll: () => Promise<void>
+  /** [R5] The pre-cancel check in flight (an order id, 'all', or null): that control shows itself busy. */
+  cancelChecking?: string | null
   onRemove: (id: string) => void
 }) {
   if (active.length === 0 && history.length === 0) {
@@ -834,14 +842,16 @@ function OrdersList({
             {active.length > 1 && (
               <button
                 onClick={() => { onCancelAll(); playClick() }}
-                className="rounded-lg border border-danger/30 px-2.5 py-1 text-[10px] text-danger/70 hover:text-danger transition-colors"
+                disabled={cancelChecking === 'all'}
+                aria-busy={cancelChecking === 'all' || undefined}
+                className="rounded-lg border border-danger/30 px-2.5 py-1 text-[10px] text-danger/70 hover:text-danger transition-colors disabled:opacity-50"
               >
                 Cancel All
               </button>
             )}
           </div>
           {active.map(order => (
-            <OrderCard key={order.id} order={order} onCancel={onCancel} />
+            <OrderCard key={order.id} order={order} onCancel={onCancel} cancelBusy={cancelChecking === order.id} />
           ))}
         </>
       )}
@@ -874,10 +884,13 @@ function OrdersList({
 function OrderCard({
   order,
   onCancel,
+  cancelBusy = false,
   onRemove,
 }: {
   order: AutonomousOrder
   onCancel?: (id: string) => void
+  /** [R5] This order's pre-cancel check is in flight: the Cancel button shows itself busy. */
+  cancelBusy?: boolean
   onRemove?: (id: string) => void
 }) {
   const [currentPrice, setCurrentPrice] = useState<number | null>(null)
@@ -1056,8 +1069,10 @@ function OrderCard({
         {onCancel && isActive && (
           <button
             onClick={() => { onCancel(order.id); playClick() }}
+            disabled={cancelBusy}
+            aria-busy={cancelBusy || undefined}
             title={chainMismatch ? `This order is on ${orderChainName}: switching your wallet is required to cancel it` : undefined}
-            className="rounded-lg border border-danger/30 px-3 py-1.5 text-[11px] text-danger/70 hover:text-danger transition-colors"
+            className="rounded-lg border border-danger/30 px-3 py-1.5 text-[11px] text-danger/70 hover:text-danger transition-colors disabled:opacity-50"
           >
             {chainMismatch ? `Switch to ${orderChainName}` : 'Cancel'}
           </button>

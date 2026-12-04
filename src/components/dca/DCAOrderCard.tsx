@@ -12,6 +12,7 @@ import { useState } from 'react'
 import { formatUnits } from 'viem'
 import type { AutonomousOrder } from '@/lib/order-engine'
 import { failedOrderReason } from '@/lib/order-engine'
+import { dcaProgressText } from '@/lib/order-engine/finished-copy'
 import { explorerTxUrl } from '@/lib/chains/tokens'
 import FloorTierBadge from './FloorTierBadge'
 import SettlementReceiptModal, { isReceiptEligible } from './SettlementReceiptModal'
@@ -100,7 +101,7 @@ export default function DCAOrderCard({
         />
       </div>
       <div className="flex justify-between text-[11px] text-cream-35 mb-3">
-        <span>{order.dcaExecuted} of {order.dcaTotal} buys</span>
+        <span>{dcaProgressText(order)}</span>
         <span>{fmtToken(amountIn)} {order.tokenInSymbol} total</span>
       </div>
 

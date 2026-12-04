@@ -104,6 +104,10 @@ export interface AutonomousOrder {
   // Execution result
   amountOut: string | null
   txHash: string | null
+  // [fix/dca-finished-order-shown-incomplete] Set ONLY on the copies useOrderEngine hands to the screens, never stored
+  // (saveOrders drops it): the server could not confirm this order's status and fill count on the last check, so a row
+  // prints its count as the last known one ("Last known: 1 of 3 buys. Could not be refreshed.", owner 2026-12-04).
+  notRefreshed?: true
 }
 
 // ── Config for creating new orders ───────────────────────
@@ -165,4 +169,7 @@ export type OrderEngineEvent =
   // chain. Optional for parity with AutonomousOrder.chainId (legacy/local records may lack it).
   | { type: 'order_filled'; orderId: string; txHash: string; chainId?: number }
   | { type: 'order_error'; orderId: string; error: string }
+  // [fix/dca-finished-order-shown-incomplete] Cancel (or Cancel All) found the order already finished on the server: nothing
+  // was asked or sent. `message` is the owner's sentence for the server's status (finished-orders.ts).
+  | { type: 'order_already_finished'; orderId: string; message: string }
   | { type: 'dca_execution'; orderId: string; executionNumber: number }

@@ -18,6 +18,8 @@ interface Props {
   latestEvent?: OrderEngineEvent | null
   onCancel: (id: string) => void
   onCancelAll: () => Promise<void> | void
+  /** [R5] The pre-cancel check in flight (an order id, 'all', or null): that control shows itself busy. */
+  cancelChecking?: string | null
   onRemove: (id: string) => void
   /** Switch the panel to the create form (empty-state CTA). */
   onCreate?: () => void
@@ -26,7 +28,7 @@ interface Props {
   connectedChainId?: number
 }
 
-export default function DCADashboard({ active, history, latestEvent, onCancel, onCancelAll, onRemove, onCreate, connectedChainId }: Props) {
+export default function DCADashboard({ active, history, latestEvent, onCancel, onCancelAll, cancelChecking = null, onRemove, onCreate, connectedChainId }: Props) {
   if (active.length === 0 && history.length === 0) {
     return (
       <div className="relative overflow-hidden rounded-2xl border border-cream-08 bg-surface-secondary p-8 text-center">
@@ -53,7 +55,9 @@ export default function DCADashboard({ active, history, latestEvent, onCancel, o
             <div className="flex justify-end">
               <button
                 onClick={() => { onCancelAll(); playClick() }}
-                className="inline-flex min-h-[44px] items-center rounded-lg border border-danger/30 px-3 text-xs text-danger/70 hover:text-danger transition-colors"
+                disabled={cancelChecking === 'all'}
+                aria-busy={cancelChecking === 'all' || undefined}
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-danger/30 px-3 text-xs text-danger/70 hover:text-danger transition-colors disabled:opacity-50"
               >
                 Cancel All
               </button>
@@ -65,6 +69,7 @@ export default function DCADashboard({ active, history, latestEvent, onCancel, o
                 order={order}
                 latestEvent={latestEvent}
                 onCancel={() => { playClick(); onCancel(order.id) }}
+                cancelBusy={cancelChecking === order.id}
                 connectedChainId={connectedChainId}
               />
             </div>

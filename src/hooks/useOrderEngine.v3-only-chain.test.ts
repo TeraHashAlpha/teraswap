@@ -109,6 +109,9 @@ vi.mock('@/lib/order-engine', async () => {
     fetchActiveOrders: (...args: unknown[]) => mockFetchActiveOrders(...args),
     cancelOrderInSupabase: (...args: unknown[]) => mockCancelOrderInSupabase(...args),
     subscribeToOrders: (...args: unknown[]) => mockSubscribeToOrders(...args),
+    // [fix/dca-finished-order-shown-incomplete R2] The chain read (cancelledOrders / nonce via /api/rpc) is I/O like the rest:
+    // every order is live on chain here, so a cancel behaves exactly as before R2 (the review opens).
+    readChainCancelled: async (orders: ReadonlyArray<{ orderHash: string }>) => new Map(orders.map((o) => [o.orderHash, 'live'])),
     ORDER_POLL_INTERVAL_MS: 100,
   }
 })
@@ -501,7 +504,9 @@ describe('[fix/cross-chain-order-cancel] cancel follows the ORDER chain, never t
   it('cancelAllOrders with a mixed-chain portfolio (Base + Arbitrum, wallet on Arbitrum) cancels ONLY the active chain\'s group and lists the rest as skipped, never silent partial success', async () => {
     useChainIdMock.mockReturnValue(ARBITRUM)
     mockFetchUserOrders.mockResolvedValue([
-      makeV3Row(BASE, 'row-base'),
+      // [round 3, goal 154c T1] Two orders, two hashes: the EIP-712 order hash covers the chain id, so a Base and an Arbitrum order
+      // never share one. The store and the cancel marks name an order by its hash now; this fixture gave both rows the same one.
+      { ...makeV3Row(BASE, 'row-base'), order_hash: '0x' + 'ba'.repeat(32) },
       makeV3Row(ARBITRUM, 'row-arb'),
     ])
     const { result } = renderHook(() => useOrderEngine())

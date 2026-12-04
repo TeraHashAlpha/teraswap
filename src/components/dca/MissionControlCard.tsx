@@ -14,6 +14,7 @@ import FloorTierBadge from './FloorTierBadge'
 import { useEffect, useState } from 'react'
 import type { AutonomousOrder, OrderEngineEvent } from '@/lib/order-engine'
 import { nextBuyAtMs, isDue, failedOrderReason } from '@/lib/order-engine'
+import { dcaProgressText } from '@/lib/order-engine/finished-copy'
 import { useOrderExecutions } from '@/hooks/useOrderExecutions'
 import { getChainName } from '@/lib/chains/registry'
 import NextBuyRing from './NextBuyRing'
@@ -37,11 +38,13 @@ const STATUS_PILL: Record<string, { label: string; cls: string }> = {
 }
 
 export default function MissionControlCard({
-  order, latestEvent, onCancel, onRemove, connectedChainId,
+  order, latestEvent, onCancel, cancelBusy = false, onRemove, connectedChainId,
 }: {
   order: AutonomousOrder
   latestEvent?: OrderEngineEvent | null
   onCancel?: () => void
+  /** [R5] This order's pre-cancel check is in flight: the Cancel button shows itself busy. */
+  cancelBusy?: boolean
   onRemove?: () => void
   // [fix/cross-chain-order-cancel] The wallet's ACTIVE chain, for showing a mismatch before the
   // click — optional and defaults to this order's own chain (assume no mismatch) so existing
@@ -131,8 +134,10 @@ export default function MissionControlCard({
           {isLive && onCancel && (
             <button
               onClick={onCancel}
+              disabled={cancelBusy}
+              aria-busy={cancelBusy || undefined}
               title={chainMismatch ? `This order is on ${chainName}: switching your wallet is required to cancel it` : undefined}
-              className="inline-flex min-h-[44px] items-center rounded-lg border border-danger/30 px-3 text-xs text-danger/70 transition-colors hover:text-danger"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-danger/30 px-3 text-xs text-danger/70 transition-colors hover:text-danger disabled:opacity-50"
             >
               {chainMismatch ? `Switch to ${chainName}` : 'Cancel'}
             </button>
@@ -160,7 +165,7 @@ export default function MissionControlCard({
         ) : (
           <NextBuyRing progress={isCompleted ? 1 : progress} accent={accent} size={200}>
             <CountdownCenter targetMs={targetMs} terminalLabel={terminalLabel} />
-            <span className="mt-1 text-xs text-cream-50">{order.dcaExecuted} of {order.dcaTotal} buys</span>
+            <span className="mt-1 text-xs text-cream-50">{dcaProgressText(order)}</span>
           </NextBuyRing>
         )}
       </div>

@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useAccount, useChainId, useReadContract } from 'wagmi'
 import { useOrderEngine } from '@/hooks/useOrderEngine'
 import { useOrderExecutions } from '@/hooks/useOrderExecutions'
@@ -13,6 +13,8 @@ import { isLiveOrderStatus } from '@/lib/order-engine/executions-client'
 import { OrderType, type AutonomousOrder } from '@/lib/order-engine'
 import { BLOCK_POLL_MS } from '@/lib/rpc-polling'
 import { playTouchMP3 } from '@/lib/sounds'
+import { alreadyFinishedToast, lastKnownProgress } from '@/lib/order-engine/finished-copy'
+import { useV2Toast } from '../shell/toasts'
 import { Button, Skeleton, Tabs } from '../primitives'
 import { DcaCancelSheet } from '../dca/DcaCancelSheet'
 import { PositionSummary } from '../dca/PositionSummary'
@@ -84,11 +86,13 @@ function Detail({ label, children, tone }: { label: string; children: ReactNode;
  * left, the live price, v1's status; open: Created / Executed / Expires / Received, v1's failure reason, the tx (ORDER chain), the DCA
  * position summary, the execution history, and v1's Cancel Order / Switch to {chain} / Remove.
  */
-export function OrderRow({ order, expanded, onToggle, onCancel, onRemove, connectedChainId }: {
+export function OrderRow({ order, expanded, onToggle, onCancel, cancelBusy = false, onRemove, connectedChainId }: {
   order: AutonomousOrder
   expanded: boolean
   onToggle: () => void
   onCancel: () => void
+  /** [R5] This order's pre-cancel check is in flight: Cancel shows itself busy. */
+  cancelBusy?: boolean
   onRemove: () => void
   connectedChainId?: number
 }) {
@@ -129,7 +133,7 @@ export function OrderRow({ order, expanded, onToggle, onCancel, onRemove, connec
             <span className={`${CAPS} text-v2-muted`} data-testid="order-type">{type.label}</span>
             <span data-testid="order-chain-badge" className={`${CAPS} ${chainMismatch ? 'text-v2-amber' : 'text-v2-muted'}`}>{chainName}</span>
             {target && <span className="text-v2-muted">{target}</span>}
-            {isDCA && order.dcaTotal > 0 && <span className="text-v2-muted">{order.dcaExecuted ?? 0}/{order.dcaTotal} fills</span>}
+            {isDCA && order.dcaTotal > 0 && <span className="text-v2-muted">{order.notRefreshed ? lastKnownProgress(order.dcaExecuted ?? 0, order.dcaTotal) : `${order.dcaExecuted ?? 0}/${order.dcaTotal} fills`}</span>}
             {timeLeft && <span className="text-v2-dim"><span aria-hidden="true">⏱ </span>{timeLeft}</span>}
             {hasPriceFeed(order) && isActive && <LivePrice order={order} />}
           </span>
@@ -201,7 +205,7 @@ export function OrderRow({ order, expanded, onToggle, onCancel, onRemove, connec
 
           <div className="mt-3 flex justify-end">
             {isActive ? (
-              <Button variant="text" tone="danger" data-testid="order-cancel"
+              <Button variant="text" tone="danger" data-testid="order-cancel" disabled={cancelBusy} aria-busy={cancelBusy || undefined}
                 onClick={(e) => { e.stopPropagation(); playTouchMP3(); onCancel() }}
                 title={chainMismatch ? `This order is on ${chainName}: switching your wallet is required to cancel it` : undefined}>
                 {chainMismatch ? `Switch to ${chainName}` : 'Cancel Order'}
@@ -227,6 +231,15 @@ export function OrdersTab() {
   // v1: the wallet's ACTIVE chain, for the per-order mismatch badge before the Cancel click.
   const connectedChainId = useChainId()
   const engine = useOrderEngine()
+  // [fix/dca-finished-order-shown-incomplete] v1's OrderDashboard toast, same words: this tab's Cancel asks the server first, and an
+  // order already finished there gets "Nothing to cancel"; nothing is signed or sent, and its row takes the server's status and count.
+  const { toast } = useV2Toast()
+  useEffect(() => {
+    const finishedToast = alreadyFinishedToast(engine.latestEvent)
+    if (finishedToast) toast(finishedToast)
+    // The event alone: a new toast identity must not replay it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine.latestEvent])
   return <OrdersView address={address} connectedChainId={connectedChainId} engine={engine} />
 }
 
@@ -234,11 +247,15 @@ export function OrdersTab() {
 export type OrdersEngine = Pick<
   ReturnType<typeof useOrderEngine>,
   'orders' | 'activeOrders' | 'cancelOrder' | 'cancelAllOrders' | 'removeOrder' | 'pendingCancel' | 'confirmCancel' | 'clearPendingCancel' | 'isLoading' | 'readAuthDenied' | 'requestOrdersReadAuth'
->
+> & {
+  /** [fix/dca-finished-order-shown-incomplete R5] The pre-cancel check in flight (an order id, 'all', or null); optional for callers without it. */
+  cancelChecking?: string | null
+}
 
 /** The tab's view over the engine slice (no hook of its own besides UI state): what `OrdersTab` renders. */
 export function OrdersView({ address, connectedChainId, engine }: { address: string | undefined; connectedChainId: number; engine: OrdersEngine }) {
   const { orders, activeOrders, cancelOrder, cancelAllOrders, removeOrder, pendingCancel, confirmCancel, clearPendingCancel, isLoading, readAuthDenied, requestOrdersReadAuth } = engine
+  const cancelChecking = engine.cancelChecking ?? null
   const [filter, setFilter] = useState<OrderFilter>('active')
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const rootRef = useRef<HTMLElement>(null)
@@ -293,7 +310,8 @@ export function OrdersView({ address, connectedChainId, engine }: { address: str
           {orders.length > 0 && <span className="font-v2-mono text-[13px] font-semibold text-v2-muted" data-testid="orders-count">{orders.length}</span>}
         </h2>
         {activeOrders.length > 1 && (
-          <Button variant="text" tone="danger" onClick={() => { playTouchMP3(); cancelAllOrders() }} data-testid="orders-cancel-all">
+          <Button variant="text" tone="danger" onClick={() => { playTouchMP3(); cancelAllOrders() }} data-testid="orders-cancel-all"
+            disabled={cancelChecking === 'all'} aria-busy={cancelChecking === 'all' || undefined}>
             Cancel All ({activeOrders.length})
           </Button>
         )}
@@ -324,6 +342,7 @@ export function OrdersView({ address, connectedChainId, engine }: { address: str
               expanded={expandedId === order.id}
               onToggle={() => setExpandedId((prev) => (prev === order.id ? null : order.id))}
               onCancel={() => cancelOrder(order.id)}
+              cancelBusy={cancelChecking === order.id}
               onRemove={() => removeOrder(order.id)}
               connectedChainId={connectedChainId}
             />

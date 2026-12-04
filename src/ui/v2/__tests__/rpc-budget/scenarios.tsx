@@ -334,5 +334,104 @@ export async function runScenario(opts: { ui: Ui; state: State; hide?: boolean }
   }
 }
 
+/**
+ * [fix/dca-finished-order-shown-incomplete round 3, T5, A115b R2-7] The Orders tab (v1 OrderDashboard, v2 OrdersTab: each mounts the
+ * one useOrderEngine) with a connected wallet that refuses to sign (a read prompt is a refusal, never a counted call). `prepare` runs
+ * on the fake clock before the mount: it plants the wallet's store and, for a signed session, its cached read signature.
+ * `/api/orders…` goes to `ordersFetch` (the real routes, in the test file); every other request to the harness's own stub.
+ * Same windows as runScenario: the page-load burst (SETTLE_MS), then 60 s visible.
+ */
+export async function runOrdersScenario(opts: {
+  ui: Ui
+  account: `0x${string}`
+  prepare: () => Promise<void>
+  ordersFetch: (input: string, init?: RequestInit) => Promise<Response>
+}): Promise<Pick<ScenarioResult, 'mount' | 'steady' | 'http'> & { byChain: { mount: Record<number, number>; steady: Record<number, number> } }> {
+  const { ui, account, prepare, ordersFetch } = opts
+  const [{ default: Providers }, { config }] = await Promise.all([import('@/app/providers'), import('@/lib/wagmiConfig')])
+  let tree: React.ReactNode
+  if (ui === 'v1') {
+    const [{ default: OrderDashboard }, { ToastProvider }, { default: Footer }] = await Promise.all([
+      import('@/components/OrderDashboard'),
+      import('@/components/ToastProvider'),
+      import('@/components/Footer'),
+    ])
+    tree = (
+      <ToastProvider>
+        <OrderDashboard />
+        <Footer />
+      </ToastProvider>
+    )
+  } else {
+    const [{ OrdersTab }, { Footer }, { V2ToastProvider }] = await Promise.all([
+      import('@/ui/v2/orders/OrdersTab'),
+      import('@/ui/v2/shell/Footer'),
+      import('@/ui/v2/shell/toasts'),
+    ])
+    tree = (
+      <V2ToastProvider>
+        <OrdersTab />
+        <Footer />
+      </V2ToastProvider>
+    )
+  }
+  const harnessFetch = globalThis.fetch as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(String(input), 'http://localhost').pathname.startsWith('/api/orders') ? ordersFetch(String(input), init) : harnessFetch(input, init),
+    ),
+  )
+  const diff = (a: Record<string, number>, b: Record<string, number>) => {
+    const out: Record<string, number> = {}
+    for (const m of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const d = (b[m] ?? 0) - (a[m] ?? 0)
+      if (d) out[m] = d
+    }
+    return out
+  }
+  try {
+    clock += 10 * 60_000
+    vi.useFakeTimers({ now: clock, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    setVisibility('visible')
+    await prepare()
+    resetRpcCounter()
+    await act(async () => {
+      render(<Providers>{tree}</Providers>)
+    })
+    await advance(250)
+    await act(async () => {
+      const connector = config._internal.connectors.setup(
+        mock({ accounts: [account], features: { reconnect: true, signTypedDataError: true } }),
+      )
+      await connect(config, { connector })
+    })
+    if (config.state.status !== 'connected') throw new Error(`mock wallet failed to connect (status ${config.state.status})`)
+    await advance(SETTLE_MS)
+    const afterMount = snap()
+    const chainsAfterMount: Record<number, number> = { ...rpcCounter.byChain }
+    const httpBefore = httpSnap()
+    await advance(WINDOW_MS)
+    const chainsSteady: Record<number, number> = {}
+    for (const [id, n] of Object.entries(rpcCounter.byChain)) {
+      const d = n - (chainsAfterMount[Number(id)] ?? 0)
+      if (d) chainsSteady[Number(id)] = d
+    }
+    return {
+      mount: afterMount,
+      steady: diff(afterMount, snap()),
+      http: { steady: diff(httpBefore, httpSnap()), hidden: null },
+      byChain: { mount: chainsAfterMount, steady: chainsSteady },
+    }
+  } finally {
+    cleanup()
+    await act(async () => { await disconnect(config).catch(() => {}) })
+    try { localStorage.clear(); sessionStorage.clear() } catch { /* jsdom storage unavailable */ }
+    clock = Math.max(clock, Date.now())
+    vi.useRealTimers()
+    vi.stubGlobal('fetch', harnessFetch)
+  }
+}
+
 export const sum = (m: Record<string, number> | null): number => (m ? Object.values(m).reduce((a, b) => a + b, 0) : 0)
 export { totalRpcCalls }

@@ -1,7 +1,7 @@
 'use client'
 
 import { fmtUsd, fmtPct, fmtFixed } from '@/lib/format'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAccount, useChainId, useReadContract } from 'wagmi'
 import { formatUnits } from 'viem'
 import { useOrderEngine } from '@/hooks/useOrderEngine'
@@ -16,6 +16,8 @@ import ExecutionTimeline from './ExecutionTimeline'
 import DCAPositionStats from './dca/DCAPositionStats'
 import OrderCancelReviewModal from './OrderCancelReviewModal'
 import { playTouchMP3 } from '@/lib/sounds'
+import { useToast } from '@/components/ToastProvider'
+import { alreadyFinishedToast, lastKnownProgress } from '@/lib/order-engine/finished-copy'
 
 // ── Status config ──────────────────────────────────────
 const STATUS_CONFIG: Record<AutonomousOrderStatus, { label: string; color: string; dot: string }> = {
@@ -42,12 +44,24 @@ export default function OrderDashboard() {
   const {
     orders, activeOrders, historyOrders: _historyOrders,
     cancelOrder, cancelAllOrders, removeOrder,
+    // [fix/dca-finished-order-shown-incomplete R5] The pre-cancel check in flight: that control shows itself busy.
+    cancelChecking = null,
     pendingCancel, confirmCancel, clearPendingCancel,
     isLoading,
     // [AUDIT-W6 / W6-M-01] Active orders are private — reading them takes one
     // session signature. When the user rejected the prompt, offer a retry.
     readAuthDenied, requestOrdersReadAuth,
+    latestEvent,
   } = useOrderEngine()
+  // [fix/dca-finished-order-shown-incomplete] This list's Cancel asks the server first: an order already finished there gets
+  // "Nothing to cancel" (the owner's words), nothing is signed or sent, and its row takes the server's status and count.
+  const { toast } = useToast()
+  useEffect(() => {
+    const finishedToast = alreadyFinishedToast(latestEvent)
+    if (finishedToast) toast(finishedToast)
+    // The event alone: a new toast identity must not replay it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestEvent])
 
   const [filter, setFilter] = useState<FilterType>('active')
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -119,7 +133,9 @@ export default function OrderDashboard() {
         {activeOrders.length > 1 && (
           <button
             onClick={() => { playTouchMP3(); cancelAllOrders() }}
-            className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
+            disabled={cancelChecking === 'all'}
+            aria-busy={cancelChecking === 'all' || undefined}
+            className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20 disabled:opacity-50"
           >
             Cancel All ({activeOrders.length})
           </button>
@@ -164,6 +180,7 @@ export default function OrderDashboard() {
               expanded={expandedId === order.id}
               onToggle={() => setExpandedId(prev => prev === order.id ? null : order.id)}
               onCancel={() => cancelOrder(order.id)}
+              cancelBusy={cancelChecking === order.id}
               onRemove={() => removeOrder(order.id)}
               connectedChainId={connectedChainId}
             />
@@ -209,12 +226,14 @@ function LivePrice({ priceFeed, targetPrice, decimals = 8 }: {
 
 // ── Order Card ─────────────────────────────────────────
 function OrderCard({
-  order, expanded, onToggle, onCancel, onRemove, connectedChainId,
+  order, expanded, onToggle, onCancel, cancelBusy = false, onRemove, connectedChainId,
 }: {
   order: AutonomousOrder
   expanded: boolean
   onToggle: () => void
   onCancel: () => void
+  /** [R5] This order's pre-cancel check is in flight: the Cancel button shows itself busy. */
+  cancelBusy?: boolean
   onRemove: () => void
   // [fix/cross-chain-order-cancel] Optional, defaults to this order's own chain (assume no
   // mismatch) so a caller that doesn't pass it renders exactly as before.
@@ -318,7 +337,7 @@ function OrderCard({
             )}
             {isDCA && order.dcaTotal > 0 && (
               <span className="text-cream-40">
-                {order.dcaExecuted ?? 0}/{order.dcaTotal} fills
+                {order.notRefreshed ? lastKnownProgress(order.dcaExecuted ?? 0, order.dcaTotal) : `${order.dcaExecuted ?? 0}/${order.dcaTotal} fills`}
               </span>
             )}
             {timeLeft && (
@@ -464,8 +483,10 @@ function OrderCard({
             {isActive && (
               <button
                 onClick={(e) => { e.stopPropagation(); playTouchMP3(); onCancel() }}
+                disabled={cancelBusy}
+                aria-busy={cancelBusy || undefined}
                 title={chainMismatch ? `This order is on ${chainName}: switching your wallet is required to cancel it` : undefined}
-                className="min-h-[44px] flex-1 rounded-xl border border-red-500/20 bg-red-500/10 py-2.5 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20"
+                className="min-h-[44px] flex-1 rounded-xl border border-red-500/20 bg-red-500/10 py-2.5 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20 disabled:opacity-50"
               >
                 {chainMismatch ? `Switch to ${chainName}` : 'Cancel Order'}
               </button>
