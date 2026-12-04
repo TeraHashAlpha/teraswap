@@ -24,6 +24,10 @@ vi.mock('@/hooks/useOrderExecutions', async () => {
   return { useOrderExecutions: useOrderExecutionsFixture }
 })
 vi.mock('@/lib/sounds', () => ({ playTouchMP3: () => {}, playClick: () => {} }))
+// [fix/dca-finished-order-shown-incomplete] Both lists now toast "Nothing to cancel" (useToast in v1, useV2Toast in v2); this file
+// mounts them without the app's providers, so the toast APIs are stubbed as parity-sweep.test.tsx stubs them. No assertion changes.
+vi.mock('@/components/ToastProvider', () => ({ useToast: () => ({ toast: () => 'toast-id', dismiss: () => {} }) }))
+vi.mock('../shell/toasts', async () => ({ ...(await vi.importActual<typeof import('../shell/toasts')>('../shell/toasts')), useV2Toast: () => ({ toast: () => 'toast-id', dismiss: () => {}, update: () => {} }) }))
 
 import { OrdersTab } from './OrdersTab'
 

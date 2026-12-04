@@ -14,6 +14,7 @@ import FloorTierBadge from './FloorTierBadge'
 import { useEffect, useState } from 'react'
 import type { AutonomousOrder, OrderEngineEvent } from '@/lib/order-engine'
 import { nextBuyAtMs, isDue, failedOrderReason } from '@/lib/order-engine'
+import { dcaProgressText } from '@/lib/order-engine/finished-copy'
 import { useOrderExecutions } from '@/hooks/useOrderExecutions'
 import { getChainName } from '@/lib/chains/registry'
 import NextBuyRing from './NextBuyRing'
@@ -160,7 +161,7 @@ export default function MissionControlCard({
         ) : (
           <NextBuyRing progress={isCompleted ? 1 : progress} accent={accent} size={200}>
             <CountdownCenter targetMs={targetMs} terminalLabel={terminalLabel} />
-            <span className="mt-1 text-xs text-cream-50">{order.dcaExecuted} of {order.dcaTotal} buys</span>
+            <span className="mt-1 text-xs text-cream-50">{dcaProgressText(order)}</span>
           </NextBuyRing>
         )}
       </div>

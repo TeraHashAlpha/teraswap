@@ -5,6 +5,7 @@ import TokenLogo from '@/components/TokenLogo'
 import { FLOOR_TIER_BADGE } from '@/components/dca/FloorTierBadge'
 import { useOrderExecutions } from '@/hooks/useOrderExecutions'
 import { failedOrderReason, type AutonomousOrder, type DcaFloorTier, type OrderEngineEvent } from '@/lib/order-engine'
+import { dcaProgressText } from '@/lib/order-engine/finished-copy'
 import { routeLabel } from '@/lib/order-engine/route-source'
 import { getChainName } from '@/lib/chains/registry'
 import { explorerTxUrl, findChainToken } from '@/lib/chains/tokens'
@@ -131,7 +132,7 @@ export function DcaPositionCard({ order, latestEvent, connectedChainId, onCancel
         ) : (
           <NextBuyRing progress={ringProgress(order)} accent={accent} reduced={reduced}>
             <span className="contents" data-testid="order-next-buy"><CountdownText view={view} /></span>
-            <span className="text-[12px] text-v2-muted" data-testid="order-progress">{order.dcaExecuted} of {order.dcaTotal} buys</span>
+            <span className="text-[12px] text-v2-muted" data-testid="order-progress">{dcaProgressText(order)}</span>
           </NextBuyRing>
         )}
       </div>
@@ -234,7 +235,7 @@ export function DcaHistoryRow({ order, onCancel, onRemove }: { order: Autonomous
       </div>
       <div aria-hidden="true" className="ts-dca-bar mt-2"><span style={{ width: `${Math.min(1, progress) * 100}%` }} /></div>
       <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-4 text-[13px] text-v2-muted">
-        <span data-testid="order-progress">{order.dcaExecuted} of {order.dcaTotal} buys</span>
+        <span data-testid="order-progress">{dcaProgressText(order)}</span>
         <span>{historyTotal(order)} {order.tokenInSymbol} total</span>
       </div>
       {expires && (

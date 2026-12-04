@@ -32,6 +32,7 @@ import {
   checkMinOutEconomicFloor,
   pickCanonicalFeeTier,
 } from '@/lib/order-engine'
+import { alreadyFinishedToast } from '@/lib/order-engine/finished-copy'
 import type { CreateOrderConfig, AutonomousOrder } from '@/lib/order-engine'
 import { playClick, playTouchMP3, playSwapConfirmMP3, playCancelOrderMP3, startWaitingSound, stopWaitingSound } from '@/lib/sounds'
 import { trackTrade } from '@/lib/analytics-tracker'
@@ -107,6 +108,9 @@ export default function ConditionalOrderPanel() {
   // Sound effects + toasts
   useEffect(() => {
     if (!latestEvent) return
+    // [fix/dca-finished-order-shown-incomplete] Cancel found the order already finished on the server: nothing was asked or sent.
+    const finishedToast = alreadyFinishedToast(latestEvent)
+    if (finishedToast) toast(finishedToast)
     if (latestEvent.type === 'order_created') {
       stopWaitingSound()
       playSwapConfirmMP3()

@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useAccount, useChainId, useReadContract } from 'wagmi'
 import { useOrderEngine } from '@/hooks/useOrderEngine'
 import { useOrderExecutions } from '@/hooks/useOrderExecutions'
@@ -13,6 +13,8 @@ import { isLiveOrderStatus } from '@/lib/order-engine/executions-client'
 import { OrderType, type AutonomousOrder } from '@/lib/order-engine'
 import { BLOCK_POLL_MS } from '@/lib/rpc-polling'
 import { playTouchMP3 } from '@/lib/sounds'
+import { alreadyFinishedToast, lastKnownProgress } from '@/lib/order-engine/finished-copy'
+import { useV2Toast } from '../shell/toasts'
 import { Button, Skeleton, Tabs } from '../primitives'
 import { DcaCancelSheet } from '../dca/DcaCancelSheet'
 import { PositionSummary } from '../dca/PositionSummary'
@@ -129,7 +131,7 @@ export function OrderRow({ order, expanded, onToggle, onCancel, onRemove, connec
             <span className={`${CAPS} text-v2-muted`} data-testid="order-type">{type.label}</span>
             <span data-testid="order-chain-badge" className={`${CAPS} ${chainMismatch ? 'text-v2-amber' : 'text-v2-muted'}`}>{chainName}</span>
             {target && <span className="text-v2-muted">{target}</span>}
-            {isDCA && order.dcaTotal > 0 && <span className="text-v2-muted">{order.dcaExecuted ?? 0}/{order.dcaTotal} fills</span>}
+            {isDCA && order.dcaTotal > 0 && <span className="text-v2-muted">{order.notRefreshed ? lastKnownProgress(order.dcaExecuted ?? 0, order.dcaTotal) : `${order.dcaExecuted ?? 0}/${order.dcaTotal} fills`}</span>}
             {timeLeft && <span className="text-v2-dim"><span aria-hidden="true">⏱ </span>{timeLeft}</span>}
             {hasPriceFeed(order) && isActive && <LivePrice order={order} />}
           </span>
@@ -227,6 +229,15 @@ export function OrdersTab() {
   // v1: the wallet's ACTIVE chain, for the per-order mismatch badge before the Cancel click.
   const connectedChainId = useChainId()
   const engine = useOrderEngine()
+  // [fix/dca-finished-order-shown-incomplete] v1's OrderDashboard toast, same words: this tab's Cancel asks the server first, and an
+  // order already finished there gets "Nothing to cancel"; nothing is signed or sent, and its row takes the server's status and count.
+  const { toast } = useV2Toast()
+  useEffect(() => {
+    const finishedToast = alreadyFinishedToast(engine.latestEvent)
+    if (finishedToast) toast(finishedToast)
+    // The event alone: a new toast identity must not replay it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine.latestEvent])
   return <OrdersView address={address} connectedChainId={connectedChainId} engine={engine} />
 }
 

@@ -1,7 +1,7 @@
 'use client'
 
 import { fmtUsd, fmtPct, fmtFixed } from '@/lib/format'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAccount, useChainId, useReadContract } from 'wagmi'
 import { formatUnits } from 'viem'
 import { useOrderEngine } from '@/hooks/useOrderEngine'
@@ -16,6 +16,8 @@ import ExecutionTimeline from './ExecutionTimeline'
 import DCAPositionStats from './dca/DCAPositionStats'
 import OrderCancelReviewModal from './OrderCancelReviewModal'
 import { playTouchMP3 } from '@/lib/sounds'
+import { useToast } from '@/components/ToastProvider'
+import { alreadyFinishedToast, lastKnownProgress } from '@/lib/order-engine/finished-copy'
 
 // ── Status config ──────────────────────────────────────
 const STATUS_CONFIG: Record<AutonomousOrderStatus, { label: string; color: string; dot: string }> = {
@@ -47,7 +49,17 @@ export default function OrderDashboard() {
     // [AUDIT-W6 / W6-M-01] Active orders are private — reading them takes one
     // session signature. When the user rejected the prompt, offer a retry.
     readAuthDenied, requestOrdersReadAuth,
+    latestEvent,
   } = useOrderEngine()
+  // [fix/dca-finished-order-shown-incomplete] This list's Cancel asks the server first: an order already finished there gets
+  // "Nothing to cancel" (the owner's words), nothing is signed or sent, and its row takes the server's status and count.
+  const { toast } = useToast()
+  useEffect(() => {
+    const finishedToast = alreadyFinishedToast(latestEvent)
+    if (finishedToast) toast(finishedToast)
+    // The event alone: a new toast identity must not replay it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestEvent])
 
   const [filter, setFilter] = useState<FilterType>('active')
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -318,7 +330,7 @@ function OrderCard({
             )}
             {isDCA && order.dcaTotal > 0 && (
               <span className="text-cream-40">
-                {order.dcaExecuted ?? 0}/{order.dcaTotal} fills
+                {order.notRefreshed ? lastKnownProgress(order.dcaExecuted ?? 0, order.dcaTotal) : `${order.dcaExecuted ?? 0}/${order.dcaTotal} fills`}
               </span>
             )}
             {timeLeft && (

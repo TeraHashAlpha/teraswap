@@ -46,6 +46,7 @@ import {
   deriveSigningMinAmountOut,
   type DcaCustomIntervalUnit,
 } from '@/lib/order-engine'
+import { alreadyFinishedToast } from '@/lib/order-engine/finished-copy'
 import type { CreateOrderConfig } from '@/lib/order-engine'
 import { isNativeETH, type Token } from '@/lib/tokens'
 import { getWrappedNative, getChainConfig } from '@/lib/chains/registry'
@@ -197,6 +198,9 @@ export default function DCAPanel({ chainId: chainIdProp }: { chainId?: number } 
   // ── Sound effects + toasts on events ────────────────────
   useEffect(() => {
     if (!latestEvent) return
+    // [fix/dca-finished-order-shown-incomplete] Cancel found the order already finished on the server: nothing was asked or sent.
+    const finishedToast = alreadyFinishedToast(latestEvent)
+    if (finishedToast) toast(finishedToast)
     if (latestEvent.type === 'order_created') {
       stopWaitingSound()
       playSwapConfirmMP3()
