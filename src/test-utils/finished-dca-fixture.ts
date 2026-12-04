@@ -5,7 +5,8 @@
  *   `confirmed` order_executions rows (14:45, 15:46, 16:47 UTC). The browser's own copy (`teraswap_orders_v4`) still says 1 of 3.
  *
  * Shared by the hook tests (`src/hooks/useOrderEngine.finished-dca.test.ts`) and the v1/v2 render tests
- * (`src/ui/v2/dca/dca-finished-order.test.tsx`). Not a test file: each test file mocks `@supabase/supabase-js` to `db.client`.
+ * (`dca-finished-order.test.tsx`, beside the v2 DCA card; v1 code never names the v2 tree, isolation.test.ts). Not a test file:
+ * each test file mocks `@supabase/supabase-js` to `db.client`.
  */
 import { NextRequest } from 'next/server'
 import type { AutonomousOrder, OnChainOrder } from '@/lib/order-engine/types'
