@@ -4,7 +4,7 @@
  * runs it. It produces the goal's evidence 4: screenshots, before (CAPTURE_APP_DIR=origin/main tree) and after (this tree).
  *
  * The owner's order: USDC to ETHFI on Base, 3 buys, created 2026-11-16 14:44 UTC, fills 14:45 / 15:46 / 16:47.
- * Both scenarios start the same way: the browser stores its copy while the order is live at 1 of 3 (the wallet signs the
+ * Every scenario starts the same way: the browser stores its copy while the order is live at 1 of 3 (the wallet signs the
  * read message, the signed list answers). Then the keeper finishes it (row `executed`, 3 of 3, three confirmed fills) and a
  * NEW tab opens DCA > Positions with no read signature in its sessionStorage (the stored copy still decrypts: its key is
  * derived from the wallet address) and a wallet that REFUSES the read prompt, the owner's situation.
@@ -12,6 +12,12 @@
  *   b. cancelled copy: before the keeper finishes, Cancel is confirmed in the first tab (the stub wallet accepts the
  *      transaction and signs the removal message), so the copy says `cancelled` 1 of 3: on origin/main that is the owner's
  *      screen of 2026-11-29 ("CANCELLED", REMOVE, a receipt listing 3 fills).
+ * [round 2, A115 S-2] c and d: Cancel is confirmed in the first tab as in b, but the keeper does NOT finish the order: the row stays
+ * live at 1 of 3 (the keeper never writes `cancelled`), and the executor's own record decides (`cancelledOrders[hash]`, read through
+ * Multicall3 by src/lib/order-engine/chain-cancelled.ts; this stub chain answers it). Same new tab, no read signature.
+ *   c. cancel never mined: `cancelledOrders[hash]` is false. After: live again, "Last known: 1 of 3 buys. Could not be refreshed.",
+ *      Cancel offered (pressed: the review opens, nothing is confirmed).
+ *   d. cancel mined, the row still live: `cancelledOrders[hash]` is true. After: Cancelled, no Cancel.
  * The stub chain serves each fill's receipt with its `OrderExecuted` log from the V3 executor, so "View receipt" builds.
  *
  * Out: `ORDERS_E2E_OUT` (default: no files), `<tree>-<ui>-<scenario>-<step>.png` and `report-<tree>-<ui>-<scenario>.json`
@@ -22,7 +28,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, type Server } from 'node:http'
-import { encodeAbiParameters, encodeEventTopics, toHex, type Hex } from 'viem'
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, multicall3Abi, parseAbi, toFunctionSelector, toHex, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Capture, launchApp, settle, type ApiOverride } from '../third-party-hosts/rig'
 import { answerRpc, cowFlowOverride } from '../third-party-hosts/cow-flow'
@@ -133,7 +139,82 @@ function fillReceipt(fill: Row, n: number): Record<string, unknown> {
   }
 }
 
+// [round 2] The executor's cancel records, as src/lib/order-engine/abi.ts names them (v2 and v3).
+const CANCEL_RECORDS = parseAbi([
+  'function cancelledOrders(bytes32 orderHash) view returns (bool)',
+  'function isNonceUsed(address owner, uint256 nonce) view returns (bool)',
+  'function invalidatedNonces(address owner) view returns (uint256)',
+])
+const CANCEL_SELECTORS = new Set(CANCEL_RECORDS.map((f) => toFunctionSelector(f)))
+/** Order hashes (lowercase) the executor records as cancelled, per scenario. */
+const chainCancelled = new Set<string>()
+/** Every read of the cancel records (one Multicall3 eth_call each): the order hashes it asked about. */
+const chainCancelReads: string[][] = []
+
+const isCancelRecord = (data: Hex) => CANCEL_SELECTORS.has(data.slice(0, 10).toLowerCase())
+/** The calls of a Multicall3 aggregate3, or null for any other call. */
+function aggregate3Calls(data: Hex) {
+  try {
+    const outer = decodeFunctionData({ abi: multicall3Abi, data })
+    return outer.functionName === 'aggregate3' ? outer.args[0] : null
+  } catch {
+    return null
+  }
+}
+/** Whether this call reads a cancel record, itself or inside a (nested: the client may batch) aggregate3. */
+function readsCancelRecords(data: Hex): boolean {
+  if (isCancelRecord(data)) return true
+  return (aggregate3Calls(data) ?? []).some((c) => readsCancelRecords(c.callData))
+}
+
+/**
+ * One eth_call. The executor's cancel records are answered from `chainCancelled` (no nonce is used); an aggregate3 holding one is
+ * answered call by call (the app's other reads may share it: the client batches); every other call is the shared stub chain's.
+ */
+function answerEthCall(chainId: number, to: string, data: Hex): Hex | null {
+  if (isCancelRecord(data)) {
+    const inner = decodeFunctionData({ abi: CANCEL_RECORDS, data })
+    if (inner.functionName === 'cancelledOrders') {
+      return encodeFunctionResult({ abi: CANCEL_RECORDS, functionName: 'cancelledOrders', result: chainCancelled.has(String(inner.args[0]).toLowerCase()) })
+    }
+    if (inner.functionName === 'isNonceUsed') return encodeFunctionResult({ abi: CANCEL_RECORDS, functionName: 'isNonceUsed', result: false })
+    return encodeFunctionResult({ abi: CANCEL_RECORDS, functionName: 'invalidatedNonces', result: 0n })
+  }
+  const calls = readsCancelRecords(data) ? aggregate3Calls(data) : null
+  if (calls) {
+    const results = calls.map((c) => {
+      const r = answerEthCall(chainId, c.target, c.callData)
+      return { success: r !== null, returnData: r ?? ('0x' as Hex) }
+    })
+    return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: results })
+  }
+  const shared = answerRpc(chainId, { id: 0, method: 'eth_call', params: [{ to, data }, 'latest'] }) as { result?: Hex }
+  return shared.result ?? null
+}
+
+/** The order hashes one eth_call asks `cancelledOrders` about (nested aggregate3 included). */
+function cancelHashesAsked(data: Hex): string[] {
+  if (isCancelRecord(data)) {
+    const inner = decodeFunctionData({ abi: CANCEL_RECORDS, data })
+    return inner.functionName === 'cancelledOrders' ? [String(inner.args[0]).toLowerCase()] : []
+  }
+  return (aggregate3Calls(data) ?? []).flatMap((c) => cancelHashesAsked(c.callData))
+}
+
 function answerChain(chainId: number, call: { id?: unknown; method?: string; params?: unknown[] }) {
+  if (call.method === 'eth_call') {
+    const [tx] = (call.params ?? []) as Array<{ to?: string; data?: Hex; input?: Hex }>
+    const data = (tx?.data ?? tx?.input ?? '0x') as Hex
+    if (tx?.to && readsCancelRecords(data)) {
+      // Only the app's cancelled-order read (it always asks `cancelledOrders`); its nonce reads of before round 2 are not counted.
+      const asked = cancelHashesAsked(data)
+      if (asked.length > 0) chainCancelReads[chainCancelReads.length] = asked
+      const result = answerEthCall(chainId, tx.to, data)
+      return result === null
+        ? { jsonrpc: '2.0', id: call.id, error: { code: 3, message: 'execution reverted', data: '0x' } }
+        : { jsonrpc: '2.0', id: call.id, result }
+    }
+  }
   if (call.method === 'eth_getTransactionReceipt') {
     const known = chainReceipts.get(String(call.params?.[0]).toLowerCase())
     if (known) return { jsonrpc: '2.0', id: call.id, result: known }
@@ -261,6 +342,8 @@ const UIS = [{ ui: 'v1', baseURL: V1_URL }, { ui: 'v2', baseURL: V2_URL }] as co
 const SCENARIOS = [
   { key: 'a', name: 'stale active copy' },
   { key: 'b', name: 'copy cancelled while the order ran' },
+  { key: 'c', name: 'cancel never mined, the row still live' },
+  { key: 'd', name: 'cancel mined, the row still live' },
 ] as const
 
 /** DCA > Positions. */
@@ -287,7 +370,9 @@ const REVIEW = '[data-sheet="dca-cancel"], [role="dialog"][aria-label="Review or
 
 for (const { ui, baseURL } of UIS) {
   for (const scenario of SCENARIOS) {
-    test(`${TREE} · ${ui} · ${scenario.key}: ${scenario.name}, the keeper finishes, a new tab with no read signature`, async ({ browser }) => {
+    const finishes = scenario.key === 'a' || scenario.key === 'b'
+    test(`${TREE} · ${ui} · ${scenario.key}: ${scenario.name}, ${finishes ? 'the keeper finishes' : 'the row stays live'}, a new tab with no read signature`, async ({ browser }) => {
+      chainCancelled.clear()
       const out = process.env.ORDERS_E2E_OUT
       const shot = async (page: Page, step: string) => {
         if (!out) return
@@ -313,7 +398,7 @@ for (const { ui, baseURL } of UIS) {
         await expect.poll(() => rowText(first, ui), { message: 'the live order shows 1 of 3', timeout: 30_000 }).toMatch(/1 of 3 buys/)
         await settle(first, 1_500)
         await shot(first, '1-stored-while-live')
-        if (scenario.key === 'b') {
+        if (scenario.key !== 'a') {
           await cancelButton(first, ui).first().click({ timeout: 10_000 })
           await first.getByRole('button', { name: /^Confirm: Cancel Order$/i }).first().click({ timeout: 10_000 })
           await expect.poll(() => rowText(first, ui), { message: 'the copy is cancelled', timeout: 20_000 }).toMatch(/cancelled/i)
@@ -322,8 +407,11 @@ for (const { ui, baseURL } of UIS) {
         }
         await first.close()
 
-        // 2. The keeper finishes it. 3. A new tab, no read signature, every prompt refused.
-        serverHolds('executed 3 of 3')
+        // 2. a, b: the keeper finishes it. c, d: the row stays live, and the chain says whether the cancel landed.
+        // 3. A new tab, no read signature, every prompt refused.
+        serverHolds(finishes ? 'executed 3 of 3' : 'live 1 of 3')
+        if (scenario.key === 'd') chainCancelled.add(String(order.order_hash).toLowerCase())
+        const chainReadsBefore = chainCancelReads.length
         wallet.refuse = true
         const promptsBefore = wallet.prompts.length
         const sendsBefore = wallet.sends.length
@@ -338,9 +426,12 @@ for (const { ui, baseURL } of UIS) {
         })
         await openPositions(page, ui, baseURL)
         await expect.poll(() => rowText(page, ui), { message: 'the owner\'s row is on screen', timeout: 30_000 }).toMatch(/of 3 buys/)
+        if (TREE === 'after' && !finishes) {
+          await expect.poll(() => chainCancelReads.length - chainReadsBefore, { message: 'the new tab reads the executor\'s record', timeout: 30_000 }).toBeGreaterThan(0)
+        }
         await settle(page, 4_000)
         const row = await rowText(page, ui)
-        await shot(page, '2-after-the-keeper-finished')
+        await shot(page, finishes ? '2-after-the-keeper-finished' : '2-new-tab-row-still-live')
 
         let receiptText = 'no View receipt'
         const receipt = page.getByRole('button', { name: 'View receipt' })
@@ -365,17 +456,32 @@ for (const { ui, baseURL } of UIS) {
         const report = {
           tree: TREE, ui, scenario: scenario.name, row, receipt: receiptText, cancelOffered, cancelReview,
           promptsInTheNewTab: wallet.prompts.slice(promptsBefore), transactionsInTheNewTab: wallet.sends.slice(sendsBefore),
+          chainCancelled: [...chainCancelled], chainCancelReadsInTheNewTab: chainCancelReads.slice(chainReadsBefore),
           transactionsInTheFirstTab: wallet.sends.slice(0, sendsBefore), ordersReads: reads, dbUnmappedInTheNewTab: db.unmapped.slice(unmappedBefore), dbUnmappedInTheSetup: db.unmapped.slice(0, unmappedBefore),
         }
         if (out) writeFileSync(join(out, `report-${TREE}-${ui}-${scenario.key}.json`), `${JSON.stringify(report, null, 1)}\n`)
         expect(db.unmapped.slice(unmappedBefore), 'the PostgREST shim served every request the new tab made').toEqual([])
         expect(wallet.sends.slice(sendsBefore), 'no transaction is sent from the new tab').toEqual([])
-        if (TREE === 'after') {
+        if (TREE === 'after' && finishes) {
           expect(row).toMatch(/3 of 3 buys/)
           expect(row).toMatch(/Completed/i)
           expect(cancelOffered).toBe(false)
           expect(receiptText).toMatch(/Completed/)
           expect(receiptText).toMatch(/#3/)
+        }
+        if (TREE === 'after' && scenario.key === 'c') {
+          expect(row).toMatch(/Last known: 1 of 3 buys\. Could not be refreshed\./)
+          expect(row).not.toMatch(/cancelled/i)
+          expect(cancelOffered).toBe(true)
+          expect(cancelReview).toBe('review opened (not confirmed)')
+          // one read at the load (once per load, whatever the poll does), one when Cancel is pressed
+          expect(chainCancelReads.slice(chainReadsBefore)).toEqual([[String(order.order_hash).toLowerCase()], [String(order.order_hash).toLowerCase()]])
+        }
+        if (TREE === 'after' && scenario.key === 'd') {
+          expect(row).toMatch(/cancelled/i)
+          expect(row).toMatch(/1 of 3 buys/)
+          expect(cancelOffered).toBe(false)
+          expect(chainCancelReads.slice(chainReadsBefore)).toEqual([[String(order.order_hash).toLowerCase()]]) // once per load
         }
       } catch (err) {
         // What the page showed when a step failed (screenshots only, under ORDERS_E2E_OUT).
