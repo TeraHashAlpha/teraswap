@@ -181,8 +181,11 @@ the 60-minute rule (it is unresolved anyway, see above).
 Screens: the 10 hourly mainnet feeds go from 25 h to 90 min (tighter), the 14 daily ones from 25 h to 34.5 h / 36 h, PEPE/USD
 from 25 h to 60 min. A price the screen accepts is now a price the server accepts, and the reverse
 (`src/lib/chains/price-age-agreement.test.ts`). The accepted risk stated above for 24-hour heartbeat feeds now covers the 14
-mainnet daily feeds too; the open question on a tighter deviation threshold for them remains open. Not changed:
-`price-monitor.ts` (the v1 conditional-order panel) still applies a flat 60 minutes to every feed.
+mainnet daily feeds too; the open question on a tighter deviation threshold for them remains open.
+[goal 145b] `price-monitor.ts` (the v1 conditional-order panel) applies the same rule, a third reader in the agreement test.
+The limit is rounded down (`Math.floor`), so a price is never accepted past 1.5 x its heartbeat: Arbitrum USDC/USD and
+USDT/USD 382 s, ETH/USD and LINK/USD 2632 s. Other age rules, outside this one: the keeper's quote age (600 s, ADR-024, mirrored
+by `src/lib/price-quorum.ts` for the price tier) and the OrderExecutor's per-feed `maxStaleness` on chain.
 
 ## Related
 

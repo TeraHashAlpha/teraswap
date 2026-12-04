@@ -112,10 +112,58 @@ Specification: `goals/145b-details.md` (BINDING). Merged origin/main 4bc9967e fi
 
 ## Checklist (round 2)
 - [x] 0. Merge origin/main, `npm ci`; read 145b, A116, 145, 145-details and the named sources; one question asked
-- [ ] 1. S-1: no server decimals fails closed (decision table), on-chain 0 accepted (0 to 36), test :139 flipped, five Auditor scenarios failing first on 2e10c6c6
-- [ ] 1b. Differential vs origin/main 4bc9967e, 1,200 seeds, truthful request decimals: no seed refused on main and executable here; every other class counted
-- [ ] 2. S-2: `price-monitor.ts:88` on getFeedStalenessSec, `getChainlinkPriceUSD` in price-age-agreement.test.ts; every reader listed
-- [ ] 3. S-3: the decimals read is aborted at its deadline (signal through rpcCall)
-- [ ] 4. Math.floor for 1.5 x heartbeat; 382 s / 383 s test for a 255 s heartbeat
-- [ ] 5. Mutants: no-decimals treated as fine, flat 60 minutes back, Math.round back
-- [ ] 6. One verify (`agent-verify.sh --codeql`) on the last code commit; evidence 1-5; push; compare link
+- [x] 1. S-1: no server decimals fails closed (decision table), on-chain 0 accepted (0 to 36), test :139 flipped, five Auditor scenarios failing first on 2e10c6c6
+- [x] 1b. Differential vs origin/main 4bc9967e, 1,200 seeds, truthful request decimals: no seed refused on main and executable here; every other class counted
+- [x] 2. S-2: `price-monitor.ts:88` on getFeedStalenessSec, `getChainlinkPriceUSD` in price-age-agreement.test.ts; every reader listed
+- [x] 3. S-3: the decimals read is aborted at its deadline (signal through rpcCall)
+- [x] 4. Math.floor for 1.5 x heartbeat; 382 s / 383 s test for a 255 s heartbeat
+- [x] 5. Mutants: no-decimals treated as fine, flat 60 minutes back, Math.round back (and the S-3 abort)
+- [x] 6. One verify (`agent-verify.sh --codeql`) on the last code commit; evidence 1-5; push; compare link
+
+## Evidence (round 2; tables R1-R5 in `fix-swap-validation-price-age.tables.md`)
+1. S-1 (5595d5bd): `swap-checks.ts:180-190` (a priced side without server decimals: 422 ORACLE_UNAVAILABLE `:184`; an unpriced one with the other
+   side above 10,000 USD: `:188`), `:207` consent, `:226` no price check without both decimals; `token-decimals.ts:28-29,102` (0 to 36),
+   `chainlink.ts:742` `readErc20Decimals`. Decision table R1. Auditor's five (`route.no-decimals.test.ts`) 5/5 fail on 2e10c6c6 (1-4: 200; 5: 409).
+2. `route.no-decimals.differential.test.ts`, 1,200 seeds against origin/main 4bc9967e (golden), truthful decimals: refused on main and executable
+   here 0 (2e10c6c6: 40, all 422 PRICE_GUARD → 200); 671 with decimals on both sides identical; 529 with a side without: 173 same, 356 in 4 classes (R2).
+3. S-2 (e7d587db): `price-monitor.ts:91` `getFeedStalenessSec(feedAddress)`; the monitor is the third reader of `price-age-agreement.test.ts` (400 seeds
+   + 4 boundary tests); 5 tests fail on e1a00eaf and on 2e10c6c6. Of its 55 direct feeds 48 get a longer limit, 6 a shorter, 1 the same. Readers R3:
+   4 on the one rule, 7 outside with the reason; keeper (600 s quote age) and V3 on chain (per-feed `maxStaleness`, else 300 s) reported, not changed.
+4. S-3 (a6f8ff74): `chainlink.ts:251,260` signal to fetch, `token-decimals.ts:60-85` aborts at 2.5 s; 3 tests fail on 5595d5bd. Floor (e1a00eaf):
+   `chainlink-feeds.ts:295`, Arbitrum USDC/USD priced at 382 s and refused at 383 s on screen, server and monitor; 5 tests fail on 2e10c6c6. Mutants
+   (R4): 4 of 4 killed: no decimals fine 9 red, flat 60 min 5, Math.round 5, no abort 1.
+5. CHANGED EXPECTATIONS: 7, CAPITALS in each file (R5). ONE verify on e7d587db (17:45:49Z, load 2.01; gate self-test 15.66 WAIT, 9.5 GO; no other run): RESULT PASS, suite 12624/0 (601 files), lint +0/+0, tsc, build, v1-css, parity 126, rpc-budget 36, codeql head 11 = base 11 (0 new). SHAs: code e7d587db, docs = the commit adding this line.
+   `git diff --stat 2e10c6c6 e7d587db`: 98 files +3087 -685 (main merged in); round 2's own (7b043ea9..e7d587db): 22 files +907 -105. Compare:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...fix/swap-validation-price-age. NOT verified: a hostile token on a live node (fetch
+   stubbed); the v1 panel in a browser; CI (not polled); keeper (untouched, no `--keeper`); the docs commit (ADR-018, FEEDBACK) is after the verify.
+
+## Goal inputs check (round 2)
+`goals/145b-details.md` §1 S-1: every bullet done (R1, the 0 to 36 bounds, :139 flipped, the five, the differential), with the owner's answer for a
+priced side without decimals (above). §2 S-2: `:88` (now `:91`) on the rule, the agreement test, every reader listed (R3). §3: S-3 and Math.floor
+done. A116 S-1, S-2, S-3 and the pre-existing Math.round: fixed. A116's other pre-existing items (the "(0h old)" text, the monitor reading
+mainnet only, the v1 recipient and slippage, `runSwapChecks` outside a try, Velora's request decimals, `if (toAmount)`): not touched (own goals or
+Do NOT), listed below where round 2 met them. ADR-018 "Consequences" said the monitor still applied a flat 60 minutes: corrected in the docs commit.
+
+## Further reads (round 2, beyond the goal's list)
+`src/lib/depeg-gate.ts`, `src/lib/price-quorum.ts`, `src/app/api/swap-price-tier/route.ts`, `src/hooks/useEthGasCost.ts`,
+`src/components/OrderDashboard.tsx`, `src/ui/v2/orders/OrdersTab.tsx`, `src/lib/chains/sequencer-check.ts`, `src/lib/eur-usd-feed.ts`,
+`src/config/eur-usd-feed.json`, `src/lib/price-monitor.test.ts`, `scripts/chainlink-heartbeats/check.ts` and `lib.ts`,
+`contracts/order-engine/executor/price-sources.js`, `order-floor.js`, `contracts/order-engine/TeraSwapOrderExecutor.sol`, `TeraSwapOrderExecutorV3.sol`,
+`docs/ADR/ADR-018-feed-self-identification.md`.
+
+## Feedback — goal 145b (5595d5bd, a6f8ff74, e1a00eaf, e7d587db)
+
+### Concern
+- Visible text unchanged (Do NOT): the 422 body says "high-value swap" also for a small trade refused for a priced side without decimals (owner
+  accepted); the 409 body says neither token has coverage also when one side has a price.
+- Keeper: ORACLE_UNAVAILABLE counts as infrastructure (ADR-026) where main answered PRICE_GUARD (an order miss) for 166 differential seeds (R2).
+  Keeper orders use catalog tokens, whose decimals always resolve, so this is not reachable for them today.
+- `computeTokenAmountUsd` makes its own `fetchErc20Decimals` read for the server Chainlink leg, with no deadline and no abort (pre-existing;
+  S-3 covers the `token-decimals.ts` read only).
+- S-2 accepts older prices in the v1 monitor on 48 of 55 direct feeds (up to 36 h, inside each feed's published heartbeat x 1.5), as the screens
+  and the server already do; the monitor only shows a price and pre-fills a trigger.
+- `getTokenPriceUSD` (`price-monitor.ts:110`) passes no chain id, so the v1 panel prices every token from mainnet feeds (A116 pre-existing;
+  CLAUDE.md asks for chain-aware pricing). Not changed here.
+- A second age rule remains in `src/`: `price-quorum.ts` drops any quote older than 600 s (keeper parity, ADR-024), after the one rule. The visible
+  sentence speaks of Chainlink prices being rejected past 1.5 x the heartbeat; the price tier (`/api/swap-price-tier`) counts a Chainlink price
+  between 600 s and that limit as absent. For the Architect: in or out of the sentence's scope.

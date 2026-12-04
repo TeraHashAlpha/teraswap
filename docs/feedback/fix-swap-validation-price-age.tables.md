@@ -108,3 +108,80 @@ One sentence, `CHAINLINK_STALENESS_CLAIM` (`src/config/product-claims.ts:355`), 
 
 Its only numbers are `HEARTBEAT_STALENESS_FACTOR` and `NO_HEARTBEAT_STALENESS_SEC / 60` (pinned: `product-claims.test.ts`); no em
 dash. Not visible, changed with it: `VERIFICATION_CHECKS` `chainlink-staleness.provedBy` → `src/lib/chains/chainlink-feeds.ts`.
+
+## Round 2 (goal 145b, A116): tables
+
+### R1. S-1, how each side is decided (`swap-checks.ts:180-226`)
+"Price" = a server reference price for that token (DefiLlama, or the server Chainlink leg); "decimals" = server decimals
+(`resolveTokenDecimals`: native 18, the chain's catalog, else one aborted-at-2.5 s `decimals()` read answering 0 to 36).
+The worst row of the two sides decides; the input side is never dropped to value the trade from the output alone.
+
+| This side: price | This side: decimals | Decision |
+|---|---|---|
+| yes | yes | as origin/main: `validateSwapPrice` with the server decimals (deviation below -8% → 422 PRICE_GUARD; above 10,000 USD with a price missing or of low confidence → 422) |
+| yes | no | 422 ORACLE_UNAVAILABLE whatever the value and `unpricedAck` (`:184`): its value is unknown, so it is taken as above 10,000 USD (owner, 2026-12-04). A116's 30,000 USD input with a quote at 30% of fair lands here |
+| no | yes | as origin/main: the no-price consent path (409 `unpriced_ack_required` unless `unpricedAck === true`) and the price check as before |
+| no | no | other side valued above 10,000 USD → 422 ORACLE_UNAVAILABLE (`:188`); else 409 `unpriced_ack_required` unless `unpricedAck === true` (`:207`); with the ack, 200 with no deviation check (`:226`), as main's consent path |
+
+### R2. S-1 differential: 1,200 seeds, origin/main 4bc9967e (golden) against this branch, truthful request decimals
+`src/app/api/swap/route.no-decimals.differential.test.ts`, seed 0x145b; golden sha1 e747fb96, written on 4bc9967e with `SWAP_S1_DIFFERENTIAL_WRITE=1`.
+
+| main → branch | Seeds | Why it is intended |
+|---|---:|---|
+| refused on main → executable here | **0** | the S-1 rule (on 2e10c6c6: 40 seeds, all 422 PRICE_GUARD → 200) |
+| identical, decimals on both sides | 671 | the path round 1 already proved byte-identical |
+| 200 → 422 ORACLE_UNAVAILABLE, a priced side without decimals | 142 | main valued that side with the request's decimals; the server cannot, so its value is unknown |
+| 422 PRICE_GUARD → 422 ORACLE_UNAVAILABLE, a priced side without decimals | 108 | refused on both; here before the deviation or the high-value rule can be computed |
+| 200 → 409 unpriced_ack_required, a side without price or decimals | 48 | main let a small trade through with one side unpriced (fail-open); the pair is unpriceable, so consent first |
+| 422 PRICE_GUARD → 422 ORACLE_UNAVAILABLE, a side without price or decimals | 58 | refused on both above 10,000 USD: main "DefiLlama is unreachable", here 145b §1 |
+| same: 200, a side without price or decimals | 81 | `unpricedAck: true` on a pair whose side without decimals has no price: the consent path, as main |
+| same: 409, a side without price or decimals | 92 | neither side valued: today's no-price rule, as main |
+| total | 1,200 | |
+
+### R3. S-2, every reader of a Chainlink round's age in `src/` (grep `latestRoundData` / `updatedAt`, 2026-12-04)
+
+| Reader | file:line | Rule | Status |
+|---|---|---|---|
+| Server legs (`evaluateFeedLeg`, used by `fetchChainlinkPriceRaw` and the swap check) | `chainlink.ts:380`, `:461` | `getFeedStalenessSec(feed)` | the one rule; agreement test |
+| Swap screens (`useChainlinkPrice`) | `useChainlinkPrice.ts:402-409` | `getFeedStalenessSec` per leg | the one rule; agreement test |
+| Depeg legs (`useDepegCheck` → `priceFromValidRound`) | `useDepegCheck.ts:127-128`, `depeg-gate.ts:167` | `getFeedStalenessSec` per leg | the one rule |
+| v1 conditional-order monitor (`getChainlinkPriceUSD`) | `price-monitor.ts:91` | WAS a flat 3600 s; NOW `getFeedStalenessSec(feedAddress)` | CHANGED (e7d587db); third reader of the agreement test |
+| Historical round search (`fetchHistoricalPrice`) | `chainlink.ts:679` | integrity only; it looks for a PAST round at a target age | outside: not the age of a current price |
+| Swap price tier quorum (`freshQuote`) | `price-quorum.ts:84-89` (600 s, `:40`), fed by `fetchChainlinkPriceRaw` (`api/swap-price-tier/route.ts:87`) | the one rule first, then a quote at most 600 s old, for every source alike | outside: mirrors the keeper's quorum freshness (`order-floor.js:53`, ADR-024); changing it breaks keeper parity |
+| v1 `OrderDashboard` LivePrice | `OrderDashboard.tsx:186-195` | no age check (answer > 0) | outside (owner): display only |
+| v2 `OrdersTab` LivePrice | `OrdersTab.tsx:57` | no age check | outside (owner): display only |
+| `useEthGasCost` | `useEthGasCost.ts:34-52` | no age check | outside (owner): gas-cost estimate |
+| EUR/USD display | `api/fiat/eur-usd/route.ts:66`, `eur-usd-feed.ts:97-103` | the feed row's `maxStaleness` (90,000 s for a 86,400 s heartbeat), plus the FX-weekend window | outside (owner): its own rule |
+| L2 sequencer uptime | `sequencer-check.ts:117` | grace `SEQUENCER_GRACE_PERIOD_SEC` (3600 s) since `startedAt` | outside: not a price |
+| Keeper (reported, not changed) | `executor/price-sources.js:340-344`, `order-floor.js:53-59` | answer > 0, complete round, quote age ≤ `MAX_PRICE_AGE_SEC` 600 s (env, clamped 30 to 86,400) | Do NOT: keeper |
+| OrderExecutor V3 on chain (reported) | `TeraSwapOrderExecutorV3.sol:133`, `:1057-1058`, `:1122-1125` | per-feed `maxStaleness`, else `MAX_STALENESS` 300 s | Do NOT: contracts |
+
+The monitor's 55 direct feeds (`getChainlinkFeed`, every configured token): mainnet 24 longer / 1 same; Base 13 longer / 2 shorter
+(1800 s); Arbitrum 11 longer / 4 shorter (382 s, 2632 s); the longest 129,600 s. Its consumer, `ConditionalOrderPanel.tsx:267-285`,
+shows the price and pre-fills the default trigger (stop loss 90%, take profit 120%); nothing is enforced on it.
+
+### R4. Mutants (each applied, run, reverted with `git checkout`; logs in the evidence folder)
+
+| Mutant | Where | Red |
+|---|---|---|
+| no decimals treated as fine (`sideWithoutDecimals = false`) | `swap-checks.ts:180` | 9: Auditor scenarios 1, 3, 4, 5; `route.decimals.test.ts` 3; the differential 2. Scenario 2 (decimals 0) stays green: 0 is a real answer, no side lacks decimals |
+| flat 60 minutes back | `price-monitor.ts:91` | 5: agreement 4, `price-monitor.test.ts` 1 |
+| `Math.round` back | `chainlink-feeds.ts:295` | 5: `chainlink-feeds.test.ts` 2, `scripts/chainlink-heartbeats/lib.test.ts` 1, agreement 2 |
+| the deadline does not abort (S-3) | `token-decimals.ts:67` | 1: `token-decimals.test.ts` |
+
+### R5. Changed expectations (each in CAPITALS in its file)
+
+| File:line | Was | Now | Item |
+|---|---|---|---|
+| `src/app/api/swap/route.decimals.test.ts:148` (round 1's :139) | 200, executable below 10,000 USD with no deviation check | 409 unless `unpricedAck === true` (non-boolean acks 409 too) | S-1 |
+| `src/app/api/swap/route.decimals.test.ts:133` | 409, both sides off-catalog and DefiLlama-priced | 422 ORACLE_UNAVAILABLE, with or without the ack | S-1, owner |
+| `src/lib/price-monitor.test.ts:86` | stale = older than 3600 s | older than the feed's own limit (mainnet ETH/USD 5400 s) | S-2 |
+| `src/lib/chains/chainlink-feeds.test.ts:96`, `:421` | `Math.round(hb * 1.5)` | `Math.floor(hb * 1.5)` | floor |
+| `src/lib/chains/price-age-agreement.test.ts:80` | `Math.round(hb * 1.5)` | `Math.floor(hb * 1.5)` | floor |
+| `scripts/chainlink-heartbeats/lib.test.ts:52` | `Math.round` | `Math.floor` | floor |
+
+Not expectations, recorded: the decimals mock now stands for `readErc20Decimals` (the raw read) in `route.test.ts`,
+`swap-checks.parity.test.ts`, `route.differential.test.ts` (golden unchanged), `v1/swap/route.test.ts`, `route.decimals.test.ts`,
+`token-decimals.test.ts`; two call-argument checks gained `expect.any(AbortSignal)` (S-3). The E3 table above is round 1's
+measurement: since e1a00eaf the four Arbitrum limits it lists as 383 s and 2633 s are 382 s and 2632 s
+(`docs/Reports/CHAINLINK-FEED-HEARTBEATS.md` regenerated by its script; those four cells are the whole diff).
