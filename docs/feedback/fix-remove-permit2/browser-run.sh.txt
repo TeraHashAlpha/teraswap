@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Usage: run.sh main|branch   (needs `npm run build` done in the tree under test)
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+NEW="$HOME/ts-worktrees/remove-permit2"
+BASE="$HOME/ts-worktrees/remove-permit2-base"
+LOGS="$HOME/ts-worktrees/remove-permit2.logs/rig"
+SHELL_BIN="$(ls $HOME/Library/Caches/ms-playwright/chromium_headless_shell-1248/*/chrome-headless-shell 2>/dev/null | head -1)"
+[ -x "$SHELL_BIN" ] || { echo "no headless shell"; exit 1; }
+mkdir -p "$LOGS" "$NEW/e2e/zz-permit2"
+cp "$HERE/playwright.config.ts" "$HERE/approval-swap.pw.ts" "$NEW/e2e/zz-permit2/"
+cd "$NEW" || exit 1
+export PW_CHROMIUM="$SHELL_BIN"
+export PERMIT2_RIG_RESULTS="$LOGS/results-$1"
+export PERMIT2_RIG_OUT="$LOGS/reports-$1"
+export PERMIT2_RIG_SHOTS="$NEW/docs/feedback/fix-remove-permit2"
+if [ "$1" = main ]; then export CAPTURE_APP_DIR="$BASE"; else export PERMIT2_RIG_BASELINE="$LOGS/reports-main"; fi
+npx playwright test --config e2e/zz-permit2/playwright.config.ts > "$LOGS/run-$1.log" 2>&1
+code=$?
+rm "$NEW/e2e/zz-permit2/playwright.config.ts" "$NEW/e2e/zz-permit2/approval-swap.pw.ts"
+rmdir "$NEW/e2e/zz-permit2"
+echo "rig $1 exit $code"
+tail -40 "$LOGS/run-$1.log"

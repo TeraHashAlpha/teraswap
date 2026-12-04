@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+/**
+ * Differential 2 of 2: the swap lifecycle states, v1 and v2, run unchanged on origin/main (DIFF_SIDE=old) and on
+ * fix/remove-permit2 (DIFF_SIDE=new): ctaFor, confirmButtonState, the SwapButton / ApprovalStep markup, the two quote
+ * panels for every plan the hook produces, and the whole v1 SwapBox and v2 SwapCard (review open) over the approval x
+ * swap states with the hooks mocked. The old tree is fed its own status name ('approving_permit2' where the new tree is
+ * fed 'approving'); nothing else differs between the two runs. One line per state, to DIFF_OUT.
+ */
+import { writeFileSync } from 'node:fs'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { createElement as el } from 'react'
+import { expect, it, vi } from 'vitest'
+import { ETH, USDC, NO_ORACLE, fixtureMeta, taggedFixture } from '../swap/test-fixtures'
+
+const noop = () => {}
+const h = vi.hoisted(() => ({
+  account: { address: '0xd44d00000000000000000000000000000000962d' as string | undefined, isConnected: true, chain: { id: 1 } as { id: number } | undefined },
+  balance: { value: 3n * 10n ** 18n, decimals: 18 },
+  quote: {} as Record<string, unknown>,
+  oracle: {} as Record<string, unknown>,
+  approval: {} as Record<string, unknown>,
+  swap: {} as Record<string, unknown>,
+}))
+vi.mock('wagmi', () => ({
+  useAccount: () => h.account,
+  useBalance: () => ({ data: h.balance }),
+  useChains: () => [{ id: 1, name: 'Ethereum' }],
+  useSwitchChain: () => ({ switchChain: () => {} }),
+}))
+vi.mock('@rainbow-me/rainbowkit', () => ({ useConnectModal: () => ({ openConnectModal: () => {} }) }))
+vi.mock('@/hooks/useQuote', () => ({ useQuote: () => h.quote }))
+vi.mock('@/hooks/useChainId', () => ({ useQuoteChainId: () => 1, useActiveChainId: () => 1 }))
+vi.mock('@/hooks/useChainlinkPrice', () => ({ useChainlinkPrice: () => h.oracle }))
+vi.mock('@/hooks/useEthGasCost', () => ({ useEthGasCost: () => ({ ethPrice: 2490, gasPriceGwei: 0.1, estimate: () => ({ eth: 0.000012, usd: 0.03 }) }) }))
+vi.mock('@/hooks/useApproval', () => ({ useApproval: () => h.approval }))
+vi.mock('@/hooks/useSwapPriceTier', () => ({ useSwapPriceTier: () => ({ data: null, loading: false }) }))
+vi.mock('@/hooks/useDepegCheck', () => ({ useDepegCheck: () => ({ mode: 'ok', divergence: 0, symbol: '', message: null }) }))
+vi.mock('@/hooks/useSwap', () => ({ useSwap: () => h.swap }))
+vi.mock('@/hooks/useSplitRoute', () => ({ useSplitRoute: () => ({ splitResult: null, analyzing: false, useSplit: false, toggleSplit: () => {} }) }))
+vi.mock('@/hooks/useSplitSwap', () => ({ useSplitSwap: () => ({ status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => {}, confirmPlan: () => {}, reset: () => {} }) }))
+vi.mock('@/hooks/useSwapHistory', () => ({ useSwapHistory: () => ({ addRecord: () => {} }) }))
+vi.mock('@/hooks/useActiveApprovals', () => ({ useActiveApprovals: () => ({ addApproval: () => {} }) }))
+vi.mock('@/components/ActiveApprovals', () => ({ default: () => null }))
+vi.mock('@/components/ParticleNetwork', () => ({ setParticleTurbo: () => {} }))
+vi.mock('@/components/ToastProvider', () => ({ useToast: () => ({ toast: () => 'id', dismiss: () => {} }) }))
+vi.mock('../shell/toasts', () => ({ useV2Toast: () => ({ toast: () => 'id', dismiss: () => {}, update: () => {} }) }))
+vi.mock('@/components/TokenSelector', () => ({ default: ({ selected }: { selected: { symbol: string } | null }) => el('button', { type: 'button' }, selected?.symbol) }))
+vi.mock('@/lib/analytics', () => ({ updateSwapStatus: () => {}, logQuoteToSupabase: () => {} }))
+vi.mock('@/lib/wallet-activity-tracker', () => ({ trackWalletActivity: () => {} }))
+vi.mock('@/lib/sounds', () => ({ playQuoteReceived: () => {}, playTouchMP3: () => {}, playSwapConfirmMP3: () => {}, playCancelOrderMP3: () => {}, startWaitingSound: () => {}, stopWaitingSound: () => {} }))
+
+import SwapBox from '@/components/SwapBox'
+import SwapButton from '@/components/SwapButton'
+import QuoteBreakdown from '@/components/QuoteBreakdown'
+import { SwapCard } from '../swap/SwapCard'
+import { ctaFor } from '../swap/cta'
+import { confirmButtonState } from '../swap/lifecycle/lifecycle-view'
+import { ApprovalStep } from '../swap/lifecycle/ApprovalStep'
+import { QuotePanel } from '../swap/QuotePanel'
+import { buildQuoteView } from '../swap/quote-model'
+
+const OLD = process.env.DIFF_SIDE === 'old'
+const APPROVING = OLD ? 'approving_permit2' : 'approving'
+/** Neutral names for the keys, the side's own name for what the code is fed. */
+const APPROVAL_STATUSES = ['idle', 'checking', 'approving', 'ready', 'error'] as const
+const feed = (s: string) => (s === 'approving' ? APPROVING : s)
+const SWAP_STATUSES = ['idle', 'fetching_swap', 'simulating', 'confirming', 'swapping', 'cow_awaiting_review', 'cow_signing', 'cow_pending', 'success', 'error'] as const
+const BLOCKS = [undefined, 'price-impact', 'oracle-stale', 'extreme', 'oracle', 'depeg-consent', 'depeg-block', 'depeg-unverified'] as const
+const PLANS = {
+  none: null,
+  native: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 },
+  existing: { method: 'exact', needsOnChainApprove: false, label: 'Existing approval', extraGas: 0 },
+  exact: { method: 'exact', needsOnChainApprove: true, label: 'Exact approval (1 transaction)', extraGas: 46_000 },
+} as const
+const json = (v: unknown) => JSON.stringify(v)
+const bools = [true, false]
+
+it('differential: swap lifecycle states, v1 and v2', () => {
+  const lines: string[] = []
+  const count: Record<string, number> = {}
+  const labels = new Set<string>()
+  const out = (kind: string, key: unknown, value: unknown) => {
+    count[kind] = (count[kind] ?? 0) + 1
+    lines.push(json({ kind, key, value }))
+  }
+
+  // 1. v2 CTA: the full product.
+  for (const isConnected of bools) for (const isCorrectChain of bools) for (const hasAmount of bools) for (const hasSufficientBalance of bools) for (const quoteLoading of bools) for (const hasQuote of bools) {
+    for (const blockReason of BLOCKS) for (const a of [undefined, ...APPROVAL_STATUSES]) for (const approvalReady of [true, false, undefined]) for (const swapStatus of [undefined, ...SWAP_STATUSES]) for (const splitActive of bools) {
+      const input = { isConnected, isCorrectChain, targetChainName: 'Ethereum', hasAmount, hasSufficientBalance, quoteLoading, hasQuote, blockReason, approvalStatus: a && feed(a), approvalReady, swapStatus, splitActive }
+      out('v2-cta', [isConnected, isCorrectChain, hasAmount, hasSufficientBalance, quoteLoading, hasQuote, blockReason, a, approvalReady, swapStatus, splitActive], ctaFor(input as never))
+    }
+  }
+  // 2. v2 review Confirm button.
+  for (const a of APPROVAL_STATUSES) for (const approvalReady of bools) for (const swapStatus of SWAP_STATUSES) {
+    out('v2-confirm', [a, approvalReady, swapStatus], confirmButtonState({ approvalStatus: feed(a) as never, approvalReady, swapStatus }))
+  }
+  // 3. v1 SwapButton markup: each gate flipped alone, times every block, approval and swap state.
+  const base = { hasAmount: true, hasSufficientBalance: true, hasQuote: true, quoteLoading: false }
+  const gates: Array<[string, object, Partial<typeof h.account>]> = [
+    ['ready', {}, {}], ['disconnected', {}, { isConnected: false, chain: undefined }], ['wrong-chain', {}, { chain: { id: 137 } }],
+    ['no-amount', { hasAmount: false }, {}], ['no-balance', { hasSufficientBalance: false }, {}], ['loading', { quoteLoading: true }, {}], ['no-quote', { hasQuote: false }, {}],
+  ]
+  const account = { ...h.account }
+  for (const [gate, over, acct] of gates) for (const blockReason of BLOCKS) for (const a of APPROVAL_STATUSES) for (const approvalReady of bools) for (const swapStatus of SWAP_STATUSES) {
+    h.account = { ...account, ...acct }
+    const { container, unmount } = render(el(SwapButton, { ...base, ...over, swapStatus, approvalStatus: feed(a) as never, approvalReady, priceBlocked: !!blockReason, blockReason, onApprove: noop, onSwap: noop }))
+    labels.add(`v1-button:${container.querySelector('button')?.textContent}`)
+    out('v1-SwapButton', [gate, blockReason, a, approvalReady, swapStatus], container.innerHTML)
+    unmount()
+  }
+  h.account = account
+  // 4. v2 ApprovalStep markup.
+  for (const a of APPROVAL_STATUSES) for (const approvalReady of bools) for (const swapStatus of SWAP_STATUSES) for (const showNote of bools) {
+    const { container, unmount } = render(el(ApprovalStep, { approvalStatus: feed(a) as never, approvalReady, swapStatus, showNote }))
+    out('v2-ApprovalStep', [a, approvalReady, swapStatus, showNote], container.innerHTML)
+    unmount()
+  }
+  // 5. Both quote panels, for every plan the hook produces.
+  const meta = fixtureMeta()
+  const view = buildQuoteView({ meta, tokenIn: ETH, tokenOut: USDC, amountIn: '1', slippage: 0.3, chainId: 1, tokenInUsdPrice: 2490, tokenOutUsdPrice: 1, gasEstimate: () => ({ eth: 0.000012, usd: 0.03 }), ethUsdPrice: 2490 })
+  for (const [name, approvalPlan] of Object.entries(PLANS)) {
+    const priceCheck = { ...NO_ORACLE, chainlinkPrice: 2490 }
+    const one = render(el(QuoteBreakdown, { meta, tokenIn: ETH, tokenOut: USDC, amountIn: '1', slippage: 0.3, countdown: 12, priceCheck: priceCheck as never, approvalPlan, onEditSlippage: noop, chainId: 1 }))
+    out('v1-QuoteBreakdown', name, one.container.innerHTML)
+    one.unmount()
+    const two = render(el(QuotePanel, { view, symbolIn: 'ETH', symbolOut: 'USDC', countdown: 12, onRefresh: noop, refreshing: false, priceCheck: priceCheck as never, approvalPlan, onEditSlippage: noop, smartMevApplied: false, gasless: undefined, lowConfidence: false, sourceCount: meta.all.length }))
+    out('v2-QuotePanel', name, two.container.innerHTML)
+    two.unmount()
+  }
+  // 6. The whole v1 and v2 swap screens over the lifecycle states (v2 with its review open when the CTA offers it).
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ json: () => Promise.resolve({}) })))
+  h.oracle = { ...NO_ORACLE, chainlinkPrice: 2490 }
+  h.quote = { meta: taggedFixture(fixtureMeta(), '1'), loading: false, error: null, countdown: 12, refresh: noop }
+  const hook = (status: string) => ({
+    status, txHash: status === 'success' || status === 'swapping' ? `0x${'ab'.repeat(32)}` : undefined, txChainId: undefined, errorMessage: status === 'error' ? 'Swap reverted' : null,
+    cowOrderUid: null, priceGuardBlocked: false, priceGuardDeviation: null, unpricedAckRequired: false, simulationPassed: null, simulationSkipped: false, fallbackNotice: null,
+    pendingSwap: null, pendingCowOrder: null, mevSurplusActualWei: null, execute: noop, confirmSwap: noop, confirmCowOrder: noop, reset: noop,
+  })
+  const SCREEN_SWAP = ['idle', 'fetching_swap', 'simulating', 'swapping', 'cow_signing', 'cow_pending', 'success', 'error'] as const
+  const approvalOf = (a: string, isReady: boolean, plan: unknown) => ({
+    plan, status: feed(a), error: a === 'error' ? 'Approval rejected in wallet.' : null, isReady, approve: async () => {},
+    ...(OLD ? { needsPermit2Education: false, confirmPermit2Education: noop, cancelPermit2Education: noop } : {}),
+  })
+  // React's generated ids count up across renders; rewrite them in order of appearance so only structure is compared.
+  const stableIds = (html: string) => {
+    const seen = new Map<string, string>()
+    return html.replace(/(:r[0-9a-z]+:|«r[0-9a-z]+»|_r_[0-9a-z]+_)/g, (id) => seen.get(id) ?? (seen.set(id, `:id${seen.size}:`), `:id${seen.size - 1}:`))
+  }
+  const amount = (c: HTMLElement) => fireEvent.change(c.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value: '1' } })
+  for (const a of APPROVAL_STATUSES) for (const isReady of bools) for (const [pn, plan] of Object.entries(PLANS)) for (const s of SCREEN_SWAP) {
+    h.approval = approvalOf(a, isReady, plan)
+    h.swap = hook(s)
+    const v1 = render(el(SwapBox))
+    amount(v1.container)
+    out('v1-SwapBox', [a, isReady, pn, s], stableIds(document.body.innerHTML))
+    cleanup()
+    // v2: open the review while nothing is in flight, then move the hooks into the state under test.
+    h.approval = approvalOf('idle', true, plan)
+    h.swap = hook('idle')
+    const v2 = render(el(SwapCard))
+    amount(v2.container)
+    const open = screen.queryByRole('button', { name: 'Review swap' })
+    if (open) fireEvent.click(open)
+    h.approval = approvalOf(a, isReady, plan)
+    h.swap = hook(s)
+    v2.rerender(el(SwapCard))
+    for (const b of document.querySelectorAll('button')) labels.add(`v2-card:${b.textContent}`)
+    if (screen.queryByRole('dialog')) count['v2-with-review-open'] = (count['v2-with-review-open'] ?? 0) + 1
+    out('v2-SwapCard', [a, isReady, pn, s], stableIds(document.body.innerHTML))
+    cleanup()
+  }
+  writeFileSync(process.env.DIFF_OUT as string, lines.join('\n') + '\n')
+  writeFileSync(`${process.env.DIFF_OUT}.stats.json`, json({ side: process.env.DIFF_SIDE, count, approvingLabels: [...labels].filter((l) => /Approving|Signing|1\. Approve/.test(l)) }))
+  expect(count['v2-SwapCard']).toBeGreaterThan(300)
+}, 600_000)

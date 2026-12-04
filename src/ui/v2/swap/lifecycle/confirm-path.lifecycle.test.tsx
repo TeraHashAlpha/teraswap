@@ -69,7 +69,7 @@ import SwapBox from '@/components/SwapBox'
 import { SwapCard } from '../SwapCard'
 
 const addr = '0xd44d00000000000000000000000000000000962d'
-const READY_APPROVAL = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true, needsPermit2Education: false }
+const READY_APPROVAL = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true }
 
 function swapHook(over: Record<string, unknown> = {}) {
   return {
@@ -114,7 +114,7 @@ beforeEach(() => {
   h.oracle = { ...NO_ORACLE, chainlinkPrice: 2490 }
   h.tier = { data: null, loading: false }
   h.quote = { meta: taggedFixture(fixtureMeta(), '1'), loading: false, error: null, countdown: 12, refresh: noop }
-  h.approval = { ...READY_APPROVAL, approve: vi.fn(async () => {}), confirmPermit2Education: noop, cancelPermit2Education: noop }
+  h.approval = { ...READY_APPROVAL, approve: vi.fn(async () => {}) }
   h.swap = swapHook()
   h.split = splitHook()
   h.route = { splitResult: null, analyzing: false, useSplit: false, toggleSplit: noop }
@@ -187,9 +187,9 @@ describe('standard route (1inch/0x/Velora/Kyber/…): the same execute(source, f
     expect(v2Out()).toEqual(one)
   })
 
-  it('the approval states surface as v1 words: Approving... / Signing... / Approval error: retry; then the swap states', () => {
+  it('the approval states surface as v1 words: Approving... / Approval error: retry; then the swap states', () => {
     // The review is open before the approval starts (the user pressed Confirm in it), so open it first and then let the hooks move.
-    for (const [status, label] of [['approving_permit2', 'Approving...'], ['signing', 'Signing...'], ['error', 'Approval error: retry']] as const) {
+    for (const [status, label] of [['approving', 'Approving...'], ['error', 'Approval error: retry']] as const) {
       h.approval = { ...h.approval, isReady: false, status: 'idle' }
       const v2 = v2Render()
       openReview()

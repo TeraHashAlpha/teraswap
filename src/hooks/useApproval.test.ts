@@ -11,50 +11,31 @@
  *   - ERC-20 without allowance                → on-chain approve required
  *   - Token absent or amount = 0              → no plan
  *
- * Permit2 education-modal branches (status='awaiting_permit2_education')
- * are dormant in production — the hook always selects `method: 'exact'`
- * (see useApproval.ts:100-108). They're left here as a smoke check for
- * the helper exports; pinning end-to-end Permit2 flow needs a wallet
- * sandbox we don't have in the unit layer.
+ * The hook plans one thing only, an exact on-chain approve to the swap's spender
+ * (or nothing). TeraSwap does not use Permit2 (owner 2026-11-29).
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-// Mock wagmi BEFORE the hook import. Each useReadContract caller in
-// the hook is distinguished by its `functionName`, so the factory
-// branches on that.
-let permit2TokenAllowance: bigint | undefined = undefined
+// Mock wagmi BEFORE the hook import. The hook's one useReadContract caller is
+// the allowance read for the swap's spender.
 let directAllowance: bigint | undefined = undefined
-let noncesData: bigint | undefined = undefined
-let noncesError = false
 // [BUG-SWAP-APPROVE-STALE-SUCCESS] Controllable receipt confirmation so tests
 // can drive the exact-approve tx to "confirmed" and assert what status it
-// lands on. Shared by both useWaitForTransactionReceipt() call sites (permit2
-// + exact-approve) — tests only drive one path per case, so this is safe.
+// lands on.
 let approveTxConfirmed = false
+/** Every writeContract of every useWriteContract the hook holds. */
+const { writeContractSpy } = vi.hoisted(() => ({ writeContractSpy: vi.fn() }))
 
 vi.mock('wagmi', () => ({
   useAccount: vi.fn(() => ({ address: '0x1111111111111111111111111111111111111111' })),
-  useReadContract: vi.fn((opts: { functionName: string; args?: unknown[]; query?: { enabled?: boolean } }) => {
+  useReadContract: vi.fn((opts: { functionName: string; query?: { enabled?: boolean } }) => {
     if (opts.query?.enabled === false) return { data: undefined, isError: false, refetch: vi.fn() }
-    if (opts.functionName === 'nonces') {
-      return { data: noncesData, isError: noncesError, refetch: vi.fn() }
-    }
-    if (opts.functionName === 'allowance') {
-      // The hook calls allowance() twice: once with PERMIT2 as spender,
-      // once with the actual spender. Branch on args[1].
-      const spender = opts.args?.[1] as string | undefined
-      const isPermit2 = spender?.toLowerCase() === '0x000000000022d473030f116ddee9f6b43ac78ba3'
-      return {
-        data: isPermit2 ? permit2TokenAllowance : directAllowance,
-        isError: false,
-        refetch: vi.fn(),
-      }
-    }
+    if (opts.functionName === 'allowance') return { data: directAllowance, isError: false, refetch: vi.fn() }
     return { data: undefined, isError: false, refetch: vi.fn() }
   }),
   useWriteContract: vi.fn(() => ({
-    writeContract: vi.fn(),
+    writeContract: writeContractSpy,
     data: '0xapprovetxhash',
     error: null,
     reset: vi.fn(),
@@ -72,15 +53,12 @@ vi.mock('@/lib/wallet-activity-tracker', () => ({
   trackWalletActivity: vi.fn(),
 }))
 
-vi.mock('@/components/Permit2EducationModal', () => ({
-  isPermit2Educated: vi.fn(() => false),
-}))
-
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { useApproval } from './useApproval'
 import { isNativeETH, type Token } from '@/lib/tokens'
 import { useReadContract, useAccount } from 'wagmi'
 import type { Mock } from 'vitest'
+import { erc20Abi } from 'viem'
 
 const ETH: Token = {
   address: '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' as `0x${string}`,
@@ -100,10 +78,7 @@ const SPENDER = '0x111111125421ca6dc452d289314280a0f8842a65' as `0x${string}`
 
 beforeEach(() => {
   vi.clearAllMocks()
-  permit2TokenAllowance = undefined
   directAllowance = undefined
-  noncesData = undefined
-  noncesError = false
   approveTxConfirmed = false
 })
 
@@ -174,26 +149,37 @@ describe('useApproval', () => {
     directAllowance = 0n
     const { result } = renderHook(() => useApproval(USDC, '1000', SPENDER))
     expect(result.current.status).toBe('idle')
-    expect(result.current.needsPermit2Education).toBe(false)
+  })
+})
+
+describe('useApproval: [fix/remove-permit2] exact approval only', () => {
+  it("reads one thing, the swap spender's allowance: no allowance to any other contract, no nonces()", () => {
+    directAllowance = 0n
+    renderHook(() => useApproval(USDC, '1000', SPENDER))
+    const reads = (useReadContract as unknown as Mock).mock.calls.map((c) => c[0] as { functionName: string; args?: unknown[] })
+    expect(reads.length).toBeGreaterThan(0)
+    for (const read of reads) {
+      expect(read.functionName).toBe('allowance')
+      expect(read.args?.[1]).toBe(SPENDER)
+    }
   })
 
-  it('detects EIP-2612 support: nonces() succeeds → token supports permit', () => {
-    noncesData = 0n
-    noncesError = false
-    // The hook still chooses `method: 'exact'` for safety, but
-    // nonces support is wired through in case Permit2 ever lights up.
+  it('returns the plan, the status, the error, approve and isReady: no explainer step', () => {
     directAllowance = 0n
     const { result } = renderHook(() => useApproval(USDC, '1000', SPENDER))
-    expect(result.current.plan?.method).toBe('exact')
+    expect(Object.keys(result.current).sort()).toEqual(['approve', 'error', 'isReady', 'plan', 'status'])
   })
 
-  it('detects no EIP-2612 support: nonces() errors → falls back to exact', () => {
-    noncesData = undefined
-    noncesError = true
+  it("approve() sends one approve(spender, the exact amount) and the status reads 'approving'", async () => {
     directAllowance = 0n
     const { result } = renderHook(() => useApproval(USDC, '1000', SPENDER))
-    expect(result.current.plan?.method).toBe('exact')
-    expect(result.current.plan?.needsOnChainApprove).toBe(true)
+    await act(async () => {
+      await result.current.approve()
+    })
+    expect(writeContractSpy.mock.calls).toEqual([
+      [{ address: USDC.address, abi: erc20Abi, functionName: 'approve', args: [SPENDER, 1_000_000_000n] }],
+    ])
+    expect(result.current.status).toBe('approving')
   })
 })
 
@@ -244,10 +230,10 @@ describe('useApproval: approve confirmation never yields a "success" state [BUG-
     const { result, rerender } = renderHook(() => useApproval(USDC, '1000', SPENDER))
     expect(result.current.status).toBe('idle')
 
-    // Simulate the user clicking approve (drives status -> 'approving_permit2').
+    // Simulate the user clicking approve (drives status -> 'approving').
     result.current.approve()
     rerender()
-    expect(result.current.status).toBe('approving_permit2')
+    expect(result.current.status).toBe('approving')
 
     // The approve tx confirms on-chain.
     approveTxConfirmed = true

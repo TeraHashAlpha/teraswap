@@ -65,8 +65,7 @@ export function ctaFor(i: CtaInput): CtaState {
     return { kind: 'blocked', label: b.text, disabled: true, recoverable: b.recoverable }
   }
   const inFlight = (label: string): CtaState => ({ kind: 'in-flight', label, disabled: true })
-  if (i.approvalStatus === 'approving_permit2') return inFlight('Approving...')
-  if (i.approvalStatus === 'signing') return inFlight('Signing...')
+  if (i.approvalStatus === 'approving') return inFlight('Approving...')
   if (i.approvalStatus === 'error') return { kind: 'retry', label: 'Approval error: retry', disabled: false }
   if (i.approvalReady === false) return i.splitActive ? { kind: 'split-swap', label: 'Approve & Swap', disabled: false } : { kind: 'review', label: 'Review swap', disabled: false }
   switch (i.swapStatus) {

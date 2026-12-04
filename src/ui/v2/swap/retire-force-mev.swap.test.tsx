@@ -23,7 +23,7 @@ const h = vi.hoisted(() => ({
   balance: undefined as { value: bigint; decimals: number } | undefined,
   quote: { meta: null as unknown, loading: false, error: null as string | null, countdown: 12, refresh: () => {} },
   oracle: { chainlinkPrice: 2490, executionPrice: null, deviation: 0, level: 'none', message: null, oracleUnavailable: false } as Record<string, unknown>,
-  approval: { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 } as unknown, status: 'ready', error: null, approve: () => {}, isReady: true, needsPermit2Education: false, confirmPermit2Education: () => {}, cancelPermit2Education: () => {} },
+  approval: { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 } as unknown, status: 'ready', error: null, approve: () => {}, isReady: true },
   tier: { data: null as unknown, loading: false },
   swap: { status: 'idle', pendingCowOrder: null as unknown },
 }))

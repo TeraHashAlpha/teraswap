@@ -42,9 +42,8 @@ describe('CTA matrix (v1 SwapButton order; Swap → Review swap)', () => {
 
 describe('B5: SwapButton\'s remaining states, in v1\'s order and words', () => {
   const full: [string, Partial<CtaInput>, string, string, boolean][] = [
-    ['price-gate block beats approval and swap states', { blockReason: 'oracle', approvalStatus: 'approving_permit2' }, 'blocked', 'No oracle: swap blocked', true],
-    ['approving', { approvalStatus: 'approving_permit2', approvalReady: false }, 'in-flight', 'Approving...', true],
-    ['signing the approval', { approvalStatus: 'signing', approvalReady: false }, 'in-flight', 'Signing...', true],
+    ['price-gate block beats approval and swap states', { blockReason: 'oracle', approvalStatus: 'approving' }, 'blocked', 'No oracle: swap blocked', true],
+    ['approving', { approvalStatus: 'approving', approvalReady: false }, 'in-flight', 'Approving...', true],
     ['approval error → retry', { approvalStatus: 'error', approvalReady: false }, 'retry', 'Approval error: retry', false],
     ['approval still needed (single route: the review sheet carries "Approve & Swap")', { approvalReady: false }, 'review', 'Review swap', false],
     ['approval still needed (split route: no review → v1\'s own label)', { approvalReady: false, splitActive: true }, 'split-swap', 'Approve & Swap', false],

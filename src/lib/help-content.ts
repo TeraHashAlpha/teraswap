@@ -66,10 +66,6 @@ export const helpSections: HelpSection[] = [
         a: "Price impact shows how much your trade moves the market price. A high price impact (>3%) means you're trading a large amount relative to the pool's liquidity. Consider splitting into smaller trades.",
       },
       {
-        q: 'What is Permit2?',
-        a: 'Permit2 is a token approval system by Uniswap that lets you approve tokens with a signature instead of an on-chain transaction. This saves gas and improves security by allowing time-limited approvals.',
-      },
-      {
         q: 'Why did my swap fail?',
         a: 'Common causes: slippage tolerance too low (price moved), insufficient gas, or token-specific transfer taxes. Try increasing slippage to 1-2% or reducing the swap amount slightly.',
       },
@@ -119,7 +115,7 @@ export const helpSections: HelpSection[] = [
     items: [
       {
         q: 'Is TeraSwap safe?',
-        a: 'TeraSwap is a non-custodial frontend. Your tokens never leave your wallet until you sign a transaction. We use Permit2 for gasless approvals and all swap routes go through audited DEX contracts. Multi-layer price protection (Chainlink + DefiLlama + cross-quote consensus) guards against manipulation.',
+        a: 'TeraSwap is a non-custodial frontend. Your tokens never leave your wallet until you sign a transaction. Multi-layer price protection (Chainlink + DefiLlama + cross-quote consensus) guards against manipulation.',
       },
       {
         q: 'Has TeraSwap been audited?',

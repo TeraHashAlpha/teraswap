@@ -6,11 +6,11 @@ import { IN_FLIGHT_STATUSES } from './lifecycle-view'
 
 /**
  * [B5] SwapButton's stepper and approval note, verbatim and under the same conditions: "1. Approve → 2. Swap" while anything is in
- * flight (the approve step bold while approving/signing, green once done, the swap step bold while swapping), the CoW variant
+ * flight (the approve step bold while approving, green once done, the swap step bold while swapping), the CoW variant
  * "1. Sign → 2. Solver fills", and the exact-approval reassurance whenever an approval is still needed.
  */
 export function ApprovalStep({ approvalStatus, approvalReady, swapStatus, showNote }: { approvalStatus: ApprovalStatus; approvalReady: boolean; swapStatus: SwapStatus; showNote: boolean }) {
-  const approveActive = approvalStatus === 'approving_permit2' || approvalStatus === 'signing'
+  const approveActive = approvalStatus === 'approving'
   const swapActive = IN_FLIGHT_STATUSES.has(swapStatus)
   const isCow = swapStatus === 'cow_signing' || swapStatus === 'cow_pending'
   const approveDone = approvalReady && (swapActive || swapStatus === 'success')

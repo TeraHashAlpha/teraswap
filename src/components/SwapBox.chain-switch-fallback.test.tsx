@@ -80,10 +80,6 @@ vi.mock('./SlippageModal', () => ({
 }))
 vi.mock('./SourceToggle', () => ({ default: () => <div data-testid="source-toggle" /> }))
 vi.mock('./ActiveApprovals', () => ({ default: () => <div data-testid="active-approvals" /> }))
-vi.mock('@/components/Permit2EducationModal', () => ({
-  default: () => null,
-  isPermit2Educated: () => true,
-}))
 vi.mock('./SplitRouteVisualizer', () => ({ default: () => <div data-testid="split-visualizer" /> }))
 vi.mock('./BetaDisclaimer', () => ({ default: () => null }))
 vi.mock('./ParticleNetwork', () => ({ setParticleTurbo: vi.fn() }))
@@ -131,7 +127,7 @@ const IMPORTED_WARNING = 'Imported token: verify the address before trading'
 function setHookDefaults() {
   useQuoteMock.mockReturnValue({ meta: null, loading: false, error: null, countdown: 0, refetch: vi.fn(), refresh: vi.fn() })
   useSwapMock.mockReturnValue({ status: 'idle', txHash: null, errorMessage: null, cowOrderUid: null, priceGuardBlocked: false, priceGuardDeviation: 0, simulationPassed: true, pendingSwap: null, mevSurplusActualWei: null, execute: vi.fn(), confirmSwap: vi.fn(), reset: vi.fn() })
-  useApprovalMock.mockReturnValue({ plan: null, status: 'idle', error: null, approve: vi.fn(), isReady: true, needsPermit2Education: false, confirmPermit2Education: vi.fn(), cancelPermit2Education: vi.fn() })
+  useApprovalMock.mockReturnValue({ plan: null, status: 'idle', error: null, approve: vi.fn(), isReady: true })
   useChainlinkPriceMock.mockReturnValue({ chainlinkPrice: null, executionPrice: null, deviation: 0, level: 'none', message: null, oracleUnavailable: false })
   useDepegCheckMock.mockReturnValue({ mode: 'ok', divergence: 0, symbol: '', message: null })
   useSplitRouteMock.mockReturnValue({ splitResult: null, analyzing: false, splitRecommended: false, useSplit: false, toggleSplit: vi.fn() })
