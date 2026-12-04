@@ -15,6 +15,7 @@ import {
   heartbeatDirectoryUrl,
   renderReport,
   NOT_READ,
+  safeDirectoryText,
   type DirectoryEntry,
 } from './lib'
 
@@ -81,6 +82,23 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
     expect(failures(compareHeartbeats(collectConfiguredFeeds(), dirs))).toEqual([])
     dirs[1].find((e) => (e.proxyAddress ?? '').toLowerCase() === MAINNET_USDC_USD)!.heartbeat = 'n/a'
     expect(failures(compareHeartbeats(collectConfiguredFeeds(), dirs)).map((r) => r.status)).toEqual(['unpublished'])
+  })
+
+  it('a directory string that is not plain text is shown as "invalid", never copied into the Markdown', () => {
+    const dirs = directories()
+    const usdc = dirs[1].find((e) => (e.proxyAddress ?? '').toLowerCase() === MAINNET_USDC_USD)!
+    usdc.path = 'usdc-usd | injected `code` <b>\n| row |'
+    usdc.docs = { clicProductName: 'x'.repeat(81) }
+    const rows = compareHeartbeats(collectConfiguredFeeds(), dirs)
+    const row = rows.find((r) => r.feed.toLowerCase() === MAINNET_USDC_USD)!
+    expect([row.directoryPath, row.directoryName, row.status]).toEqual(['invalid', 'invalid', 'ok'])
+    const md = renderReport(rows, '2026-12-04')
+    expect(md).not.toContain('injected')
+    expect(md).not.toContain('x'.repeat(81))
+    expect(safeDirectoryText('eth-usd-shared-svr-2')).toBe('eth-usd-shared-svr-2')
+    expect(safeDirectoryText('ETH/USD-RefPrice-DF-Base-001')).toBe('ETH/USD-RefPrice-DF-Base-001')
+    expect(safeDirectoryText(undefined)).toBeNull()
+    expect(safeDirectoryText(42)).toBe('invalid')
   })
 
   it('every supported chain has a directory file', () => {

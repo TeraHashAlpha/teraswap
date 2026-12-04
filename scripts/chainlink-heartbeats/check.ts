@@ -2,24 +2,22 @@
  * [goal 145] Compare every recorded Chainlink heartbeat with the one Chainlink publishes. READ-ONLY on the network: one HTTPS GET
  * of Chainlink's public directory per supported chain (host and paths fixed in lib.ts; nothing from argv or env reaches a URL).
  *
- *   npx --yes tsx --tsconfig tsconfig.json scripts/chainlink-heartbeats/check.ts           print the table; exit 1 on a failing row
- *   npx --yes tsx --tsconfig tsconfig.json scripts/chainlink-heartbeats/check.ts --write   also write docs/Reports/CHAINLINK-FEED-HEARTBEATS.md
+ *   npx --yes tsx --tsconfig tsconfig.json scripts/chainlink-heartbeats/check.ts
  *
- * Exit 2 when a directory cannot be read or a supported chain has no directory file: no verdict, never a silent pass.
+ * Prints the report (docs/Reports/CHAINLINK-FEED-HEARTBEATS.md) on stdout and the failing rows on stderr; exit 1 on a failing row.
+ * It writes no file: the report is network data, so the script never puts it on disk itself (CodeQL js/http-to-file-access, found
+ * by the goal-145 verify). Regenerate the report by redirecting stdout to it; every directory string in it is held to a strict
+ * format first (lib.ts `safeDirectoryText`).
+ * Exit 2 when a directory cannot be read or a supported chain has no directory file: nothing is printed, never a silent pass.
  * CI runs it report-only (ci.yml job `chainlink-heartbeats`, continue-on-error): a red there is a prompt to look, not a gate.
  */
-import { writeFileSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { getSupportedChainIds } from '@/lib/chains/registry'
 import { DIRECTORY_TIMEOUT_MS } from '../dca-feeds/directory'
 import { collectConfiguredFeeds, compareHeartbeats, failures, heartbeatDirectoryUrl, renderReport, type DirectoryEntry } from './lib'
 
-const REPORT = resolve(dirname(fileURLToPath(import.meta.url)), '../../docs/Reports/CHAINLINK-FEED-HEARTBEATS.md')
-
 async function main(): Promise<number> {
   const args = process.argv.slice(2)
-  for (const a of args) if (a !== '--write') { console.error(`unknown option ${a} (use: --write)`); return 2 }
+  if (args.length > 0) { console.error(`unknown option ${args[0]} (the script takes none)`); return 2 }
   const directories: Record<number, DirectoryEntry[]> = {}
   for (const chainId of getSupportedChainIds()) {
     const url = heartbeatDirectoryUrl(chainId)
@@ -38,7 +36,6 @@ async function main(): Promise<number> {
   const rows = compareHeartbeats(collectConfiguredFeeds(), directories)
   const report = renderReport(rows, new Date().toISOString().slice(0, 10))
   process.stdout.write(report)
-  if (args.includes('--write')) writeFileSync(REPORT, report)
   const bad = failures(rows)
   for (const r of bad) {
     console.error(`FAIL ${r.chainId} ${r.description ?? '?'} ${r.feed}: ${r.status} (recorded ${r.recorded ?? '-'}, published ${r.published ?? '-'})`)

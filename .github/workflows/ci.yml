@@ -444,7 +444,7 @@ jobs:
     # sets that feed's price-age limit (1.5 x heartbeat, screen and server alike), so it must equal the heartbeat Chainlink
     # publishes. This job compares the two against Chainlink's live reference-data directory: one HTTPS GET per chain to
     # reference-data-directory.vercel.app, nothing else. Red = Chainlink changed a feed, or the directory could not be read
-    # (exit 2): read the log and regenerate docs/Reports/CHAINLINK-FEED-HEARTBEATS.md with --write. It never blocks a merge
+    # (exit 2): read the log and regenerate docs/Reports/CHAINLINK-FEED-HEARTBEATS.md (stdout of the script). It never blocks a merge
     # (continue-on-error); the recorded-vs-published claim itself is pinned on a fixture by feed-resolution-guard above.
     runs-on: ubuntu-24.04
     continue-on-error: true
