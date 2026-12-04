@@ -1,0 +1,258 @@
+{
+  "$comment": "ADR-028 / details A: 30 orders and the class each must get, read by BOTH sides (contracts/order-engine/executor/trust-class.test.mjs and src/lib/order-engine/trust-class.test.ts). Rule: TRUSTED = tokenIn has a feed in the registry AND priceFeed is the zero address or that feed; everything else UNTRUSTED; tokenOut does not decide. With an empty registry every one of them is UNTRUSTED.",
+  "zeroAddress": "0x0000000000000000000000000000000000000000",
+  "registry": [
+    {
+      "token": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "feed": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B"
+    },
+    {
+      "token": "0x4200000000000000000000000000000000000006",
+      "feed": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70"
+    },
+    {
+      "token": "0x940181a94A35A4569E4529A3CDfB74e38FD98631",
+      "feed": "0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0"
+    }
+  ],
+  "orders": [
+    {
+      "id": "o01",
+      "note": "registered tokenIn, no trigger feed (DCA)",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "trusted"
+    },
+    {
+      "id": "o02",
+      "note": "registered tokenIn (WETH), no trigger feed",
+      "tokenIn": "0x4200000000000000000000000000000000000006",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "trusted"
+    },
+    {
+      "id": "o03",
+      "note": "registered tokenIn (AERO), no trigger feed",
+      "tokenIn": "0x940181a94A35A4569E4529A3CDfB74e38FD98631",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "trusted"
+    },
+    {
+      "id": "o04",
+      "note": "registered tokenIn, tokenOut not registered: tokenOut does not decide",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x00000000000000000000000000000000000bAd01",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "trusted"
+    },
+    {
+      "id": "o05",
+      "note": "registered tokenIn, trigger feed is that token's registered feed",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B",
+      "expected": "trusted"
+    },
+    {
+      "id": "o06",
+      "note": "same, feed written in lower case",
+      "tokenIn": "0x4200000000000000000000000000000000000006",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70",
+      "expected": "trusted"
+    },
+    {
+      "id": "o07",
+      "note": "same, token in lower case and feed in upper-case hex",
+      "tokenIn": "0x940181a94a35a4569e4529a3cdfb74e38fd98631",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x4EC5970FC728C5F65BA413992CD5FF6FD70FCFF0",
+      "expected": "trusted"
+    },
+    {
+      "id": "o08",
+      "note": "same, token in upper-case hex",
+      "tokenIn": "0x833589FCD6EDB6E08F4C7C32D4F71B54BDA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "trusted"
+    },
+    {
+      "id": "o09",
+      "note": "registered tokenIn, trigger feed is ANOTHER token's registered feed",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o10",
+      "note": "same, the other way round",
+      "tokenIn": "0x4200000000000000000000000000000000000006",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o11",
+      "note": "registered tokenIn, trigger feed is an unknown contract",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x000000000000000000000000000000000000fEEd",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o12",
+      "note": "registered tokenIn, trigger feed is the token's own address, not its feed",
+      "tokenIn": "0x4200000000000000000000000000000000000006",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x4200000000000000000000000000000000000006",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o13",
+      "note": "tokenIn not registered, no trigger feed",
+      "tokenIn": "0x00000000000000000000000000000000000bAd01",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o14",
+      "note": "tokenIn not registered, trigger feed is tokenOut's registered feed",
+      "tokenIn": "0x00000000000000000000000000000000000bAd01",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o15",
+      "note": "tokenIn not registered, trigger feed is a registered feed",
+      "tokenIn": "0x00000000000000000000000000000000000bAd01",
+      "tokenOut": "0x00000000000000000000000000000000000Bad02",
+      "priceFeed": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o16",
+      "note": "nothing registered",
+      "tokenIn": "0x00000000000000000000000000000000000bAd01",
+      "tokenOut": "0x00000000000000000000000000000000000Bad02",
+      "priceFeed": "0x000000000000000000000000000000000000fEEd",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o17",
+      "note": "tokenIn is a registered FEED address, not a registered token",
+      "tokenIn": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o18",
+      "note": "tokenIn is the zero address",
+      "tokenIn": "0x0000000000000000000000000000000000000000",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o19",
+      "note": "tokenIn missing",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o20",
+      "note": "tokenIn empty",
+      "tokenIn": "",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o21",
+      "note": "tokenIn not hex",
+      "tokenIn": "0xZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o22",
+      "note": "tokenIn one digit short",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA0291",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o23",
+      "note": "priceFeed missing",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o24",
+      "note": "priceFeed empty",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o25",
+      "note": "priceFeed malformed",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x1234",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o26",
+      "note": "priceFeed null",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": null,
+      "expected": "untrusted"
+    },
+    {
+      "id": "o27",
+      "note": "tokenIn with a trailing space: the signed text is not trimmed",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 ",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    },
+    {
+      "id": "o28",
+      "note": "registered tokenIn, tokenOut equal to tokenIn: tokenOut is not read",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "trusted"
+    },
+    {
+      "id": "o29",
+      "note": "registered tokenIn with its own feed, tokenOut not registered",
+      "tokenIn": "0x940181a94A35A4569E4529A3CDfB74e38FD98631",
+      "tokenOut": "0x00000000000000000000000000000000000bAd01",
+      "priceFeed": "0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0",
+      "expected": "trusted"
+    },
+    {
+      "id": "o30",
+      "note": "one hex digit away from a registered token",
+      "tokenIn": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02914",
+      "tokenOut": "0x4200000000000000000000000000000000000006",
+      "priceFeed": "0x0000000000000000000000000000000000000000",
+      "expected": "untrusted"
+    }
+  ]
+}

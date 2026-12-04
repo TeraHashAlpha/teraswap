@@ -346,6 +346,68 @@ export async function alertRpcAuth({ phase, chainId, source, signal, consecutive
   return text
 }
 
+// ─── [goal 150b R5.3 / A114 S-5] alertOps: one alert of a kind per cooldown ─────────────────────────────
+// A114 measured 14.7 Telegram alerts per cycle (`pinned-route-unusable`, one per order, every cycle). The keeper now
+// sends ops alerts through createOpsAlertGate: at most one alert of a KIND per cooldown (10 minutes); the alerts
+// suppressed meanwhile are counted, and the next alert of that kind says how many. Never suppressed, whatever the
+// cooldown: the alerts about a sent transaction, a freeze or a reconcile (OPS_ALERT_NEVER_SUPPRESSED).
+
+/** Default cooldown of an ops alert kind: 10 minutes. */
+export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
+
+/**
+ * The kinds the cooldown never holds back: `dca-frozen` (the DCA freeze), `pinned-route-revert` (a sent transaction
+ * reverted), `dca-deviation` (a DCA fill sent at its window's end while still below the best quote), the reconcile
+ * kinds and `long-cycle` (a cycle that may be waiting for a transaction it sent).
+ * [goal 150c R2-1(c) / audit A114b] The freeze has its own kind; `failed-exec` (an order failed at the retry ladder's
+ * cap, one per order) follows the cooldown: A114b measured 1,080 of them, 15 per cycle, all sent.
+ * [goal 150c R2-3 / audit A114b] `dca-deviation` is about a fill the keeper sends: never held back.
+ */
+export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "long-cycle"])
+
+/**
+ * OPS_ALERT_COOLDOWN_MS from the env: a non-negative integer number of milliseconds (0 ⇒ every alert sends, the
+ * behaviour before the cooldown). Blank / non-numeric / negative / fractional ⇒ the default.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {number}
+ */
+export function readOpsAlertCooldownMs(env = process.env) {
+  const raw = env.OPS_ALERT_COOLDOWN_MS
+  if (raw === undefined || !/^\d+$/.test(String(raw).trim())) return OPS_ALERT_COOLDOWN_MS_DEFAULT
+  return Number(String(raw).trim())
+}
+
+/**
+ * @param {{ send?: (p: { kind: string, detail: string }, score: number) => Promise<unknown>, cooldownMs?: number, now?: () => number, neverSuppressed?: readonly string[] }} [opts]
+ * @returns {{ alert: (p: { kind: string, detail: string }, score: number) => Promise<unknown>, suppressedOf: (kind: string) => number }}
+ *   alert resolves to what `send` resolved to, or null when the alert was suppressed
+ */
+export function createOpsAlertGate({ send = (p, score) => alertOps(p, score), cooldownMs = OPS_ALERT_COOLDOWN_MS_DEFAULT, now = Date.now, neverSuppressed = OPS_ALERT_NEVER_SUPPRESSED } = {}) {
+  /** kind → { at: when the last one was sent, suppressed: how many since, since: when the first of those was } */
+  const last = new Map()
+  return {
+    async alert({ kind, detail }, score) {
+      if (cooldownMs <= 0 || neverSuppressed.includes(kind)) return send({ kind, detail }, score)
+      const t = now()
+      const s = last.get(kind)
+      if (s && t - s.at < cooldownMs) {
+        s.suppressed += 1
+        if (s.suppressed === 1) s.since = t
+        return null
+      }
+      const tail =
+        s && s.suppressed > 0
+          ? ` (${s.suppressed} more alert(s) of this kind were suppressed since ${hhmmUtc(s.since)}: one per ${Math.round(cooldownMs / 60_000)} min)`
+          : ""
+      last.set(kind, { at: t, suppressed: 0, since: 0 })
+      return send({ kind, detail: `${detail}${tail}` }, score)
+    },
+    suppressedOf(kind) {
+      return last.get(kind)?.suppressed ?? 0
+    },
+  }
+}
+
 /**
  * Alert: an operational issue (crash, RPC loss, failed exec, stale lock).
  * @param {{kind:'crash'|'rpc'|'failed-exec'|'stale-lock', detail:string}} p

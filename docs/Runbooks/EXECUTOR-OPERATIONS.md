@@ -12,8 +12,8 @@
 
 The executor is a long-running Node.js process that:
 
-1. Polls Supabase for orders in `active` status whose trigger conditions are met (Limit / Stop-Loss / Take-Profit / DCA).
-2. Calls `canExecute(orderHash)` on `TeraSwapOrderExecutor` to confirm the contract agrees the order is fillable.
+1. Reads every `active` order of its chain from Supabase (Limit / Take-Profit / DCA) and asks the contract's `canExecute` which are executable now, without locking any (§ 9: trusted orders in batches, untrusted ones alone with a gas limit).
+2. For each order that answered yes: locks it, calls `canExecute` again on `TeraSwapOrderExecutor`, and runs every gate.
 3. Builds aggregator calldata via `/api/swap`, then calls `executeOrder(orderHash, routerData)` on the contract.
 4. Writes the resulting tx hash + status back to Supabase.
 
@@ -48,6 +48,7 @@ All variables are sourced from `contracts/order-engine/executor/.env.executor`. 
 | `CONTRACT_ADDRESS` | config | yes | `TeraSwapOrderExecutor` mainnet address |
 | `MAX_GAS_PRICE_GWEI` | config | no | Hard ceiling; overrides per-tier limits when set lower |
 | `METRICS_PORT` | config | no | Prometheus scrape port — defaults to 9090 in PM2 config |
+| `OPS_ALERT_COOLDOWN_MS` | config | no | One ops alert of a kind per this many ms (default 600000 = 10 min; `0` = every alert sends). Kinds about a sent transaction, a freeze or a reconcile are never held back (§ 9) |
 
 **Secrets handling:**
 - Plaintext `EXECUTOR_PRIVATE_KEY` triggers a hard-fail on startup when `CHAIN_ID=1` (commit `539bd02`). To run on mainnet you MUST set either the KMS or Vault block — see `kms-signer.js` for the resolution order.
@@ -296,6 +297,156 @@ holds, within their expiry. An order that expires DURING the outage is recorded 
 **Nothing to do for the orders themselves** once the cause is fixed (§ 5 restart, § 7 key swap, gas
 top-up): they resume on their own. What to check is that the cause IS fixed — a persistent infra
 miss is never capped, so it keeps retrying (and logging) until the order fills or expires.
+
+---
+
+## 9. How the keeper finds executable orders (ADR-028)
+
+Anyone can create orders for free, and an order names contracts (`tokenIn`, `priceFeed`) that the keeper's
+check `canExecute` calls. Before ADR-028 the keeper read the 15 oldest active orders and asked them one by
+one, so 15 orders that never become executable hid every newer one. Now each cycle:
+
+1. **Reconcile first.** Fills whose record is still owed (a write failed after a transaction was sent, or its
+   receipt could not be read) are recorded from the chain before anything else touches those orders.
+2. **Read every active order** of the chain, in pages of 500 (10 s per page at most). A page that fails ends
+   the read; the orders already read are examined and nothing is reset.
+3. **Class.** `TRUSTED` = `tokenIn` has a feed in the chain's executor `tokenUsdFeeds` AND `priceFeed` is zero
+   or that feed. Everything else is `UNTRUSTED`. The registry is asked per token (it is a mapping): on first
+   sight and again every hour; while it cannot be read the last good answers stand, and a token with no
+   answer yet is untrusted. A chain with no V3 executor has no registry: all its orders are untrusted.
+4. **Trusted orders: all of them, every cycle**, 100 per Multicall3 call, without a lock. The API refuses a new
+   trusted order once the chain holds 2,000 live ones, so honest growth stays under the keeper's 2,000 per cycle;
+   above 2,000 (legacy rows) the ones that have waited longest go first.
+5. **Untrusted orders: one `eth_call` each, gas limit 300,000, 25 per cycle**, in a line (an asked order goes
+   to the back; a new order joins at the back). An order whose own call runs out of gas or reverts three
+   times in a row, with the RPC healthy in the same cycle, is marked `failed` with reason
+   `unexecutable_token`. An RPC error is never a strike.
+6. **Only orders that answered "executable" reach the execution path**, which is unchanged: lock, ask again,
+   every gate, at most 5 executions per cycle. Executable orders that did not fit wait in order. An order leaves
+   that ready list only when it is executed, answers "not executable", or is missing from two complete reads in a
+   row (a locked `executing` order counts as present). A ready untrusted order keeps its place in the untrusted
+   line while it waits.
+
+One cycle runs at a time; the next starts when the previous has ended.
+
+### The `scan` line (one per cycle, in the pm2 log)
+
+```
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0
+```
+
+| Field | Meaning | Look closer when |
+|---|---|---|
+| `trusted` / `asked` | trusted orders read / asked this cycle | `asked` is lower than `trusted`: over 2,000 (alert `trusted-ceiling`), or a registry or page problem |
+| `untrusted` / `asked` | untrusted orders that can be asked / asked alone this cycle (25 at most) | `asked` stays 0 with `untrusted` above 0 |
+| `pool=N/400` | active untrusted orders of the chain against the ceiling `POST /api/orders` enforces | above 200 (alert `untrusted-pool`): new untrusted orders are refused at 400 |
+| `ready` | orders that answered "executable" and are waiting to be executed | it grows cycle after cycle while `executed` stays 0 |
+| `executed` | fills this cycle (5 at most) | |
+| `failed_unexecutable` | orders marked `failed` / `unexecutable_token` this cycle | an honest token is being failed: check that token's `balanceOf` / feed on-chain |
+| `read_errors` | reads that failed this cycle: a page of orders, the registry, a batch, a single call, a reconcile read | above 0 for many cycles in a row: Supabase or the RPC |
+
+The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of that cycle), plus:
+`scanReadErrors` (since the process started), `failedUnexecutable`, `reconciled`, `reconcileUnresolved`,
+`reconcileHeld` (orders held now, waiting for their fill to be recorded), `longCycles`, `cycleRunning`,
+`cycleStartedAt`.
+
+### Alerts (Telegram `🛠️ Ops issue: <kind>`, each at most once an hour while it lasts)
+
+**Every ops alert kind of the keeper** (these and the path's: `pinned-route-unusable`, `submission-blocked`, `rpc`,
+`dca-floor-breach`, …) goes out at most once per 10 minutes (`OPS_ALERT_COOLDOWN_MS`, default 600000; `0` = every
+alert sends). The alerts held back meanwhile are counted, and the next one of that kind ends with
+`(N more alert(s) of this kind were suppressed since HH:MM UTC: one per 10 min)`; `failed-exec` (an order failed at the
+retry cap, one per order) is one of them. Never held back: `dca-frozen` (the DCA freeze), `pinned-route-revert` (a sent
+transaction reverted), `dca-deviation` (a DCA fill sent at its window's end, still below the best quote), `long-cycle`,
+`reconcile-pending`, `reconcile-unresolved`, `boot-reconcile-unresolved`.
+
+| Kind | Means | Do |
+|---|---|---|
+| `untrusted-pool` | more than 200 active untrusted orders on the chain (half the ceiling) | Look at who created them (`SELECT wallet, token_in, count(*) FROM orders WHERE chain_id = <id> AND status = 'active' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`). At 400 the API refuses new untrusted orders with a 409; trusted orders are never refused. Orders of a real token can be made trusted by registering its feed (ADR-013 timelock). |
+| `trusted-pool` | more than 1,000 active trusted orders on the chain (half the ceiling) | Look at who created them (the same query as `untrusted-pool`). At 2,000 the API refuses new trusted orders with a 409; untrusted orders are not refused by it. Every trusted order is still asked every cycle. |
+| `scan-read-failed` | the keeper could not read all its active orders this cycle | Supabase status; the service key. Orders it did read are still examined. |
+| `trusted-read-failed` | no trusted order got an answer from the RPC this cycle | The RPC: § 7 if the key is rejected. Nothing was changed; they are asked again next cycle. |
+| `trusted-ceiling` | more than 2,000 active trusted orders | Each is now asked every few cycles instead of every cycle. Find who created them. |
+| `memory` | the keeper process holds more than 200 MB of resident memory | pm2 restarts it at 256 MB (`max_memory_restart`, never raised) and V8 stops at a 160 MB heap (`node_args`); between cycles the keeper keeps about 31 MB at 2,400 orders. `pm2 describe <app>` for the trend; the alert names the number of active orders read. A restart loses no fill: rows left `executing` are reconciled from the chain at boot (below). |
+| `boot-reconcile-unresolved` | a new keeper process could not check, in 20 cycles, whether the orders the previous process left `executing` were filled on the chain | They are released to the normal flow. Run `list-missing-fills.mjs` from the time of the restart and `backfill-execution.mjs` for any fill it lists. The RPC (getLogs) or Supabase was failing: § 7. |
+| `long-cycle` | one cycle has run for more than 5 minutes | It is NOT ended (it may be waiting for a transaction it sent). `pm2 logs` shows what it is waiting for. No other order is examined until it ends. Repeats hourly. |
+| `reconcile-pending` | a fill's record is still owed after 20 cycles (the writes keep failing) | Supabase. The order stays held and is retried every cycle, with no limit. |
+| `reconcile-unresolved` | a sent transaction still has no receipt after 20 cycles | Look the transaction up on the explorer. The order is released; if the transaction lands later, record it with `list-missing-fills.mjs` / `backfill-execution.mjs`. |
+
+### Orders that can never execute
+
+- **`route_not_committed`** (orders.error): an order that is not DCA, v2 or v3, with no usable stored route: a zero
+  `routerDataHash`, no stored `order_data.routerData`, or one that does not hash to the signed `routerDataHash` (the
+  keeper replays the stored bytes of every non-DCA order and never builds a route for one). `POST /api/orders` refuses
+  such an order (400, the v3 sentences); one already stored is marked `failed` by the scan the first time it meets it:
+  never asked, never locked, one write and one log line (`… FAILED -- reason=route_not_committed`) per 100 orders, no
+  alert. The site shows the owner-approved sentence. (Round 2 caught only the zero-hash case; goal 150c, all of them.)
+- **`pinned route unusable`** in the path: no row the scan has seen reaches it any more (the line above); the branch
+  is kept as it was (owner, 2026-12-03). **`routerData hash mismatch`** in the path (a DCA order that signed a
+  non-zero hash: its built route never matches): an `order` miss through the retry ladder (`transient miss k/8
+  cause=order:router-data-mismatch`), backed off, then `failed` / `no_route_after_retries` at the cap, with the
+  ladder's `failed-exec` alert (at most one per 10 minutes; the next one counts those held back).
+
+### Stops, restarts and the order in flight
+
+- **Stop / restart** (`pm2 stop|restart`, a deploy, the 256M memory restart): pm2 sends SIGINT. The keeper starts no
+  new order; the order in flight finishes its send, its receipt and its writes; the running cycle ends; the process
+  exits 0 (`Shut down cleanly` in the log). pm2 waits `kill_timeout` = 200 s before it kills it (viem's receipt wait
+  is 180 s). A second signal exits at once.
+- **Boot.** Before anything can unlock them, a new process looks up on the chain every row of its chain left
+  `executing`: the executor's `OrderExecuted` events for those orders since shortly before their lock. A fill found
+  is recorded (`Boot reconcile: order … the chain holds its fill`), exactly once; a row with no fill is released to
+  the normal flow (unlocked by the 60 s stale-lock rule); while a transaction of this keeper is still pending, or the
+  chain cannot be read, the rows stay held and no stale lock is released. After 20 cycles: alert
+  `boot-reconcile-unresolved`.
+- A stale-lock release that fails is a read error of the cycle (`WARNING: stale locks NOT released`); the cycle goes on.
+
+### What changed for the freeze flag
+
+The keeper's read of `circuit_breaker` now **fails closed**: any error, a timeout, a missing row or a
+malformed value means DCA is frozen for that cycle (`DCA-FREEZE.md`). Before deploying this keeper, check the
+row exists and is readable with the keeper's service key:
+`SELECT id, frozen FROM circuit_breaker WHERE id = 'dca';` must return one row.
+
+### The creation ceilings are one database function (apply it BEFORE the merge)
+
+`POST /api/orders` counts and inserts in ONE call of `create_order_within_ceilings`
+(`supabase/migrations/20261201180000_add_create_order_within_ceilings.sql`), under advisory locks per chain and
+per wallet: requests that arrive together cannot pass a ceiling (36 per wallet per chain, 400 untrusted and 2,000
+trusted per chain, live = `active` or `executing`). Without the function the route refuses EVERY new order with a
+503 (`order_limits_unavailable`); it never inserts without the ceilings.
+
+**Its time bound** (goal 150c R2-4), below the route's 3 s abort: each lock wait of a call gives up after 2 s
+(`lock_timeout`, SQLSTATE 55P03), and a call that has run more than 2 s by the time it would insert gives up too
+(57014); both insert nothing and the route answers 503. Many 503s at once mean creations queue behind each other on
+one chain's lock: look for a long-running transaction holding advisory lock 28001 in `pg_locks`. There is no
+`statement_timeout` in the function: set inside it, PostgreSQL would not apply it to the call already running.
+
+1. **Before the PR is merged**, in the Supabase SQL editor of the live project: check that
+   `20261011120000_orders_floor_tier_consent.sql` is applied (`floor_tier` exists), then run the new migration
+   file as it is. It creates one function and nothing else; it is safe to run twice.
+2. Check it: `SELECT proname FROM pg_proc WHERE proname = 'create_order_within_ceilings';` returns one row, and
+   `SELECT has_function_privilege('anon', 'create_order_within_ceilings(jsonb, text, jsonb)', 'execute');` is `false`.
+3. Merge and deploy. A first order creation on the site answers 201.
+
+**Rollback.** Roll the site back to the previous deploy FIRST (it inserts directly, without the function), then, if
+the function itself must go: `DROP FUNCTION IF EXISTS public.create_order_within_ceilings(jsonb, text, jsonb);`.
+Dropping it while the new route is live stops all order creation (503). No table, column or row is touched by
+the migration, so nothing else is undone.
+
+### Limits, in one place
+
+| Limit | Value | Where |
+|---|---|---|
+| Page of active orders | 500 rows, 10 s | `order-scan.js` |
+| Trusted batch / ceiling | 100 per call / 2,000 per cycle | `order-scan.js` |
+| Untrusted per cycle / gas limit / strikes | 25 / 300,000 / 3 | `untrusted-scan.js` |
+| Untrusted orders per chain, at creation | 400 (alert above 200) | `src/lib/order-engine/order-ceilings.ts` |
+| Trusted orders per chain, at creation | 2,000 (alert above 1,000) | `src/lib/order-engine/order-ceilings.ts` |
+| Live orders per wallet per chain, at creation | 36 | `src/lib/order-engine/order-ceilings.ts` |
+| Rows the path takes / executes per cycle | 15 / 5 | `executor.js` (`MAX_BATCH`) |
+| Cycle watchdog | 5 min (alert only) | `cycle-loop.js` |
+| Reconcile hold for a missing receipt | 20 cycles | `reconcile.js` |
 
 ---
 

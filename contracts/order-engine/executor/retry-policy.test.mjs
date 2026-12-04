@@ -62,6 +62,13 @@ describe("FAILURE_REASON — canonical terminal reason codes (shared with the UI
     // [FIX-RETRY-CAP-RESTART] A floor the market can never clear is NOT a routing problem — the
     // user's action differs (cancel + re-create at a realistic minimum), so it gets its own code.
     assert.equal(FAILURE_REASON.MIN_OUTPUT_UNREACHABLE, "min_output_unreachable")
+    // [ADR-028 §4.3] Written by the order scan (an untrusted row whose own canExecute call failed three
+    // times in a row with a healthy RPC), never by the failure ladder.
+    assert.equal(FAILURE_REASON.UNEXECUTABLE_TOKEN, "unexecutable_token")
+    // [goal 150b R5.1] Written by the scan for a v2 non-DCA order with a zero routerDataHash, never by the ladder.
+    // CHANGED EXPECTATION: 9 CODES, WAS 8.
+    assert.equal(FAILURE_REASON.ROUTE_NOT_COMMITTED, "route_not_committed")
+    assert.equal(Object.keys(FAILURE_REASON).length, 9)
   })
 
   // [FIX-RETRY-CAP-RESTART] Keeper-side half of the sync contract with the UI. The app-side half

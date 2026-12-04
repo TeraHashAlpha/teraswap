@@ -87,13 +87,17 @@ function stripComments(s) {
 }
 
 describe("1. both legs are quoted and resolved through the quorum", () => {
-  test("per-cycle context created ONCE before the order loop, with every active DCA token registered", () => {
+  // [ADR-028] CHANGED EXPECTATION: THE TOKENS REGISTERED ARE THOSE OF `readyBatch` (THE ROWS THE EXECUTION PATH GETS
+  // THIS CYCLE, 15 AT MOST), NO LONGER THOSE OF `orders`. `orders` used to be the 15 rows the cycle read and
+  // examined; it is now every active row, and anyone can create a DCA row naming any token, so registering
+  // them all would send one CoinGecko request per attacker token. The loop anchor is `readyBatch` too.
+  test("per-cycle context created ONCE before the order loop, with the DCA tokens of the rows the path gets registered", () => {
     const ctxAt = src.indexOf("createCycleQuoteContext({")
-    const loopAt = src.indexOf("for (const dbOrder of orders)")
+    const loopAt = src.indexOf("for (const dbOrder of readyBatch)")
     assert.notEqual(ctxAt, -1)
     assert.ok(ctxAt < loopAt, "the quote context must exist before the loop")
     assert.equal(src.split("createCycleQuoteContext(").length - 1, 1, "exactly one context per cycle")
-    assert.match(src, /quoteCtx\.registerTokens\(\s*orders\.filter\(\(o\) => o\.order_type === "dca"\)\.flatMap\(\(o\) => \[o\.order_data\?\.tokenIn, o\.order_data\?\.tokenOut\]\)/)
+    assert.match(src, /quoteCtx\.registerTokens\(\s*readyBatch\.filter\(\(o\) => o\.order_type === "dca"\)\.flatMap\(\(o\) => \[o\.order_data\?\.tokenIn, o\.order_data\?\.tokenOut\]\)/)
   })
   test("tokenIn and tokenOut are each quoted and resolved with their own leg", () => {
     const block = src.slice(src.indexOf("if (isDca) {"), src.indexOf("const dueSec = dcaDueSec(dbOrder)"))
@@ -244,7 +248,7 @@ describe("6. [fix/unpriced-ack-paths] one `DCA price sources:` line per cycle, a
     assert.equal(src.split("quoteCtx.summaryLine()").length - 1, 1, "exactly one tally per cycle")
     const at = src.indexOf("await quoteCtx.summaryLine()")
     assert.notEqual(at, -1, "the tally must be awaited (it resolves the memoized reads)")
-    assert.ok(at > src.indexOf("for (const dbOrder of orders)"), "after the order loop starts")
+    assert.ok(at > src.indexOf("for (const dbOrder of readyBatch)"), "after the order loop starts")
     assert.ok(at < src.indexOf("Cycle done:"), "before the cycle-done line")
     assert.match(src.slice(at, at + 200), /if \(sourceLine\) log\(/, "logged only when a token was asked (idle cycles stay quiet)")
   })

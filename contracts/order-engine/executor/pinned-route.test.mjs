@@ -21,6 +21,7 @@ import {
   isMarketRevert,
   MAX_CONSECUTIVE_ROUTE_REVERTS,
   ZERO_HASH,
+  isRouteNotCommitted,
 } from "./pinned-route.js"
 
 // A realistic SwapRouter02 exactInputSingle blob (selector + 7 encoded words).
@@ -204,5 +205,41 @@ describe("isMarketRevert — SwapFailed OR the executor's own market errors, nev
 
   test("swapReason takes precedence even if executorErrorName is somehow also set", () => {
     assert.equal(isMarketRevert({ swapReason: "x", executorErrorName: "OrderExpired" }), true)
+  })
+})
+
+// ── [goal 150c R2-1(b) / audit A114b] isRouteNotCommitted: the scan's first-contact test is the path's own answer ────────
+describe("isRouteNotCommitted — a non-DCA order (v2 or v3) whose pinned route the path refuses, at any attempt", () => {
+  const V3 = { maxSlippageBps: 50 }
+  const CASES = [
+    // [what, orderType, orderData, want]
+    ["v2 Limit, zero hash, no stored route (round 2's case)", "limit", { routerDataHash: ZERO_HASH }, true],
+    ["v2 Limit, no hash at all", "limit", {}, true],
+    ["v2 Limit, a real hash and no stored route (A114b's 1,080 rows)", "limit", { routerDataHash: PINNED_HASH }, true],
+    ["v2 Limit, a real hash and an empty stored route", "limit", { routerDataHash: PINNED_HASH, routerData: "" }, true],
+    ["v2 take-profit, a stored route that does not hash to the signed hash", "stop_loss", { routerDataHash: PINNED_HASH, routerData: "0xdeadbeef00" }, true],
+    ["v2 Limit, stored bytes that are not calldata", "limit", { routerDataHash: PINNED_HASH, routerData: "0xzz" + "11".repeat(8) }, true],
+    ["v3 Limit, a real hash and no stored route", "limit", { ...V3, routerDataHash: PINNED_HASH }, true],
+    ["v3 Limit, zero hash", "limit", { ...V3, routerDataHash: ZERO_HASH, routerData: PINNED_CALLDATA }, true],
+    ["v2 Limit with the route it signed", "limit", { routerDataHash: PINNED_HASH, routerData: PINNED_CALLDATA }, false],
+    ["v2 Limit with the route it signed, hash in capitals", "limit", { routerDataHash: PINNED_HASH.toUpperCase().replace("0X", "0x"), routerData: PINNED_CALLDATA }, false],
+    ["v3 take-profit with the route it signed", "stop_loss", { ...V3, routerDataHash: PINNED_HASH, routerData: PINNED_CALLDATA }, false],
+    ["v2 DCA, zero hash, no stored route (it builds its route per chunk)", "dca", { routerDataHash: ZERO_HASH }, false],
+    ["v3 DCA, no hash", "dca", { ...V3 }, false],
+    ["a hash that is not text: left to the path (no struct can be built)", "limit", { routerDataHash: 7 }, false],
+  ]
+  for (const [what, orderType, orderData, want] of CASES) {
+    test(`${what}: ${want}`, () => {
+      assert.equal(isRouteNotCommitted(orderType, orderData), want)
+      if (orderType !== "dca" && typeof orderData.routerDataHash !== "number") {
+        // the same answer as the path's own call (executor.js gives it `order_data.routerDataHash || ZeroHash`)
+        const path = resolvePinnedRouterData({ orderType, orderData, signedRouterDataHash: orderData.routerDataHash || ZERO_HASH })
+        assert.equal(path.pinned && !path.ok, want)
+      }
+    })
+  }
+  test("no order_data: false (nothing to judge; the path flags such a row itself)", () => {
+    assert.equal(isRouteNotCommitted("limit", null), false)
+    assert.equal(isRouteNotCommitted("limit", undefined), false)
   })
 })

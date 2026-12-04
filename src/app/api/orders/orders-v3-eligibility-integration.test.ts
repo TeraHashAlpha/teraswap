@@ -33,21 +33,26 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { CREATE_ORDER_RPC, createOrderRpc, rpcResult } from '@/test-utils/order-create-rpc'
 
+// [goal 150b R2] The insert goes through the creation function (order-create-rpc.ts), answered by the same insert.
+const insertStub = () => ({ select: () => ({ single: async () => ({ data: { id: 'order-uuid-1' }, error: null }) }) })
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
-    rpc: vi.fn(async () => ({ data: true })),
+    rpc: vi.fn((fn: string, args: Record<string, unknown>) => (fn === CREATE_ORDER_RPC ? createOrderRpc(insertStub, args) : rpcResult(() => ({ data: true })))),
     from: vi.fn(() => ({
-      insert: () => ({ select: () => ({ single: async () => ({ data: { id: 'order-uuid-1' }, error: null }) }) }),
+      insert: insertStub,
     })),
   }),
 }))
 
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
   return {
     ...actual,
-    checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })),
+    checkRateLimit: vi.fn(allow),
+    checkRateLimitWithin: vi.fn(allow),
   }
 })
 
