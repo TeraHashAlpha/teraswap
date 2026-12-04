@@ -46,6 +46,7 @@ import {
   cancelledAgainstLive,
   // [fix/dca-finished-order-shown-incomplete R2] "Cancelled" is the chain's fact (the executor's own record, via /api/rpc).
   readChainCancelled,
+  withDeadline,
   CANCEL_CHECK_DEADLINE_MS,
   OWN_CANCEL_CHAIN_CHECK_MS,
   mapDbStatus,
@@ -812,13 +813,31 @@ export function useOrderEngine() {
     const nc = new Set(notConfirmed)
     noteChecked(wallet, hashes.filter((h) => !nc.has(h)), nc)
   }, [applyRows, settle, noteChecked, lowerReadAuthDenied, decideCancelled, askChain, reopen, isTrusted])
+  // [fix/dca-finished-order-shown-incomplete R5, A115 S-5] One pre-cancel check (server + chain, each at most
+  // CANCEL_CHECK_DEADLINE_MS) at a time. `cancelChecking` names what is being checked (an order id, or 'all' for Cancel All) so
+  // the control that was clicked can show itself busy; any Cancel / Cancel All click while a check is in flight is ignored.
+  const cancelCheckRef = useRef<string | null>(null)
+  const [cancelChecking, setCancelChecking] = useState<string | null>(null)
+  const beginCancelCheck = useCallback((key: string): boolean => {
+    if (cancelCheckRef.current !== null) return false
+    cancelCheckRef.current = key
+    setCancelChecking(key)
+    return true
+  }, [])
+  const endCancelCheck = useCallback(() => {
+    cancelCheckRef.current = null
+    setCancelChecking(null)
+  }, [])
   // Item 3: the read Cancel and Cancel All make first. Public (no signature, no prompt); returns the rows the server holds as
   // finished among these copies, already applied to them. No answer = [] (the caller goes on as it always did). Silent: the
   // click is told there was nothing to cancel (one message, not a fill toast as well).
   const refreshFinished = useCallback(async (wallet: string, copies: readonly AutonomousOrder[]): Promise<OrderRow[]> => {
     const hashes = copies.map((o) => o.orderHash).filter((h) => ORDER_HASH_RE.test(h))
     if (hashes.length === 0) return []
-    const { rows } = await fetchFinishedOrders(wallet, hashes)
+    // [R5] At most CANCEL_CHECK_DEADLINE_MS: a slow or silent server is no answer, and the review opens as it always did.
+    const answer = await withDeadline(fetchFinishedOrders(wallet, hashes), CANCEL_CHECK_DEADLINE_MS)
+    if (answer === 'timeout') return []
+    const { rows } = answer
     if (rows.length === 0) return []
     applyRows(rows, false)
     settle(wallet, rows.map((r) => r.order_hash))
@@ -1377,7 +1396,10 @@ export function useOrderEngine() {
     // the row takes the server's status and count, and the screen says so (the owner's sentence). No answer, or not
     // finished: the review opens as it always did (owner answer 2026-12-04).
     // [R2] The chain is asked at the same time: an order its executor holds as cancelled gets no review and no transaction either.
+    // [R5] Both reads are bounded (4 s); a click while a check is in flight is ignored.
+    if (!beginCancelCheck(orderId)) return
     const [finished, onChain] = await Promise.all([refreshFinished(address, [order]), askChain(address, [order], true)])
+      .finally(endCancelCheck)
     if (finished.length > 0) {
       setLatestEvent({ type: 'order_already_finished', orderId, message: alreadyFinishedMessage(finished.map(r => r.status as string)) })
       return
@@ -1453,7 +1475,7 @@ export function useOrderEngine() {
       const errorMsg = err instanceof Error ? err.message.slice(0, 120) : 'Cancel failed'
       setLatestEvent({ type: 'order_error', orderId, error: errorMsg })
     }
-  }, [address, orders, chainId, orderExecutorV3, switchChainAsync, refreshFinished, askChain, markCancelled])
+  }, [address, orders, chainId, orderExecutorV3, switchChainAsync, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck])
 
   // ── [CANCEL-REVIEW] Cancel ALL = Phase A: FREEZE the invalidate plan for review (NO tx) ──
   const cancelAllOrders = useCallback(async () => {
@@ -1464,10 +1486,12 @@ export function useOrderEngine() {
     // [fix/dca-finished-order-shown-incomplete] Item 3 for Cancel All: the copies the server holds as finished leave the plan
     // (their rows are updated); when none is left, nothing is asked or sent and the screen says why.
     // [R2] So do the copies the chain holds as cancelled, among those this plan could send a transaction for (this chain's).
+    // [R5] Both reads are bounded (4 s); a click while a check is in flight is ignored.
+    if (!beginCancelCheck('all')) return
     const [finished, onChain] = await Promise.all([
       refreshFinished(address, liveCopies),
       askChain(address, liveCopies.filter(o => (o.chainId ?? DEFAULT_CHAIN_ID) === chainId), true),
-    ])
+    ]).finally(endCancelCheck)
     const finishedHashes = new Set(finished.map(r => r.order_hash))
     const chainCancelled = liveCopies
       .filter(o => !finishedHashes.has(o.orderHash) && onChain.get(o.orderHash) === 'cancelled')
@@ -1532,7 +1556,7 @@ export function useOrderEngine() {
       chainId,
       account: address,
     })
-  }, [address, orders, currentNonce, currentInvalidatedNonce, chainId, orderExecutorV3, refreshFinished, askChain, markCancelled])
+  }, [address, orders, currentNonce, currentInvalidatedNonce, chainId, orderExecutorV3, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck])
 
   // ── [CANCEL-REVIEW] Phase B: execute the FROZEN plan (reachable ONLY via the review modal) ──
   const confirmCancel = useCallback(async () => {
@@ -1812,6 +1836,8 @@ export function useOrderEngine() {
     clearPendingCancel,
     cancelOrder,
     cancelAllOrders,
+    // [R5] The pre-cancel check in flight: the clicked order's id, 'all' for Cancel All, null when none.
+    cancelChecking,
     removeOrder,
   }
 }

@@ -652,3 +652,107 @@ describe('R3 (A115 S-3): Cancel All checks the server first (copies loaded while
     view.unmount()
   })
 })
+
+describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review opens as before; one check at a time', () => {
+  /** Two live orders (server and copy active, 1 of 3), no read signature. */
+  const L: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  const L2: OrderSpec = { id: 'ad5f6071-8293-4eaf-80b1-4c5d6e7f8091', hash: `0x${'ab1e'.repeat(16)}`, owner: A, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  let asked = 0
+
+  /** The finished read (the request with `status=`) answers after `delay` ms of (fake) time, or never; `asked` counts them. */
+  function slowServer(delay: number | 'never') {
+    const inner = globalThis.fetch
+    asked = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+      if (new URL(String(input), 'http://localhost').searchParams.get('status')) {
+        asked += 1
+        if (delay === 'never') return new Promise<Response>(() => {})
+        await new Promise((resolve) => setTimeout(resolve, delay))
+      }
+      return inner(input, init)
+    }))
+  }
+  async function loaded(specs: OrderSpec[]) {
+    readPromptOnly('refuse')
+    const view = await start(specs)
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    for (const s of specs) await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(s.id))
+    return view
+  }
+  /** From here on, setTimeout is the test's: the server's delay and the 4 s deadline both run on it. */
+  const fakeClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it.each([[5_000], [30_000], ['never']] as const)(
+    'Cancel, the server answering after %s ms: busy until 4 s, then the review opens; clicks meanwhile are ignored; one read',
+    async (delay) => {
+      const view = await loaded([L, L2])
+      slowServer(delay)
+      fakeClock()
+      let settled = false
+      await act(async () => { void view.result.current.cancelOrder(L.id).then(() => { settled = true }) })
+      await advance(100)
+      expect(view.result.current.cancelChecking).toBe(L.id) // the clicked control shows itself busy
+      await act(async () => { await view.result.current.cancelOrder(L.id) }) // ignored
+      await act(async () => { await view.result.current.cancelOrder(L2.id) }) // ignored
+      await act(async () => { await view.result.current.cancelAllOrders() }) // ignored
+      expect(asked).toBe(1) // one read in flight
+      await advance(3_890) // 3.99 s
+      expect(settled).toBe(false)
+      expect(view.result.current.pendingCancel).toBeNull()
+      await advance(20) // 4.01 s
+      expect(settled).toBe(true)
+      expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: L.id }) // the review, as before
+      expect(view.result.current.cancelChecking).toBeNull()
+      if (delay !== 'never') await advance(delay) // the late answer (live) changes nothing
+      expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: L.id })
+      expect(asked).toBe(1)
+      expect(transactions()).toBe(0)
+      vi.useRealTimers()
+      view.unmount()
+    },
+  )
+
+  it('Cancel, the chain never answering (the server at once): the review opens at 4 s', async () => {
+    const view = await loaded([L])
+    h.chain.mode = 'hang'
+    fakeClock()
+    let settled = false
+    await act(async () => { void view.result.current.cancelOrder(L.id).then(() => { settled = true }) })
+    await advance(3_990)
+    expect(settled).toBe(false)
+    expect(view.result.current.cancelChecking).toBe(L.id)
+    await advance(20)
+    expect(settled).toBe(true)
+    expect(view.result.current.pendingCancel).toMatchObject({ action: 'cancel', orderId: L.id })
+    expect(view.result.current.cancelChecking).toBeNull()
+    vi.useRealTimers()
+    view.unmount()
+  })
+
+  it('Cancel All, the server never answering: busy ("all") until 4 s, then the review opens with every live order; one read', async () => {
+    const view = await loaded([L, L2])
+    slowServer('never')
+    fakeClock()
+    let settled = false
+    await act(async () => { void view.result.current.cancelAllOrders().then(() => { settled = true }) })
+    await advance(100)
+    expect(view.result.current.cancelChecking).toBe('all')
+    await act(async () => { await view.result.current.cancelAllOrders() }) // ignored
+    await act(async () => { await view.result.current.cancelOrder(L.id) }) // ignored
+    expect(asked).toBe(1)
+    await advance(3_890)
+    expect(settled).toBe(false)
+    await advance(20)
+    expect(settled).toBe(true)
+    const plan = view.result.current.pendingCancel
+    expect(plan?.action).toBe('invalidate')
+    if (plan?.action !== 'invalidate') throw new Error('no invalidate plan')
+    expect(plan.affectedOrders.map((o) => o.id).sort()).toEqual([L.id, L2.id].sort())
+    expect(view.result.current.cancelChecking).toBeNull()
+    expect(transactions()).toBe(0)
+    vi.useRealTimers()
+    view.unmount()
+  })
+})

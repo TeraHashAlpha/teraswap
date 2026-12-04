@@ -44,6 +44,8 @@ export default function OrderDashboard() {
   const {
     orders, activeOrders, historyOrders: _historyOrders,
     cancelOrder, cancelAllOrders, removeOrder,
+    // [fix/dca-finished-order-shown-incomplete R5] The pre-cancel check in flight: that control shows itself busy.
+    cancelChecking = null,
     pendingCancel, confirmCancel, clearPendingCancel,
     isLoading,
     // [AUDIT-W6 / W6-M-01] Active orders are private — reading them takes one
@@ -131,7 +133,9 @@ export default function OrderDashboard() {
         {activeOrders.length > 1 && (
           <button
             onClick={() => { playTouchMP3(); cancelAllOrders() }}
-            className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
+            disabled={cancelChecking === 'all'}
+            aria-busy={cancelChecking === 'all' || undefined}
+            className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20 disabled:opacity-50"
           >
             Cancel All ({activeOrders.length})
           </button>
@@ -176,6 +180,7 @@ export default function OrderDashboard() {
               expanded={expandedId === order.id}
               onToggle={() => setExpandedId(prev => prev === order.id ? null : order.id)}
               onCancel={() => cancelOrder(order.id)}
+              cancelBusy={cancelChecking === order.id}
               onRemove={() => removeOrder(order.id)}
               connectedChainId={connectedChainId}
             />
@@ -221,12 +226,14 @@ function LivePrice({ priceFeed, targetPrice, decimals = 8 }: {
 
 // ── Order Card ─────────────────────────────────────────
 function OrderCard({
-  order, expanded, onToggle, onCancel, onRemove, connectedChainId,
+  order, expanded, onToggle, onCancel, cancelBusy = false, onRemove, connectedChainId,
 }: {
   order: AutonomousOrder
   expanded: boolean
   onToggle: () => void
   onCancel: () => void
+  /** [R5] This order's pre-cancel check is in flight: the Cancel button shows itself busy. */
+  cancelBusy?: boolean
   onRemove: () => void
   // [fix/cross-chain-order-cancel] Optional, defaults to this order's own chain (assume no
   // mismatch) so a caller that doesn't pass it renders exactly as before.
@@ -476,8 +483,10 @@ function OrderCard({
             {isActive && (
               <button
                 onClick={(e) => { e.stopPropagation(); playTouchMP3(); onCancel() }}
+                disabled={cancelBusy}
+                aria-busy={cancelBusy || undefined}
                 title={chainMismatch ? `This order is on ${chainName}: switching your wallet is required to cancel it` : undefined}
-                className="min-h-[44px] flex-1 rounded-xl border border-red-500/20 bg-red-500/10 py-2.5 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20"
+                className="min-h-[44px] flex-1 rounded-xl border border-red-500/20 bg-red-500/10 py-2.5 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20 disabled:opacity-50"
               >
                 {chainMismatch ? `Switch to ${chainName}` : 'Cancel Order'}
               </button>

@@ -55,7 +55,7 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
 - [x] R2 "Cancelled" is the chain's fact (load, poll, before a cancel review, 60 s after this tab's own cancel)
 - [x] R3 Cancel All hook tests (only finished, mixed, finished-read unreachable)
 - [x] R4 the label tested on DCAOrderCard, OrderDashboard, DcaHistoryRow, OrdersTab
-- [ ] R5 4 s deadline, busy state, clicks ignored while a pre-cancel read is in flight
+- [x] R5 4 s deadline, busy state, clicks ignored while a pre-cancel read is in flight
 - [ ] R6 S-6 address/chain changed after the await, S-7 asked hashes only, M16, M29 to M33
 - [ ] Screenshots v1 and v2: cancel never mined; cancel mined with a live row
 - [ ] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
@@ -87,3 +87,9 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
   form, same intent (no server read in Cancel All; finished copies kept in the plan). Cancel All's v3 DCA leg sends no `chainId`
   to writeContract (unchanged code, the single cancel does); the new test pins address and function only.
 - R4: a v1 test file may not even NAME the v2 tree in a comment (isolation.test.ts is a text match on `ui/v2`).
+- R5: the busy state is `disabled` + `aria-busy` on the clicked control only (no text, v2 Button's own disabled style, v1
+  `disabled:opacity-50`, a class v1 already uses); 8 controls: v1 DCADashboard Cancel All + MissionControlCard, LimitOrderPanel
+  Cancel All + card, ConditionalOrderPanel card, OrderDashboard Cancel All + card; v2 DcaOrdersList Cancel All + position card,
+  OrdersTab Cancel All + row. Any Cancel / Cancel All click while a check is in flight is ignored by the hook (a ref, not the UI).
+  The v2 test fake engine (`dca-engine-fake.tsx`) gained `cancelChecking` (null by default). A late server answer is dropped:
+  the review already opened, and the poll reads the row again.

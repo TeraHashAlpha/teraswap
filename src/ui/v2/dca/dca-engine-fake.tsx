@@ -29,6 +29,8 @@ export const fake = {
   /** [B7] The engine's first-load flag and the W6-M-01 read-signature denial, as the Orders test wants them. */
   isLoading: false,
   readAuthDenied: false,
+  /** [fix/dca-finished-order-shown-incomplete R5] The pre-cancel check in flight, as the real hook exposes it (an order id, 'all', null). */
+  cancelChecking: null as string | null,
 }
 
 export function resetFake() {
@@ -37,6 +39,7 @@ export function resetFake() {
   fake.orders = []
   fake.isLoading = false
   fake.readAuthDenied = false
+  fake.cancelChecking = null
   fake.sign = async () => ({ event: { type: 'order_created', orderId: 'o1', orderHash: '0xhash' }, posted: true })
   fake.cancelOutcome = async (orderId) => ({ type: 'order_cancelled', orderId })
 }
@@ -153,5 +156,6 @@ export function useFakeOrderEngine() {
     orders, activeOrders, historyOrders, limitOrders: [], stopLossOrders: [], dcaOrders,
     latestEvent, isSubmitting, isLoading: fake.isLoading, readAuthDenied: fake.readAuthDenied, requestOrdersReadAuth, currentNonce: 0n,
     createOrder, pendingOrder, confirmOrder, clearPendingOrder, pendingCancel, confirmCancel, clearPendingCancel, cancelOrder, cancelAllOrders, removeOrder,
+    cancelChecking: fake.cancelChecking,
   }
 }

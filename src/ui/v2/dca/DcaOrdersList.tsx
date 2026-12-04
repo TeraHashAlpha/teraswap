@@ -98,11 +98,13 @@ function Fact({ label, children, testId }: { label: string; children: ReactNode;
  * (Per buy · Total · Route · Expires), v1's position summary + P&L vs spot, v1's fills timeline, and v1's Cancel (or "Switch to {chain}"
  * when the wallet is elsewhere). ONE `useOrderExecutions` feeds the ring, the summary and the timeline (v1's single-fetch contract).
  */
-export function DcaPositionCard({ order, latestEvent, connectedChainId, onCancel, onRemove }: {
+export function DcaPositionCard({ order, latestEvent, connectedChainId, onCancel, cancelBusy = false, onRemove }: {
   order: AutonomousOrder
   latestEvent?: OrderEngineEvent | null
   connectedChainId?: number
   onCancel?: (id: string) => void
+  /** [fix/dca-finished-order-shown-incomplete R5] This order's pre-cancel check is in flight: Cancel shows itself busy. */
+  cancelBusy?: boolean
   onRemove?: (id: string) => void
 }) {
   const status = order.status
@@ -186,6 +188,7 @@ export function DcaPositionCard({ order, latestEvent, connectedChainId, onCancel
         <div className="ts-dca-pos-actions flex justify-end gap-3">
           {isLive && onCancel && (
             <Button variant="text" tone="danger" onClick={() => { playClick(); onCancel(order.id) }} data-testid="order-cancel" data-row-nav=""
+              disabled={cancelBusy} aria-busy={cancelBusy || undefined}
               title={chainMismatch ? `This order is on ${chainName}: switching your wallet is required to cancel it` : undefined}>
               {chainMismatch ? `Switch to ${chainName}` : 'Cancel'}
             </Button>
@@ -265,7 +268,7 @@ export function DcaHistoryRow({ order, onCancel, onRemove }: { order: Autonomous
 
 /** The Positions tab: active positions, then History — v1's DCADashboard order, labels, gating and empty state. */
 export function DcaOrdersList({
-  active, history, latestEvent, connectedChainId, onCancel, onCancelAll, onRemove, onCreate,
+  active, history, latestEvent, connectedChainId, onCancel, onCancelAll, cancelChecking = null, onRemove, onCreate,
 }: {
   active: AutonomousOrder[]
   history: AutonomousOrder[]
@@ -273,6 +276,8 @@ export function DcaOrdersList({
   connectedChainId?: number
   onCancel: (id: string) => void
   onCancelAll: () => Promise<void> | void
+  /** [R5] The pre-cancel check in flight (an order id, 'all', or null): that control shows itself busy. */
+  cancelChecking?: string | null
   onRemove: (id: string) => void
   onCreate: () => void
 }) {
@@ -292,12 +297,13 @@ export function DcaOrdersList({
     <div data-testid="dca-orders" onKeyDown={rowNavKeyDown('[data-row-nav]')}>
       {active.length > 1 && (
         <div className="flex justify-end">
-          <Button variant="text" tone="danger" onClick={() => { onCancelAll(); playClick() }} data-testid="orders-cancel-all">Cancel All</Button>
+          <Button variant="text" tone="danger" onClick={() => { onCancelAll(); playClick() }} data-testid="orders-cancel-all"
+            disabled={cancelChecking === 'all'} aria-busy={cancelChecking === 'all' || undefined}>Cancel All</Button>
         </div>
       )}
       {/* v1 DCADashboard hands MissionControlCard no onRemove: an active position offers Cancel only. */}
       {active.map((o) => (
-        <DcaPositionCard key={o.id} order={o} latestEvent={latestEvent} connectedChainId={connectedChainId} onCancel={onCancel} />
+        <DcaPositionCard key={o.id} order={o} latestEvent={latestEvent} connectedChainId={connectedChainId} onCancel={onCancel} cancelBusy={cancelChecking === o.id} />
       ))}
       {history.length > 0 && (
         <>

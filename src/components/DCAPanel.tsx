@@ -184,6 +184,7 @@ export default function DCAPanel({ chainId: chainIdProp }: { chainId?: number } 
     clearPendingCancel,
     cancelOrder,
     cancelAllOrders,
+    cancelChecking,
     removeOrder,
   } = useOrderEngine()
 
@@ -298,6 +299,7 @@ export default function DCAPanel({ chainId: chainIdProp }: { chainId?: number } 
           latestEvent={latestEvent}
           onCancel={cancelOrder}
           onCancelAll={cancelAllOrders}
+          cancelChecking={cancelChecking}
           onRemove={removeOrder}
           connectedChainId={chainId}
           onCreate={() => setTab('create')}

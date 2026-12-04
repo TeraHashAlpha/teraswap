@@ -442,7 +442,7 @@ export function DcaCard({ chainId }: { chainId: number }) {
   const { switchChain } = useSwitchChain()
   const engine = useOrderEngine()
   // v1 DCAPanel.tsx:295-297 — the list's Cancel / Cancel All / Remove are the engine's own; Cancel and Cancel All only FREEZE a plan.
-  const { dcaOrders, latestEvent, cancelOrder, cancelAllOrders, removeOrder, pendingCancel, confirmCancel, clearPendingCancel } = engine
+  const { dcaOrders, latestEvent, cancelOrder, cancelAllOrders, cancelChecking, removeOrder, pendingCancel, confirmCancel, clearPendingCancel } = engine
   const { toast } = useV2Toast()
   const [frozen, setFrozen] = useState(false)
   const [tab, setTab] = useState<'create' | 'positions'>('create')
@@ -553,6 +553,7 @@ export function DcaCard({ chainId }: { chainId: number }) {
             connectedChainId={chainId}
             onCancel={cancelOrder}
             onCancelAll={cancelAllOrders}
+            cancelChecking={cancelChecking}
             onRemove={removeOrder}
             onCreate={() => setTab('create')}
           />

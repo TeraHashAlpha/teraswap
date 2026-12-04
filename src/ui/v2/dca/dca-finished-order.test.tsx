@@ -326,3 +326,37 @@ describe.each<Tree>(['v1', 'v2'])('%s DCA > Positions, R2: a copy cancelled here
     expect(rowText(tree)).not.toContain('Cancelled')
   })
 })
+
+/** [R5, A115 S-5] The clicked Cancel shows itself busy (disabled, aria-busy; no new text) while its pre-cancel check is in flight. */
+describe.each<Tree>(['v1', 'v2'])('%s DCA > Positions, R5: Cancel is busy while its check is in flight', (tree) => {
+  const LIVE: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+
+  it('busy until the server answers, a second click asks nothing more; then the review opens and nothing is busy', async () => {
+    await plant([LIVE])
+    mount(tree)
+    openPositions(tree)
+    await until(() => expect(cancelButton(tree)).not.toBeNull())
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const inner = globalThis.fetch
+    let asked = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+      if (new URL(String(input), 'http://localhost').searchParams.get('status')) {
+        asked += 1
+        await held
+      }
+      return inner(input, init)
+    }))
+    await act(async () => { fireEvent.click(cancelButton(tree)!) })
+    await until(() => expect(cancelButton(tree)?.getAttribute('aria-busy')).toBe('true'))
+    expect(cancelButton(tree)).toBeDisabled()
+    expect(rowText(tree)).not.toMatch(/checking|loading|wait/i) // no new visible text
+    await act(async () => { fireEvent.click(cancelButton(tree)!) })
+    expect(asked).toBe(1)
+    expect(cancelReviewOpen(tree)).toBe(false)
+    await act(async () => { release() })
+    await until(() => expect(cancelReviewOpen(tree)).toBe(true))
+    expect(document.querySelectorAll('[aria-busy="true"]')).toHaveLength(0)
+    expect(w.write).not.toHaveBeenCalled()
+  })
+})
