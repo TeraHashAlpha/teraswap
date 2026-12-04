@@ -51,9 +51,7 @@ type SwapStatus =
   | 'idle' | 'fetching_swap' | 'simulating' | 'confirming'
   | 'swapping' | 'cow_signing' | 'cow_pending' | 'success' | 'error'
 
-type ApprovalStatus =
-  | 'idle' | 'checking' | 'approving_permit2'
-  | 'awaiting_permit2_education' | 'signing' | 'ready' | 'error'
+type ApprovalStatus = 'idle' | 'checking' | 'approving' | 'ready' | 'error'
 
 // Defaults that put the button in the "ready to Swap" state.
 const baseProps = {
@@ -231,10 +229,17 @@ describe('SwapButton', () => {
   })
 
   it('renders the approve→swap stepper while approving', () => {
-    render(<SwapButton {...baseProps} approvalStatus="approving_permit2" />)
+    render(<SwapButton {...baseProps} approvalStatus="approving" />)
     // Both step labels visible during the cascade.
     expect(screen.getByText(/1\. approve/i)).toBeInTheDocument()
     expect(screen.getByText(/2\. swap/i)).toBeInTheDocument()
+  })
+
+  it('[fix/remove-permit2] says "Approving..." and is disabled while the exact approval is in flight', () => {
+    render(<SwapButton {...baseProps} approvalStatus="approving" approvalReady={false} />)
+    const btn = screen.getByRole('button')
+    expect(btn).toHaveTextContent('Approving...')
+    expect(btn).toBeDisabled()
   })
 
   it('shows the "Exact approval only" disclaimer when approval is needed', () => {

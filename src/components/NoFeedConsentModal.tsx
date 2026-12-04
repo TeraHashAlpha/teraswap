@@ -22,10 +22,10 @@ import { useEffect, useRef } from 'react'
  * see dca-cost-preview.ts's sibling instinct (name things plainly) and NoFeedConsentModal.test.tsx's
  * denylist assertion, which is the actual enforcement mechanism for this invariant.
  *
- * Structure (focus trap, Esc-to-reject, safe-default focus) mirrors Permit2EducationModal.tsx —
- * the existing "explain before an irreversible signature" pattern in this app — minus its
- * "don't show again" checkbox: this modal is deliberately shown on EVERY no-feed DCA creation
- * (informed consent per order, no persistence).
+ * Structure (focus trap, Esc-to-reject, safe-default focus) mirrors the retired Permit2 explainer
+ * (archive/src/components/Permit2EducationModal.tsx), an "explain before an irreversible signature"
+ * pattern, minus its "don't show again" checkbox: this modal is deliberately shown on EVERY no-feed
+ * DCA creation (informed consent per order, no persistence).
  */
 export default function NoFeedConsentModal({
   open,

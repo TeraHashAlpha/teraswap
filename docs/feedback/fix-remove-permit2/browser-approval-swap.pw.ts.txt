@@ -1,0 +1,363 @@
+/**
+ * [fix/remove-permit2] USDC -> ETH through CoW (an ERC-20 sell, so an allowance is needed), by an extension wallet that
+ * holds no key. Two scenarios per UI: the VaultRelayer allowance is 0 (exact approve, then swap) or already set.
+ *
+ * The chain is a stub: the allowance is what it is until the wallet sends approve(); MINE_MS later the receipt exists and
+ * the allowance is exactly the approved amount. The report holds what a user and a wallet see: the prompts in order, the
+ * approve calldata, the button labels in order, and what the page read on-chain. The same spec runs on origin/main's
+ * build; the branch run compares itself with that report (PERMIT2_RIG_BASELINE).
+ */
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { decodeFunctionData, encodeFunctionResult, erc20Abi, parseAbi, type Hex } from 'viem'
+import { answerRpc } from '../third-party-hosts/cow-flow'
+import { launchApp, settle } from '../third-party-hosts/rig'
+import { IS_BASELINE, V1_URL, V2_URL } from './playwright.config'
+
+const WALLET = '0x000000000000000000000000000000000000dEaD'
+const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+const RELAYER = '0xC92E8bdf79f0507f65a392b0ab4667716BFE0110'
+const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
+const SELL_TYPED = '300'
+const SELL_AMOUNT = 300_000_000n
+const BUY_AMOUNT = '100000000000000000' // 0.1 ETH at the stub's $3 000
+const APPROVE_HASH = `0x${'a9'.repeat(32)}`
+const ORDER_UID = `0x${'c0'.repeat(56)}`
+const SETTLEMENT_TX = `0x${'5e'.repeat(32)}`
+const SIGNATURE = `0x${'ab'.repeat(64)}1b`
+const MINE_MS = 5_000
+const SHOTS = process.env.PERMIT2_RIG_SHOTS as string
+
+const ABI = parseAbi([
+  'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[] returnData)',
+  'function allowance(address owner, address spender) view returns (uint256)',
+])
+const NONCES_SELECTOR = '0x7ecebe00'
+const hex = (n: number | bigint) => `0x${n.toString(16)}`
+
+interface Chain {
+  initial: bigint
+  sent: null | { to: string; data: Hex; at: number }
+  approved: bigint | null
+  startedAt: number
+  /** Who the page asked the USDC allowance for, and how often it asked nonces(). */
+  allowanceSpenders: Set<string>
+  noncesReads: number
+}
+
+const mined = (c: Chain) => !!c.sent && Date.now() - c.sent.at >= MINE_MS
+const allowanceNow = (c: Chain) => (mined(c) && c.approved !== null ? c.approved : c.initial)
+
+function ethCall(c: Chain, chainId: number, to: string, data: Hex): Hex | null {
+  if (data.startsWith(NONCES_SELECTOR)) c.noncesReads += 1
+  try {
+    const call = decodeFunctionData({ abi: ABI, data })
+    if (call.functionName === 'aggregate3') {
+      const results = call.args[0].map((inner) => {
+        const r = ethCall(c, chainId, inner.target, inner.callData)
+        return { success: r !== null, returnData: r ?? ('0x' as Hex) }
+      })
+      return encodeFunctionResult({ abi: ABI, functionName: 'aggregate3', result: results })
+    }
+    if (call.functionName === 'allowance' && to.toLowerCase() === USDC) {
+      const spender = call.args[1].toLowerCase()
+      c.allowanceSpenders.add(spender)
+      if (spender === RELAYER.toLowerCase()) return encodeFunctionResult({ abi: ABI, functionName: 'allowance', result: allowanceNow(c) })
+      if (spender === PERMIT2) return encodeFunctionResult({ abi: ABI, functionName: 'allowance', result: 0n })
+    }
+  } catch {
+    /* not one of the two: the shared stub answers it */
+  }
+  const answer = answerRpc(chainId, { id: 1, method: 'eth_call', params: [{ to, data }] }) as { result?: Hex }
+  return answer.result ?? null
+}
+
+function rpcAnswer(c: Chain, chainId: number, rpc: { id?: unknown; method?: string; params?: unknown[] }) {
+  const ok = (result: unknown) => ({ jsonrpc: '2.0', id: rpc.id ?? null, result })
+  const block = 23_541_870 + Math.floor((Date.now() - c.startedAt) / 1000)
+  const wanted = String(rpc.params?.[0] ?? '').toLowerCase()
+  switch (rpc.method) {
+    case 'eth_blockNumber':
+      return ok(hex(block))
+    case 'eth_getTransactionReceipt':
+      return ok(wanted === APPROVE_HASH && mined(c)
+        ? { transactionHash: APPROVE_HASH, transactionIndex: '0x0', blockHash: `0x${'1'.repeat(64)}`, blockNumber: hex(block), from: WALLET, to: USDC, cumulativeGasUsed: hex(46_000), gasUsed: hex(46_000), effectiveGasPrice: hex(1_000_000_000), contractAddress: null, logs: [], logsBloom: `0x${'0'.repeat(512)}`, status: '0x1', type: '0x2' }
+        : null)
+    case 'eth_getTransactionByHash':
+      return ok(wanted === APPROVE_HASH && c.sent
+        ? { hash: APPROVE_HASH, from: WALLET, to: USDC, input: c.sent.data, value: '0x0', nonce: '0x0', gas: hex(60_000), gasPrice: hex(1_000_000_000), maxFeePerGas: hex(1_000_000_000), maxPriorityFeePerGas: hex(1_000_000), chainId: hex(chainId), type: '0x2', blockHash: mined(c) ? `0x${'1'.repeat(64)}` : null, blockNumber: mined(c) ? hex(block) : null, transactionIndex: mined(c) ? '0x0' : null, accessList: [], v: '0x0', r: '0x1', s: '0x1' }
+        : null)
+    case 'eth_call': {
+      const [tx] = (rpc.params ?? []) as Array<{ to?: string; data?: Hex; input?: Hex }>
+      const result = tx?.to ? ethCall(c, chainId, tx.to, (tx.data ?? tx.input ?? '0x') as Hex) : null
+      return result === null ? { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: 3, message: 'execution reverted', data: '0x' } } : ok(result)
+    }
+    default:
+      return answerRpc(chainId, rpc)
+  }
+}
+
+const BLANK_IMAGE = { status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' }
+
+async function routeApis(context: BrowserContext, origin: string, chain: Chain) {
+  let submittedAt = Date.now()
+  await context.route('**/*', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.protocol === 'data:' || url.protocol === 'blob:') return route.continue()
+    if (url.origin !== origin) return route.fulfill(request.resourceType() === 'image' ? BLANK_IMAGE : { status: 404, body: '' })
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+    const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    const posted = () => {
+      try {
+        return request.postDataJSON() as Record<string, unknown>
+      } catch {
+        return {}
+      }
+    }
+    if (url.pathname === '/api/rpc') {
+      const chainId = Number(url.searchParams.get('chainId') ?? '1')
+      const body = posted() as unknown
+      return json(200, Array.isArray(body) ? body.map((b) => rpcAnswer(chain, chainId, b)) : rpcAnswer(chain, chainId, body as never))
+    }
+    if (url.pathname === '/api/quote') {
+      const q = url.searchParams
+      const best = { source: 'cowswap', toAmount: BUY_AMOUNT, estimatedGas: 0, gasUsd: 0, routes: ['CoW Protocol'] }
+      return json(200, { best, all: [best], fetchedAt: Date.now(), tokenIn: q.get('src'), tokenOut: q.get('dst'), chainId: Number(q.get('chainId') ?? '1'), decimalsIn: Number(q.get('srcDecimals')), decimalsOut: Number(q.get('dstDecimals')), amountIn: q.get('amount') })
+    }
+    if (url.pathname === '/api/swap') {
+      const b = posted() as { src?: string; dst?: string; amount?: string; from?: string }
+      return json(200, { source: 'cowswap', toAmount: BUY_AMOUNT, estimatedGas: 0, gasUsd: 0, routes: ['CoW Protocol'], cowOrderParams: { sellToken: b.src, buyToken: b.dst, sellAmount: b.amount, buyAmount: BUY_AMOUNT, validTo: Math.floor(Date.now() / 1000) + 600, appData: '{}', appDataHash: `0x${'a'.repeat(64)}`, feeAmount: '0', kind: 'sell', partiallyFillable: false, receiver: b.from, sellTokenBalance: 'erc20', buyTokenBalance: 'erc20', from: b.from, quoteId: 1, signingScheme: 'eip712' } })
+    }
+    if (url.pathname === '/api/spender') return json(200, { spender: RELAYER })
+    if (url.pathname === '/api/cow/orders') {
+      submittedAt = Date.now()
+      return json(201, ORDER_UID)
+    }
+    if (url.pathname === '/api/cow/order-status') return json(200, { uid: ORDER_UID, status: Date.now() - submittedAt >= 3_000 ? 'fulfilled' : 'open' })
+    if (url.pathname === '/api/cow/trades') return json(200, [{ orderUid: ORDER_UID, txHash: SETTLEMENT_TX, executedBuyAmount: BUY_AMOUNT }])
+    if (url.pathname === '/api/token-logo' || url.pathname === '/api/proxy/logo') return route.fulfill(BLANK_IMAGE)
+    if (url.pathname === '/api/log-swap') return json(200, { ok: true })
+    return json(200, {})
+  })
+}
+
+/** A browser-extension wallet that holds no key: it records every request a real wallet would prompt for. */
+async function installWallet(context: BrowserContext, chain: Chain, prompts: string[]) {
+  await context.exposeBinding('__walletPrompt', (_s, method: string, params: unknown) => {
+    prompts.push(method)
+    if (method !== 'eth_sendTransaction') return null
+    const tx = (params as Array<{ to: string; data: Hex }>)[0]
+    chain.sent = { to: tx.to, data: tx.data, at: Date.now() }
+    const call = decodeFunctionData({ abi: erc20Abi, data: tx.data })
+    if (call.functionName === 'approve') chain.approved = call.args[1]
+    return APPROVE_HASH
+  })
+  await context.addInitScript(
+    ({ address, signature }) => {
+      try {
+        sessionStorage.setItem('ts_v2_intro_seen', '1')
+      } catch {}
+      const ask = (method: string, params?: unknown) => (window as unknown as { __walletPrompt: (m: string, p?: unknown) => Promise<unknown> }).__walletPrompt(method, params)
+      const listeners: Record<string, Array<(...a: unknown[]) => void>> = {}
+      const provider = {
+        isMetaMask: true,
+        request: async ({ method, params }: { method: string; params?: unknown[] }) => {
+          switch (method) {
+            case 'eth_accounts':
+            case 'eth_requestAccounts':
+              return [address]
+            case 'eth_chainId':
+              return '0x1'
+            case 'net_version':
+              return '1'
+            case 'wallet_getPermissions':
+            case 'wallet_requestPermissions':
+              return [{ parentCapability: 'eth_accounts' }]
+            case 'eth_signTypedData_v4':
+              await ask(method)
+              return signature
+            case 'eth_sendTransaction':
+              // A user takes a moment in the wallet.
+              await new Promise((r) => setTimeout(r, 1500))
+              return ask(method, params)
+            case 'personal_sign':
+            case 'eth_sign':
+            case 'wallet_switchEthereumChain':
+              await ask(method)
+              return null
+            default:
+              return null
+          }
+        },
+        on: (event: string, l: (...a: unknown[]) => void) => void (listeners[event] ??= []).push(l),
+        removeListener: (event: string, l: (...a: unknown[]) => void) => void (listeners[event] = (listeners[event] ?? []).filter((x) => x !== l)),
+      }
+      const info = { uuid: '00000000-0000-4000-8000-0000000000aa', name: 'MetaMask', icon: 'data:image/svg+xml;base64,PHN2Zy8+', rdns: 'io.metamask' }
+      const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info, provider }) }))
+      window.addEventListener('eip6963:requestProvider', announce)
+      announce()
+      ;(window as unknown as { ethereum: unknown }).ethereum = provider
+      try {
+        localStorage.setItem('wagmi.recentConnectorId', '"io.metamask"')
+        localStorage.setItem('wagmi.io.metamask.connected', 'true')
+      } catch {}
+    },
+    { address: WALLET, signature: SIGNATURE },
+  )
+}
+
+const UIS = [
+  {
+    ui: 'v1', baseURL: V1_URL,
+    flip: (p: Page) => p.locator('button', { hasText: '⇅' }).first(),
+    amount: (p: Page) => p.getByPlaceholder('0.0').first(),
+    /** v1's SwapButton, by its own shape: its name changes with every state (and carries a spinner while busy). */
+    main: (p: Page) => p.locator('button.w-full.rounded-full.border-2.py-4').first(),
+  },
+  {
+    ui: 'v2', baseURL: V2_URL,
+    flip: (p: Page) => p.getByRole('button', { name: 'Swap sell and receive tokens' }).first(),
+    amount: (p: Page) => p.getByRole('textbox', { name: 'Sell amount' }).first(),
+    main: (p: Page) => p.getByTestId('review-confirm').first(),
+  },
+] as const
+
+interface Report {
+  ui: string
+  scenario: string
+  tree: 'main' | 'branch'
+  walletPrompts: string[]
+  approve: null | { to: string; spender: string; amount: string }
+  /** The swap button's labels in the order they showed (v1: the card's button; v2: the review sheet's). */
+  labels: string[]
+  stepperSeenWhileApproving: boolean
+  allowanceSpenders: string[]
+  noncesReads: number
+  permit2Words: number
+  pageErrors: string[]
+}
+
+for (const { ui, baseURL, flip, amount, main } of UIS) {
+  for (const scenario of ['needs-approval', 'allowance-set'] as const) {
+    test(`${ui} · ${scenario}: USDC -> ETH`, async ({ browser }) => {
+      const chain: Chain = { initial: scenario === 'allowance-set' ? SELL_AMOUNT : 0n, sent: null, approved: null, startedAt: Date.now(), allowanceSpenders: new Set(), noncesReads: 0 }
+      const report: Report = { ui, scenario, tree: IS_BASELINE ? 'main' : 'branch', walletPrompts: [], approve: null, labels: [], stepperSeenWhileApproving: false, allowanceSpenders: [], noncesReads: 0, permit2Words: 0, pageErrors: [] }
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+      await routeApis(context, new URL(baseURL).origin, chain)
+      await installWallet(context, chain, report.walletPrompts)
+      const page = await context.newPage()
+      await page.routeWebSocket(/.*/, (ws) => (new URL(ws.url()).host === new URL(baseURL).host ? void ws.connectToServer() : void ws.close()))
+      page.on('pageerror', (e) => void report.pageErrors.push(String(e).slice(0, 200)))
+      mkdirSync(SHOTS, { recursive: true })
+      const shot = async (name: string) => {
+        if (!IS_BASELINE) await page.screenshot({ path: join(SHOTS, `${ui}-${scenario}-${name}.png`) })
+      }
+      const words = async () => (await page.evaluate(() => document.body.innerText)).match(/permit\s*2/gi)?.length ?? 0
+
+      await page.goto(`${baseURL}/`, { waitUntil: 'load' })
+      await settle(page, 3_000)
+      await launchApp(page)
+      await expect.poll(() => page.locator('header').first().innerText(), { timeout: 20_000 }).toMatch(/0x0{2,4}(…|\.\.\.)dead/i)
+      await flip(page).click()
+      await settle(page, 800)
+      await amount(page).fill(SELL_TYPED)
+      if (ui === 'v2') {
+        await page.getByRole('button', { name: /^Review swap$/ }).first().click({ timeout: 30_000 })
+      }
+      const first = scenario === 'needs-approval' ? 'Approve & Swap' : ui === 'v1' ? 'Swap' : 'Confirm & Sign'
+      await expect(main(page)).toHaveText(first, { timeout: 30_000 })
+      await settle(page, 1_500)
+      await expect(main(page)).toHaveText(first)
+      await expect(main(page)).toBeEnabled()
+      await shot('1-ready')
+      report.permit2Words += await words()
+
+      /** Record every label the button shows until `done`. */
+      const watch = async (done: () => Promise<boolean>, ms: number, onLabel?: (label: string) => Promise<void>) => {
+        for (const end = Date.now() + ms; Date.now() < end; await settle(page, 100)) {
+          // textContent, not innerText: the stylesheet upper-cases the buttons. The spinner glyph is dropped.
+          const label = ((await main(page).textContent({ timeout: 500 }).catch(() => '')) ?? '').replace(/[^A-Za-z0-9&.:,' ]/g, '').trim()
+          if (label && report.labels[report.labels.length - 1] !== label) {
+            report.labels.push(label)
+            if (onLabel) await onLabel(label)
+          }
+          if (await done()) return true
+        }
+        return false
+      }
+      await watch(async () => true, 1_000)
+
+      if (scenario === 'needs-approval') {
+        await main(page).click()
+        const approved = ui === 'v1' ? 'Swap' : 'Confirm & Sign'
+        expect(await watch(async () => report.labels[report.labels.length - 1] === approved, 40_000, async (label) => {
+          if (/^Approving/i.test(label)) {
+            report.stepperSeenWhileApproving = (await page.getByText('1. Approve').count()) > 0
+            await shot('2-approving')
+            report.permit2Words += await words()
+          }
+        }), `the approval ended on "${approved}": ${report.labels.join(' > ')}`).toBe(true)
+        await settle(page, 500)
+        await shot('3-approved')
+        report.permit2Words += await words()
+      }
+
+      // The swap itself: the button, then the CoW order review, then the signature, settled.
+      await main(page).click()
+      const settled = async () => report.walletPrompts.includes('eth_signTypedData_v4')
+        && (ui === 'v2' ? await page.getByTestId('exec-success').isVisible().catch(() => false) : await page.getByText('Swap confirmed!').first().isVisible().catch(() => false))
+      let reviewed = false
+      for (const end = Date.now() + 60_000; Date.now() < end; await settle(page, 400)) {
+        if (await settled()) break
+        const order = page.getByRole('button', { name: /confirm & sign order/i }).first()
+        if (!report.walletPrompts.includes('eth_signTypedData_v4') && (await order.isVisible().catch(() => false))) {
+          if (!reviewed) await shot('4-order-review')
+          reviewed = true
+          await order.click().catch(() => {})
+        }
+      }
+      expect(await settled(), `the swap settled (prompts: ${report.walletPrompts.join(', ')})`).toBe(true)
+      await settle(page, 800)
+      await shot('5-done')
+      report.permit2Words += await words()
+
+      if (chain.sent) {
+        const call = decodeFunctionData({ abi: erc20Abi, data: chain.sent.data })
+        expect(call.functionName).toBe('approve')
+        report.approve = { to: chain.sent.to.toLowerCase(), spender: String(call.args?.[0]), amount: String(call.args?.[1]) }
+      }
+      report.allowanceSpenders = [...chain.allowanceSpenders].sort()
+      report.noncesReads = chain.noncesReads
+      mkdirSync(process.env.PERMIT2_RIG_OUT as string, { recursive: true })
+      writeFileSync(join(process.env.PERMIT2_RIG_OUT as string, `${ui}-${scenario}.json`), `${JSON.stringify(report, null, 1)}\n`)
+      await context.unrouteAll({ behavior: 'ignoreErrors' })
+      await context.close()
+
+      expect(report.pageErrors).toEqual([])
+      if (scenario === 'needs-approval') {
+        expect(report.walletPrompts).toEqual(['eth_sendTransaction', 'eth_signTypedData_v4'])
+        expect(report.approve).toEqual({ to: USDC, spender: RELAYER, amount: String(SELL_AMOUNT) })
+        expect(report.labels).toContain('Approving...')
+        expect(report.stepperSeenWhileApproving).toBe(true)
+      } else {
+        expect(report.walletPrompts).toEqual(['eth_signTypedData_v4'])
+        expect(report.approve).toBeNull()
+        expect(report.labels).not.toContain('Approving...')
+      }
+      if (!IS_BASELINE) {
+        expect(report.allowanceSpenders, 'the only USDC allowance read is the swap spender\'s').toEqual([RELAYER.toLowerCase()])
+        expect(report.noncesReads).toBe(0)
+        expect(report.permit2Words, 'no screen of the flow says Permit2').toBe(0)
+        const file = join(process.env.PERMIT2_RIG_BASELINE ?? '/nonexistent', `${ui}-${scenario}.json`)
+        expect(existsSync(file), 'the main baseline report exists').toBe(true)
+        const base = JSON.parse(readFileSync(file, 'utf8')) as Report
+        expect(base.tree).toBe('main')
+        expect(report.walletPrompts, 'wallet prompts as on main').toEqual(base.walletPrompts)
+        expect(report.approve, 'approve calldata as on main').toEqual(base.approve)
+        expect(report.labels, 'button labels, in order, as on main').toEqual(base.labels)
+      }
+    })
+  }
+}

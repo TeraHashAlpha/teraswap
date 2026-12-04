@@ -18,7 +18,6 @@ import { quoteMatchesSelection } from '@/lib/quote-identity'
 import { useSwap, type SwapStatus, type QuoteToAmountBySource } from '@/hooks/useSwap'
 import { orderExecutableFallbacks, scopeToExecutable } from '@/lib/executable-sources'
 import { useApproval } from '@/hooks/useApproval'
-import Permit2EducationModal from '@/components/Permit2EducationModal'
 import TokenAddressBadge from '@/components/TokenAddressBadge'
 import DigitRoller from '@/components/DigitRoller'
 import ChainIcon from './icons/ChainIcon'
@@ -238,7 +237,7 @@ export default function SwapBox() {
     }
   }, [meta?.best.source, activeChainId])
 
-  const { plan: approvalPlan, status: approvalStatus, error: approvalError, approve, isReady: approvalReady, needsPermit2Education, confirmPermit2Education, cancelPermit2Education } =
+  const { plan: approvalPlan, status: approvalStatus, error: approvalError, approve, isReady: approvalReady } =
     useApproval(tokenIn, amountIn, spender)
 
   // [P104] We pass the raw adapter gasUsd from the best non-CoW quote
@@ -1176,15 +1175,6 @@ export default function SwapBox() {
 
       {/* Active Approvals — below the swap box */}
       <ActiveApprovals />
-
-      {/* [R-UX-01] Permit2 education modal — shown once before first Permit2 signature */}
-      <Permit2EducationModal
-        open={needsPermit2Education}
-        onConfirm={confirmPermit2Education}
-        onCancel={cancelPermit2Education}
-        amount={amountIn}
-        tokenSymbol={tokenIn?.symbol}
-      />
 
       {/* Transaction preview confirmation modal */}
       {swapStatus === 'confirming' && pendingSwap && address && (

@@ -51,7 +51,7 @@ import { SwapCard } from '../SwapCard'
 
 const noop = () => {}
 const TX = '0x8c1f000000000000000000000000000000000000000000000000000000c44b0'
-const READY = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true, needsPermit2Education: false }
+const READY = { plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true }
 const swapHook = (over: Record<string, unknown> = {}) => ({
   status: 'idle', txHash: undefined, errorMessage: null, cowOrderUid: null, priceGuardBlocked: false, priceGuardDeviation: null, unpricedAckRequired: false, simulationPassed: null,
   simulationSkipped: false, fallbackNotice: null, pendingSwap: null, pendingCowOrder: null, mevSurplusActualWei: null, execute: vi.fn(), confirmSwap: vi.fn(), confirmCowOrder: vi.fn(), reset: vi.fn(), ...over,
@@ -94,7 +94,7 @@ const lastSwapCtorBySource = () => (h.swapArgs[h.swapArgs.length - 1][4] as Reco
 beforeEach(() => {
   h.oracle = { ...NO_ORACLE, chainlinkPrice: 2490 }
   h.quote = { meta: quoteA(), loading: false, error: null, countdown: 12, refresh: noop }
-  h.approval = { ...READY, approve: vi.fn(async () => {}), confirmPermit2Education: noop, cancelPermit2Education: noop }
+  h.approval = { ...READY, approve: vi.fn(async () => {}) }
   h.swap = swapHook()
   h.swapArgs.length = 0
   h.toast.mockClear()

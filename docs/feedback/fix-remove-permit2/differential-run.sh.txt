@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Runs the two differential harness files on the base tree (old) and the branch tree (new), then compares byte for byte.
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+NEW="$HOME/ts-worktrees/remove-permit2"
+OLD="$HOME/ts-worktrees/remove-permit2-base"
+OUT="$HOME/ts-worktrees/remove-permit2.logs/diff"
+mkdir -p "$OUT"
+if [ ! -d "$OLD" ]; then
+  git -C "$NEW" worktree add --detach "$OLD" origin/main >/dev/null 2>&1 || { echo "cannot add base worktree"; exit 1; }
+fi
+[ -e "$OLD/node_modules" ] || ln -s "$NEW/node_modules" "$OLD/node_modules"
+echo "base tree: $(git -C "$OLD" rev-parse --short HEAD)  branch tree: $(git -C "$NEW" rev-parse --short HEAD) + working tree"
+for side in old new; do
+  if [ "$side" = old ]; then tree="$OLD"; else tree="$NEW"; fi
+  mkdir -p "$tree/src/ui/v2/zz-diff"
+  cp "$HERE/hook.test.tsx" "$HERE/ui.test.tsx" "$tree/src/ui/v2/zz-diff/"
+  for f in hook ui; do
+    ( cd "$tree" && DIFF_SIDE="$side" DIFF_OUT="$OUT/$f.$side.jsonl" npx vitest run "src/ui/v2/zz-diff/$f.test.tsx" > "$OUT/$f.$side.log" 2>&1 )
+    echo "$side $f vitest exit $?"
+  done
+  rm "$tree/src/ui/v2/zz-diff/hook.test.tsx" "$tree/src/ui/v2/zz-diff/ui.test.tsx"
+  rmdir "$tree/src/ui/v2/zz-diff"
+done
+for f in hook ui; do
+  echo "== $f"
+  echo "old: $(cat "$OUT/$f.old.jsonl.stats.json" 2>/dev/null)"
+  echo "new: $(cat "$OUT/$f.new.jsonl.stats.json" 2>/dev/null)"
+  echo "lines old/new: $(wc -l < "$OUT/$f.old.jsonl") / $(wc -l < "$OUT/$f.new.jsonl")"
+  shasum -a 256 "$OUT/$f.old.jsonl" "$OUT/$f.new.jsonl" | awk '{print $1}'
+  if cmp -s "$OUT/$f.old.jsonl" "$OUT/$f.new.jsonl"; then echo "$f: IDENTICAL"; else echo "$f: DIFFERENT, lines differing: $(diff "$OUT/$f.old.jsonl" "$OUT/$f.new.jsonl" | grep -c '^<')"; fi
+done

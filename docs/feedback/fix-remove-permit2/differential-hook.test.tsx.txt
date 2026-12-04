@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+/**
+ * Differential 1 of 2: the REAL useApproval, run unchanged on origin/main (DIFF_SIDE=old) and on fix/remove-permit2
+ * (DIFF_SIDE=new). Every cell: mount, press approve(), then (a) the tx confirms, (b) the wallet rejects, (c) another
+ * wallet error. Output = what the exact flow does: plan, status, isReady, error, every writeContract request, every
+ * wallet-activity record, allowance refetches, and the read of the SPENDER's allowance. One line per cell, to DIFF_OUT.
+ * The only normalisation: the old status name 'approving_permit2' is written 'approving' (each use counted).
+ */
+import { writeFileSync } from 'node:fs'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { expect, it, vi } from 'vitest'
+
+const w = vi.hoisted(() => ({
+  chain: 1,
+  allowance: undefined as bigint | undefined,
+  otherAllowance: undefined as bigint | undefined,
+  nonces: undefined as bigint | undefined,
+  noncesError: false,
+  confirmed: new Set<string>(),
+  nextError: null as Error | null,
+  writes: [] as unknown[],
+  tracks: [] as unknown[],
+  reads: [] as Array<Record<string, unknown>>,
+  refetches: 0,
+  seq: 0,
+}))
+const ADDR = '0x1111111111111111111111111111111111111111'
+
+vi.mock('wagmi', async () => {
+  const React = await import('react')
+  const refetch = () => {
+    w.refetches += 1
+  }
+  return {
+    useAccount: () => ({ address: ADDR, chain: { id: w.chain } }),
+    useChainId: () => w.chain,
+    useReadContract: (o: { functionName: string; args?: unknown[]; chainId?: number; address?: string; query?: { enabled?: boolean } }) => {
+      if (o.query?.enabled === false) return { data: undefined, isError: false, refetch }
+      w.reads.push({ fn: o.functionName, chainId: o.chainId, address: o.address, args: o.args })
+      if (o.functionName === 'nonces') return { data: w.nonces, isError: w.noncesError, refetch }
+      const toPermit2 = String(o.args?.[1]).toLowerCase() === '0x000000000022d473030f116ddee9f6b43ac78ba3'
+      return { data: toPermit2 ? w.otherAllowance : w.allowance, isError: false, refetch }
+    },
+    // One state per call site, as wagmi keeps one mutation per useWriteContract.
+    useWriteContract: () => {
+      const [st, setSt] = React.useState<{ data?: string; error: Error | null }>({ data: undefined, error: null })
+      const writeContract = React.useCallback((req: unknown) => {
+        w.writes.push(req)
+        setSt(w.nextError ? { data: undefined, error: w.nextError } : { data: `0xhash${++w.seq}`, error: null })
+      }, [])
+      return { writeContract, data: st.data, error: st.error, reset: () => {} }
+    },
+    useWaitForTransactionReceipt: ({ hash }: { hash?: string }) => ({ isSuccess: !!hash && w.confirmed.has(hash), isError: false }),
+  }
+})
+vi.mock('@/lib/wallet-activity-tracker', () => ({ trackWalletActivity: (a: unknown, r: unknown) => w.tracks.push([a, r]) }))
+
+import { useApproval } from '@/hooks/useApproval'
+import type { Token } from '@/lib/tokens'
+
+const OLD = process.env.DIFF_SIDE === 'old'
+let renamed = 0
+let explainerShown = 0
+const stats = { cells: 0, approveSent: 0, sawApproving: 0, sawReady: 0, sawError: 0, sawBlocked: 0, otherReads: 0 }
+const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? `${x}n` : x))
+
+const TOKENS: Array<[string, Token | null]> = [
+  ['none', null],
+  ['ETH', { address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', symbol: 'ETH', name: 'Ether', decimals: 18 } as unknown as Token],
+  ['USDC', { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', symbol: 'USDC', name: 'USD Coin', decimals: 6 } as unknown as Token],
+  ['WETH', { address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', symbol: 'WETH', name: 'Wrapped Ether', decimals: 18 } as unknown as Token],
+]
+const AMOUNTS = ['', '0', '1.2.3', '1000', '0.5']
+const SPENDERS: Array<[string, `0x${string}` | undefined]> = [
+  ['none', undefined],
+  ['trusted-1inch', '0x111111125421cA6dc452d289314280a0f8842A65'],
+  ['untrusted', '0x2222222222222222222222222222222222222222'],
+]
+const ALLOWANCE = ['unread', 'zero', 'below', 'equal', 'above'] as const
+/** What only origin/main reads. The new hook never asks, so these must change nothing. */
+const OTHER_ALLOWANCE: Array<bigint | undefined> = [undefined, 0n, (1n << 160n) - 1n]
+const NONCES: Array<[bigint | undefined, boolean]> = [[undefined, false], [0n, false], [undefined, true]]
+
+function need(token: Token | null, amount: string): bigint {
+  if (!token || amount !== '1000' && amount !== '0.5') return 1000n
+  const unit = 10n ** BigInt(token.decimals)
+  return amount === '1000' ? 1000n * unit : unit / 2n
+}
+
+const shot = (r: { plan: unknown; status: string; isReady: boolean; error: unknown; needsPermit2Education?: boolean }) => {
+  let status = r.status
+  if (OLD && status === 'approving_permit2') {
+    status = 'approving'
+    renamed += 1
+  }
+  if (r.needsPermit2Education) explainerShown += 1
+  if (status === 'approving') stats.sawApproving += 1
+  if (status === 'ready') stats.sawReady += 1
+  if (status === 'error') stats.sawError += 1
+  if (String(r.error).includes('untrusted spender')) stats.sawBlocked += 1
+  return { plan: r.plan, status, isReady: r.isReady, error: r.error }
+}
+
+it('differential: useApproval', async () => {
+  const lines: string[] = []
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+  for (const chain of [1, 8453]) for (const [tn, token] of TOKENS) for (const amount of AMOUNTS) for (const [sn, spender] of SPENDERS) for (const al of ALLOWANCE) {
+    for (const other of OTHER_ALLOWANCE) for (const [nonces, noncesError] of NONCES) for (const outcome of ['confirm', 'reject', 'fail'] as const) {
+      Object.assign(w, { chain, otherAllowance: other, nonces, noncesError, nextError: null, writes: [], tracks: [], reads: [], refetches: 0, seq: 0 })
+      w.confirmed = new Set()
+      const n = need(token, amount)
+      w.allowance = al === 'unread' ? undefined : al === 'zero' ? 0n : al === 'below' ? n - 1n : al === 'equal' ? n : n + 1n
+      const { result, rerender, unmount } = renderHook(() => useApproval(token, amount, spender))
+      const steps = [shot(result.current as never)]
+      w.nextError = outcome === 'confirm' ? null : new Error(outcome === 'reject' ? 'User rejected the request.' : 'boom')
+      await act(async () => {
+        await result.current.approve()
+      })
+      steps.push(shot(result.current as never))
+      if (outcome === 'confirm') {
+        for (let i = 1; i <= w.seq; i++) w.confirmed.add(`0xhash${i}`)
+        await act(async () => rerender())
+        steps.push(shot(result.current as never))
+      }
+      const spenderReads = [...new Set(w.reads.filter((r) => spender && (r.args as unknown[] | undefined)?.[1] === spender).map(json))]
+      stats.otherReads += w.reads.filter((r) => !(spender && (r.args as unknown[] | undefined)?.[1] === spender)).length
+      stats.cells += 1
+      stats.approveSent += w.writes.length
+      // The three inputs only origin/main reads are NOT part of the line's key: the line must not depend on them.
+      lines.push(json({ chain, tn, amount, sn, al, outcome, steps, writes: w.writes, tracks: w.tracks, refetches: w.refetches, spenderReads }))
+      unmount()
+      cleanup()
+    }
+  }
+  quiet.mockRestore()
+  writeFileSync(process.env.DIFF_OUT as string, lines.join('\n') + '\n')
+  writeFileSync(`${process.env.DIFF_OUT}.stats.json`, json({ side: process.env.DIFF_SIDE, ...stats, renamed, explainerShown, distinct: new Set(lines).size }))
+  expect(stats.cells).toBeGreaterThan(10_000)
+}, 600_000)

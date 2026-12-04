@@ -93,10 +93,6 @@ vi.mock('./SlippageModal', () => ({
 }))
 vi.mock('./SourceToggle', () => ({ default: () => <div data-testid="source-toggle" /> }))
 vi.mock('./ActiveApprovals', () => ({ default: () => <div data-testid="active-approvals" /> }))
-vi.mock('@/components/Permit2EducationModal', () => ({
-  default: () => null,
-  isPermit2Educated: () => true,
-}))
 vi.mock('@/components/TokenAddressBadge', () => ({ default: () => null }))
 vi.mock('./SplitRouteVisualizer', () => ({ default: () => <div data-testid="split-visualizer" /> }))
 vi.mock('./BetaDisclaimer', () => ({ default: () => null }))
@@ -164,9 +160,6 @@ function setHookDefaults() {
     error: null,
     approve: vi.fn(),
     isReady: true,
-    needsPermit2Education: false,
-    confirmPermit2Education: vi.fn(),
-    cancelPermit2Education: vi.fn(),
   })
   useChainlinkPriceMock.mockReturnValue({
     chainlinkPrice: null,
