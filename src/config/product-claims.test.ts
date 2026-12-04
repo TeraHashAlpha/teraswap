@@ -19,7 +19,7 @@ import {
 import { DCA_CHAINS, isDcaLive } from '@/lib/dca-launch'
 import { FEE_PERCENT, QUOTE_TIMEOUT_MS, UNISWAP_FEE_TIERS } from '@/lib/constants'
 import { SPLIT_MIN_IMPROVEMENT_BPS } from '@/lib/split-routing-types'
-import { listConfiguredFeedTokens } from '@/lib/chains/chainlink-feeds'
+import { listConfiguredFeedTokens, HEARTBEAT_STALENESS_FACTOR, NO_HEARTBEAT_STALENESS_SEC } from '@/lib/chains/chainlink-feeds'
 import { CHAIN_CONFIGS, getSupportedChainIds } from '@/lib/chains/registry'
 import {
   INTEGRATED_DEX_SOURCE_COUNT,
@@ -58,6 +58,7 @@ import {
   PRICE_DEVIATION_WARN_PCT,
   PRICE_DEVIATION_BLOCK_PCT,
   CHAINLINK_MAX_STALENESS_MIN,
+  NO_HEARTBEAT_STALENESS_MIN,
   CHAINLINK_STALENESS_CLAIM,
   dcaFeatureTitle,
   dcaLiveChainNames,
@@ -316,10 +317,20 @@ describe('product-claims: C4 thresholds interpolate the constants', () => {
     expect(formatPercent(0.015)).toBe('1.5%')
   })
 
-  it('states staleness as a rejection limit in minutes, not a polling cadence', () => {
+  // [goal 145] CHANGED EXPECTATION: the sentence states the one rule (1.5 x the feed's published heartbeat; 60 minutes
+  // with no recorded heartbeat), not "Prices older than 60 min are rejected (feeds with a published heartbeat use a
+  // per-feed limit)". Its only numbers are the two constants getFeedStalenessSec applies, so no feed contradicts it.
+  it('states the one price-age rule from the constants the code applies, and no other number', () => {
     expect(CHAINLINK_MAX_STALENESS_MIN).toBe(CHAINLINK_MAX_STALENESS_SEC / 60)
-    expect(CHAINLINK_STALENESS_CLAIM).toContain(`older than ${CHAINLINK_MAX_STALENESS_SEC / 60} min are rejected`)
-    expect(CHAINLINK_STALENESS_CLAIM).not.toMatch(/every hour/i)
+    expect(NO_HEARTBEAT_STALENESS_MIN).toBe(NO_HEARTBEAT_STALENESS_SEC / 60)
+    expect(CHAINLINK_STALENESS_CLAIM).toBe(
+      `Prices are rejected when older than ${HEARTBEAT_STALENESS_FACTOR} times their feed's published heartbeat, or ${NO_HEARTBEAT_STALENESS_SEC / 60} minutes for a feed with no recorded heartbeat.`,
+    )
+    expect(CHAINLINK_STALENESS_CLAIM).toBe(
+      "Prices are rejected when older than 1.5 times their feed's published heartbeat, or 60 minutes for a feed with no recorded heartbeat.",
+    )
+    expect(CHAINLINK_STALENESS_CLAIM.match(/\d+(?:\.\d+)?/g)).toEqual([String(HEARTBEAT_STALENESS_FACTOR), String(NO_HEARTBEAT_STALENESS_SEC / 60)])
+    expect(CHAINLINK_STALENESS_CLAIM).not.toMatch(/every hour|\u2014|\u2013/i)
   })
 })
 

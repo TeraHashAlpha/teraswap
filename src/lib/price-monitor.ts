@@ -8,9 +8,9 @@
  */
 
 import { parseAbi, erc20Abi, type PublicClient } from 'viem'
-import { NATIVE_ETH, WETH_ADDRESS, CHAINLINK_MAX_STALENESS_SEC } from './constants'
+import { NATIVE_ETH, WETH_ADDRESS } from './constants'
 import { validateRoundData } from './chainlink'
-import { getChainlinkFeed } from './chains/chainlink-feeds'
+import { getChainlinkFeed, getFeedStalenessSec } from './chains/chainlink-feeds'
 import { isSequencerUp } from './chains/sequencer-check'
 import { DEFAULT_CHAIN_ID } from './chains/registry'
 import { getPublicClientForChain } from './chains/clients'
@@ -79,13 +79,16 @@ export async function getChainlinkPriceUSD(
     // [P211/FULL-H-04] Destructure ALL round fields and apply the same
     // staleness/validity gates as the swap path (chainlink.ts). A stale or
     // frozen round must NOT be treated as a live price for SL/TP/DCA triggers.
+    // [goal 145b S-2] The age limit is THE one rule (getFeedStalenessSec: 1.5 x the feed's published heartbeat, rounded down;
+    // a feed with no recorded heartbeat, 60 minutes), the one the swap screens and the server apply to the same feed. Before:
+    // a flat 60 minutes for every feed, which refused a current 24 h-heartbeat price and accepted a stale 255 s one.
     const [roundId, answer, startedAt, updatedAt, answeredInRound] = await client.readContract({
       address: feedAddress,
       abi: aggregatorAbi,
       functionName: 'latestRoundData',
     })
 
-    if (!validateRoundData(roundId, answer, startedAt, updatedAt, answeredInRound, CHAINLINK_MAX_STALENESS_SEC)) {
+    if (!validateRoundData(roundId, answer, startedAt, updatedAt, answeredInRound, getFeedStalenessSec(feedAddress))) {
       const ageSeconds = Math.floor(Date.now() / 1000) - Number(updatedAt)
       console.warn(
         `[TeraSwap] Chainlink price stale/invalid for ${tokenAddress}: round=${roundId}, answeredInRound=${answeredInRound}, age=${ageSeconds}s`,
