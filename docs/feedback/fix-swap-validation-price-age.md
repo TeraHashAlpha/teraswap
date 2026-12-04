@@ -167,3 +167,16 @@ Do NOT), listed below where round 2 met them. ADR-018 "Consequences" said the mo
 - A second age rule remains in `src/`: `price-quorum.ts` drops any quote older than 600 s (keeper parity, ADR-024), after the one rule. The visible
   sentence speaks of Chainlink prices being rejected past 1.5 x the heartbeat; the price tier (`/api/swap-price-tier`) counts a Chainlink price
   between 600 s and that limit as absent. For the Architect: in or out of the sentence's scope.
+
+# Round 3 (goal 145c, audit A116b at 3d64d75a / code e7d587db: 0C/0H approved)
+
+## Owner answer (asked once, 2026-12-04; it supersedes the goal text)
+Item 2 (R2-2, the 409 sentence) is DROPPED: both differential goldens hold main's old sentence (167 and 9 records), so the
+rewording turns 3 tests in 2 files red (measured on Node 22, then restored). `swap-checks.ts` stays as audited; R2-2 stays open.
+
+## Checklist (round 3)
+- [x] origin/main has not moved (4bc9967e is the merge-base): no merge. `npm ci` under Node v22.23.5.
+- [ ] R2-1: floats compared to 12 significant digits; golden regenerated on Node 22 from main 4bc9967e
+- [ ] R2-1: both tests green on Node 22 and the default node; mutant proofs
+- [x] R2-2: dropped (owner)
+- [ ] verify on Node 22, evidence, push
