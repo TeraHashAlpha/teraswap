@@ -115,7 +115,7 @@ describe('/api/swap price check: decimals from the chain [SEC-12]', () => {
   it('a token outside the catalog is read on-chain, on the swap chain', async () => {
     mockReadErc20Decimals.mockResolvedValue(9)
     await post({ source: '1inch', src: OFF_CATALOG, dst: USDC, amount: '1000000000', from: FROM, srcDecimals: 18, chainId: 8453 })
-    expect(mockReadErc20Decimals).toHaveBeenCalledWith(OFF_CATALOG.toLowerCase(), 8453)
+    expect(mockReadErc20Decimals).toHaveBeenCalledWith(OFF_CATALOG.toLowerCase(), 8453, expect.any(AbortSignal))
     expect(mockValidateSwapPrice.mock.calls[0][0].decimalsIn).toBe(9)
   })
 

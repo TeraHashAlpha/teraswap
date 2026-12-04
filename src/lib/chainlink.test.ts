@@ -485,6 +485,22 @@ describe('chainlink — readErc20Decimals, the raw decimals() read [goal 145b]',
     await readErc20Decimals(TOKEN, 8453)
     expect(urls).toEqual([getRpcUrlForChain(8453)])
   })
+
+  it('[S-3] hands its abort signal to the RPC request; an aborted read is null', async () => {
+    const seen: Array<AbortSignal | undefined> = []
+    vi.stubGlobal('fetch', vi.fn((_url: unknown, init?: { signal?: AbortSignal }) => {
+      seen.push(init?.signal)
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    }))
+    const controller = new AbortController()
+    const read = readErc20Decimals(TOKEN, 1, controller.signal)
+    await Promise.resolve()
+    controller.abort()
+    expect(await read).toBeNull()
+    expect(seen).toEqual([controller.signal])
+  })
 })
 
 // ─────────────────────────────────────────────────────────────

@@ -59,7 +59,7 @@ describe('resolveTokenDecimals', () => {
     mockReadErc20Decimals.mockResolvedValueOnce(9)
     expect(await resolveTokenDecimals(BASE_USDC, 42161)).toEqual({ decimals: 9, source: 'chain' })
     expect(mockReadErc20Decimals).toHaveBeenCalledTimes(1)
-    expect(mockReadErc20Decimals).toHaveBeenCalledWith(BASE_USDC.toLowerCase(), 42161)
+    expect(mockReadErc20Decimals).toHaveBeenCalledWith(BASE_USDC.toLowerCase(), 42161, expect.any(AbortSignal))
   })
 
   it('reads a token outside the catalog on-chain once, then serves it from the cache', async () => {
@@ -105,6 +105,33 @@ describe('resolveTokenDecimals', () => {
     const pending = resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)
     await vi.advanceTimersByTimeAsync(DECIMALS_READ_TIMEOUT_MS + 1)
     expect(await pending).toEqual({ decimals: null, source: 'unavailable' })
+  })
+
+  it('[goal 145b S-3] the read is ABORTED at its deadline, not just abandoned: its signal fires at 2.5 s, not before', async () => {
+    vi.useFakeTimers()
+    let signal: AbortSignal | undefined
+    mockReadErc20Decimals.mockImplementationOnce((_addr: string, _chain: number, s?: AbortSignal) => {
+      signal = s
+      return new Promise(() => {})
+    })
+    const pending = resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)
+    await vi.advanceTimersByTimeAsync(DECIMALS_READ_TIMEOUT_MS - 1)
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal!.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signal!.aborted).toBe(true)
+    expect(await pending).toEqual({ decimals: null, source: 'unavailable' })
+  })
+
+  it('[goal 145b S-3] a read that answers in time is not aborted', async () => {
+    let signal: AbortSignal | undefined
+    mockReadErc20Decimals.mockImplementationOnce(async (_addr: string, _chain: number, s?: AbortSignal) => {
+      signal = s
+      return 8
+    })
+    expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)).toEqual({ decimals: 8, source: 'chain' })
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal!.aborted).toBe(false)
   })
 
   it('is bounded in size: the oldest read leaves when the cache is full', async () => {

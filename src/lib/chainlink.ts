@@ -244,8 +244,11 @@ export function validateRoundData(
  * previous local `getRpcUrl()` did — byte-identical. Any other chain hits THAT
  * chain's RPC via `getRpcUrlForChain` and never falls back to mainnet, so an
  * L2 (Base) feed read is never made against the mainnet RPC.
+ *
+ * [goal 145b S-3] An optional AbortSignal is handed to fetch, so a caller with a deadline (token-decimals.ts) can stop the
+ * request itself rather than only stop waiting for it. Without one the request is exactly as before.
  */
-async function rpcCall(to: string, data: string, chainId: number = DEFAULT_CHAIN_ID): Promise<string> {
+async function rpcCall(to: string, data: string, chainId: number = DEFAULT_CHAIN_ID, signal?: AbortSignal): Promise<string> {
   const res = await fetch(getRpcUrlForChain(chainId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -254,6 +257,7 @@ async function rpcCall(to: string, data: string, chainId: number = DEFAULT_CHAIN
       method: 'eth_call',
       params: [{ to, data }, 'latest'],
     }),
+    ...(signal ? { signal } : {}),
   })
   if (!res.ok) throw new Error(`RPC request failed: ${res.status}`)
   const json = await res.json()
@@ -733,15 +737,16 @@ const ERC20_DECIMALS_ABI = [
 /**
  * [goal 145b] One ERC-20 `decimals()` read via direct RPC, with NO range check: the caller applies its own bounds
  * (token-decimals.ts accepts 0 to 36; fetchErc20Decimals below keeps 1 to 30). Returns the decoded integer, or null when the
- * call reverts, answers empty, or the RPC fails.
+ * call reverts, answers empty, the RPC fails, or `signal` aborts the request (S-3: the caller's deadline stops it).
  */
 export async function readErc20Decimals(
   tokenAddress: string,
   chainId: number = DEFAULT_CHAIN_ID,
+  signal?: AbortSignal,
 ): Promise<number | null> {
   try {
     const data = encodeFunctionData({ abi: ERC20_DECIMALS_ABI, functionName: 'decimals' })
-    const result = await rpcCall(tokenAddress, data, chainId)
+    const result = await rpcCall(tokenAddress, data, chainId, signal)
     if (!result || result === '0x') return null
     const decoded = decodeFunctionResult({
       abi: ERC20_DECIMALS_ABI,

@@ -6,7 +6,8 @@
  *  2. The generated token catalog of THAT chain (`src/config/generated/token-catalog.<chainId>.json`): its decimals were
  *     cross-checked against the chain by the catalog guard when the catalog was built (FATAL decimals check).
  *  3. Else one ERC-20 `decimals()` read through the server RPC of that chain (`readErc20Decimals` → `getRpcUrlForChain`,
- *     the same channel the price check's Chainlink reads use), bounded by DECIMALS_READ_TIMEOUT_MS. [goal 145b] The answer is
+ *     the same channel the price check's Chainlink reads use), ABORTED at DECIMALS_READ_TIMEOUT_MS (S-3: the request itself
+ *     stops, not only the wait). [goal 145b] The answer is
  *     taken when it is an integer from DECIMALS_MIN (0: a real, if rare, answer) to DECIMALS_MAX (36); anything else, a
  *     revert, an RPC error or the deadline is unavailable. A successful read is cached for the process lifetime (decimals of
  *     a deployed token do not change), at most DECIMALS_CACHE_MAX entries, oldest out first. A failed read is not cached.
@@ -55,10 +56,24 @@ export function _clearTokenDecimalsCache(): void {
   readCache.clear()
 }
 
-function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+/**
+ * [goal 145b S-3] Run `read` with a deadline that ABORTS it: at `ms` the signal handed to the read fires (rpcCall passes it to
+ * fetch, so the request itself stops) and the answer is null. A read that settles first clears the deadline; a rejection, or a
+ * read that throws before returning its promise, is null.
+ */
+function withAbortingDeadline<T>(read: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T | null> {
+  const controller = new AbortController()
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms)
-    promise.then(
+    const timer = setTimeout(() => { controller.abort(); resolve(null) }, ms)
+    let pending: Promise<T>
+    try {
+      pending = read(controller.signal)
+    } catch {
+      clearTimeout(timer)
+      resolve(null)
+      return
+    }
+    pending.then(
       (value) => { clearTimeout(timer); resolve(value) },
       () => { clearTimeout(timer); resolve(null) },
     )
@@ -80,7 +95,7 @@ export async function resolveTokenDecimals(token: string, chainId: number = DEFA
 
   let read: number | null = null
   try {
-    read = await withDeadline(readErc20Decimals(addr, chainId), DECIMALS_READ_TIMEOUT_MS)
+    read = await withAbortingDeadline((signal) => readErc20Decimals(addr, chainId, signal), DECIMALS_READ_TIMEOUT_MS)
   } catch {
     read = null
   }
