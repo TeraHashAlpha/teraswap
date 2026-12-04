@@ -11,7 +11,7 @@
  * source of truth for transitions and now also carries the DCA fill count and tx hash between them.
  */
 
-import { ordersReadHeaders, ReadAuthRequiredError, ORDER_POLL_MAX_HASHES } from './read-auth'
+import { ordersReadHeaders, ReadAuthRequiredError, ORDER_POLL_MAX_HASHES, PUBLIC_ORDER_STATUSES } from './read-auth'
 import type { AutonomousOrderStatus } from './types'
 
 // ── Supabase order row type ──────────────────────────────
@@ -183,27 +183,68 @@ export async function fetchUserOrders(wallet: string, onRead?: () => void): Prom
 // seven statuses: an order older than those 50 never got its update, and every tick re-read up to 50 terminal rows.
 // A list longer than ORDER_POLL_MAX_HASHES is split into several requests.
 const ORDER_HASH_RE = /^0x[0-9a-fA-F]{64}$/
-export async function fetchActiveOrders(wallet: string, orderHashes: readonly string[], onRead?: () => void): Promise<OrderRow[]> {
+// [fix/dca-finished-order-shown-incomplete] `onFail(hashes)`: the hashes of a request that got no answer (a non-2xx other than the
+// 401, a body carrying the route's `error`, or a network failure, which also fails every request not yet made). The hook shows
+// those copies' counts as the last known ones instead of as fact. The requests themselves are unchanged.
+export async function fetchActiveOrders(
+  wallet: string,
+  orderHashes: readonly string[],
+  onRead?: () => void,
+  onFail?: (hashes: readonly string[]) => void,
+): Promise<OrderRow[]> {
   const hashes = [...new Set(orderHashes)].filter((h) => ORDER_HASH_RE.test(h))
   if (hashes.length === 0) return []
   const rows: OrderRow[] = []
+  let i = 0
   try {
-    for (let i = 0; i < hashes.length; i += ORDER_POLL_MAX_HASHES) {
+    for (; i < hashes.length; i += ORDER_POLL_MAX_HASHES) {
+      const chunk = hashes.slice(i, i + ORDER_POLL_MAX_HASHES)
       // [W6-M-01] By-hash reads can include live strategy → same session signature ([A100 R2-1] verified before it is sent).
-      const res = await fetch(`/api/orders?wallet=${wallet}&hashes=${hashes.slice(i, i + ORDER_POLL_MAX_HASHES).join(',')}`, {
+      const res = await fetch(`/api/orders?wallet=${wallet}&hashes=${chunk.join(',')}`, {
         headers: (await ordersReadHeaders(wallet)) ?? undefined,
       })
       if (res.status === 401) throw new ReadAuthRequiredError()
-      if (!res.ok) continue
+      if (!res.ok) { onFail?.(chunk); continue }
       const json = await res.json()
       if (!json.error) onRead?.()
+      else onFail?.(chunk)
       rows.push(...(json.orders ?? []))
     }
     return rows
   } catch (err) {
     if (err instanceof ReadAuthRequiredError) throw err
     console.error('[OrderEngine] fetchActiveOrders failed')
+    onFail?.(hashes.slice(i))
     return rows
+  }
+}
+
+// ── Fetch the FINISHED rows among these order hashes: no read signature ──────────────────────────────────────────────
+// [fix/dca-finished-order-shown-incomplete] The same route as the poll, with a status filter naming only finished statuses
+// (PUBLIC_ORDER_STATUSES): such a read is public (route.ts `needsOwnershipProof`, the owner-decided boundary: on-chain history is
+// public), so it needs no signature and never prompts. A row in a live status is never in the answer. No read header is sent.
+// `answered`: every request got a 2xx whose body does not carry the route's `error`; a network failure, a non-2xx or a database
+// error is NOT an answer, and the caller must not read "no row" from it.
+export async function fetchFinishedOrders(
+  wallet: string,
+  orderHashes: readonly string[],
+): Promise<{ rows: OrderRow[]; answered: boolean }> {
+  const hashes = [...new Set(orderHashes)].filter((h) => ORDER_HASH_RE.test(h))
+  const rows: OrderRow[] = []
+  if (hashes.length === 0) return { rows, answered: true }
+  const status = [...PUBLIC_ORDER_STATUSES].join(',')
+  try {
+    for (let i = 0; i < hashes.length; i += ORDER_POLL_MAX_HASHES) {
+      const res = await fetch(`/api/orders?wallet=${wallet}&hashes=${hashes.slice(i, i + ORDER_POLL_MAX_HASHES).join(',')}&status=${status}`)
+      if (!res.ok) return { rows, answered: false }
+      const json = await res.json()
+      if (json.error) return { rows, answered: false }
+      rows.push(...((json.orders ?? []) as OrderRow[]).filter((r) => PUBLIC_ORDER_STATUSES.has(r.status as string)))
+    }
+    return { rows, answered: true }
+  } catch {
+    console.error('[OrderEngine] fetchFinishedOrders failed')
+    return { rows, answered: false }
   }
 }
 

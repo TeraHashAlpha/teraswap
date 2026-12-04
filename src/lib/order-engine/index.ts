@@ -61,8 +61,11 @@ export type { MinAmountOutSource, DeriveSigningMinParams, DeriveSigningMinResult
 // [SPRINT-V3-P3] Pure Permit2-style bitmap math for v3 mass-cancel (invalidateUnorderedNonces).
 export { bitmapPositions, computeInvalidationBatches, isNonceInBatch } from './v3-nonce-bitmap'
 export type { BitmapPosition, InvalidationBatch } from './v3-nonce-bitmap'
-export { createOrderInSupabase, fetchUserOrders, fetchActiveOrders, cancelOrderInSupabase } from './supabase'
+export { createOrderInSupabase, fetchUserOrders, fetchActiveOrders, fetchFinishedOrders, cancelOrderInSupabase } from './supabase'
 export type { OrderRow } from './supabase'
+// [fix/dca-finished-order-shown-incomplete] The server row is the truth for status and fill count (pure, unit-tested).
+export { ORDER_HASH_RE, mapDbStatus, isServerFinished, applyServerRows, keepCancelledCopies } from './finished-orders'
+export { ALREADY_FINISHED_TITLE, alreadyFinishedMessage, alreadyFinishedToast, lastKnownProgress, dcaProgressText } from './finished-copy'
 // [AUDIT-W6 / W6-M-01] Per-session proof-of-ownership for active-order reads.
 // [A100 R2-1] The cache accessors and the two header names are NOT re-exported: read headers are built in one place
 // (ordersReadHeaders, which verifies the entry first); the server routes import the header names from './read-auth'.
