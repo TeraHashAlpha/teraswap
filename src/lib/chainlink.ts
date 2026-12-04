@@ -731,14 +731,11 @@ const ERC20_DECIMALS_ABI = [
 ] as const
 
 /**
- * Fetch an ERC-20 token's `decimals()` value via direct RPC.
- *
- * Returns null when the call fails or the result is outside the typical
- * ERC-20 range (1..30) — defends against contracts that revert on
- * decimals() or return garbage. Callers should treat null as "decimals
- * unknown, skip server-side USD computation".
+ * [goal 145b] One ERC-20 `decimals()` read via direct RPC, with NO range check: the caller applies its own bounds
+ * (token-decimals.ts accepts 0 to 36; fetchErc20Decimals below keeps 1 to 30). Returns the decoded integer, or null when the
+ * call reverts, answers empty, or the RPC fails.
  */
-export async function fetchErc20Decimals(
+export async function readErc20Decimals(
   tokenAddress: string,
   chainId: number = DEFAULT_CHAIN_ID,
 ): Promise<number | null> {
@@ -751,11 +748,27 @@ export async function fetchErc20Decimals(
       functionName: 'decimals',
       data: result as `0x${string}`,
     }) as number
-    if (!Number.isInteger(decoded) || decoded < 1 || decoded > 30) return null
-    return decoded
+    return Number.isInteger(decoded) ? decoded : null
   } catch {
     return null
   }
+}
+
+/**
+ * Fetch an ERC-20 token's `decimals()` value via direct RPC.
+ *
+ * Returns null when the call fails or the result is outside the typical
+ * ERC-20 range (1..30) — defends against contracts that revert on
+ * decimals() or return garbage. Callers should treat null as "decimals
+ * unknown, skip server-side USD computation".
+ */
+export async function fetchErc20Decimals(
+  tokenAddress: string,
+  chainId: number = DEFAULT_CHAIN_ID,
+): Promise<number | null> {
+  const decoded = await readErc20Decimals(tokenAddress, chainId)
+  if (decoded === null || decoded < 1 || decoded > 30) return null
+  return decoded
 }
 
 /**

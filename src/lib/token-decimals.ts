@@ -5,22 +5,27 @@
  *  1. Native ETH (0xEeee…EEeE) → 18 on every supported chain.
  *  2. The generated token catalog of THAT chain (`src/config/generated/token-catalog.<chainId>.json`): its decimals were
  *     cross-checked against the chain by the catalog guard when the catalog was built (FATAL decimals check).
- *  3. Else one ERC-20 `decimals()` read through the server RPC of that chain (`fetchErc20Decimals` → `getRpcUrlForChain`,
- *     the same channel the price check's Chainlink reads use), bounded by DECIMALS_READ_TIMEOUT_MS. A successful read is
- *     cached for the process lifetime (decimals of a deployed token do not change), at most DECIMALS_CACHE_MAX entries,
- *     oldest out first. A failed read is not cached.
- *  4. None of the above → null. The caller fails closed exactly as it does when it cannot price (see swap-checks.ts).
+ *  3. Else one ERC-20 `decimals()` read through the server RPC of that chain (`readErc20Decimals` → `getRpcUrlForChain`,
+ *     the same channel the price check's Chainlink reads use), bounded by DECIMALS_READ_TIMEOUT_MS. [goal 145b] The answer is
+ *     taken when it is an integer from DECIMALS_MIN (0: a real, if rare, answer) to DECIMALS_MAX (36); anything else, a
+ *     revert, an RPC error or the deadline is unavailable. A successful read is cached for the process lifetime (decimals of
+ *     a deployed token do not change), at most DECIMALS_CACHE_MAX entries, oldest out first. A failed read is not cached.
+ *  4. None of the above → null. The price check then FAILS CLOSED (swap-checks.ts, goal 145b): a side it cannot value is
+ *     never priced as fine.
  *
  * A request's own decimals are never consulted here; `noteRequestDecimals` only logs that one disagreed, without the value.
  */
 import { NATIVE_ETH } from './constants'
 import { DEFAULT_CHAIN_ID, getSupportedChainIds } from './chains/registry'
 import { GENERATED_TOKEN_CATALOG } from './chains/token-catalog.generated'
-import { fetchErc20Decimals } from './chainlink'
+import { readErc20Decimals } from './chainlink'
 
 export const NATIVE_DECIMALS = 18
 /** Deadline of the on-chain decimals() read; past it the token has no decimals for this request. */
 export const DECIMALS_READ_TIMEOUT_MS = 2_500
+/** [goal 145b] Bounds of an on-chain decimals() answer this module accepts (its own, not fetchErc20Decimals' 1 to 30). */
+export const DECIMALS_MIN = 0
+export const DECIMALS_MAX = 36
 /** Upper bound on the on-chain read cache. */
 export const DECIMALS_CACHE_MAX = 2_000
 
@@ -75,11 +80,13 @@ export async function resolveTokenDecimals(token: string, chainId: number = DEFA
 
   let read: number | null = null
   try {
-    read = await withDeadline(fetchErc20Decimals(addr, chainId), DECIMALS_READ_TIMEOUT_MS)
+    read = await withDeadline(readErc20Decimals(addr, chainId), DECIMALS_READ_TIMEOUT_MS)
   } catch {
     read = null
   }
-  if (read === null || !Number.isInteger(read)) return { decimals: null, source: 'unavailable' }
+  if (read === null || !Number.isInteger(read) || read < DECIMALS_MIN || read > DECIMALS_MAX) {
+    return { decimals: null, source: 'unavailable' }
+  }
 
   if (readCache.size >= DECIMALS_CACHE_MAX) {
     const oldest = readCache.keys().next().value

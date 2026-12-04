@@ -15,6 +15,12 @@
  *      (422 PRICE_GUARD), and an oracle error above $10k → 422 ORACLE_UNAVAILABLE.
  *
  * [SEC-12] Decimals come from token-decimals.ts (catalog, else an on-chain read), never from the request.
+ * [goal 145b / A116 S-1] A side with no server decimals FAILS CLOSED; per side (price = DefiLlama or server Chainlink):
+ *   price + decimals     → valued, exactly as before (max(in, out), deviation, thresholds).
+ *   price, NO decimals   → its value is unknown, taken as above $10k: 422 ORACLE_UNAVAILABLE, whatever `unpricedAck` says.
+ *   no price + decimals  → unpriced, exactly as before.
+ *   NO price, NO decimals → the pair is unpriceable: a valued other side above $10k → 422 ORACLE_UNAVAILABLE, else the
+ *                           consent path (409 `unpriced_ack_required` unless `unpricedAck === true`).
  *
  * A refusal is returned as { status, body }; each route renders it with its own headers (v1 adds CORS and its key's
  * rate-limit headers), so both answer a failed check with the same status and the same JSON body.
@@ -38,6 +44,21 @@ export interface SwapOracleInfo {
 }
 
 export type SwapCheckResult = { ok: true; oracle: SwapOracleInfo | null } | ({ ok: false } & SwapCheckRefusal)
+
+/** [INT-01] The price check cannot vouch for a trade that may be above $10k: OUR oracle side is missing (keeper: infra). */
+function oracleUnavailable(): { ok: false } & SwapCheckRefusal {
+  return {
+    ok: false,
+    status: 422,
+    body: {
+      error: 'Price validation unavailable for high-value swap. Please try again.',
+      // [ADR-026 / A73 S-1] additive, for the keeper: OUR oracle is down ⇒ infra, not the order
+      code: 'ORACLE_UNAVAILABLE',
+      priceGuard: true,
+      blocked: true,
+    },
+  }
+}
 
 export interface SwapCheckInput {
   /** Aggregator source id (already on the route's allow-list); for log lines only. */
@@ -93,8 +114,8 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
     })()
     // [SEC-12 / goal 145] Decimals come from the chain's own records (token catalog, else one bounded on-chain read),
     // never from srcDecimals/dstDecimals in the request: a request value is ignored and only logged (without it) when it
-    // disagrees. Started here so the read runs beside the oracle fetches. Null decimals price nothing on that side, and the
-    // deviation check below then fails closed through the oracle-error branch (422 above $10k).
+    // disagrees. Started here so the read runs beside the oracle fetches. [goal 145b] Null decimals for a side fail closed
+    // (the per-side table in the header; the decision is right after the valuation below).
     const decimalsReady = Promise.all([
       resolveTokenDecimals(src, swapChainId),
       resolveTokenDecimals(dst, swapChainId),
@@ -117,6 +138,9 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
     // back to the chain-correct DefiLlama leg above (max(in,out) unchanged).
     let estimatedValueUsd = 0
     let valuePriced = false
+    // [goal 145b] Whether each side has a reference price at all (DefiLlama, or the server Chainlink leg), decimals aside.
+    let pricedIn = false
+    let pricedOut = false
     try {
       const [llamaIn, llamaOut, linkIn, linkOut] = await Promise.all([
         fetchDefiLlamaPrice(src, llamaChain).catch(() => null),
@@ -124,6 +148,8 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
         computeTokenAmountUsd(src, amount, swapChainId).catch(() => null),
         computeTokenAmountUsd(dst, toAmount as string, swapChainId).catch(() => null),
       ])
+      pricedIn = llamaIn != null || linkIn != null
+      pricedOut = llamaOut != null || linkOut != null
       const { decIn, decOut } = await decimalsReady
       const inFloat = decIn !== null ? Number(amount) / 10 ** decIn : NaN
       const outFloat = decOut !== null ? Number(toAmount) / 10 ** decOut : NaN
@@ -142,6 +168,27 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
       // trade unpriced and the fail-CLOSED branch below fires.
     }
 
+    // [goal 145b / A116 S-1] No server decimals for a side: that side cannot be valued and the deviation cannot be computed.
+    // Round 1 sent this to the oracle-error branch below, which refuses only above $10k of the side it COULD value, so the
+    // swap was executable with no deviation check and no consent. Now it fails closed (the per-side table in the header):
+    //  - a side WITH a reference price but no decimals: its size is unknown, so it is taken as above the threshold → 422,
+    //    whatever unpricedAck says (owner 2026-12-04): main priced such a pair with the request's decimals and could refuse it
+    //    on deviation, so consent must not open it. The input side's value never drops out to leave the output deciding.
+    //  - a side with NEITHER a price nor decimals: the pair is unpriceable. A valued other side above the threshold → 422,
+    //    else the consent path below.
+    const { decIn, decOut } = await decimalsReady
+    const sideWithoutDecimals = decIn === null || decOut === null
+    if (sideWithoutDecimals) {
+      if ((decIn === null && pricedIn) || (decOut === null && pricedOut)) {
+        console.warn('[PRICE-GUARD] A priced side has no server decimals: its value is unknown, refusing (422)')
+        return oracleUnavailable()
+      }
+      if (estimatedValueUsd > HIGH_VALUE_THRESHOLD_USD) {
+        console.warn('[PRICE-GUARD] Unpriceable pair (a side without price or decimals) above the high-value threshold, refusing (422)')
+        return oracleUnavailable()
+      }
+    }
+
     // [CHORE-ORACLE-VALUE-FAILCLOSED] Neither side priced on either source → the
     // high-value gate cannot size the trade. A USD "safe size ceiling" is
     // unimplementable without a USD measure. Only exotic↔exotic pairs (both tokens
@@ -155,10 +202,11 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
     // the swap proceeds with NO value-based limit (there is no value to limit), while
     // SC-04 (selector), R1 (recipient) above and the on-chain minimum output are
     // untouched. Deliberately NOT `priceGuard: true` — that flag is the client's
-    // non-overridable hard block.
-    if (!valuePriced) {
+    // non-overridable hard block. [goal 145b] Also the path of a pair with a side that has
+    // neither a price nor server decimals (above: the only no-decimals case that gets here).
+    if (!valuePriced || sideWithoutDecimals) {
       if (unpricedAck !== true) {
-        console.warn('[PRICE-GUARD] Unpriceable trade (no DefiLlama/Chainlink coverage on either side) — acknowledgement required (409)')
+        console.warn('[PRICE-GUARD] Unpriceable trade (no DefiLlama/Chainlink coverage on either side, or a side without price or decimals) — acknowledgement required (409)')
         return {
           ok: false,
           status: 409,
@@ -173,10 +221,11 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
       console.warn('[PRICE-GUARD] Unpriceable trade acknowledged by the user (unpricedAck) — proceeding without value-based limits; SC-04 / R1 / on-chain minimum output unchanged')
     }
 
+    // [goal 145b] Only an acknowledged unpriceable pair gets here without decimals on both sides; the side without them has
+    // no reference price, so there is no deviation to compute (main's check returned nothing for such a pair either).
+    if (decIn === null || decOut === null) return { ok: true, oracle }
+
     try {
-      const { decIn, decOut } = await decimalsReady
-      // [SEC-12] No decimals for a side: the deviation cannot be computed, which is an oracle error (below).
-      if (decIn === null || decOut === null) throw new Error('token decimals unavailable')
       const priceCheck = await validateSwapPrice({
         tokenIn: src,
         tokenOut: dst,
@@ -221,17 +270,7 @@ export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckRes
       // [INT-01] For high-value swaps, oracle failures are blocking
       if (estimatedValueUsd > HIGH_VALUE_THRESHOLD_USD) {
         console.warn('[PRICE-GUARD] Oracle error on high-value swap, blocking:', oracleErr)
-        return {
-          ok: false,
-          status: 422,
-          body: {
-            error: 'Price validation unavailable for high-value swap. Please try again.',
-            // [ADR-026 / A73 S-1] additive, for the keeper: OUR oracle is down ⇒ infra, not the order
-            code: 'ORACLE_UNAVAILABLE',
-            priceGuard: true,
-            blocked: true,
-          },
-        }
+        return oracleUnavailable()
       }
       // Small swaps: fail-open (original behaviour)
       console.warn('[PRICE-GUARD] Oracle error (non-blocking):', oracleErr)

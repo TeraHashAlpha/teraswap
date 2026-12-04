@@ -4,9 +4,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-const mockFetchErc20Decimals = vi.fn()
+// [goal 145b] The on-chain read is readErc20Decimals (no range check of its own: this module applies 0 to 36).
+const mockReadErc20Decimals = vi.fn()
 vi.mock('./chainlink', () => ({
-  fetchErc20Decimals: (...args: unknown[]) => mockFetchErc20Decimals(...args),
+  readErc20Decimals: (...args: unknown[]) => mockReadErc20Decimals(...args),
 }))
 
 import {
@@ -15,6 +16,8 @@ import {
   _clearTokenDecimalsCache,
   DECIMALS_CACHE_MAX,
   DECIMALS_READ_TIMEOUT_MS,
+  DECIMALS_MIN,
+  DECIMALS_MAX,
 } from './token-decimals'
 import { GENERATED_TOKEN_CATALOG } from './chains/token-catalog.generated'
 
@@ -25,7 +28,7 @@ const NOT_IN_ANY_CATALOG = '0x00000000000000000000000000000000DeaDBeef'
 
 beforeEach(() => {
   _clearTokenDecimalsCache()
-  mockFetchErc20Decimals.mockReset()
+  mockReadErc20Decimals.mockReset()
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -37,7 +40,7 @@ describe('resolveTokenDecimals', () => {
     for (const chainId of [1, 8453, 42161]) {
       expect(await resolveTokenDecimals(NATIVE, chainId)).toEqual({ decimals: 18, source: 'native' })
     }
-    expect(mockFetchErc20Decimals).not.toHaveBeenCalled()
+    expect(mockReadErc20Decimals).not.toHaveBeenCalled()
   })
 
   it('takes every catalog row of the chain from the catalog, with no read', async () => {
@@ -47,58 +50,72 @@ describe('resolveTokenDecimals', () => {
         expect(got.decimals, `${chain} ${row.symbol}`).toBe(row.address.toLowerCase() === NATIVE.toLowerCase() ? 18 : row.decimals)
       }
     }
-    expect(mockFetchErc20Decimals).not.toHaveBeenCalled()
+    expect(mockReadErc20Decimals).not.toHaveBeenCalled()
   })
 
   it('is chain-aware: the catalog of the swap chain, else a read on that chain', async () => {
     expect(await resolveTokenDecimals(MAINNET_USDC, 1)).toEqual({ decimals: 6, source: 'catalog' })
     expect(await resolveTokenDecimals(BASE_USDC, 8453)).toEqual({ decimals: 6, source: 'catalog' })
-    mockFetchErc20Decimals.mockResolvedValueOnce(9)
+    mockReadErc20Decimals.mockResolvedValueOnce(9)
     expect(await resolveTokenDecimals(BASE_USDC, 42161)).toEqual({ decimals: 9, source: 'chain' })
-    expect(mockFetchErc20Decimals).toHaveBeenCalledTimes(1)
-    expect(mockFetchErc20Decimals).toHaveBeenCalledWith(BASE_USDC.toLowerCase(), 42161)
+    expect(mockReadErc20Decimals).toHaveBeenCalledTimes(1)
+    expect(mockReadErc20Decimals).toHaveBeenCalledWith(BASE_USDC.toLowerCase(), 42161)
   })
 
   it('reads a token outside the catalog on-chain once, then serves it from the cache', async () => {
-    mockFetchErc20Decimals.mockResolvedValue(8)
+    mockReadErc20Decimals.mockResolvedValue(8)
     expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)).toEqual({ decimals: 8, source: 'chain' })
     expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG.toUpperCase().replace('0X', '0x'), 1)).toEqual({ decimals: 8, source: 'chain' })
-    expect(mockFetchErc20Decimals).toHaveBeenCalledTimes(1)
+    expect(mockReadErc20Decimals).toHaveBeenCalledTimes(1)
     // Another chain is another key.
     await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 8453)
-    expect(mockFetchErc20Decimals).toHaveBeenCalledTimes(2)
+    expect(mockReadErc20Decimals).toHaveBeenCalledTimes(2)
+  })
+
+  it('[goal 145b] takes an on-chain answer from 0 to 36 (0 is real); anything else is unavailable and is not cached', async () => {
+    expect([DECIMALS_MIN, DECIMALS_MAX]).toEqual([0, 36])
+    const addr = (i: number) => `0x${(0xd0c000 + i).toString(16).padStart(40, '0')}`
+    const answers: Array<[unknown, number | null]> = [[0, 0], [1, 1], [18, 18], [30, 30], [31, 31], [36, 36], [37, null], [255, null], [-1, null], [1.5, null], [Number.NaN, null], ['18', null], [null, null]]
+    for (const [i, [answer, expected]] of answers.entries()) {
+      mockReadErc20Decimals.mockResolvedValueOnce(answer)
+      const got = await resolveTokenDecimals(addr(i), 1)
+      expect(got, `on-chain answer ${String(answer)}`).toEqual(expected === null ? { decimals: null, source: 'unavailable' } : { decimals: expected, source: 'chain' })
+    }
+    // An out-of-range answer was not cached: the next request reads again.
+    mockReadErc20Decimals.mockResolvedValueOnce(6)
+    expect(await resolveTokenDecimals(addr(6), 1)).toEqual({ decimals: 6, source: 'chain' })
   })
 
   it('does not cache a failed read', async () => {
-    mockFetchErc20Decimals.mockResolvedValueOnce(null).mockResolvedValueOnce(12)
+    mockReadErc20Decimals.mockResolvedValueOnce(null).mockResolvedValueOnce(12)
     expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)).toEqual({ decimals: null, source: 'unavailable' })
     expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)).toEqual({ decimals: 12, source: 'chain' })
   })
 
   it('a read that rejects or throws is unavailable, never an exception', async () => {
-    mockFetchErc20Decimals.mockRejectedValueOnce(new Error('rpc down'))
+    mockReadErc20Decimals.mockRejectedValueOnce(new Error('rpc down'))
     expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)).toEqual({ decimals: null, source: 'unavailable' })
-    mockFetchErc20Decimals.mockImplementationOnce(() => { throw new Error('sync throw') })
+    mockReadErc20Decimals.mockImplementationOnce(() => { throw new Error('sync throw') })
     expect(await resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)).toEqual({ decimals: null, source: 'unavailable' })
   })
 
   it('is bounded in time: a read past the deadline is unavailable', async () => {
     vi.useFakeTimers()
-    mockFetchErc20Decimals.mockReturnValueOnce(new Promise(() => {}))
+    mockReadErc20Decimals.mockReturnValueOnce(new Promise(() => {}))
     const pending = resolveTokenDecimals(NOT_IN_ANY_CATALOG, 1)
     await vi.advanceTimersByTimeAsync(DECIMALS_READ_TIMEOUT_MS + 1)
     expect(await pending).toEqual({ decimals: null, source: 'unavailable' })
   })
 
   it('is bounded in size: the oldest read leaves when the cache is full', async () => {
-    mockFetchErc20Decimals.mockResolvedValue(18)
+    mockReadErc20Decimals.mockResolvedValue(18)
     const addr = (i: number) => `0x${i.toString(16).padStart(40, '0')}`
     for (let i = 1; i <= DECIMALS_CACHE_MAX + 1; i++) await resolveTokenDecimals(addr(i), 1)
-    expect(mockFetchErc20Decimals).toHaveBeenCalledTimes(DECIMALS_CACHE_MAX + 1)
+    expect(mockReadErc20Decimals).toHaveBeenCalledTimes(DECIMALS_CACHE_MAX + 1)
     await resolveTokenDecimals(addr(DECIMALS_CACHE_MAX + 1), 1) // newest: cached
-    expect(mockFetchErc20Decimals).toHaveBeenCalledTimes(DECIMALS_CACHE_MAX + 1)
+    expect(mockReadErc20Decimals).toHaveBeenCalledTimes(DECIMALS_CACHE_MAX + 1)
     await resolveTokenDecimals(addr(1), 1) // oldest: evicted, read again
-    expect(mockFetchErc20Decimals).toHaveBeenCalledTimes(DECIMALS_CACHE_MAX + 2)
+    expect(mockReadErc20Decimals).toHaveBeenCalledTimes(DECIMALS_CACHE_MAX + 2)
   })
 })
 

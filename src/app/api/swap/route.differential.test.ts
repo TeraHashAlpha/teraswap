@@ -85,7 +85,8 @@ vi.mock('@/lib/chainlink', () => ({
     if (v === 'throw') throw new Error('rpc down')
     return v == null ? null : { usd: v * (String(raw).length / 10), price: v, decimals: 0 }
   },
-  fetchErc20Decimals: async () => C.offCatalogDecimals,
+  // [goal 145b] token-decimals.ts reads through readErc20Decimals; on main nothing calls it (the golden is unaffected).
+  readErc20Decimals: async () => C.offCatalogDecimals,
 }))
 vi.mock('@/lib/chains/activation', () => ({ getChainStatus: () => C.chainStatus }))
 vi.mock('@/lib/chains/sequencer-check', async (importOriginal) => {

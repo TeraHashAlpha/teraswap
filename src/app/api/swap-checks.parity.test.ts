@@ -69,7 +69,7 @@ vi.mock('@/lib/chainlink', () => ({
     const v = S.link[t.toLowerCase()]
     return v == null ? null : { usd: v, price: 1, decimals: 0 }
   },
-  fetchErc20Decimals: async () => 9, // what the chain answers for OFF_CATALOG
+  readErc20Decimals: async () => 9, // what the chain answers for OFF_CATALOG (goal 145b: the raw read token-decimals.ts uses)
 }))
 vi.mock('@/lib/chains/activation', () => ({ getChainStatus: () => 'active' }))
 

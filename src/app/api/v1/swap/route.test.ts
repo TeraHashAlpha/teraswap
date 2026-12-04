@@ -67,6 +67,7 @@ vi.mock('@/lib/defillama', () => ({
 vi.mock('@/lib/chainlink', () => ({
   computeTokenAmountUsd: async () => null,
   fetchErc20Decimals: async () => null,
+  readErc20Decimals: async () => null, // [goal 145b] the read token-decimals.ts uses
 }))
 
 // ── Import route after mocks ─────────────────────────────

@@ -14,8 +14,8 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import registrations from '@/config/dca-feed-registrations.json'
-import { encodeFunctionData, encodeFunctionResult } from 'viem'
-import { fetchChainlinkPriceRaw, fetchHistoricalPrice, fetchErc20Decimals, computeTokenAmountUsd, getChainlinkFeed, getFeedStalenessSec, getFeedExpectation, chainlinkAggregatorAbi, evaluatePairOracle, _clearFeedIdentityCache, type PriceCheck } from './chainlink'
+import { encodeFunctionData, encodeFunctionResult, parseAbi } from 'viem'
+import { fetchChainlinkPriceRaw, fetchHistoricalPrice, fetchErc20Decimals, readErc20Decimals, computeTokenAmountUsd, getChainlinkFeed, getFeedStalenessSec, getFeedExpectation, chainlinkAggregatorAbi, evaluatePairOracle, _clearFeedIdentityCache, type PriceCheck } from './chainlink'
 import { getComposedFeed, getExchangeRatePair, getPreferredDirectUsdFeed } from './chains/chainlink-feeds'
 import { getRpcUrlForChain } from './adapters/shared'
 import { NATIVE_ETH, CHAINLINK_MAX_STALENESS_SEC } from './constants'
@@ -445,6 +445,45 @@ describe('chainlink — chain-aware RPC routing [SPRINT-9G G1]', () => {
     expect(result!.usd).toBeCloseTo(3000, 5) // 1 WETH * $3000 (captureRpc's fixed price answer)
     expect(urls.length).toBeGreaterThan(0)
     for (const u of urls) expect(u).toBe(getRpcUrlForChain(8453))
+  })
+})
+
+// [goal 145b] The raw decimals() read token-decimals.ts uses (it applies 0 to 36 itself); fetchErc20Decimals keeps 1 to 30.
+describe('chainlink — readErc20Decimals, the raw decimals() read [goal 145b]', () => {
+  const TOKEN = '0x00000000000000000000000000000000DeaDBeef'
+  const ERC20 = parseAbi(['function decimals() view returns (uint8)'])
+  function answerDecimals(answer: number | 'revert' | 'http-500' | 'empty'): string[] {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+      urls.push(String(url))
+      if (answer === 'http-500') return { ok: false, status: 500, json: async () => ({}) }
+      if (answer === 'revert') return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted' } }) }
+      const result = answer === 'empty' ? '0x' : encodeFunctionResult({ abi: ERC20, functionName: 'decimals', result: answer })
+      return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) }
+    }))
+    return urls
+  }
+
+  it('returns any uint8 answer, 0 included; fetchErc20Decimals still keeps only 1 to 30', async () => {
+    for (const [answer, inRange] of [[0, false], [1, true], [18, true], [30, true], [31, false], [36, false], [37, false], [255, false]] as const) {
+      answerDecimals(answer)
+      expect(await readErc20Decimals(TOKEN, 1), `raw ${answer}`).toBe(answer)
+      expect(await fetchErc20Decimals(TOKEN, 1), `bounded ${answer}`).toBe(inRange ? answer : null)
+    }
+  })
+
+  it('a revert, an empty answer or an RPC failure is null, never an exception', async () => {
+    for (const answer of ['revert', 'http-500', 'empty'] as const) {
+      answerDecimals(answer)
+      expect(await readErc20Decimals(TOKEN, 1), answer).toBeNull()
+      expect(await fetchErc20Decimals(TOKEN, 1), answer).toBeNull()
+    }
+  })
+
+  it('reads on the chain it is given', async () => {
+    const urls = answerDecimals(6)
+    await readErc20Decimals(TOKEN, 8453)
+    expect(urls).toEqual([getRpcUrlForChain(8453)])
   })
 })
 
