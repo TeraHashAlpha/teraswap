@@ -85,13 +85,13 @@ Source: `https://reference-data-directory.vercel.app/feeds-ethereum-mainnet-arbi
 | COMP / USD | `0xe7C53FFd03Eb6ceF7d208bC4C13446c76d1E5884` | 0x354a6da3fcde098f8389cad84b0182725c6c91de price | 3600 s | `comp-usd` (COMP/USD-RefPrice-DF-Arbitrum-001) | 3600 s | 5400 s | ok |
 | CRV / USD | `0xaebDA2c976cfd1eE1977Eac079B4382acb849325` | 0x11cdb42b0eb46d95f990bedd4695a6e3fa034978 price | 3600 s | `crv-usd` (CRV/USD-RefPrice-DF-Arbitrum-001) | 3600 s | 5400 s | ok |
 | DAI / USD | `0xc5C8E77B397E531B8EC06BFb0048328B30E9eCfB` | 0xda10009cbd5d07dd0cecc66161fc93d7c9000da1 price | 86400 s | `dai-usd` (DAI/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |
-| ETH / USD | `0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612` | 0x82af49447d8a07e3bd95bd0d56f35241523fbab1 price | 1755 s | `eth-usd` (ETH/USD-RefPrice-DF-Arbitrum-001) | 1755 s | 2633 s | ok |
+| ETH / USD | `0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612` | 0x82af49447d8a07e3bd95bd0d56f35241523fbab1 price | 1755 s | `eth-usd` (ETH/USD-RefPrice-DF-Arbitrum-001) | 1755 s | 2632 s | ok |
 | LDO / USD | `0xA43A34030088E6510FecCFb77E88ee5e7ed0fE64` | 0x13ad51ed4f1b7e9dc168d8a00cb3f4ddd85efa60 price | 86400 s | `ldo-usd` (LDO/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |
-| LINK / USD | `0x86E53CF1B870786351Da77A57575e79CB55812CB` | 0xf97f4df75117a78c1a5a0dbb814af92458539fb4 price | 1755 s | `link-usd` (LINK/USD-RefPrice-DF-Arbitrum-001) | 1755 s | 2633 s | ok |
+| LINK / USD | `0x86E53CF1B870786351Da77A57575e79CB55812CB` | 0xf97f4df75117a78c1a5a0dbb814af92458539fb4 price | 1755 s | `link-usd` (LINK/USD-RefPrice-DF-Arbitrum-001) | 1755 s | 2632 s | ok |
 | MAGIC / USD | `0x47E55cCec6582838E173f252D08Afd8116c2202d` | 0x539bde0d7dbd336b79148aa742883198bbf60342 price | 86400 s | `magic-usd` (MAGIC/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |
 | PENDLE / USD | `0x66853E19d73c0F9301fe099c324A1E9726953433` | 0x0c880f6761f1af8d9aa9c466984b80dab9a8c9e8 price | 86400 s | `pendle-usd` (PENDLE/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |
 | SUSHI / USD | `0xb2A8BA74cbca38508BA1632761b56C897060147C` | 0xd4d42f0b6def4ce0383636770ef773390d85c61a price | 86400 s | `sushi-usd` (SUSHI/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |
 | UNI / USD | `0x9C917083fDb403ab5ADbEC26Ee294f6EcAda2720` | 0xfa7f8980b0f1e64a2062791cc3b0871572f1f7f0 price | 86400 s | `uni-usd` (UNI/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |
-| USDC / USD | `0x50834F3163758fcC1Df9973b6e91f0F0F0434aD3` | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 price | 255 s | `usdc-usd` (USDC/USD-RefPrice-DF-Arbitrum-001) | 255 s | 383 s | ok |
-| USDT / USD | `0x3f3f5dF88dC9F13eac63DF89EC16ef6e7E25DdE7` | 0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9 price | 255 s | `usdt-usd` (USDT/USD-RefPrice-DF-Arbitrum-001) | 255 s | 383 s | ok |
+| USDC / USD | `0x50834F3163758fcC1Df9973b6e91f0F0F0434aD3` | 0xaf88d065e77c8cc2239327c5edb3a432268e5831 price | 255 s | `usdc-usd` (USDC/USD-RefPrice-DF-Arbitrum-001) | 255 s | 382 s | ok |
+| USDT / USD | `0x3f3f5dF88dC9F13eac63DF89EC16ef6e7E25DdE7` | 0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9 price | 255 s | `usdt-usd` (USDT/USD-RefPrice-DF-Arbitrum-001) | 255 s | 382 s | ok |
 | WBTC / USD | `0xd0C7101eACbB49F3deCcCc166d238410D6D46d57` | 0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f price | 86400 s | `wbtc-usd` (WBTC/USD-RefPrice-DF-Arbitrum-001) | 86400 s | 129600 s | ok |

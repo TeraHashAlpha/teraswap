@@ -57,9 +57,12 @@ function published(chainId: number, feed: string): number | null {
   const e = list.find((x) => (x.proxyAddress ?? '').toLowerCase() === f) ?? (agg ? list.find((x) => (x.contractAddress ?? '').toLowerCase() === agg) : undefined)
   return e?.heartbeat != null ? Number(e.heartbeat) : null
 }
+// CHANGED EXPECTATION (goal 145b, A116 low): WAS Math.round(hb * 1.5), NOW Math.floor(hb * 1.5). A PRICE IS NEVER ACCEPTED PAST
+// 1.5 x ITS HEARTBEAT: FOR A 255 s HEARTBEAT (ARBITRUM USDC/USD, USDT/USD) THE LIMIT IS 382 s, NOT 383 s; FOR 1755 s (ARBITRUM
+// ETH/USD) 2632 s, NOT 2633 s.
 const limitOf = (chainId: number, feed: string) => {
   const hb = published(chainId, feed)
-  return hb != null ? Math.round(hb * 1.5) : 3600
+  return hb != null ? Math.floor(hb * 1.5) : 3600
 }
 
 /** Answer per declared identity, so a composition and a direct feed price the same asset coherently. */
@@ -176,5 +179,16 @@ describe('price age: screen and server apply the one rule [goal 145]', () => {
     expect(await verdicts(1, USDC)).toEqual({ screen: true, server: true })
     serve([src.leg.address], 124_201)
     expect(await verdicts(1, USDC)).toEqual({ screen: false, server: false })
+  })
+
+  it('[goal 145b] 1.5 x a 255 s heartbeat is 382.5 s: priced at 382 s, refused at 383 s (never past the rule), on both sides', async () => {
+    const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831'
+    const src = resolveFeed(ARB_USDC, 42161) as { kind: 'single'; leg: { address: string } }
+    expect(src.kind).toBe('single')
+    expect(published(42161, src.leg.address)).toBe(255)
+    serve([src.leg.address], 382)
+    expect(await verdicts(42161, ARB_USDC)).toEqual({ screen: true, server: true })
+    serve([src.leg.address], 383)
+    expect(await verdicts(42161, ARB_USDC)).toEqual({ screen: false, server: false })
   })
 })

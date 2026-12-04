@@ -49,7 +49,8 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
   it('each row\'s limit is the one rule: 1.5 x the recorded heartbeat, else 60 minutes', () => {
     const rows = compareHeartbeats(collectConfiguredFeeds(), directories())
     for (const r of rows) {
-      expect(r.limitSec, `${r.chainId} ${r.description}`).toBe(r.recorded != null ? Math.round(r.recorded * 1.5) : CHAINLINK_MAX_STALENESS_SEC)
+      // CHANGED EXPECTATION (goal 145b): WAS Math.round, NOW Math.floor (never accept past 1.5 x the heartbeat: 255 s → 382 s).
+      expect(r.limitSec, `${r.chainId} ${r.description}`).toBe(r.recorded != null ? Math.floor(r.recorded * 1.5) : CHAINLINK_MAX_STALENESS_SEC)
       expect(r.limitSec).toBe(getFeedStalenessSec(r.feed))
     }
     expect(listRecordedHeartbeatFeeds()).toHaveLength(64)

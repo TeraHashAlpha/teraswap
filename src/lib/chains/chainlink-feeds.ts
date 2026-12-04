@@ -286,10 +286,13 @@ export const NO_HEARTBEAT_STALENESS_SEC = CHAINLINK_MAX_STALENESS_SEC
  * any feed. (Before: the screens fell back to 25 h, the server to 60 min.) The visible sentence is CHAINLINK_STALENESS_CLAIM
  * in src/config/product-claims.ts. NO loosening of the round-INTEGRITY guards (answer>0 / answeredInRound / startedAt):
  * those stay in validateRoundData; this only sets the staleness ceiling.
+ *
+ * [goal 145b] Rounded DOWN: an age (whole seconds) is accepted up to and including the result, so Math.round would accept
+ * 0.5 s past the rule for an odd heartbeat (255 s → 383 s, 1755 s → 2633 s); Math.floor never accepts past 1.5 x.
  */
 export function getFeedStalenessSec(feed: string): number {
   const hb = getFeedHeartbeatSec(feed)
-  return hb != null ? Math.round(hb * HEARTBEAT_STALENESS_FACTOR) : NO_HEARTBEAT_STALENESS_SEC
+  return hb != null ? Math.floor(hb * HEARTBEAT_STALENESS_FACTOR) : NO_HEARTBEAT_STALENESS_SEC
 }
 
 /** [SPRINT-9V V2] A composed USD price: token/USD = base(token/ETH) × quote(ETH/USD). */
