@@ -36,12 +36,19 @@ export interface AppliedRows {
   filled: Array<{ id: string; txHash: string; chainId?: number }>
 }
 
+/** No copy is held cancelled against a live row: the default of the two functions below. */
+const NONE: ReadonlySet<string> = new Set()
+
 /**
  * Overwrite each copy that has a server row with that row's status, fill count, tx hash, amount out, error and execution time,
- * whatever the copy said; a copy cancelled here keeps `cancelled` against a row that is still live (below). Copies with no row
- * in `rows` are left exactly as they were.
+ * whatever the copy said; a copy cancelled here keeps `cancelled` against a row that is still live only when its hash is in
+ * `keepCancelled` (below). Copies with no row in `rows` are left exactly as they were.
  */
-export function applyServerRows(prev: AutonomousOrder[], rows: readonly OrderRow[]): AppliedRows {
+export function applyServerRows(
+  prev: AutonomousOrder[],
+  rows: readonly OrderRow[],
+  keepCancelled: ReadonlySet<string> = NONE,
+): AppliedRows {
   if (rows.length === 0) return { orders: prev, filled: [] }
   const byHash = new Map(rows.map((r) => [r.order_hash, r]))
   const filled: AppliedRows['filled'] = []
@@ -49,12 +56,14 @@ export function applyServerRows(prev: AutonomousOrder[], rows: readonly OrderRow
   const next = prev.map((current) => {
     const row = byHash.get(current.orderHash)
     if (!row) return current
-    // A copy cancelled here takes its status only from a FINISHED row. confirmCancel writes `cancelled` once the cancel
-    // transaction is sent, and the row can stay live after that (cancelOrderInSupabase skips its PATCH without a read
-    // signature, and the keeper does not write `cancelled` back). Writing that live status over the copy would offer Cancel,
-    // and a second paid transaction, again. Its fill count and the other fields are still the server's.
-    const keepCancelled = current.status === 'cancelled' && !isServerFinished(row.status as string)
-    const status = keepCancelled ? current.status : mapDbStatus(row.status as string)
+    // [R2, A115 S-2] A copy cancelled here keeps `cancelled` against a LIVE row only when the chain says the order is cancelled
+    // (keepCancelled: useOrderEngine's chain read, chain-cancelled.ts; or a cancel this tab sent less than a minute ago, owner
+    // answer 3). confirmCancel writes `cancelled` once the wallet returns the transaction's hash, with no receipt, and the row can
+    // stay live after that (cancelOrderInSupabase skips its PATCH without a read signature, the keeper never writes `cancelled`):
+    // trusting the copy alone showed "Cancelled" for a cancel that never landed, while the keeper kept buying. Otherwise the
+    // live row wins, and Cancel is offered. Its fill count and the other fields are the server's either way.
+    const keep = current.status === 'cancelled' && !isServerFinished(row.status as string) && keepCancelled.has(current.orderHash)
+    const status = keep ? current.status : mapDbStatus(row.status as string)
     const executedAt = row.executed_at ? new Date(row.executed_at).getTime() : current.executedAt
     const same =
       current.status === status &&
@@ -75,10 +84,21 @@ export function applyServerRows(prev: AutonomousOrder[], rows: readonly OrderRow
 
 /**
  * The signed list read at load (and after "Sign to view") replaces the copies with the server's rows. The same rule as
- * applyServerRows holds there: a copy cancelled here keeps `cancelled` while its row is still live; the rest is the row's.
+ * applyServerRows holds there: a copy cancelled here keeps `cancelled` while its row is still live only when its hash is in
+ * `keepCancelled` (the chain confirmed it); the rest is the row's.
  */
-export function keepCancelledCopies(prev: readonly AutonomousOrder[], remote: AutonomousOrder[]): AutonomousOrder[] {
-  const cancelled = new Set(prev.filter((o) => o.status === 'cancelled').map((o) => o.orderHash))
+export function keepCancelledCopies(
+  prev: readonly AutonomousOrder[],
+  remote: AutonomousOrder[],
+  keepCancelled: ReadonlySet<string> = NONE,
+): AutonomousOrder[] {
+  const cancelled = new Set(prev.filter((o) => o.status === 'cancelled' && keepCancelled.has(o.orderHash)).map((o) => o.orderHash))
   if (cancelled.size === 0) return remote
   return remote.map((o) => (isLiveOrderStatus(o.status) && cancelled.has(o.orderHash) ? { ...o, status: 'cancelled' } : o))
+}
+
+/** [R2] The copies cancelled here whose server row is still live: the chain decides those (useOrderEngine). */
+export function cancelledAgainstLive(copies: readonly AutonomousOrder[], rows: readonly OrderRow[]): AutonomousOrder[] {
+  const live = new Set(rows.filter((r) => !isServerFinished(r.status as string)).map((r) => r.order_hash))
+  return copies.filter((o) => o.status === 'cancelled' && live.has(o.orderHash))
 }

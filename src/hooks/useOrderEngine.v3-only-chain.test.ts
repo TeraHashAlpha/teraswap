@@ -109,6 +109,9 @@ vi.mock('@/lib/order-engine', async () => {
     fetchActiveOrders: (...args: unknown[]) => mockFetchActiveOrders(...args),
     cancelOrderInSupabase: (...args: unknown[]) => mockCancelOrderInSupabase(...args),
     subscribeToOrders: (...args: unknown[]) => mockSubscribeToOrders(...args),
+    // [fix/dca-finished-order-shown-incomplete R2] The chain read (cancelledOrders / nonce via /api/rpc) is I/O like the rest:
+    // every order is live on chain here, so a cancel behaves exactly as before R2 (the review opens).
+    readChainCancelled: async (orders: ReadonlyArray<{ orderHash: string }>) => new Map(orders.map((o) => [o.orderHash, 'live'])),
     ORDER_POLL_INTERVAL_MS: 100,
   }
 })

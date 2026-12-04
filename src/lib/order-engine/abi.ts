@@ -259,6 +259,26 @@ export const ORDER_EXECUTOR_V3_ABI = [
     stateMutability: 'nonpayable',
     type: 'function',
   },
+  // [fix/dca-finished-order-shown-incomplete R2] Where V3 records a cancelled order, read-only: `cancelledOrders[orderHash]`
+  // (public mapping, TeraSwapOrderExecutorV3.sol:173, set by cancelOrder :639, checked :453) and, for a non-DCA order, the
+  // unordered nonce bit (isNonceUsed :661, set by invalidateUnorderedNonces :650 and by a fill :499, checked :377).
+  {
+    inputs: [{ name: '', type: 'bytes32' }],
+    name: 'cancelledOrders',
+    outputs: [{ name: '', type: 'bool' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
+    inputs: [
+      { name: 'owner', type: 'address' },
+      { name: 'nonce', type: 'uint256' },
+    ],
+    name: 'isNonceUsed',
+    outputs: [{ name: '', type: 'bool' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
   {
     anonymous: false,
     inputs: [

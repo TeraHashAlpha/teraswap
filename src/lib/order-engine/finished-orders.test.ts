@@ -4,7 +4,7 @@
  * the real routes, in src/hooks/useOrderEngine.finished-dca.test.ts and dca-finished-order.test.tsx (beside the v2 DCA card).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyServerRows, isServerFinished, keepCancelledCopies, mapDbStatus } from './finished-orders'
+import { applyServerRows, cancelledAgainstLive, isServerFinished, keepCancelledCopies, mapDbStatus } from './finished-orders'
 import { ALREADY_FINISHED_TITLE, alreadyFinishedMessage, alreadyFinishedToast, dcaProgressText, lastKnownProgress } from './finished-copy'
 import { fetchActiveOrders, fetchFinishedOrders, type OrderRow } from './supabase'
 import { ORDER_POLL_MAX_HASHES } from './read-auth'
@@ -51,20 +51,34 @@ describe('applyServerRows: the server row is the truth for status and fill count
     expect(r.orders[0]).toMatchObject({ status: 'cancelled', dcaExecuted: 1 })
   })
 
-  it('a copy cancelled here takes its status only from a FINISHED row (no second Cancel offered); its count is the row\'s', () => {
+  // CHANGED EXPECTATION (round 2, goal 154b R2, A115 S-2): A COPY CANCELLED HERE NO LONGER STAYS CANCELLED OVER A LIVE ROW ON ITS OWN
+  // WORD: ONLY WHEN ITS HASH IS IN `keepCancelled` (THE CHAIN SAID CANCELLED, OR THIS TAB'S CANCEL IS STILL TRUSTED). Otherwise the
+  // live row wins and Cancel is offered. Against a finished row the server wins either way (unchanged).
+  it('a copy cancelled here keeps `cancelled` over a LIVE row ONLY WHEN THE CHAIN CONFIRMED IT (keepCancelled); its count is the row\'s', () => {
     const cancelled = copy(1, { status: 'cancelled' })
-    expect(applyServerRows([cancelled], [row(1, 'active', 1)]).orders[0]).toMatchObject({ status: 'cancelled', dcaExecuted: 1, amountOut: '42' })
-    expect(applyServerRows([cancelled], [row(1, 'partially_filled', 2)]).orders[0]).toMatchObject({ status: 'cancelled', dcaExecuted: 2 })
-    expect(applyServerRows([cancelled], [row(1, 'executed', 3)]).orders[0]).toMatchObject({ status: 'filled', dcaExecuted: 3 })
+    const confirmed = new Set([hash(1)])
+    expect(applyServerRows([cancelled], [row(1, 'active', 1)], confirmed).orders[0]).toMatchObject({ status: 'cancelled', dcaExecuted: 1, amountOut: '42' })
+    expect(applyServerRows([cancelled], [row(1, 'partially_filled', 2)], confirmed).orders[0]).toMatchObject({ status: 'cancelled', dcaExecuted: 2 })
+    expect(applyServerRows([cancelled], [row(1, 'active', 1)]).orders[0]).toMatchObject({ status: 'active', dcaExecuted: 1 })
+    expect(applyServerRows([cancelled], [row(1, 'partially_filled', 2)], new Set([hash(9)])).orders[0]).toMatchObject({ status: 'partially_filled', dcaExecuted: 2 })
+    expect(applyServerRows([cancelled], [row(1, 'executed', 3)], confirmed).orders[0]).toMatchObject({ status: 'filled', dcaExecuted: 3 })
     expect(applyServerRows([cancelled], [row(1, 'cancelled', 1)]).filled).toEqual([])
   })
 
-  it('the signed list at load: the same rule (a cancelled copy stays over a live row; finished rows and others replace)', () => {
+  it('the signed list at load: the same rule (a cancelled copy stays over a live row ONLY WHEN THE CHAIN CONFIRMED IT; finished rows and others replace)', () => {
     const local = [copy(1, { status: 'cancelled' }), copy(2, { status: 'cancelled' }), copy(3)]
     const remote = [copy(1, { status: 'active' }), copy(2, { status: 'filled', dcaExecuted: 3 }), copy(3, { status: 'partially_filled', dcaExecuted: 2 })]
-    const merged = keepCancelledCopies(local, [{ ...remote[0], dcaExecuted: 2 }, remote[1], remote[2]])
+    const merged = keepCancelledCopies(local, [{ ...remote[0], dcaExecuted: 2 }, remote[1], remote[2]], new Set([hash(1), hash(2)]))
     expect(merged.map((o) => `${o.status} ${o.dcaExecuted}`)).toEqual(['cancelled 2', 'filled 3', 'partially_filled 2'])
+    const unconfirmed = keepCancelledCopies(local, [{ ...remote[0], dcaExecuted: 2 }, remote[1], remote[2]])
+    expect(unconfirmed.map((o) => `${o.status} ${o.dcaExecuted}`)).toEqual(['active 2', 'filled 3', 'partially_filled 2'])
     expect(keepCancelledCopies([copy(3)], remote)).toBe(remote)
+  })
+
+  it('cancelledAgainstLive: the copies cancelled here whose row is live (the ones the chain must decide)', () => {
+    const copies = [copy(1, { status: 'cancelled' }), copy(2, { status: 'cancelled' }), copy(3), copy(4, { status: 'cancelled' })]
+    const rows = [row(1, 'active', 1), row(2, 'executed', 3), row(3, 'active', 1)]
+    expect(cancelledAgainstLive(copies, rows).map((o) => o.id)).toEqual(['id-1'])
   })
 
   it('maps DB statuses as the hook always did; finished = the statuses the routes serve without a read signature', () => {

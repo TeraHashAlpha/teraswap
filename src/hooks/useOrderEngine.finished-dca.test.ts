@@ -38,6 +38,17 @@ const h = vi.hoisted(() => {
     db: null as unknown as ReturnType<typeof import('@/test-utils/finished-dca-fixture').makeFinishedDcaDb>,
     sign: null as unknown as ReturnType<typeof vi.fn<(args: Record<string, unknown>) => Promise<string>>>,
     write: vi.fn<(args: Record<string, unknown>) => Promise<string>>(async () => `0x${'ab'.repeat(32)}`),
+    // [R2] The chain behind getPublicClientForChain (the browser's /api/rpc path): what each executor says, and every read made.
+    chain: {
+      cancelled: new Set<string>(), // order hashes with cancelledOrders[hash] = true
+      invalidated: 0n, // v2 invalidatedNonces(owner)
+      usedNonces: new Set<string>(), // v3 isNonceUsed(owner, nonce), by nonce
+      mode: 'ok' as 'ok' | 'fail' | 'hang',
+      reads: [] as Array<{ chainId: number; at: number; calls: string[] }>,
+    },
+    // [R2] OWN_CANCEL_CHAIN_CHECK_MS (60 s) and CANCEL_CHECK_DEADLINE_MS (4 s) as the hook reads them; shortened by a case that needs it.
+    ownCancelMs: 60_000,
+    deadlineMs: 4_000,
   }
 })
 h.sign = vi.fn<(args: Record<string, unknown>) => Promise<string>>()
@@ -57,8 +68,26 @@ vi.mock('@/lib/order-engine', async () => {
     // Read at each use (the hook reads the binding when the poll effect runs): 60 s by default, so no tick lands inside a case
     // unless the case shortens it.
     get ORDER_POLL_INTERVAL_MS() { return h.interval },
+    get OWN_CANCEL_CHAIN_CHECK_MS() { return h.ownCancelMs },
+    get CANCEL_CHECK_DEADLINE_MS() { return h.deadlineMs },
   }
 })
+vi.mock('@/lib/chains/clients', () => ({
+  getPublicClientForChain: (chainId: number) => ({
+    multicall: async ({ contracts }: { contracts: Array<{ address: string; functionName: string; args: readonly unknown[] }> }) => {
+      const calls = contracts.map((c) => `${c.functionName}(${c.args.map(String).join(',')})@${c.address}`)
+      h.chain.reads.push({ chainId, at: performance.now(), calls })
+      if (h.chain.mode === 'fail') throw new Error('HTTP request failed')
+      if (h.chain.mode === 'hang') return new Promise(() => {})
+      return contracts.map((c) => {
+        if (c.functionName === 'cancelledOrders') return { status: 'success', result: h.chain.cancelled.has(String(c.args[0])) }
+        if (c.functionName === 'invalidatedNonces') return { status: 'success', result: h.chain.invalidated }
+        if (c.functionName === 'isNonceUsed') return { status: 'success', result: h.chain.usedNonces.has(String(c.args[1])) }
+        return { status: 'failure', error: new Error(`unexpected ${c.functionName}`) }
+      })
+    },
+  }),
+}))
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => h.db.client }))
 vi.mock('@/lib/kv-rate-limiter', async () => ({
   ...(await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')),
@@ -122,6 +151,13 @@ beforeEach(() => {
   h.net.offline = false
   h.net.seen = []
   h.write.mockClear()
+  h.chain.cancelled.clear()
+  h.chain.invalidated = 0n
+  h.chain.usedNonces.clear()
+  h.chain.mode = 'ok'
+  h.chain.reads = []
+  h.ownCancelMs = 60_000
+  h.deadlineMs = 4_000
   h.sign.mockReset()
   h.sign.mockImplementation(async (args) => {
     if (h.readPrompt === 'refuse') throw new Error('User rejected the request')
@@ -261,8 +297,13 @@ describe('the store never carries the display mark', () => {
   })
 })
 
+// CHANGED EXPECTATION (round 2, goal 154b R2, A115 S-2): ROUND 1 KEPT A LOCALLY CANCELLED COPY CANCELLED AGAINST A LIVE ROW ON THE
+// COPY'S WORD ALONE. IT NOW STAYS CANCELLED ONLY WHEN THE CHAIN SAYS THE ORDER IS CANCELLED (the executor's cancelledOrders flag,
+// set here); the cases where the chain says it is not, or cannot answer, are in the R2 block below.
 describe('a copy cancelled here while its row is still live (the cancel PATCH needs the read signature: supabase.ts cancelOrderInSupabase)', () => {
-  it('with the read signature: it stays cancelled (no Cancel offered again) and takes the row\'s fill count, 2 of 3', async () => {
+  beforeEach(() => { h.chain.cancelled.add(OWNERS_ORDER.hash) })
+
+  it('with the read signature: it stays cancelled (no Cancel offered again) and takes the row\'s fill count, 2 of 3, ONLY BECAUSE THE CHAIN SAYS CANCELLED', async () => {
     const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }])
     await until(() => expect(view.result.current.isLoading).toBe(false))
     await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('cancelled 2 of 3'))
@@ -273,7 +314,7 @@ describe('a copy cancelled here while its row is still live (the cancel PATCH ne
     view.unmount()
   })
 
-  it('without it: still cancelled, and its 1 of 3 is marked not refreshed (the public read finds no finished row)', async () => {
+  it('without it: still cancelled, and its 1 of 3 is marked not refreshed (the public read finds no finished row), ONLY BECAUSE THE CHAIN SAYS CANCELLED', async () => {
     h.readPrompt = 'refuse'
     const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }])
     await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true))
@@ -383,4 +424,148 @@ describe('R1 (A115 S-1): the stored list never loses an order another instance (
       b.unmount()
     },
   )
+})
+
+describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / nonce on the order\'s own executor, via /api/rpc)', () => {
+  /** The owner's order, cancelled here (the wallet returned a hash), while its row is still live at 2 of 3. */
+  const Z: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }
+  const readsOf = (hash: string) => h.chain.reads.filter((r) => r.calls.some((c) => c.includes(hash))).length
+  const byHashRequests = () => h.net.seen.filter((s) => s.route === 'by-hash').length
+
+  describe.each([['with', 'sign'], ['without', 'refuse']] as const)('%s the read signature', (_label, prompt) => {
+    beforeEach(() => { readPromptOnly(prompt) })
+    const liveCount = prompt === 'sign' ? 'active 2 of 3' : 'active 1 of 3' // without it, the live row cannot be seen
+
+    it('cancel hash returned, then never mined (flag false): the row is live and Cancel is offered; ONE chain read this load, one more after a reload', async () => {
+      h.interval = 40
+      const view = await start([Z])
+      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe(liveCount))
+      expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id) // Cancel offered
+      expect(pick(view.result.current.orders, Z.id)?.notRefreshed ?? false).toBe(prompt === 'refuse') // count unconfirmed without it
+      const from = byHashRequests()
+      await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(from + 3)) // several poll ticks later
+      expect(readsOf(Z.hash)).toBe(1)
+      expect(h.chain.reads[0].chainId).toBe(8453) // the order's own chain, its own (V3) executor; a v3 DCA: the hash flag only
+      expect(h.chain.reads[0].calls).toEqual([`cancelledOrders(${Z.hash})@0x686b4f812291F4De238E59ED00BA6dD6129e60a0`])
+      expect(progress(await storedCopy(Z.id))).toBe(liveCount)
+      expect(transactions()).toBe(0)
+      view.unmount()
+      await flushOrderWrites()
+      // A reload with the copy planted cancelled again: asked once more (one read per order per load).
+      await plantLocal([Z])
+      const again = renderHook(() => useOrderEngine())
+      await until(() => expect(progress(pick(again.result.current.orders, Z.id))).toBe(liveCount))
+      expect(readsOf(Z.hash)).toBe(2)
+      again.unmount()
+    })
+
+    it('cancel mined, row still live (flag true): Cancelled, no Cancel, no transaction', async () => {
+      h.chain.cancelled.add(Z.hash)
+      const view = await start([Z])
+      await until(() => expect(view.result.current.isLoading).toBe(false))
+      await until(() => expect(readsOf(Z.hash)).toBe(1))
+      expect(pick(view.result.current.orders, Z.id)?.status).toBe('cancelled')
+      expect(view.result.current.activeOrders).toEqual([])
+      expect(transactions()).toBe(0)
+      view.unmount()
+    })
+
+    it('chain read fails: the row is live, labelled as not refreshed, Cancel offered', async () => {
+      h.chain.mode = 'fail'
+      const view = await start([Z])
+      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe(liveCount))
+      await until(() => expect(pick(view.result.current.orders, Z.id)?.notRefreshed).toBe(true))
+      expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id)
+      view.unmount()
+    })
+
+    it('chain read never answers: after the deadline (owner answer 4: the same 4 s, shortened here) it counts as failed', async () => {
+      h.chain.mode = 'hang'
+      h.deadlineMs = 60
+      const view = await start([Z])
+      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe(liveCount))
+      expect(pick(view.result.current.orders, Z.id)?.notRefreshed).toBe(true)
+      expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id)
+      view.unmount()
+    })
+
+    it('a stale ACTIVE copy whose order the chain holds cancelled (cancelled elsewhere): Cancel asks nothing, sends nothing, says so', async () => {
+      h.chain.cancelled.add(Z.hash)
+      const view = await start([{ ...Z, local: { status: 'active', executed: 1 } }])
+      await until(() => expect(view.result.current.isLoading).toBe(false))
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(Z.id))
+      const before = { signatures: signatureRequests(), transactions: transactions() }
+      await act(async () => { await view.result.current.cancelOrder(Z.id) })
+      expect(view.result.current.pendingCancel).toBeNull()
+      await act(async () => { await view.result.current.confirmCancel() })
+      expect(signatureRequests() - before.signatures).toBe(0)
+      expect(transactions() - before.transactions).toBe(0)
+      expect(view.result.current.latestEvent).toEqual({
+        type: 'order_already_finished',
+        orderId: Z.id,
+        message: 'This order was already cancelled. Nothing was signed or sent.',
+      })
+      expect(pick(view.result.current.orders, Z.id)?.status).toBe('cancelled')
+      expect(view.result.current.activeOrders).toEqual([])
+      view.unmount()
+    })
+
+    it('a row the server holds finished needs no chain read (the server row is the truth for a finished order)', async () => {
+      const view = await start([{ ...Z, server: { status: 'executed', executed: 3 } }])
+      await until(() => expect(progress(pick(view.result.current.orders, Z.id))).toBe('filled 3 of 3'))
+      expect(h.chain.reads).toEqual([])
+      view.unmount()
+    })
+  })
+
+  describe('a cancel this tab sends (owner answer 3): trusted, then ONE chain read a minute after the hash (shortened here)', () => {
+    /** Live, 1 of 3, no read signature: the cancel's PATCH cannot be made (cancelOrderInSupabase gives up on the 401 list read). */
+    const L: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+
+    async function cancelHere() {
+      readPromptOnly('refuse')
+      h.interval = 40
+      h.ownCancelMs = 400
+      const view = await start([L])
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(L.id))
+      await act(async () => { await view.result.current.cancelOrder(L.id) })
+      expect(view.result.current.pendingCancel).not.toBeNull() // the chain said live: the review opens as before
+      const readsBefore = readsOf(L.hash)
+      let hashAt = 0
+      h.write.mockImplementationOnce(async () => { hashAt = performance.now(); return `0x${'ab'.repeat(32)}` })
+      await act(async () => { await view.result.current.confirmCancel() })
+      expect(transactions()).toBe(1)
+      expect(pick(view.result.current.orders, L.id)?.status).toBe('cancelled')
+      return { view, readsBefore, hashAt: () => hashAt }
+    }
+
+    it('never mined: Cancelled through several poll ticks with no chain read, then one read, and the row is live again with Cancel', async () => {
+      const { view, readsBefore, hashAt } = await cancelHere()
+      const from = byHashRequests()
+      await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(from + 3)) // poll ticks inside the minute
+      expect(readsOf(L.hash)).toBe(readsBefore) // not at the next poll
+      expect(pick(view.result.current.orders, L.id)?.status).toBe('cancelled')
+      const first = h.chain.reads.length
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.id)).toContain(L.id))
+      expect(readsOf(L.hash)).toBe(readsBefore + 1)
+      expect(h.chain.reads[first].at - hashAt()).toBeGreaterThanOrEqual(h.ownCancelMs - 1)
+      const after = byHashRequests()
+      await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(after + 3))
+      expect(readsOf(L.hash)).toBe(readsBefore + 1) // no further read this session
+      expect(transactions()).toBe(1)
+      view.unmount()
+    })
+
+    it('mined (flag true by then): stays Cancelled after its one read', async () => {
+      const { view, readsBefore } = await cancelHere()
+      h.chain.cancelled.add(L.hash)
+      await until(() => expect(readsOf(L.hash)).toBe(readsBefore + 1))
+      const after = byHashRequests()
+      await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(after + 3))
+      expect(pick(view.result.current.orders, L.id)?.status).toBe('cancelled')
+      expect(view.result.current.activeOrders).toEqual([])
+      expect(readsOf(L.hash)).toBe(readsBefore + 1)
+      view.unmount()
+    })
+  })
 })

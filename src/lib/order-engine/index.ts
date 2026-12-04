@@ -64,7 +64,10 @@ export type { BitmapPosition, InvalidationBatch } from './v3-nonce-bitmap'
 export { createOrderInSupabase, fetchUserOrders, fetchActiveOrders, fetchFinishedOrders, cancelOrderInSupabase } from './supabase'
 export type { OrderRow } from './supabase'
 // [fix/dca-finished-order-shown-incomplete] The server row is the truth for status and fill count (pure, unit-tested).
-export { ORDER_HASH_RE, mapDbStatus, isServerFinished, applyServerRows, keepCancelledCopies } from './finished-orders'
+export { ORDER_HASH_RE, mapDbStatus, isServerFinished, applyServerRows, keepCancelledCopies, cancelledAgainstLive } from './finished-orders'
+// [R2] "Cancelled" is the chain's fact: the executor's own record, read through /api/rpc.
+export { readChainCancelled, withDeadline, CANCEL_CHECK_DEADLINE_MS, OWN_CANCEL_CHAIN_CHECK_MS } from './chain-cancelled'
+export type { ChainCancelAnswer, ChainCancelReader } from './chain-cancelled'
 export { ALREADY_FINISHED_TITLE, alreadyFinishedMessage, alreadyFinishedToast, lastKnownProgress, dcaProgressText } from './finished-copy'
 // [AUDIT-W6 / W6-M-01] Per-session proof-of-ownership for active-order reads.
 // [A100 R2-1] The cache accessors and the two header names are NOT re-exported: read headers are built in one place

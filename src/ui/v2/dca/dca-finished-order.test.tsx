@@ -30,6 +30,26 @@ const w = vi.hoisted(() => {
     db: null as unknown as ReturnType<typeof import('@/test-utils/finished-dca-fixture').makeFinishedDcaDb>,
     sign: null as unknown as ReturnType<typeof vi.fn<(args: Record<string, unknown>) => Promise<string>>>,
     write: null as unknown as ReturnType<typeof vi.fn<(args: Record<string, unknown>) => Promise<string>>>,
+    // [R2] What the order's executor says (cancelledOrders[hash]) behind getPublicClientForChain(...).multicall, the browser's /api/rpc.
+    chain: { cancelled: new Set<string>(), mode: 'ok' as 'ok' | 'fail', reads: 0 },
+  }
+})
+vi.mock('@/lib/chains/clients', async (orig) => {
+  const actual = await orig<typeof import('@/lib/chains/clients')>()
+  return {
+    ...actual,
+    getPublicClientForChain: (chainId?: number) => ({
+      ...actual.getPublicClientForChain(chainId),
+      multicall: async ({ contracts }: { contracts: Array<{ functionName: string; args: readonly unknown[] }> }) => {
+        w.chain.reads += 1
+        if (w.chain.mode === 'fail') throw new Error('HTTP request failed')
+        return contracts.map((c) =>
+          c.functionName === 'cancelledOrders'
+            ? { status: 'success', result: w.chain.cancelled.has(String(c.args[0])) }
+            : { status: 'failure', error: new Error(`unexpected ${c.functionName}`) },
+        )
+      },
+    }),
   }
 })
 
@@ -188,6 +208,9 @@ beforeEach(() => {
   w.readPrompt = 'refuse'
   w.net.offline = false
   w.net.seen = []
+  w.chain.cancelled.clear()
+  w.chain.mode = 'ok'
+  w.chain.reads = 0
   w.write = vi.fn(async () => `0x${'ab'.repeat(32)}`)
   w.sign = vi.fn(async (args: Record<string, unknown>) => {
     if (w.readPrompt === 'refuse') throw new Error('User rejected the request')
@@ -255,5 +278,51 @@ describe.each<Tree>(['v1', 'v2'])('%s DCA > Positions, the owner\'s order (no re
     expect(rowText(tree)).not.toContain('Completed')
     expect(w.sign).not.toHaveBeenCalled()
     expect(w.write).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * [R2, A115 S-2] "Cancelled" is the chain's fact. The owner pressed Cancel on a live order and the wallet returned the transaction's
+ * hash (the copy says cancelled, 1 of 3); the server row is still live (the keeper never writes `cancelled`). No read signature, as
+ * the owner's session: the live row cannot be seen, so its count is the copy's, labelled (owner answer 2).
+ */
+describe.each<Tree>(['v1', 'v2'])('%s DCA > Positions, R2: a copy cancelled here against a live row', (tree) => {
+  const CANCELLED_HERE: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'cancelled', executed: 1 } }
+
+  it('cancel never mined (cancelledOrders false): the row is live, labelled, Cancel offered, and Cancel opens the review', async () => {
+    await plant([CANCELLED_HERE])
+    mount(tree)
+    openPositions(tree)
+    await until(() => expect(cancelButton(tree)).not.toBeNull())
+    await until(() => expect(rowText(tree)).toContain(LAST_KNOWN_1_OF_3))
+    expect(rowText(tree)).not.toContain('Cancelled')
+    expect(w.chain.reads).toBe(1)
+    await act(async () => { fireEvent.click(cancelButton(tree)!) })
+    await until(() => expect(cancelReviewOpen(tree)).toBe(true)) // a live order can always be cancelled
+    expect(w.write).not.toHaveBeenCalled() // the review only: nothing is sent before Confirm
+  })
+
+  it('cancel mined, row still live (cancelledOrders true): Cancelled, no Cancel, no second transaction', async () => {
+    await plant([CANCELLED_HERE])
+    w.chain.cancelled.add(CANCELLED_HERE.hash)
+    mount(tree)
+    openPositions(tree)
+    await until(() => expect(w.chain.reads).toBe(1))
+    await until(() => expect(rowText(tree)).toContain('Cancelled'))
+    expect(rowText(tree)).toContain('1 of 3 buys')
+    expect(cancelButton(tree)).toBeNull()
+    expect(w.write).not.toHaveBeenCalled()
+    // The only signature asked for is the read signature every load asks for (refused here): no cancel proof, no new prompt.
+    expect(w.sign.mock.calls.map(([a]) => a.primaryType)).toEqual(['OrdersReadAccess'])
+  })
+
+  it('the chain read fails: the row is live, labelled as not refreshed, Cancel offered', async () => {
+    await plant([CANCELLED_HERE])
+    w.chain.mode = 'fail'
+    mount(tree)
+    openPositions(tree)
+    await until(() => expect(cancelButton(tree)).not.toBeNull())
+    await until(() => expect(rowText(tree)).toContain(LAST_KNOWN_1_OF_3))
+    expect(rowText(tree)).not.toContain('Cancelled')
   })
 })

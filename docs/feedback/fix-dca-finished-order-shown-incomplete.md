@@ -52,7 +52,7 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
 
 ## Checklist (round 2)
 - [x] R1 the store never loses an order: read-modify-write by id inside enqueueWrite; two-instance test, with and without the signature
-- [ ] R2 "Cancelled" is the chain's fact (load, poll, before a cancel review, 60 s after this tab's own cancel)
+- [x] R2 "Cancelled" is the chain's fact (load, poll, before a cancel review, 60 s after this tab's own cancel)
 - [ ] R3 Cancel All hook tests (only finished, mixed, finished-read unreachable)
 - [ ] R4 the label tested on DCAOrderCard, OrderDashboard, DcaHistoryRow, OrdersTab
 - [ ] R5 4 s deadline, busy state, clicks ignored while a pre-cancel read is in flight
@@ -70,3 +70,16 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
    next 10 s poll). Cancelled on chain: stays Cancelled. Not cancelled, or the read failed: the row goes live again with Cancel
    offered, as in R2.1. No further read for it this session; the next load reads once as usual.
 4. The load-time chain read has the same 4 s deadline as the pre-cancel reads.
+
+## Notes as I go (round 2)
+- R2 CHANGED EXPECTATIONS (in CAPITALS in the test files too): `finished-orders.test.ts` "a copy cancelled here keeps `cancelled`
+  over a LIVE row ONLY WHEN THE CHAIN CONFIRMED IT" and "the signed list at load ... ONLY WHEN THE CHAIN CONFIRMED IT" (round 1 kept
+  it on the copy's word); `useOrderEngine.finished-dca.test.ts` "a copy cancelled here while its row is still live": both cases now
+  run with the chain's flag set and are titled "ONLY BECAUSE THE CHAIN SAYS CANCELLED". The other R2 cases are new.
+- R2 test harness, no assertion changed: `useOrderEngine.test.ts` and `useOrderEngine.v3-only-chain.test.ts` stub every I/O call of
+  `@/lib/order-engine`; the new chain read is one more, stubbed there as "live on chain" (so a cancel opens its review as before).
+  Unstubbed, the first cancel case waited the 4 s deadline on a real `/api/rpc` call (fake timers in v3-only-chain: forever), timed
+  out at 5 s, and the leaked `act()` failed the next 42 / 12 cases with `result.current` null.
+- rpc-budget: 36/36 unchanged. No budgeted state holds a copy cancelled here or presses Cancel, so R2 adds 0 there. Otherwise: at
+  most one eth_call per chain per load (only when a copy cancelled here faces a live row, or has no finished row and no read
+  signature), one per chain per Cancel / Cancel All click, and one per chain 60 s after this tab's own cancel.
