@@ -13,14 +13,14 @@ Goal 145: SEC-11 and SEC-12 from A85 (`audits/A85-security-checklist-2026-11-17-
 - [x] 3b. Generated feed table with a source per feed; check script, report-only CI job (ced7317e)
 - [x] 3c. Effect: old and new limit per feed and side; tokens that gain or lose a price (one public read)
 - [x] Tests fail on origin/main first; mutants killed
-- [x] Verify: run 1 (ced7317e) red on one CodeQL alert in my script, fixed (3f4c3139); run 2 (3f4c3139) PASS. Compare link below
+- [x] Verify: run 1 (ced7317e) red on one CodeQL alert in my script, fixed (3f4c3139); run 2 (3f4c3139) PASS; run 3 (2e10c6c6, comment fix) PASS. Compare link below
 
 ## Evidence
 1. SEC-11 (f34f8632: `v1/swap/route.ts` calls neither `isKnownSwapSelector` nor `validateSwapPrice`): `src/lib/swap-checks.ts:63` `runSwapChecks`,
    called by `swap/route.ts:224` and `v1/swap/route.ts:521`; `swap-checks.parity.test.ts` (3, 300 seeded scenarios) 3/3 fail on f34f8632. SEC-12
    (f34f8632 `swap/route.ts:72-73,298-299,351-352` priced with request decimals): `token-decimals.ts:64`, `swap-checks.ts:98-105,179`;
    `swap/route.decimals.test.ts` 8/8 fail on f34f8632, `token-decimals.test.ts` (9) fails there at import (no module). Price age:
-   `chainlink-feeds.ts:232-257` (24 heartbeats), `:276-292` (one rule), `chainlink.ts:376`, 25 h gone from `useChainlinkPrice.ts` (3), `useDepegCheck.ts:127-128`;
+   `chainlink-feeds.ts:233-258` (24 heartbeats), `:277-293` (one rule), `chainlink.ts:376`, 25 h gone from `useChainlinkPrice.ts` (3), `useDepegCheck.ts:127-128`;
    `price-age-agreement.test.ts` (3, 400 seeded token x age cases) 3/3 fail on f34f8632 (`age 3601s, limit 3600s: { screen: true, server: false }`);
    `scripts/chainlink-heartbeats/lib.test.ts` (9). CHANGED EXPECTATION, 5 tests, all red on f34f8632: `chainlink.test.ts` 2 (ETH/USD limit
    3600 → 5400 s), `chainlink-feeds.test.ts` 1 (ETH/USD, BTC/USD heartbeat null → 3600), `product-claims.test.ts` 1 (sentence),
@@ -31,10 +31,25 @@ Goal 145: SEC-11 and SEC-12 from A85 (`audits/A85-security-checklist-2026-11-17-
    ORACLE_UNAVAILABLE 24), 429 x63, 502 x55, 503 x41.
 3. E3: 64 feeds, published heartbeat and directory entry each; 25 limits move (mainnet), screen = server on every feed. E3b: USDC, USDT, USDe, LUSD,
    BAL gain a server price; none loses one. `check.ts` live 2026-12-04: 65 rows, 64 equal, PEPE not listed, exit 0. 4. E4: one sentence, 4 surfaces.
-5. `agent-verify.sh --codeql`, two runs. Run 1 on ced7317e (load 4.48): all PASS but codeql FAIL, 1 new alert, js/http-to-file-access at
+5. `agent-verify.sh --codeql`, three runs. Run 1 on ced7317e (load 4.48): all PASS but codeql FAIL, 1 new alert, js/http-to-file-access at
    `scripts/chainlink-heartbeats/check.ts:41` (my `--write`); fixed in 3f4c3139 (no file write, plain-format directory text, +1 test). Run 2 on
-   3f4c3139 (load 2.16, last code commit): RESULT PASS, suite 12623/0, lint +0/+0, tsc, build, v1-css, parity 126, rpc-budget 36, codeql head 11 = base 11.
+   3f4c3139 (load 2.16): PASS. Run 3 on 2e10c6c6 (load 2.44, last code commit, a comment fix): RESULT PASS, suite 12623/0, lint +0/+0, tsc,
+   build, v1-css, parity 126, rpc-budget 36, codeql head 11 = base 11 (0 new).
    NOT verified: the four pages in a browser; CI (not polled; job `chainlink-heartbeats` never ran on GitHub); keeper (untouched, `--keeper` not run).
+
+## Goal inputs and premise check (no question asked: no premise was false)
+- A85 (architect pack) SEC-11 `v1/swap/route.ts:469-558` "runs neither the selector allow-list nor the oracle price check": TRUE on f34f8632
+  (0 calls). SEC-12 `swap/route.ts:298-299,:351-352` request decimals: TRUE. SEC-12 `orders/route.ts:746-747`: ALREADY FIXED on f34f8632
+  (on-chain `decimals()` at `:688`, `:751`): reported, not redone, as the goal says for a fixed finding.
+- `goals/145-details.md` facts, each TRUE on f34f8632: Ethereum 25 of 31 feeds without a recorded heartbeat; screens 25 h
+  (`useChainlinkPrice.ts:336`, `:407`, and `:429`); server 60 min; 14 of the 25 publish 23-24 h; the site's "older than 60 min" sentence.
+- `docs/feedback/docs-honest-claims-followups.md` feed table (read 2026-11-30) vs this branch's directory read (2026-12-04): the same 25
+  Ethereum fallback feeds, 3600 s x10, 82800 s x2, 86400 s x12, PEPE not listed; Ethereum 31 and Arbitrum 15 rows equal. Base 19 rows vs 17:
+  +1 cbETH-ETH exchange rate (read only by `useDepegCheck`, not a `resolveFeed` leg, so that recount skipped it), +1 `usdc-usd-svr` (no price
+  path reads it, see Edge case). Its open item, the comments saying mainnet majors and stablecoins update hourly: the header is
+  rewritten in ced7317e (`chainlink-feeds.ts:184-189`); the second one (`:218-222`, was "stablecoins (all 3600s, still omitted)") I found
+  only while writing this section, after run 2, and corrected in 2e10c6c6 (comment only), which got its own run (run 3).
+- These reads were done before the code (goal start, before compaction) and again at the end for this reconciliation (2026-12-04).
 
 ## Further reads (beyond the goal's list)
 `src/lib/swap-selectors.ts`, `src/lib/calldata-recipient.ts`, `src/lib/defillama.ts` (`validateSwapPrice`), `src/lib/chains/registry.ts`,
@@ -43,7 +58,7 @@ Goal 145: SEC-11 and SEC-12 from A85 (`audits/A85-security-checklist-2026-11-17-
 `src/ui/v2/__tests__/verification-checks-applied.test.ts`, `src/ui/v2/landing/landing.test.tsx`, `scripts/dca-feeds/directory.ts`,
 `.github/workflows/ci.yml`, `vitest.config.ts`, Chainlink's three directory JSON files.
 
-## Feedback — goal 145 (cf045b79, 6a02ea7a, ced7317e, 3f4c3139)
+## Feedback — goal 145 (cf045b79, 6a02ea7a, ced7317e, 3f4c3139, 2e10c6c6)
 
 ### Edge case
 - The adapter request on `/api/swap` still carries the caller's `srcDecimals` / `dstDecimals` (`swap/route.ts`, unchanged): only the price
