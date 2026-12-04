@@ -23,7 +23,8 @@ vi.hoisted(() => {
 vi.mock('@supabase/supabase-js', () => import('@/test-utils/orders-memory-db'))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })) }
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
+  return { ...actual, checkRateLimit: vi.fn(allow), checkRateLimitWithin: vi.fn(allow) } // [goal 150b R2.5]
 })
 vi.mock('@/lib/dca-freeze', () => ({ getDcaFreezeState: vi.fn(async () => ({ frozen: false })) }))
 vi.mock('@/lib/order-engine/token-on-chain', () => ({
@@ -66,6 +67,21 @@ const BENDABLE: [string, (v: unknown) => unknown][] = [
   ['priceFeed', () => '0x00000000000000000000000000000000000000f1'], ['expiry', (v) => String(BigInt(String(v)) + 7n)],
   ['nonce', () => '424242'], ['dcaInterval', () => '61'], ['dcaTotal', () => '364'],
 ]
+
+/**
+ * [goal 150b R5.1] The signed fields as route.ts's signedOrderData stores them (address/bytes32 as text, uint256 as a
+ * decimal string, uint8/uint16 as a number): for an order the route now refuses, what it would have stored.
+ */
+function signedFieldsAsStored(types: { readonly Order: readonly { readonly name: string; readonly type: string }[] }, m: Record<string, unknown>) {
+  const out: Record<string, string | number> = {}
+  for (const { name, type } of types.Order) {
+    const v = m[name] as string | number | bigint
+    if (type === 'address' || type === 'bytes32') out[name] = String(v)
+    else if (type === 'uint256') out[name] = BigInt(v).toString()
+    else out[name] = Number(BigInt(v))
+  }
+  return out
+}
 
 /** keccak256(abi.encode(TYPEHASH, fields...)) — the contracts' getOrderHash, written out independently. */
 function contractStyleHash(v3: boolean, m: Record<string, unknown>): Hex {
@@ -160,7 +176,7 @@ afterAll(() => {
 describe('order_data differential: 300 seeded valid orders, the keeper\'s own builder, the contracts\' getOrderHash [A86 S-4/S-5]', () => {
   it('every stored row executes as the signed order: keeper struct hash = order_hash, signature recovers the owner; vectors for Foundry', async () => {
     const results: SetResult[] = []
-    const seen = { total: 0, byKey: {} as Record<string, number>, byVariant: {} as Record<string, number>, pinnedReplays: 0 }
+    const seen = { total: 0, byKey: {} as Record<string, number>, byVariant: {} as Record<string, number>, pinnedReplays: 0, refusedNeverExecutable: 0, refusedNoStoredRoute: 0 }
     for (const set of DIFFERENTIAL_SETS) {
       const v3 = set.version === 3
       const routers = Object.values(getWhitelistedRouters(set.chainId)).map((r) => r.address as `0x${string}`)
@@ -184,6 +200,31 @@ describe('order_data differential: 300 seeded valid orders, the keeper\'s own bu
 
         db.reset()
         const res = await post(body)
+        // [goal 150b R5.1] CHANGED EXPECTATION: A V2 NON-DCA ORDER SIGNED WITH A ZERO routerDataHash IS NOW REFUSED (400)
+        // AND NOTHING IS STORED: the v2 executor reverts RouterDataMismatch for it, so it could never execute. The vectors
+        // keep it: its struct enters the Foundry digest from the signed message (the server builds order_data from that
+        // same message, signedOrderData in route.ts), so OrderDataVectors.sol is unchanged.
+        // [goal 150c R2-1(a)] CHANGED EXPECTATION: A V2 NON-DCA ORDER WITH A REAL HASH AND NO STORED ROUTE (THE `absent`
+        // VARIANT: NO orderData) IS NOW REFUSED TOO (400, v3's sentence) AND NOTHING IS STORED: it was stored (201), and the
+        // keeper refused its pinned route at every attempt. Kept in the vectors exactly as the zero-hash ones.
+        const noStoredRoute = !v3 && f.orderType !== 2 && Boolean(f.routerData) && kind === 'absent'
+        if ((!v3 && f.orderType !== 2 && !f.routerData) || noStoredRoute) {
+          expect(res.status, where).toBe(400)
+          expect(res.json.error, where).toBe(noStoredRoute
+            ? 'Non-DCA orders must include the pinned calldata in orderData.routerData'
+            : 'Non-DCA orders must commit to a real routerDataHash — the executor rejects ZeroHash (RouterDataRequired), so such an order could never execute.')
+          expect(db.rows, where).toHaveLength(0)
+          const struct = keeperOrderStruct(asStored(signedFieldsAsStored(types, signedMessage)), false)
+          expect(contractStyleHash(false, struct), where).toBe(hash)
+          stored.push(hash)
+          digest = chainStep(digest, types.Order, struct)
+          seen.total += 1
+          if (noStoredRoute) seen.refusedNoStoredRoute += 1
+          else seen.refusedNeverExecutable += 1
+          const k = `${set.key}:${LABEL[f.orderType]}`
+          seen.byKey[k] = (seen.byKey[k] ?? 0) + 1
+          continue
+        }
         expect(res.status, `${where}: ${res.json.error}`).toBe(201)
         const row = db.rows[0]
         expect(row.order_hash, where).toBe(hash)
@@ -206,8 +247,9 @@ describe('order_data differential: 300 seeded valid orders, the keeper\'s own bu
           expect([pinned.ok, pinned.routerData], where).toEqual([true, f.routerData])
           seen.pinnedReplays += 1
         } else if (f.routerData) {
-          // No orderData, so no calldata to replay: the keeper refuses the pinned route (never rebuilds one), as before.
-          expect([pinned.pinned, pinned.ok], where).toEqual([true, false])
+          // [goal 150c R2-1(a)] CHANGED EXPECTATION: NEVER REACHED NOW. A non-DCA order without its stored route (no orderData,
+          // so no calldata to replay; the keeper refused the pinned route) used to be stored here: it is refused above.
+          expect.unreachable(`${where}: a non-DCA order without its stored route was stored (pinned ${pinned.pinned}, ok ${pinned.ok})`)
         }
 
         stored.push(row.order_hash as Hex)
@@ -225,6 +267,8 @@ describe('order_data differential: 300 seeded valid orders, the keeper\'s own bu
     for (const set of DIFFERENTIAL_SETS) for (const k of set.kinds) expect(seen.byKey[`${set.key}:${LABEL[k]}`], `${set.key} ${LABEL[k]}`).toBeGreaterThan(0)
     for (const v of ['official', 'absent', 'extra keys', 'bent', 'other spelling']) expect(seen.byVariant[v], v).toBeGreaterThan(0)
     expect(seen.pinnedReplays).toBeGreaterThan(0)
+    expect(seen.refusedNeverExecutable, 'the generator still makes v2 non-DCA orders with a zero hash').toBeGreaterThan(0)
+    expect(seen.refusedNoStoredRoute, 'the generator still makes v2 non-DCA orders with a real hash and no stored route').toBeGreaterThan(0)
 
     await expect(renderOrderDataVectors(results, NOW_S)).toMatchFileSnapshot(resolve(ROOT, 'contracts/order-engine/test/OrderDataVectors.sol'))
   }, 120_000)

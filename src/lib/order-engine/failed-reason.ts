@@ -33,6 +33,14 @@ export const FAILURE_REASON_LABELS: Record<string, string> = {
   // minimum output this order requires (its signed floor). The fix is a different order, not a retry.
   min_output_unreachable:
     'The minimum output this order requires could not be met by any available route after several automatic attempts. The minimum is above what the market can deliver. Any completed buys are kept and no further funds were moved. Cancel this order and re-create it with a realistic minimum.',
+  // [ADR-028] The keeper could not check the order on-chain: the token or price feed it names failed the
+  // read-only check three times in a row. Wording: owner, 2026-11-30.
+  unexecutable_token:
+    'The token or price feed of this order failed our on-chain check three times in a row, so the order was stopped. No funds moved.',
+  // [goal 150b R5.1] A non-DCA v2 order signed without its swap route (a zero routerDataHash): the executor refuses it on
+  // every attempt. Wording: owner, 2026-12-01.
+  route_not_committed:
+    'This order was created without the swap route it must use, so it could never execute. It was stopped. No funds moved.',
 }
 
 export function failedOrderReason(error: string | null | undefined): string {

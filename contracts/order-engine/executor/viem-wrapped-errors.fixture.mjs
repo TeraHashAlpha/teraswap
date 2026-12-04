@@ -239,6 +239,21 @@ export async function startRpcStub() {
       }
       throw new Error("writeContract did not throw")
     },
+    /**
+     * [ADR-028 / untrusted-scan.js] The error thrown by a RAW publicClient.call (one eth_call, optional gas
+     * limit) when `eth_call` answers `spec`: the shape the scan's single ask sees (no ABI, so viem cannot
+     * guess a revert from a provider-internal error).
+     */
+    async callError(spec, { gas = 300_000n, data = "0x12345678" } = {}) {
+      current = { spec, failAt: "eth_call" }
+      const timeout = spec.hang ? 40 : 5_000
+      try {
+        await publicClient(timeout).call({ to: EXECUTOR, data, gas })
+      } catch (err) {
+        return err
+      }
+      throw new Error("call did not throw")
+    },
     async stop() {
       for (const s of sockets) s.destroy()
       server.close()

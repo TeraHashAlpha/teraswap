@@ -16,7 +16,8 @@ vi.hoisted(() => {
 })
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
-  return { ...actual, checkRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })) }
+  const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })
+  return { ...actual, checkRateLimit: vi.fn(allow), checkRateLimitWithin: vi.fn(allow) } // [goal 150b R2.5]
 })
 vi.mock('@/lib/dca-freeze', () => ({ getDcaFreezeState: vi.fn(async () => ({ frozen: false })) }))
 vi.mock('@/lib/order-engine/token-on-chain', () => ({
@@ -63,7 +64,12 @@ async function signedBody(salt: string) {
 }
 
 type Mode = 'empty' | 'hang' | '503' | 'retry-after-5'
-const seen = { lookups: [] as { url: URL; signal: AbortSignal | null | undefined }[], inserts: 0 }
+const seen = {
+  lookups: [] as { url: URL; signal: AbortSignal | null | undefined }[],
+  inserts: 0,
+  /** [goal 150b R2] The creation function's calls: the arguments the real client sent, and whether a signal came with them. */
+  creations: [] as { args: Record<string, unknown>; signal: AbortSignal | null | undefined }[],
+}
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
 
@@ -87,9 +93,12 @@ function stubPostgrest(mode: Mode) {
         signal.addEventListener('abort', () => reject(signal.reason))
       })
     }
-    if (url.pathname === '/rest/v1/orders' && method === 'POST') {
+    // [goal 150b R2] The insert is the creation function, through the real postgrest-js rpc().
+    if (url.pathname === '/rest/v1/rpc/create_order_within_ceilings' && method === 'POST') {
       seen.inserts += 1
-      return Promise.resolve(json({ id: 'row-1', ...JSON.parse(String(init?.body)) }, 201))
+      const args = JSON.parse(String(init?.body)) as { p_order: Record<string, unknown> }
+      seen.creations.push({ args, signal: init?.signal })
+      return Promise.resolve(json({ order: { id: 'row-1', ...args.p_order } }, 200))
     }
     throw new Error(`unexpected request ${method} ${url}`)
   })
@@ -105,6 +114,7 @@ async function post(body: unknown) {
 beforeEach(() => {
   seen.lookups.length = 0
   seen.inserts = 0
+  seen.creations.length = 0
   vi.stubEnv('SUPABASE_URL', 'https://fake.supabase.co')
   vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fake-service-role-key')
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -138,13 +148,25 @@ describe('R2-3: the signature lookup answers within its deadline, fail closed', 
 })
 
 describe('R2-4: the query the real client sends', () => {
-  it('select=id, wallet=eq.<lower-cased wallet>, or=(the 4 signature texts, ilike), limit=1, with a signal; then the insert', async () => {
+  // [ADR-028 / goal 150 details C] CHANGED EXPECTATION: THE ROUTE NOW SENDS THREE READS BEFORE THE INSERT, NOT ONE.
+  // THE FIRST IS THE SIGNATURE LOOKUP, UNCHANGED (every assertion on it below is the one that was here). THE
+  // SECOND AND THIRD ARE THE TWO CEILING READS, asserted here as the real client sends them.
+  // [goal 150b R2] CHANGED EXPECTATION AGAIN: ONE READ (THE SIGNATURE LOOKUP, UNCHANGED), THEN ONE CALL OF THE CREATION
+  // FUNCTION create_order_within_ceilings, WHICH COUNTS AND INSERTS UNDER ITS LOCKS (THE TWO CEILING READS ARE GONE).
+  // Asserted as the real client sends it: the row, no class (the chain is far from 400 live orders), a signal.
+  it('select=id, wallet=eq.<lower-cased wallet>, or=(the 4 signature texts, ilike), limit=1, with a signal; then one call of the creation function', async () => {
     vi.stubGlobal('fetch', stubPostgrest('empty'))
     const body = await signedBody('query shape')
     const res = await post(body)
     expect(res.status).toBe(201)
     expect(seen.inserts).toBe(1)
     expect(seen.lookups).toHaveLength(1)
+    expect(seen.creations).toHaveLength(1)
+    const created = seen.creations[0]
+    expect(created.args.p_trust).toBeNull()
+    expect(created.args.p_trusted).toBeNull()
+    expect(created.args.p_order).toMatchObject({ wallet: account.address.toLowerCase(), chain_id: 8453, status: 'active' })
+    expect(created.signal).toBeInstanceOf(AbortSignal)
     const q = seen.lookups[0].url.searchParams
     expect(q.get('select')).toBe('id')
     expect(q.get('wallet')).toBe(`eq.${account.address.toLowerCase()}`)

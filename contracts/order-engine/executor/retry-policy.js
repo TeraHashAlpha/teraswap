@@ -35,6 +35,16 @@ export const FAILURE_REASON = {
   // order ef85438b: a signed floor ~1.59x above market, 516 reverts). The keeper stops trying
   // and records why; it NEVER cancels and never moves funds.
   MIN_OUTPUT_UNREACHABLE: "min_output_unreachable",
+  // [ADR-028 §4.3 / owner decision 6.c] An UNTRUSTED order whose own canExecute call ran out of gas or
+  // reverted under the scan's gas limit three times in a row, with the RPC healthy each time: the token or
+  // price feed the order names cannot be checked. Written by the scan (executor.js failUnexecutable), never
+  // by the failure ladder; the keeper stops asking and records why. It never cancels and never moves funds.
+  UNEXECUTABLE_TOKEN: "unexecutable_token",
+  // [goal 150b R5.1 / A114 S-5, owner 2026-12-01; goal 150c R2-1] A non-DCA order (v2 or v3) with no usable stored route
+  // (a zero hash, no stored routerData, or one that does not hash to the signed hash) can never execute. Creation refuses
+  // such an order now; one already stored is marked failed by the scan the first time it meets it (executor.js). Never
+  // cancels, never moves funds.
+  ROUTE_NOT_COMMITTED: "route_not_committed",
 }
 
 // ─── Miss CAUSE: infra vs order ───────────────────────────────────────────────────────────────
