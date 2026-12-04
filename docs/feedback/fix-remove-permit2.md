@@ -174,3 +174,10 @@ Docs commits:
 
 ### Test gap
 - The new guard scans `src/components`, `src/ui`, `src/app` except `src/app/api`, `src/hooks`, `src/lib` (except the post-execution validator), `src/config` and `public/`. A visitor-facing message written in an API route would not be caught.
+
+## Evidence — A113 S-1 (Last updated date), code 0ed3bac3
+- Before: `Last updated: November 16, 2026` · After: `Last updated: December 4, 2026` (LegalPage.tsx:27, LegalPageV2.tsx:26; the constant is shared by Privacy and Terms, v1 and v2; nothing else on either page changed).
+- Tests: no test pins the literal date; the v1/v2 parity test compares both rendered pages, both constants moved together, no assertion changed.
+- Merge origin/main 847af721 into the branch: ordinary merge (c5c63368), no conflicts; CLAUDE.md/AGENTS.md changed without conflict, no state-block regeneration needed.
+- Verify: `scripts/agent-verify.sh` once on 0ed3bac3, load 9.48 at start, clean tree: suite 12437/0 (589 files), lint-delta +0 errors, tsc 0, build ok, v1-css OK, v1v2-parity 123/0, rpc-budget 36/0; RESULT: PASS.
+- SHAs: code 0ed3bac3 (signed), merge c5c63368 (signed); compare https://github.com/TeraHashAlpha/teraswap/compare/main...fix/remove-permit2
