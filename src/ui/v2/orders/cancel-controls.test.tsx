@@ -4,9 +4,10 @@
  * (DcaOrdersList), over the fake engine (`../dca/dca-engine-fake`; the hook itself is covered by useOrderEngine.finished-dca.test.ts).
  *   R5 (A115 S-5): while a pre-cancel check is in flight, the control that was clicked (its order's Cancel, or Cancel All) is
  *   disabled and aria-busy, the others are not, and no text is added.
+ *   R6 (A115 S-8, M33): Cancel on an order already finished says "Nothing to cancel" and the owner's sentence (a toast).
  * The v2 DCA card's single Cancel is covered end to end by `../dca/dca-finished-order.test.tsx`.
  */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fake, resetFake } from '../dca/dca-engine-fake'
 import { A1, A4, NOW, PRICES } from '../dca/positions-fixtures'
@@ -86,5 +87,16 @@ describe('R5: the clicked control shows itself busy while its pre-cancel check i
     expect([...cancels().map(busy), busy(screen.getByTestId('orders-cancel-all'))]).toEqual([IDLE, IDLE, BUSY])
     rerender(<DcaOrdersList {...props} />)
     expect(document.querySelectorAll('[aria-busy]')).toHaveLength(0)
+  })
+})
+
+describe('R6 (M33): Cancel on an order already finished says so on the Orders tab', () => {
+  it('OrdersTab: Cancel Order on a finished order shows "Nothing to cancel" with the owner\'s sentence, once', async () => {
+    fake.orders = [A1]
+    fake.alreadyFinished = 'This order had already completed. Nothing was signed or sent.'
+    render(<OrdersTab />)
+    const cancel = rowCancel(A1.id)
+    await act(async () => { fireEvent.click(cancel) })
+    expect(v.toast).toEqual([{ type: 'info', title: 'Nothing to cancel', description: 'This order had already completed. Nothing was signed or sent.' }])
   })
 })

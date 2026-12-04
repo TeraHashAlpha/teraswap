@@ -31,6 +31,8 @@ export const fake = {
   readAuthDenied: false,
   /** [fix/dca-finished-order-shown-incomplete R5] The pre-cancel check in flight, as the real hook exposes it (an order id, 'all', null). */
   cancelChecking: null as string | null,
+  /** [R6] When set, Cancel / Cancel All answer as the real hook does for an order already finished: this message, nothing frozen. */
+  alreadyFinished: null as string | null,
 }
 
 export function resetFake() {
@@ -40,6 +42,7 @@ export function resetFake() {
   fake.isLoading = false
   fake.readAuthDenied = false
   fake.cancelChecking = null
+  fake.alreadyFinished = null
   fake.sign = async () => ({ event: { type: 'order_created', orderId: 'o1', orderHash: '0xhash' }, posted: true })
   fake.cancelOutcome = async (orderId) => ({ type: 'order_cancelled', orderId })
 }
@@ -108,6 +111,7 @@ export function useFakeOrderEngine() {
     fake.seq.push(['cancelOrder', orderId])
     const order = orders.find((o) => o.id === orderId)
     if (!order) return
+    if (fake.alreadyFinished) { setLatestEvent({ type: 'order_already_finished', orderId, message: fake.alreadyFinished }); return }
     const o = order.order
     const orderStruct = {
       owner: o.owner, tokenIn: o.tokenIn, tokenOut: o.tokenOut, amountIn: BigInt(o.amountIn.toString()), minAmountOut: BigInt((o.minAmountOut ?? 1n).toString()),
@@ -120,6 +124,7 @@ export function useFakeOrderEngine() {
 
   const cancelAllOrders = useCallback(async () => {
     fake.seq.push(['cancelAllOrders'])
+    if (fake.alreadyFinished) { setLatestEvent({ type: 'order_already_finished', orderId: 'all', message: fake.alreadyFinished }); return }
     const active = orders.filter((o) => o.status === 'active' || o.status === 'executing' || o.status === 'partially_filled')
     setPendingCancel({ action: 'invalidate', newNonce: null, v2AffectedOrders: [], v3Batches: [], v3DcaOrders: active.map((order) => ({ order, orderStruct: {} as OnChainOrder })), affectedOrders: active, skippedOrders: [], chainId: fake.chainId, account: fake.account })
   }, [orders])

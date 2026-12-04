@@ -56,7 +56,7 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
 - [x] R3 Cancel All hook tests (only finished, mixed, finished-read unreachable)
 - [x] R4 the label tested on DCAOrderCard, OrderDashboard, DcaHistoryRow, OrdersTab
 - [x] R5 4 s deadline, busy state, clicks ignored while a pre-cancel read is in flight
-- [ ] R6 S-6 address/chain changed after the await, S-7 asked hashes only, M16, M29 to M33
+- [x] R6 S-6 address/chain changed after the await, S-7 asked hashes only, M16, M29 to M33
 - [ ] Screenshots v1 and v2: cancel never mined; cancel mined with a live row
 - [ ] agent-verify --codeql ONCE on the last code commit; result here; push; compare link
 
@@ -93,3 +93,8 @@ origin/main first (a87311b9, ordinary signed merge, no conflict), then `npm ci`.
   OrdersTab Cancel All + row. Any Cancel / Cancel All click while a check is in flight is ignored by the hook (a ref, not the UI).
   The v2 test fake engine (`dca-engine-fake.tsx`) gained `cancelChecking` (null by default). A late server answer is dropped:
   the review already opened, and the poll reads the row again.
+- R6: S-6 is checked after the pre-cancel reads in Cancel and Cancel All against refs of the wallet and chain as they are now
+  (the closure holds the click's). S-7 filters in `fetchFinishedOrders` (supabase.ts, client side), so the poll's public read
+  and the pre-cancel read both keep only rows of hashes they asked about (case ignored). The hook test's wagmi mock now reads
+  `h.wallet` (address, chainId) so a case can switch them; the v2 fake engine gained `alreadyFinished` (Cancel answers as the
+  real hook does for a finished order). M32 (v2 DcaCard toast) is killed by `dca-finished-order.test.tsx` case 4.

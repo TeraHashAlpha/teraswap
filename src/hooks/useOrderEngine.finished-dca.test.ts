@@ -49,14 +49,16 @@ const h = vi.hoisted(() => {
     // [R2] OWN_CANCEL_CHAIN_CHECK_MS (60 s) and CANCEL_CHECK_DEADLINE_MS (4 s) as the hook reads them; shortened by a case that needs it.
     ownCancelMs: 60_000,
     deadlineMs: 4_000,
+    // [R6] The connected wallet and chain, switched by a case that needs it (Anvil #0 on Base otherwise).
+    wallet: { address: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266' as string | undefined, chainId: 8453 },
   }
 })
 h.sign = vi.fn<(args: Record<string, unknown>) => Promise<string>>()
 
 vi.mock('wagmi', () => ({
   useSwitchChain: () => ({ switchChainAsync: vi.fn().mockResolvedValue(undefined) }),
-  useAccount: () => ({ address: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266' }),
-  useChainId: () => 8453,
+  useAccount: () => ({ address: h.wallet.address }),
+  useChainId: () => h.wallet.chainId,
   useSignTypedData: () => ({ signTypedDataAsync: h.sign }),
   useWriteContract: () => ({ writeContractAsync: h.write }),
   useReadContract: () => ({ data: 7n, isLoading: false, refetch: vi.fn().mockResolvedValue({ data: 7n }) }),
@@ -158,6 +160,7 @@ beforeEach(() => {
   h.chain.reads = []
   h.ownCancelMs = 60_000
   h.deadlineMs = 4_000
+  h.wallet = { address: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', chainId: 8453 }
   h.sign.mockReset()
   h.sign.mockImplementation(async (args) => {
     if (h.readPrompt === 'refuse') throw new Error('User rejected the request')
@@ -753,6 +756,62 @@ describe('R5 (A115 S-5): the pre-cancel reads wait at most 4 s, then the review 
     expect(view.result.current.cancelChecking).toBeNull()
     expect(transactions()).toBe(0)
     vi.useRealTimers()
+    view.unmount()
+  })
+})
+
+describe('R6 (A115 S-6): the wallet or its chain changes while the pre-cancel reads are out: nothing opens, nothing is sent', () => {
+  const L: OrderSpec = { ...OWNERS_ORDER, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  const L2: OrderSpec = { id: 'be607182-93a4-4fb0-91c2-5d6e7f8091a2', hash: `0x${'f00d'.repeat(16)}`, owner: A, server: { status: 'active', executed: 1 }, local: { status: 'active', executed: 1 } }
+  /** Anvil/Hardhat default account #1 (public test key's address). */
+  const OTHER_WALLET = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+
+  /** The finished read (`status=`) waits for `release()`. */
+  function heldServer() {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+      if (new URL(String(input), 'http://localhost').searchParams.get('status')) await held
+      return inner(input, init)
+    }))
+    return () => act(async () => { release() })
+  }
+
+  it.each([
+    ['Cancel', 'wallet'], ['Cancel', 'chain'], ['Cancel All', 'wallet'], ['Cancel All', 'chain'],
+  ] as const)('%s, then the %s changes before the server answers', async (control, what) => {
+    readPromptOnly('refuse')
+    const view = await start([L, L2])
+    await until(() => expect(view.result.current.activeOrders.map((o) => o.id).sort()).toEqual([L.id, L2.id].sort()))
+    const release = heldServer()
+    let done!: Promise<void>
+    await act(async () => { done = control === 'Cancel' ? view.result.current.cancelOrder(L.id) : view.result.current.cancelAllOrders() })
+    if (what === 'wallet') h.wallet.address = OTHER_WALLET
+    else h.wallet.chainId = 1
+    view.rerender()
+    await release()
+    await act(async () => { await done })
+    expect(view.result.current.pendingCancel).toBeNull() // no review of the old wallet's / chain's order
+    expect(view.result.current.latestEvent?.type ?? null).not.toBe('order_already_finished')
+    expect(transactions()).toBe(0)
+    view.unmount()
+  })
+})
+
+describe('R6 (A115 S-8, M16): a heal by the public read never replays a completion for an old fill', () => {
+  it('copy active 1 of 3, server executed 3 of 3, no read signature: healed to 3 of 3 with no order_filled event', async () => {
+    readPromptOnly('refuse')
+    h.db = makeFinishedDcaDb([OWNERS_ORDER])
+    await plantLocal([OWNERS_ORDER])
+    const events: unknown[] = []
+    const view = renderHook(() => {
+      const engine = useOrderEngine()
+      events.push(engine.latestEvent)
+      return engine
+    })
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('filled 3 of 3'))
+    expect(events.filter((e) => (e as { type?: string } | null)?.type === 'order_filled')).toEqual([])
     view.unmount()
   })
 })

@@ -233,13 +233,17 @@ export async function fetchFinishedOrders(
   const rows: OrderRow[] = []
   if (hashes.length === 0) return { rows, answered: true }
   const status = [...PUBLIC_ORDER_STATUSES].join(',')
+  // [R6, A115 S-7] Only rows of the hashes asked about: a row for any other hash never decides (or blocks) a Cancel.
+  const asked = new Set(hashes.map((h) => h.toLowerCase()))
   try {
     for (let i = 0; i < hashes.length; i += ORDER_POLL_MAX_HASHES) {
       const res = await fetch(`/api/orders?wallet=${wallet}&hashes=${hashes.slice(i, i + ORDER_POLL_MAX_HASHES).join(',')}&status=${status}`)
       if (!res.ok) return { rows, answered: false }
       const json = await res.json()
       if (json.error) return { rows, answered: false }
-      rows.push(...((json.orders ?? []) as OrderRow[]).filter((r) => PUBLIC_ORDER_STATUSES.has(r.status as string)))
+      rows.push(...((json.orders ?? []) as OrderRow[]).filter(
+        (r) => PUBLIC_ORDER_STATUSES.has(r.status as string) && typeof r.order_hash === 'string' && asked.has(r.order_hash.toLowerCase()),
+      ))
     }
     return { rows, answered: true }
   } catch {

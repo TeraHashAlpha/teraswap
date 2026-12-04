@@ -4,6 +4,7 @@
  * OrderDashboard, each over a mocked useOrderEngine (the hook itself is covered by useOrderEngine.finished-dca.test.ts).
  *   R5 (A115 S-5): while a pre-cancel check is in flight, the control that was clicked (its order's Cancel, or Cancel All) is
  *   disabled and aria-busy, the others are not, and no text is added.
+ *   R6 (A115 S-8, M29 to M31): the engine's `order_already_finished` event shows "Nothing to cancel" and the owner's sentence, once.
  * The v1 DCA screen (DCAPanel) is covered end to end by `dca-finished-order.test.tsx`, beside the v2 DCA card.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -187,5 +188,29 @@ describe('R5: the clicked control shows itself busy while its pre-cancel check i
     fireEvent.click(screen.getByRole('button', { name: /^Orders/ }))
     expect(document.querySelectorAll('[aria-busy]')).toHaveLength(0)
     expect(screen.getAllByRole('button', { name: /^Cancel/ }).every((b) => !(b as HTMLButtonElement).disabled)).toBe(true)
+  })
+})
+
+describe('R6 (M29 to M31): Cancel on an order already finished says so, on every v1 surface with a Cancel', () => {
+  const MESSAGE = 'This order had already completed. Nothing was signed or sent.'
+  const finished = (orderId: string): OrderEngineEvent => ({ type: 'order_already_finished', orderId, message: MESSAGE })
+  const NOTHING_TO_CANCEL = { type: 'info', title: 'Nothing to cancel', description: MESSAGE }
+
+  it.each([
+    ['LimitOrderPanel', () => <LimitOrderPanel />, [LIMIT_1]],
+    ['ConditionalOrderPanel', () => <ConditionalOrderPanel />, [SL_1]],
+    ['OrderDashboard', () => <OrderDashboard />, [LIMIT_1]],
+  ] as const)('%s: "Nothing to cancel" with the owner\'s sentence, once (a re-render does not replay it)', (_name, ui, orders) => {
+    useOrderEngineMock.mockReturnValue(engine([...orders], { latestEvent: finished(orders[0].id) }))
+    const { rerender } = renderWithProviders(ui())
+    expect(toastSpy.mock.calls).toEqual([[NOTHING_TO_CANCEL]])
+    rerender(ui())
+    expect(toastSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('control: any other event shows no "Nothing to cancel"', () => {
+    useOrderEngineMock.mockReturnValue(engine([LIMIT_1], { latestEvent: { type: 'order_cancelled', orderId: LIMIT_1.id } }))
+    renderWithProviders(<OrderDashboard />)
+    expect(toastSpy.mock.calls.filter(([t]) => (t as { title?: string }).title === 'Nothing to cancel')).toEqual([])
   })
 })

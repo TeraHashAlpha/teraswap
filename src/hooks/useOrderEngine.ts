@@ -818,6 +818,13 @@ export function useOrderEngine() {
   // the control that was clicked can show itself busy; any Cancel / Cancel All click while a check is in flight is ignored.
   const cancelCheckRef = useRef<string | null>(null)
   const [cancelChecking, setCancelChecking] = useState<string | null>(null)
+  // [R6, A115 S-6] The wallet and chain as they are now, for a click whose reads were still out when either changed.
+  const walletNowRef = useRef<{ address: string | undefined; chainId: number }>({ address, chainId })
+  useEffect(() => { walletNowRef.current = { address, chainId } }, [address, chainId])
+  const stillCurrent = useCallback((wallet: string, chain: number) => {
+    const now = walletNowRef.current
+    return !!now.address && now.address.toLowerCase() === wallet.toLowerCase() && now.chainId === chain
+  }, [])
   const beginCancelCheck = useCallback((key: string): boolean => {
     if (cancelCheckRef.current !== null) return false
     cancelCheckRef.current = key
@@ -1400,6 +1407,8 @@ export function useOrderEngine() {
     if (!beginCancelCheck(orderId)) return
     const [finished, onChain] = await Promise.all([refreshFinished(address, [order]), askChain(address, [order], true)])
       .finally(endCancelCheck)
+    // [R6, A115 S-6] The wallet or its chain changed while the reads were out: this click was the old one's; nothing opens.
+    if (!stillCurrent(address, chainId)) return
     if (finished.length > 0) {
       setLatestEvent({ type: 'order_already_finished', orderId, message: alreadyFinishedMessage(finished.map(r => r.status as string)) })
       return
@@ -1475,7 +1484,7 @@ export function useOrderEngine() {
       const errorMsg = err instanceof Error ? err.message.slice(0, 120) : 'Cancel failed'
       setLatestEvent({ type: 'order_error', orderId, error: errorMsg })
     }
-  }, [address, orders, chainId, orderExecutorV3, switchChainAsync, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck])
+  }, [address, orders, chainId, orderExecutorV3, switchChainAsync, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck, stillCurrent])
 
   // ── [CANCEL-REVIEW] Cancel ALL = Phase A: FREEZE the invalidate plan for review (NO tx) ──
   const cancelAllOrders = useCallback(async () => {
@@ -1492,6 +1501,7 @@ export function useOrderEngine() {
       refreshFinished(address, liveCopies),
       askChain(address, liveCopies.filter(o => (o.chainId ?? DEFAULT_CHAIN_ID) === chainId), true),
     ]).finally(endCancelCheck)
+    if (!stillCurrent(address, chainId)) return // [R6, A115 S-6] as in cancelOrder
     const finishedHashes = new Set(finished.map(r => r.order_hash))
     const chainCancelled = liveCopies
       .filter(o => !finishedHashes.has(o.orderHash) && onChain.get(o.orderHash) === 'cancelled')
@@ -1556,7 +1566,7 @@ export function useOrderEngine() {
       chainId,
       account: address,
     })
-  }, [address, orders, currentNonce, currentInvalidatedNonce, chainId, orderExecutorV3, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck])
+  }, [address, orders, currentNonce, currentInvalidatedNonce, chainId, orderExecutorV3, refreshFinished, askChain, markCancelled, beginCancelCheck, endCancelCheck, stillCurrent])
 
   // ── [CANCEL-REVIEW] Phase B: execute the FROZEN plan (reachable ONLY via the review modal) ──
   const confirmCancel = useCallback(async () => {

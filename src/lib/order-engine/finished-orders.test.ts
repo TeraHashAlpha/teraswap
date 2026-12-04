@@ -134,6 +134,14 @@ describe('fetchFinishedOrders: the public read of finished rows', () => {
     expect(init).toBeUndefined()
   })
 
+  it('[R6, A115 S-7] keeps only rows of the hashes it asked about (a finished row for any other hash is dropped; case ignored)', async () => {
+    stub()
+    fetchMock.mockResolvedValueOnce(json({ orders: [row(1, 'executed', 3), row(9, 'executed', 3), row(2, 'cancelled', 1, { order_hash: hash(2).toUpperCase().replace('0X', '0x') })] }))
+    const r = await fetchFinishedOrders(WALLET, [hash(1), hash(2)])
+    expect(r.answered).toBe(true)
+    expect(r.rows.map((x) => x.order_hash.toLowerCase())).toEqual([hash(1), hash(2)])
+  })
+
   it('asks in chunks of ORDER_POLL_MAX_HASHES', async () => {
     stub()
     fetchMock.mockImplementation(async () => json({ orders: [] }))
