@@ -533,6 +533,30 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       view.unmount()
     })
 
+    // [round 3, T4, A115b R2-4] Killed by the Auditor's B6 (the click's read not fresh: it would reuse the load's "live").
+    it('T4: the load reads "live" while the cancel is pending; it mines; Cancel: ONE fresh read, "already cancelled", zero signatures, zero transactions', async () => {
+      const view = await start([Z])
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(Z.hash)) // the load's read: live
+      expect(readsOf(Z.hash)).toBe(1)
+      h.chain.cancelled.add(Z.hash) // it mines
+      const before = { reads: readsOf(Z.hash), signatures: signatureRequests(), transactions: transactions() }
+      const clicked = idOf(view, Z)
+      await act(async () => { await view.result.current.cancelOrder(clicked) })
+      expect(readsOf(Z.hash) - before.reads).toBe(1) // the click's own, fresh read
+      expect(view.result.current.pendingCancel).toBeNull()
+      expect(view.result.current.latestEvent).toEqual({
+        type: 'order_already_finished',
+        orderId: clicked,
+        message: 'This order was already cancelled. Nothing was signed or sent.',
+      })
+      await act(async () => { await view.result.current.confirmCancel() })
+      expect(signatureRequests() - before.signatures).toBe(0)
+      expect(transactions() - before.transactions).toBe(0)
+      expect(pick(view.result.current.orders, Z.hash)?.status).toBe('cancelled')
+      expect(view.result.current.activeOrders).toEqual([])
+      view.unmount()
+    })
+
     it('a row the server holds finished needs no chain read (the server row is the truth for a finished order)', async () => {
       const view = await start([{ ...Z, server: { status: 'executed', executed: 3 } }])
       await until(() => expect(progress(pick(view.result.current.orders, Z.hash))).toBe('filled 3 of 3'))
@@ -575,6 +599,25 @@ describe('R2 (A115 S-2): "Cancelled" is the chain\'s fact (cancelledOrders / non
       const after = byHashRequests()
       await until(() => expect(byHashRequests()).toBeGreaterThanOrEqual(after + 3))
       expect(readsOf(L.hash)).toBe(readsBefore + 1) // no further read this session
+      expect(transactions()).toBe(1)
+      view.unmount()
+    })
+
+    // [round 3, T5, A115b R2-6] Killed by the Auditor's B12 (the timer reads but does not reopen; only the next poll would).
+    it('R2-6: never mined: the row is live again RIGHT AFTER the minute\'s read, with no poll tick in between', async () => {
+      readPromptOnly('refuse')
+      h.interval = 60_000 // no poll tick inside the case after the mount's
+      h.ownCancelMs = 400
+      const view = await start([L])
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+      await act(async () => { await view.result.current.cancelOrder(idOf(view, L)) })
+      await act(async () => { await view.result.current.confirmCancel() })
+      expect(pick(view.result.current.orders, L.hash)?.status).toBe('cancelled')
+      const readsBefore = readsOf(L.hash)
+      const pollsBefore = byHashRequests()
+      await until(() => expect(view.result.current.activeOrders.map((o) => o.orderHash)).toContain(L.hash))
+      expect(readsOf(L.hash)).toBe(readsBefore + 1) // the minute's read
+      expect(byHashRequests()).toBe(pollsBefore) // no poll made it: the timer's own reopen did
       expect(transactions()).toBe(1)
       view.unmount()
     })
