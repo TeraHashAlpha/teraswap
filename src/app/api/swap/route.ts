@@ -3,6 +3,7 @@ import { fetchSwapFromSource, usesFeeCollector, ZeroXQuoteCapExceededError } fro
 import { AGGREGATOR_APIS, type AggregatorName } from '@/lib/constants'
 import { validateSwapPrice, fetchDefiLlamaPrice, HIGH_VALUE_THRESHOLD_USD } from '@/lib/defillama'
 import { computeTokenAmountUsd } from '@/lib/chainlink'
+import { resolveTokenDecimals, noteRequestDecimals } from '@/lib/token-decimals'
 import { isKnownSwapSelector, getSelector } from '@/lib/swap-selectors'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 import { checkRateLimit, SWAP_RATE_LIMIT } from '@/lib/kv-rate-limiter'
@@ -286,6 +287,18 @@ export async function POST(req: NextRequest) {
       // skipping straight to DefiLlama. On Base only WETH/USDC/DAI are mapped today —
       // getChainlinkFeed returns null for everything else, so those legs still fall
       // back to the chain-correct DefiLlama leg above (max(in,out) unchanged).
+      // [SEC-12 / goal 145] Decimals come from the chain's own records (token catalog, else one bounded on-chain read),
+      // never from srcDecimals/dstDecimals in the request: a request value is ignored and only logged (without it) when it
+      // disagrees. Started here so the read runs beside the oracle fetches. Null decimals price nothing on that side, and the
+      // deviation check below then fails closed through the oracle-error branch (422 above $10k).
+      const decimalsReady = Promise.all([
+        resolveTokenDecimals(src, swapChainId),
+        resolveTokenDecimals(dst, swapChainId),
+      ]).then(([decIn, decOut]) => {
+        noteRequestDecimals('src', body.srcDecimals, decIn, swapChainId)
+        noteRequestDecimals('dst', body.dstDecimals, decOut, swapChainId)
+        return { decIn: decIn.decimals, decOut: decOut.decimals }
+      })
       let estimatedValueUsd = 0
       let valuePriced = false
       try {
@@ -295,8 +308,9 @@ export async function POST(req: NextRequest) {
           computeTokenAmountUsd(src, amount, swapChainId).catch(() => null),
           computeTokenAmountUsd(dst, result.toAmount as string, swapChainId).catch(() => null),
         ])
-        const inFloat = Number(amount) / 10 ** srcDecimals
-        const outFloat = Number(result.toAmount) / 10 ** dstDecimals
+        const { decIn, decOut } = await decimalsReady
+        const inFloat = decIn !== null ? Number(amount) / 10 ** decIn : NaN
+        const outFloat = decOut !== null ? Number(result.toAmount) / 10 ** decOut : NaN
         const candidates = [
           llamaIn ? inFloat * llamaIn.price : null,
           llamaOut ? outFloat * llamaOut.price : null,
@@ -343,13 +357,16 @@ export async function POST(req: NextRequest) {
       }
 
       try {
+        const { decIn, decOut } = await decimalsReady
+        // [SEC-12] No decimals for a side: the deviation cannot be computed, which is an oracle error (below).
+        if (decIn === null || decOut === null) throw new Error('token decimals unavailable')
         const priceCheck = await validateSwapPrice({
           tokenIn: src,
           tokenOut: dst,
           amountIn: amount,
           amountOut: result.toAmount,
-          decimalsIn: srcDecimals,
-          decimalsOut: dstDecimals,
+          decimalsIn: decIn,
+          decimalsOut: decOut,
           estimatedValueUsd,
           chain: llamaChain,
         })

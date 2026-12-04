@@ -81,6 +81,11 @@ vi.mock('@/lib/defillama', () => ({
 const mockComputeTokenAmountUsd = vi.fn().mockResolvedValue({ usd: 2_950, price: 1, decimals: 6 })
 vi.mock('@/lib/chainlink', () => ({
   computeTokenAmountUsd: (...args: unknown[]) => mockComputeTokenAmountUsd(...args),
+  // [SEC-12 / goal 145] The price check resolves decimals itself: the catalog of the swap chain, else this on-chain read.
+  // The Base (8453) cases below use the mainnet WETH/USDC addresses, which the Base catalog does not list, so the read answers
+  // for them as the chain would for these fixtures (WETH 18, USDC 6).
+  fetchErc20Decimals: async (addr: string) =>
+    ({ '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2': 18, '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': 6 } as Record<string, number>)[addr.toLowerCase()] ?? null,
 }))
 
 // [SPRINT-9G G4] Server-side activation gate. Default 'active' so chainId-bearing
