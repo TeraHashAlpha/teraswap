@@ -250,3 +250,35 @@ describe('item 1: a read that needs the read signature, with none in the session
     view.unmount()
   })
 })
+
+describe('the store never carries the display mark', () => {
+  it('saveOrders drops `notRefreshed` even when a copy handed to it carries one', async () => {
+    initSecureStorage(A)
+    await saveOrders([{ ...localCopy(OWNERS_ORDER), notRefreshed: true }])
+    const stored = await storedCopy(OWNERS_ORDER.id)
+    expect(progress(stored)).toBe('active 1 of 3')
+    expect(stored).not.toHaveProperty('notRefreshed')
+  })
+})
+
+describe('a copy cancelled here while its row is still live (the cancel PATCH needs the read signature: supabase.ts cancelOrderInSupabase)', () => {
+  it('with the read signature: it stays cancelled (no Cancel offered again) and takes the row\'s fill count, 2 of 3', async () => {
+    const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }])
+    await until(() => expect(view.result.current.isLoading).toBe(false))
+    await until(() => expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('cancelled 2 of 3'))
+    expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBeFalsy()
+    expect(view.result.current.activeOrders).toEqual([])
+    expect(progress(await storedCopy(OWNERS_ORDER.id))).toBe('cancelled 2 of 3')
+    expect(transactions()).toBe(0)
+    view.unmount()
+  })
+
+  it('without it: still cancelled, and its 1 of 3 is marked not refreshed (the public read finds no finished row)', async () => {
+    h.readPrompt = 'refuse'
+    const view = await start([{ ...OWNERS_ORDER, server: { status: 'active', executed: 2 }, local: { status: 'cancelled', executed: 1 } }])
+    await until(() => expect(pick(view.result.current.orders, OWNERS_ORDER.id)?.notRefreshed).toBe(true))
+    expect(progress(pick(view.result.current.orders, OWNERS_ORDER.id))).toBe('cancelled 1 of 3')
+    expect(view.result.current.activeOrders).toEqual([])
+    view.unmount()
+  })
+})
