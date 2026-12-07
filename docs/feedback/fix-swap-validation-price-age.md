@@ -194,3 +194,6 @@ rewording turns 3 tests in 2 files red (measured on Node 22, then restored). `sw
 
 ### Concern
 - The two near-zero deviations are the reason for the 1e-12 floor; any future golden that stores a deviation computed from a difference of nearly equal numbers needs the same rule.
+
+## Verify (round 3)
+4. `scripts/agent-verify.sh --codeql`, ONE run, started 2026-12-07 18:29:29Z with `node -v` = v22.23.5 first on PATH, loadavg `{ 4.00 3.65 3.10 }` (gate `awk '$2+0 < 10'` tested first: 15.66 closed, 9.5 open, 10.00 closed, 9.99 open), on 4013d7bf (docs only on top of the last code commit c3efdcac; origin/main still 4bc9967e, no merge): RESULT PASS. suite 12624 passed, 0 failed, 601 files; lint-delta +0 errors +0 warnings; tsc 0 errors; build ok; v1-css OK; v1v2-parity 126/0; rpc-budget 36/0; codeql head 11, base 11, new 0 (pack 2.5.0, CLI 2.27.5). keeper not requested. Code SHA c3efdcac; this docs commit is the second SHA. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/swap-validation-price-age. NOT verified: CI (not polled, owner reads it); R2-2 is not fixed (dropped by the owner); no PR action taken.
