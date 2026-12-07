@@ -1,13 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { fetchSwapFromSource, usesFeeCollector, ZeroXQuoteCapExceededError } from '@/lib/api'
 import { AGGREGATOR_APIS, type AggregatorName } from '@/lib/constants'
-import { validateSwapPrice, fetchDefiLlamaPrice, HIGH_VALUE_THRESHOLD_USD } from '@/lib/defillama'
-import { computeTokenAmountUsd } from '@/lib/chainlink'
-import { isKnownSwapSelector, getSelector } from '@/lib/swap-selectors'
+import { runSwapChecks } from '@/lib/swap-checks'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 import { checkRateLimit, SWAP_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { isSystemHalted } from '@/lib/circuit-breaker'
-import { getChainConfig, DEFAULT_CHAIN_ID } from '@/lib/chains/registry'
+import { DEFAULT_CHAIN_ID } from '@/lib/chains/registry'
 import { getChainStatus } from '@/lib/chains/activation'
 import { isSequencerUp, SequencerDownError } from '@/lib/chains/sequencer-check'
 import { getPublicClientForChain } from '@/lib/chains/clients'
@@ -218,187 +216,63 @@ export async function POST(req: NextRequest) {
       throw err
     }
 
-    // [SC-04] Server-side defense-in-depth — mirrors frontend KNOWN_SWAP_SELECTORS
-    if (result.tx?.data) {
-      if (!isKnownSwapSelector(result.tx.data as string)) {
-        const selector = getSelector(result.tx.data as string)
-        console.warn('[SC-04] Rejected unknown swap selector:', selector, 'source:', source)
-        return NextResponse.json(
-          { error: 'Unknown swap function selector', selector },
-          { status: 400 },
-        )
-      }
+    // [SEC-11 / goal 145] The selector allow-list (SC-04) and the oracle price check run in ONE function shared with
+    // /api/v1/swap (src/lib/swap-checks.ts), so the two routes cannot drift. Moved there unchanged from this file
+    // (route.ts:221-402 at f34f8632); route.differential.test.ts pins this route byte-identical to main. The recipient
+    // check (R1) stays this route's own and runs where it always did: after the selector check, before the price check.
+    const swapChainId = chainId != null ? Number(chainId) : DEFAULT_CHAIN_ID
+    const checks = await runSwapChecks({
+      source,
+      src,
+      dst,
+      amount,
+      txData: result.tx?.data,
+      toAmount: result.toAmount,
+      chainId: swapChainId,
+      unpricedAck,
+      requestDecimals: { src: body.srcDecimals, dst: body.dstDecimals },
+      recipientCheck: async (txData) => {
+        // [R1] Validate recipient in calldata matches the expected destination.
+        // When the request includes an explicit `recipient` (FeeCollector
+        // routing: `from` = FeeCollector contract, `recipient` = user wallet)
+        // the calldata must direct tokens to that recipient, not to `from`.
+        const expectedRecipient = recipient || from
+        if (expectedRecipient) {
+          // [FULL-M-01] Only fee-routed sources may legitimately deliver output
+          // to the FeeCollector. Direct sources (0x, CoW) must reject it.
+          const routeViaFeeCollector = usesFeeCollector(source as AggregatorName, chainId ? Number(chainId) : undefined)
+          // [ADR-023] async: 0x's exec target is checked against the chain's
+          // live Settler registry, which needs an on-chain read.
+          const recipientCheck = await validateCallDataRecipientAsync(txData, expectedRecipient, routeViaFeeCollector, chainId ? Number(chainId) : undefined)
+          if (!recipientCheck.valid) {
+            console.error(
+              `[R1] BLOCKED: Recipient mismatch in ${source} calldata.`,
+              `Expected: ${forLog(expectedRecipient)}, Got: ${forLog(recipientCheck.extracted)}`,
+              `Reason: ${recipientCheck.reason}`,
+            )
+            return {
+              status: 400,
+              body: { error: 'Swap calldata recipient does not match your wallet. Possible API compromise.' },
+            }
+          }
+          if (recipientCheck.extracted) {
+            console.log(`[R1] Recipient validated: ${recipientCheck.extracted.slice(0, 10)}... (${source})`)
+          } else if (!recipientCheck.implicitRecipient) {
+            // codeql[js/log-injection] Server-side log only. `source` is checked against the AGGREGATOR_APIS allowlist earlier in this handler; an attacker can only pass one of the closed-set source ids, so newline injection is structurally impossible.
+            console.warn(`[R1] Could not extract recipient for ${source} (selector unsupported)`)
+          }
+        }
+        return null
+      },
+    })
+    if (!checks.ok) return NextResponse.json(checks.body, { status: checks.status })
 
-      // [R1] Validate recipient in calldata matches the expected destination.
-      // When the request includes an explicit `recipient` (FeeCollector
-      // routing: `from` = FeeCollector contract, `recipient` = user wallet)
-      // the calldata must direct tokens to that recipient, not to `from`.
-      const expectedRecipient = recipient || from
-      if (expectedRecipient) {
-        // [FULL-M-01] Only fee-routed sources may legitimately deliver output
-        // to the FeeCollector. Direct sources (0x, CoW) must reject it.
-        const routeViaFeeCollector = usesFeeCollector(source as AggregatorName, chainId ? Number(chainId) : undefined)
-        // [ADR-023] async: 0x's exec target is checked against the chain's
-        // live Settler registry, which needs an on-chain read.
-        const recipientCheck = await validateCallDataRecipientAsync(result.tx.data as string, expectedRecipient, routeViaFeeCollector, chainId ? Number(chainId) : undefined)
-        if (!recipientCheck.valid) {
-          console.error(
-            `[R1] BLOCKED: Recipient mismatch in ${source} calldata.`,
-            `Expected: ${forLog(expectedRecipient)}, Got: ${forLog(recipientCheck.extracted)}`,
-            `Reason: ${recipientCheck.reason}`,
-          )
-          return NextResponse.json(
-            { error: 'Swap calldata recipient does not match your wallet. Possible API compromise.' },
-            { status: 400 },
-          )
-        }
-        if (recipientCheck.extracted) {
-          console.log(`[R1] Recipient validated: ${recipientCheck.extracted.slice(0, 10)}... (${source})`)
-        } else if (!recipientCheck.implicitRecipient) {
-          // codeql[js/log-injection] Server-side log only. `source` is checked against the AGGREGATOR_APIS allowlist earlier in this handler; an attacker can only pass one of the closed-set source ids, so newline injection is structurally impossible.
-          console.warn(`[R1] Could not extract recipient for ${source} (selector unsupported)`)
-        }
-      }
-    }
-
-    // ── [Security] Server-side price validation via DefiLlama ──
-    // Validates swap output against independent oracle to catch
-    // price manipulation, extreme slippage, or rogue aggregator responses.
-    // [INT-01] Blocking for high-value swaps (>$10k). Fail-open for small swaps.
-    if (result.toAmount) {
-      // [SPRINT-9G G2 / M11] DefiLlama chain slug for the swap's chain. Default
-      // mainnet 'ethereum' keeps the guard byte-identical; an unknown chainId
-      // falls back to 'ethereum' rather than throwing. A Base swap now validates
-      // Base prices instead of always-blocking (>$10k) / silently failing open.
-      const swapChainId = chainId != null ? Number(chainId) : DEFAULT_CHAIN_ID
-      const llamaChain = (() => {
-        try { return getChainConfig(swapChainId).slug } catch { return 'ethereum' }
-      })()
-      // [INT-01 → CHORE-ORACLE-VALUE-FAILCLOSED / TM-P2] Estimate swap value in USD for
-      // threshold-based blocking. Previously: INPUT token × DefiLlama only — an
-      // uncovered input priced the whole trade at $0 and every high-value branch below
-      // failed OPEN (the aToken-incident bypass: route size through a token DefiLlama
-      // cannot price). Now: max(inputUsd, outputUsd) across BOTH DefiLlama and the
-      // server Chainlink path (computeTokenAmountUsd — existing plumbing, no new
-      // oracle). [CHORE-API-SMALL-FIXES] computeTokenAmountUsd is now chain-aware
-      // (threads chainId to the price + decimals RPC calls), so non-mainnet chains
-      // consult their own Chainlink feed config (CHAINLINK_FEEDS_BY_CHAIN) instead of
-      // skipping straight to DefiLlama. On Base only WETH/USDC/DAI are mapped today —
-      // getChainlinkFeed returns null for everything else, so those legs still fall
-      // back to the chain-correct DefiLlama leg above (max(in,out) unchanged).
-      let estimatedValueUsd = 0
-      let valuePriced = false
-      try {
-        const [llamaIn, llamaOut, linkIn, linkOut] = await Promise.all([
-          fetchDefiLlamaPrice(src, llamaChain).catch(() => null),
-          fetchDefiLlamaPrice(dst, llamaChain).catch(() => null),
-          computeTokenAmountUsd(src, amount, swapChainId).catch(() => null),
-          computeTokenAmountUsd(dst, result.toAmount as string, swapChainId).catch(() => null),
-        ])
-        const inFloat = Number(amount) / 10 ** srcDecimals
-        const outFloat = Number(result.toAmount) / 10 ** dstDecimals
-        const candidates = [
-          llamaIn ? inFloat * llamaIn.price : null,
-          llamaOut ? outFloat * llamaOut.price : null,
-          linkIn?.usd ?? null,
-          linkOut?.usd ?? null,
-        ].filter((v): v is number => v != null && Number.isFinite(v) && v > 0)
-        if (candidates.length > 0) {
-          valuePriced = true
-          estimatedValueUsd = Math.max(...candidates)
-        }
-      } catch {
-        // Each leg already degrades to null individually; a wholesale failure leaves
-        // the trade unpriced and the fail-CLOSED branch below fires.
-      }
-
-      // [CHORE-ORACLE-VALUE-FAILCLOSED] Neither side priced on either source → the
-      // high-value gate cannot size the trade. A USD "safe size ceiling" is
-      // unimplementable without a USD measure. Only exotic↔exotic pairs (both tokens
-      // outside DefiLlama AND Chainlink coverage) reach this; a trade with ANY priceable
-      // side gets a real max(in,out) estimate and the normal >$10k threshold (unchanged)
-      // downstream.
-      //
-      // [feat/swap-price-tiers D3, owner 2026-10-26] The hard 422 block became informed
-      // CONSENT: without `unpricedAck: true` the answer is 409 `unpriced_ack_required`
-      // (the DCA floorAck shape — the client opens the consent dialog and re-asks); with it
-      // the swap proceeds with NO value-based limit (there is no value to limit), while
-      // SC-04 (selector), R1 (recipient) above and the on-chain minimum output are
-      // untouched. Deliberately NOT `priceGuard: true` — that flag is the client's
-      // non-overridable hard block.
-      if (!valuePriced) {
-        if (unpricedAck !== true) {
-          console.warn('[PRICE-GUARD] Unpriceable trade (no DefiLlama/Chainlink coverage on either side) — acknowledgement required (409)')
-          return NextResponse.json(
-            {
-              error: 'No reference price for this pair: neither token has DefiLlama or Chainlink coverage, so the trade value cannot be verified. Resubmit with unpricedAck: true after informed consent.',
-              code: 'unpriced_ack_required',
-              requiredTier: 'unpriced',
-              unpriceable: true,
-            },
-            { status: 409 },
-          )
-        }
-        console.warn('[PRICE-GUARD] Unpriceable trade acknowledged by the user (unpricedAck) — proceeding without value-based limits; SC-04 / R1 / on-chain minimum output unchanged')
-      }
-
-      try {
-        const priceCheck = await validateSwapPrice({
-          tokenIn: src,
-          tokenOut: dst,
-          amountIn: amount,
-          amountOut: result.toAmount,
-          decimalsIn: srcDecimals,
-          decimalsOut: dstDecimals,
-          estimatedValueUsd,
-          chain: llamaChain,
-        })
-
-        if (priceCheck && !priceCheck.valid) {
-          console.warn(
-            `[PRICE-GUARD] Blocked swap ${source}: ${src} → ${dst}`,
-            `deviation=${(priceCheck.deviation * 100).toFixed(1)}%`,
-            `estimatedUsd=$${Math.round(priceCheck.estimatedValueUsd ?? 0)}`,
-            `reason=${priceCheck.reason}`,
-          )
-          return NextResponse.json(
-            {
-              error: priceCheck.reason,
-              // [ADR-026 / A73 S-1] additive, for the keeper: a price-gate refusal is the ORDER's
-              code: 'PRICE_GUARD',
-              priceGuard: true,
-              deviation: priceCheck.deviation,
-              blocked: priceCheck.blocked,
-            },
-            { status: 422 },
-          )
-        }
-
-        // Attach oracle info for client-side display (non-blocking data)
-        if (priceCheck) {
-          const ext = result as unknown as Record<string, unknown>
-          ext.oracleDeviation = priceCheck.deviation
-          ext.oraclePriceIn = priceCheck.oraclePriceIn
-          ext.oraclePriceOut = priceCheck.oraclePriceOut
-        }
-      } catch (oracleErr) {
-        // [INT-01] For high-value swaps, oracle failures are blocking
-        if (estimatedValueUsd > HIGH_VALUE_THRESHOLD_USD) {
-          console.warn('[PRICE-GUARD] Oracle error on high-value swap, blocking:', oracleErr)
-          return NextResponse.json(
-            {
-              error: 'Price validation unavailable for high-value swap. Please try again.',
-              // [ADR-026 / A73 S-1] additive, for the keeper: OUR oracle is down ⇒ infra, not the order
-              code: 'ORACLE_UNAVAILABLE',
-              priceGuard: true,
-              blocked: true,
-            },
-            { status: 422 },
-          )
-        }
-        // Small swaps: fail-open (original behaviour)
-        console.warn('[PRICE-GUARD] Oracle error (non-blocking):', oracleErr)
-      }
+    // Attach oracle info for client-side display (non-blocking data)
+    if (checks.oracle) {
+      const ext = result as unknown as Record<string, unknown>
+      ext.oracleDeviation = checks.oracle.deviation
+      ext.oraclePriceIn = checks.oracle.oraclePriceIn
+      ext.oraclePriceOut = checks.oracle.oraclePriceOut
     }
 
     return NextResponse.json(result, {

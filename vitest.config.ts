@@ -20,6 +20,8 @@ export default defineConfig({
       'scripts/dependabot/**/*.test.ts',
       // [feat/dca-feed-batch] the monthly feed-batch rules, on recorded fixtures (no network).
       'scripts/dca-feeds/**/*.test.ts',
+      // [goal 145] recorded Chainlink heartbeats vs the published directory, on fixtures (no network).
+      'scripts/chainlink-heartbeats/**/*.test.ts',
       // [fix/orders-server-side-order-hash] order-hash vectors drift guard + check-order-hashes on fixtures.
       'scripts/orders/**/*.test.ts',
       // [ADR-029 / fix/swap-log-verified-on-chain] verify-stored-swaps on recorded real receipts (no network).
