@@ -170,13 +170,27 @@ Do NOT), listed below where round 2 met them. ADR-018 "Consequences" said the mo
 
 # Round 3 (goal 145c, audit A116b at 3d64d75a / code e7d587db: 0C/0H approved)
 
-## Owner answer (asked once, 2026-12-04; it supersedes the goal text)
-Item 2 (R2-2, the 409 sentence) is DROPPED: both differential goldens hold main's old sentence (167 and 9 records), so the
+## Owner answers (asked 2026-12-04, and once more 2026-12-07 for a second premise found by measuring; they supersede the goal text)
+1. Item 2 (R2-2, the 409 sentence) is DROPPED: both differential goldens hold main's old sentence (167 and 9 records), so the
 rewording turns 3 tests in 2 files red (measured on Node 22, then restored). `swap-checks.ts` stays as audited; R2-2 stays open.
+2. "12 significant digits" alone cannot pass on both Nodes (deviations are a subtraction of nearly equal numbers; seed 108 is 1.9e-16 on Node 22 and 0 on Node 26). Chosen: 12 digits, and `deviation` / `oracleDeviation` also within 1e-12.
 
 ## Checklist (round 3)
 - [x] origin/main has not moved (4bc9967e is the merge-base): no merge. `npm ci` under Node v22.23.5.
-- [ ] R2-1: floats compared to 12 significant digits; golden regenerated on Node 22 from main 4bc9967e
-- [ ] R2-1: both tests green on Node 22 and the default node; mutant proofs
+- [x] R2-1: floats compared to 12 significant digits (+ 1e-12 for the two deviations); golden regenerated on Node 22 from main 4bc9967e
+- [x] R2-1: both tests green on Node 22 and the default node; mutant proofs
 - [x] R2-2: dropped (owner)
 - [ ] verify on Node 22, evidence, push
+
+## Evidence (round 3, code c3efdcac)
+1. R2-1: `route.no-decimals.differential.test.ts:209-225` (`floatsAgree`, `sameAnswer`, used at :273 and :291) and `route.differential.test.ts:235-251` (used at :267). THE FORM OF THIS COMPARISON CHANGED (was byte for byte): a float field matches at 12 significant digits, `deviation`/`oracleDeviation` also within 1e-12, because a runtime `10 ** n` is one bit off on Node 20/22 and exact on 26; status, code, headers, every other field and key order stay exact; the safety test is untouched. Golden rewritten on v22.23.5 by running the file in the main checkout 4bc9967e: 17 records differ from the Node 26 golden, 0 in a status or non-float field; 4 differ beyond 12 digits (seeds 108, 700, 784, 1145; all about 2e-16 absolute). Both files 5/5 on v22.23.5, v26.13.1 (default) and v20.20.2. Mutants on Node 22, RED: status 200 to 409 and 422 to 200, code + "X", `toAmount` + "1", `error` + "!", `content-type` changed, float key removed, `oracleDeviation` + 1e-9, every `oraclePriceIn` x (1+1e-9), `estimatedValueUsd` x (1+1e-9); GREEN: `oracleDeviation` + 1e-13, every `oraclePriceIn` x (1+1e-13), `estimatedValueUsd` x (1+1e-13). Other stored-value float comparisons on this branch: only `route.differential.test.ts` + its golden (fixed the same way); the rest compare integers (`Math.floor`), echoed inputs (`slippage` 0.5) or two live results (`chainlink.test.ts:538`, `:599`).
+2. R2-2: DROPPED by the owner, so there is no before/after and no test changed. The sentence is in `swap-checks.ts:214` and in the two goldens (main's answers) only; no file under `src/hooks`, `src/components` or `src/ui/v2` holds it, and all three `/api/swap` callers (`useSwap.ts:773`, `:1002`, `useSplitSwap.ts:474`) catch the 409 and park in idle with no message. R2-2 stays open.
+3. `git diff --stat e7d587db..HEAD -- src`: 3 files, +58 -4: two test files and one golden (`route.no-decimals.differential.golden.json`); no non-test file under `src/`; `src/lib/swap-checks.ts` has no change.
+
+## Feedback — goal 145c (c3efdcac)
+
+### Test gap
+- The "counted class" test of `route.no-decimals.differential` compares only status and code for a seed that differs from main by design, so a float stored for such a seed (e.g. record 22) is never read: mutating it stays green. Not a fault of this change; the floats that matter sit in the seeds it does compare.
+
+### Concern
+- The two near-zero deviations are the reason for the 1e-12 floor; any future golden that stores a deviation computed from a difference of nearly equal numbers needs the same rule.
