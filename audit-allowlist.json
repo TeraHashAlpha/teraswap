@@ -19,6 +19,7 @@
     "follow-redirects (GHSA-mrwp-f3q8-3g9p) removed 2026-11-02: 1.16.2 aged past min-release-age, now pinned via `overrides`.",
     "deepmerge (GHSA-gcqx-w48m-w2h4) and picomatch (GHSA-fc5q-39xc-vjpf) removed 2026-12-01: GitHub withdrew both advisories (2026-11-16 and 2026-11-18); the installed versions are unchanged.",
     "cross-spawn (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) removed 2026-12-07: 7.1.2 (published 2026-11-29T03:57Z) aged past min-release-age on 2026-12-06T03:57Z, now pinned via `overrides`.",
+    "glob (GHSA-3g3m-2fjr-6pw4) removed 2026-12-07: the advisory now lists 13.0.7 (published 2026-11-06) as the fix in the 13.x line; pinned via `overrides`, no major bump. glob stays in npm audit as moderate for GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g (fix 14.0.6, major only), which the gate does not block.",
     "EXPIRY IS ENFORCED by scripts/audit-gate.mjs: an entry whose `expires` (YYYY-MM-DD) is in the past stops allowlisting and",
     "the advisory blocks (`EXPIRED allowlist entry ...`). An entry with no `expires` is INVALID and blocks, unless it is explicitly",
     "`noPatch: true` with a `reviewDate` (YYYY-MM-DD) that is not yet past. Renewal needs Architect review."
@@ -41,15 +42,6 @@
       "added": "2026-11-06",
       "expires": "2026-12-06",
       "reason": "Moderate, dev-only (build/lint tooling). Patch 11.0.1 is a major bump that glob@13.0.6 and @typescript-eslint/typescript-estree (both ^10.2.2) cannot take without a breaking upgrade; not overridden per sweep rule. Owner decision: upgrade the chain or accept. Delete when fixed."
-    },
-    {
-      "id": "GHSA-3g3m-2fjr-6pw4",
-      "package": "glob",
-      "vulnerableRange": ">=9.0.0 <=14.0.1 (13.0.6 via rimraf@6 and @sentry/bundler-plugins, dev/build)",
-      "fixedIn": "14.0.2 (major only; advisory lists no 13.x fix)",
-      "added": "2026-11-06",
-      "expires": "2026-12-06",
-      "reason": "Moderate, build-time only. Patch 14.0.2 is a major bump that rimraf@6 (^13.0.3) and @sentry/bundler-plugins (^13.0.6) cannot take without breaking upgrades; not overridden per sweep rule. Owner decision. Delete when fixed."
     },
     {
       "id": "GHSA-w5hq-g745-h8pq",

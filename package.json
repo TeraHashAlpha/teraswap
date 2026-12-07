@@ -96,6 +96,7 @@
     "decode-uri-component": "0.5.1",
     "follow-redirects": "1.16.2",
     "zod@^4": "4.6.6",
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "glob": "13.0.7"
   }
 }
