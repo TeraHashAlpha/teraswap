@@ -197,6 +197,33 @@ async function runCase(i: number): Promise<Rec> {
 const outcome = (r: Rec) => `${r.status}${typeof r.body.code === 'string' ? ` ${r.body.code}` : ''}`
 const GOLDEN = join(__dirname, 'route.no-decimals.differential.golden.json')
 
+// [goal 145c / A116b R2-1] THE FORM OF THIS ONE COMPARISON CHANGED: IT WAS BYTE FOR BYTE; A FLOAT FIELD NOW MATCHES WHEN IT AGREES TO
+// 12 SIGNIFICANT DIGITS, AND deviation / oracleDeviation ALSO WHEN THEY ARE WITHIN 1e-12 OF EACH OTHER (OWNER 2026-12-07).
+// EVERYTHING ELSE (STATUS, CODE, EVERY OTHER FIELD, KEY ORDER) IS STILL EXACT.
+// REASON: A COMPUTED FLOAT IS ONE LAST BIT OFF BETWEEN NODE VERSIONS (A RUNTIME `10 ** n` IS ON NODE 20 AND 22, EXACT ON 26), SO NO ONE
+// GOLDEN CAN MATCH IT BYTE FOR BYTE ON ALL. A DEVIATION IS A SUBTRACTION OF NEARLY EQUAL NUMBERS (SEED 108 IS 1.9e-16 ON ONE NODE AND 0 ON
+// ANOTHER), SO 12 SIGNIFICANT DIGITS ALONE CANNOT HOLD FOR IT; EVERY CROSS-VERSION DIFFERENCE MEASURED IS ABOUT 2e-16. The golden is written on Node 22.
+const FLOAT_FIELDS = new Set(['deviation', 'oracleDeviation', 'oraclePriceIn', 'oraclePriceOut'])
+const DEVIATION_FIELDS = new Set(['deviation', 'oracleDeviation'])
+const DEVIATION_FLOOR = 1e-12
+const floatsAgree = (field: string, a: number, b: number) =>
+  a.toPrecision(12) === b.toPrecision(12) || (DEVIATION_FIELDS.has(field) && Math.abs(a - b) <= DEVIATION_FLOOR)
+/** The record with every float replaced by a marker (so the shape, the status, every other field and the key order are compared
+ *  exactly), and the floats in document order. */
+function splitFloats(r: unknown): { shape: string; floats: Array<[string, number]> } {
+  const floats: Array<[string, number]> = []
+  const shape = JSON.stringify(r, (k, v: unknown) => {
+    if (FLOAT_FIELDS.has(k) && typeof v === 'number') { floats.push([k, v]); return '\u0000float' }
+    return v
+  })
+  return { shape, floats }
+}
+const sameAnswer = (a: Rec, b: Rec): boolean => {
+  const x = splitFloats(a)
+  const y = splitFloats(b)
+  return x.shape === y.shape && x.floats.length === y.floats.length && x.floats.every(([k, v], i) => floatsAgree(k, v, y.floats[i][1]))
+}
+
 describe('/api/swap, no server decimals: differential vs origin/main 4bc9967e [goal 145b S-1]', () => {
   let records: Rec[] = []
   beforeAll(async () => {
@@ -243,7 +270,7 @@ describe('/api/swap, no server decimals: differential vs origin/main 4bc9967e [g
       const { c } = generate(r.i)
       if (!sideState(c.src).decimals || !sideState(c.dst).decimals) continue
       both++
-      if (JSON.stringify(r) !== JSON.stringify(g.records[r.i])) diffs.push(r.i)
+      if (!sameAnswer(r, g.records[r.i])) diffs.push(r.i)
     }
     expect(diffs).toEqual([])
     expect(both).toBe(671)
@@ -261,7 +288,7 @@ describe('/api/swap, no server decimals: differential vs origin/main 4bc9967e [g
       const m = g.records[r.i]
       const why = s.some((x) => x.priced && !x.decimals) ? 'a priced side without decimals'
         : s.some((x) => !x.decimals) ? 'a side without price or decimals' : 'both sides with decimals'
-      if (JSON.stringify(r) === JSON.stringify(m)) {
+      if (sameAnswer(r, m)) {
         if (why !== 'both sides with decimals') same[`${outcome(r)} (${why})`] = (same[`${outcome(r)} (${why})`] ?? 0) + 1
         continue
       }

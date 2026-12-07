@@ -223,6 +223,33 @@ async function runCase(i: number): Promise<Record_> {
 
 const GOLDEN = join(__dirname, 'route.differential.golden.json')
 
+// [goal 145c / A116b R2-1] THE FORM OF THIS ONE COMPARISON CHANGED: IT WAS BYTE FOR BYTE; A FLOAT FIELD NOW MATCHES WHEN IT AGREES TO
+// 12 SIGNIFICANT DIGITS, AND deviation / oracleDeviation ALSO WHEN THEY ARE WITHIN 1e-12 OF EACH OTHER (OWNER 2026-12-07).
+// EVERYTHING ELSE (STATUS, CODE, HEADERS, EVERY OTHER FIELD, KEY ORDER) IS STILL EXACT.
+// REASON: A COMPUTED FLOAT IS ONE LAST BIT OFF BETWEEN NODE VERSIONS (A RUNTIME `10 ** n` IS ON NODE 20 AND 22, EXACT ON 26), SO NO ONE
+// GOLDEN CAN MATCH IT BYTE FOR BYTE ON ALL. A DEVIATION IS A SUBTRACTION OF NEARLY EQUAL NUMBERS (SEED 108 IS 1.9e-16 ON ONE NODE AND 0 ON
+// ANOTHER), SO 12 SIGNIFICANT DIGITS ALONE CANNOT HOLD FOR IT; EVERY CROSS-VERSION DIFFERENCE MEASURED IS ABOUT 2e-16. Same rule as route.no-decimals.differential.test.ts.
+const FLOAT_FIELDS = new Set(['deviation', 'oracleDeviation', 'oraclePriceIn', 'oraclePriceOut', 'estimatedValueUsd'])
+const DEVIATION_FIELDS = new Set(['deviation', 'oracleDeviation'])
+const DEVIATION_FLOOR = 1e-12
+const floatsAgree = (field: string, a: number, b: number) =>
+  a.toPrecision(12) === b.toPrecision(12) || (DEVIATION_FIELDS.has(field) && Math.abs(a - b) <= DEVIATION_FLOOR)
+/** The record with every float replaced by a marker (so the shape, the status, every other field and the key order are compared
+ *  exactly), and the floats in document order. */
+function splitFloats(r: unknown): { shape: string; floats: Array<[string, number]> } {
+  const floats: Array<[string, number]> = []
+  const shape = JSON.stringify(r, (k, v: unknown) => {
+    if (FLOAT_FIELDS.has(k) && typeof v === 'number') { floats.push([k, v]); return '\u0000float' }
+    return v
+  })
+  return { shape, floats }
+}
+const sameAnswer = (a: Record_, b: Record_): boolean => {
+  const x = splitFloats(a)
+  const y = splitFloats(b)
+  return x.shape === y.shape && x.floats.length === y.floats.length && x.floats.every(([k, v], i) => floatsAgree(k, v, y.floats[i][1]))
+}
+
 describe('/api/swap differential vs origin/main f34f8632 [SEC-11]', () => {
   let records: Record_[] = []
   beforeAll(async () => {
@@ -237,7 +264,7 @@ describe('/api/swap differential vs origin/main f34f8632 [SEC-11]', () => {
   it('every seeded case answers exactly as origin/main did (status, body, headers, price-check inputs)', () => {
     const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as { cases: number; records: Record_[] }
     expect(golden.cases).toBe(CASES)
-    const diffs = records.filter((rec, i) => JSON.stringify(rec) !== JSON.stringify(golden.records[i])).map((rec) => rec.i)
+    const diffs = records.filter((rec, i) => !sameAnswer(rec, golden.records[i])).map((rec) => rec.i)
     expect(diffs, `cases that differ from main: ${diffs.slice(0, 20).join(', ')}`).toEqual([])
   })
 
