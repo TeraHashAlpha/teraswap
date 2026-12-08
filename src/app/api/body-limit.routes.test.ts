@@ -48,7 +48,7 @@ vi.mock('@/lib/api-auth', async () => {
   }
 })
 
-import { BodyTooLargeError, DEFAULT_MAX_BODY_BYTES, RPC_MAX_BODY_BYTES } from '@/lib/body-limit'
+import { DEFAULT_MAX_BODY_BYTES, RPC_MAX_BODY_BYTES } from '@/lib/body-limit'
 import { COW_PROXY_MAX_BODY_BYTES } from '@/lib/cow-proxy'
 import * as apiKeys from './admin/api-keys/route'
 import * as dcaFreeze from './admin/dca-freeze/route'
@@ -172,19 +172,23 @@ describe('the closed route: an over-cap body is never read', () => {
 })
 
 describe('routes outside this branch (orders/**, log-swap): the read stops at the cap and nothing is written', () => {
-  it('POST /api/orders answers its own 500 with the size error', async () => {
+  // CHANGED EXPECTATION (goal 143 §1, A110 P-3; was: 500 carrying the size error): the 413 every capped route answers.
+  it('POST /api/orders answers 413', async () => {
     const { req, taken, cap } = chunkedRequest({ route: 'orders', handler: orders.POST as Handler })
     const res = await (orders.POST as Handler)(req)
-    expect(res.status).toBe(500)
-    expect((await res.json()).error).toMatch(/too large/i)
+    expect(res.status).toBe(413)
+    expect(await res.json()).toEqual({ error: 'Request body too large' })
     expect(taken()).toBeLessThanOrEqual(cap + CHUNK)
     expect(writes).toEqual([])
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('PATCH /api/orders/[id] throws BodyTooLargeError (Next answers 500), before any database call', async () => {
+  // CHANGED EXPECTATION (goal 143 §1, A110 P-3; was: the handler threw BodyTooLargeError, Next's 500): it answers 413.
+  it('PATCH /api/orders/[id] answers 413, before any database call', async () => {
     const { req, taken, cap } = chunkedRequest({ route: 'orders/1', handler: orderById.PATCH as Handler, method: 'PATCH' })
-    await expect((orderById.PATCH as Handler)(req, { params: Promise.resolve({ id: '1' }) })).rejects.toBeInstanceOf(BodyTooLargeError)
+    const res = await (orderById.PATCH as Handler)(req, { params: Promise.resolve({ id: '1' }) })
+    expect(res.status).toBe(413)
+    expect(await res.json()).toEqual({ error: 'Request body too large' })
     expect(taken()).toBeLessThanOrEqual(cap + CHUNK)
     expect(fetchSpy).not.toHaveBeenCalled()
   })

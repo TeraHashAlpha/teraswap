@@ -5,7 +5,7 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 
 ## Checklist
 - [ ] 0. This file (first commit)
-- [ ] 1. Malformed input is a 400 or 413, never a 500 (P-3) + the req.json() sweep
+- [x] 1. Malformed input is a 400 or 413, never a 500 (P-3) + the req.json() sweep
 - [ ] 2. No internal error text in a response (SEC-7, P-11) + the error-message sweep
 - [ ] 3. An unset secret answers like a wrong one (P-4)
 - [ ] 4. A weak secret counts as unset (P-6)
@@ -24,3 +24,13 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 
 ## Evidence
 (filled in as the work goes)
+
+## Notes per commit (working record; the evidence above is the summary)
+- **C1** failing first on `045f0e91`: 34 of 60 new tests fail (e.g. orders `null` → 500 "Cannot read properties of null
+  (reading 'wallet')", kill-switch / dca-freeze / ui-version / api-keys / v1/swap / telegram `null` → thrown TypeError,
+  quote and swap `{` → 502 parser text, rpc `{` → 500, orders PATCH over-cap → thrown BodyTooLargeError).
+  CHANGED EXPECTATIONS (3, all stricter): rpc unparseable body 500 → 400 JSON-RPC -32700 (`route.rate-units.test.ts`);
+  orders POST over-cap 500 → 413 and orders PATCH over-cap throw → 413 (`body-limit.routes.test.ts`); swap differential:
+  the 16 not-JSON seeds 502 → 400 `Invalid JSON body`, every other seed still main's record (golden file untouched).
+  Further read: `src/lib/cow-proxy.ts:278` `readRequestJson` is a second guarded reader (undefined on bad JSON, rethrows
+  the cap error → 413); the CoW routes call it, not `req.json()`, so it stays.

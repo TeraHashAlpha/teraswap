@@ -22,7 +22,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { kv } from '@/lib/kv'
 import { forceDisable, getStatus } from '@/lib/source-state-machine'
 import { verifyBearerToken } from '@/lib/auth'
@@ -149,18 +149,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   // ④ Parse & validate body
-  let body: { sourceId?: string; reason?: string }
-  try {
-    body = await req.json()
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
-    return NextResponse.json(
-      { error: 'invalid JSON body' },
-      { status: 400 },
-    )
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413. [goal 143 §1] `null` or any non-object: 400 (a
+  // destructuring TypeError, Next's 500, before).
+  const read = await readJsonObject(req, { invalidMessage: 'invalid JSON body' })
+  if (!read.ok) return read.response
+  const body: { sourceId?: string; reason?: string } = read.body
 
   const { sourceId, reason } = body
   if (!sourceId || typeof sourceId !== 'string') {

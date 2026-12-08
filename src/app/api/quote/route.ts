@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { fetchMetaQuote, diagnoseQuoteSources, type NormalizedQuote } from '@/lib/api'
 import { isValidAddress } from '@/lib/validation'
 import { SequencerDownError } from '@/lib/chains/sequencer-check'
@@ -321,8 +321,12 @@ async function handleQuotePost(req: NextRequest): Promise<NextResponse> {
       },
     )
   }
+  // [goal 143 §1 / A110 P-3] Not JSON or not an object: 400; past the cap: 413 (SEC-8). Both used to end in the catch
+  // below as a 502 carrying the parser's text.
+  const read = await readJsonObject(req)
+  if (!read.ok) return read.response
   try {
-    const body = await req.json()
+    const body = read.body
     const { src, dst, amount, srcDecimals = 18, dstDecimals = 18, chainId: chainIdRaw } = body
     // [E2-AUDIT L] Coerce ONCE at the boundary (mirrors GET): a STRING chainId
     // from the JSON body ("1"/"8453") would defeat fetchMetaQuote's strict
@@ -371,9 +375,7 @@ async function handleQuotePost(req: NextRequest): Promise<NextResponse> {
       },
     })
   } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
+    // [SEC-8] The 413 for a read past the cap is answered above, by readJsonObject: the body is read before this try.
     // [E-2] L2 sequencer down/recovering — calm, typed 503 the client can
     // surface as "quotes paused" (vs a generic upstream failure).
     if (err instanceof SequencerDownError) {

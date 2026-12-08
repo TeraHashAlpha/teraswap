@@ -23,7 +23,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { verifyBearerToken } from '@/lib/auth'
 import { getDcaFreezeState, setDcaFreezeState } from '@/lib/dca-freeze'
 
@@ -65,18 +65,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (denied) return denied
 
   // ② Parse & validate body
-  let body: { frozen?: unknown; reason?: unknown }
-  try {
-    body = await req.json()
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
-    return NextResponse.json(
-      { error: 'invalid JSON body' },
-      { status: 400 },
-    )
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413. [goal 143 §1] `null` or any non-object: 400 (a
+  // TypeError on `null.frozen`, Next's 500, before).
+  const read = await readJsonObject(req, { invalidMessage: 'invalid JSON body' })
+  if (!read.ok) return read.response
+  const body: { frozen?: unknown; reason?: unknown } = read.body
 
   if (typeof body.frozen !== 'boolean') {
     return NextResponse.json(

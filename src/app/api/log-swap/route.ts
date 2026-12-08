@@ -6,7 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { getSupabase, getSupabaseLogger } from '@/lib/supabase'
 import { trackWalletAction } from '@/lib/wallet-activity-server'
 import { checkRateLimitWithin, LOG_CHAINLESS_RATE_LIMIT, LOG_RATE_LIMIT, LOG_READ_BUDGET } from '@/lib/kv-rate-limiter'
-import { bodySizeGuard, clientIp } from '@/lib/body-limit'
+import { bodySizeGuard, clientIp, readJsonBody } from '@/lib/body-limit'
 import { forLog } from '@/lib/log-sanitize'
 import { confirmSwap, type ConfirmResult } from '@/lib/swap-log/confirm'
 import { parseConfirmSwap, parsePendingSwap } from '@/lib/swap-log/input'
@@ -81,13 +81,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, skipped: true, reason: 'supabase_not_configured' })
     }
 
-    let body: unknown
-    try {
-      body = await req.json()
-    } catch {
-      // Not JSON, or longer than the body cap: as before, a 200 that says it was not logged.
-      return NextResponse.json({ ok: false, error: 'invalid_body' })
-    }
+    const read = await readJsonBody(req)
+    // Not JSON, or longer than the body cap: as before, a 200 that says it was not logged.
+    if (!read.ok) return NextResponse.json({ ok: false, error: 'invalid_body' })
+    const body = read.body
 
     const parsed = parsePendingSwap(body)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
@@ -214,13 +211,10 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, skipped: true, reason: 'supabase_not_configured' })
     }
 
-    let body: unknown
-    try {
-      body = await req.json()
-    } catch {
-      // Not JSON, or longer than the body cap: as before.
-      return NextResponse.json({ ok: true })
-    }
+    const read = await readJsonBody(req)
+    // Not JSON, or longer than the body cap: as before.
+    if (!read.ok) return NextResponse.json({ ok: true })
+    const body = read.body
 
     const parsed = parseConfirmSwap(body)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })

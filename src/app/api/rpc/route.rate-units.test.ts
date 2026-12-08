@@ -78,14 +78,17 @@ describe('POST /api/rpc — rate-limit units', () => {
     expect(units()).toEqual([1, 1])
   })
 
-  it('an unparseable body still costs 1 and still ends in the proxy 500', async () => {
+  // CHANGED EXPECTATION (goal 143 §1, A110 P-3: malformed input is a 400 or 413, never a 500; was: 500 "Internal proxy
+  // error"): the JSON-RPC Parse error, 400, id null. The charge (1 unit) and the no-forward are unchanged.
+  it('an unparseable body still costs 1 and ends in a 400 JSON-RPC parse error', async () => {
     const res = await POST(req(null, '{not json'))
-    expect(res.status).toBe(500)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
     expect(units()).toEqual([1])
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('an unparseable body is still rate limited (429 wins over 500)', async () => {
+  it('an unparseable body is still rate limited (429 wins over the 400)', async () => {
     mocks.rate.mockResolvedValue({ allowed: false, remaining: 0, resetAt: 5_000 })
     expect((await POST(req(null, '{not json'))).status).toBe(429)
   })

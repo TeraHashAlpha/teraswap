@@ -41,7 +41,7 @@ import { withOrderReadColumns } from './order-read-columns'
 import { withOrdersReadCacheControl } from './read-cache'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
 import { checkRateLimitWithin, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
-import { bodySizeGuard, clientIp } from '@/lib/body-limit'
+import { bodySizeGuard, clientIp, readJsonObject } from '@/lib/body-limit'
 import { NATIVE_ETH } from '@/lib/constants'
 import { fetchDefiLlamaPrice } from '@/lib/defillama'
 import { computeTokenAmountUsd, fetchErc20Decimals } from '@/lib/chainlink'
@@ -184,7 +184,11 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const body = await req.json()
+    // [goal 143 §1 / A110 P-3] Not JSON: 400; `null` or any non-object: 400; past the cap while streaming: 413. It used
+    // to throw here (SyntaxError, or a TypeError on `null.wallet` below) into the outer catch, a 500.
+    const read = await readJsonObject(req)
+    if (!read.ok) return read.response
+    const body = read.body
     const supabase = getSupabase()
     if (!supabase) {
       return NextResponse.json({ error: 'Supabase not configured' }, { status: 503 })

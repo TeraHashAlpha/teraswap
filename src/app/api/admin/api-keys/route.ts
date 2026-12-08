@@ -22,7 +22,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { randomBytes } from 'node:crypto'
 import { getSupabase } from '@/lib/supabase'
 import { verifyBearerToken } from '@/lib/auth'
@@ -85,13 +85,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const supabase = getSupabase()
   if (!supabase) return supabaseUnavailable()
 
-  let body: Record<string, unknown> = {}
-  try {
-    body = (await req.json()) as Record<string, unknown>
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    return bodyTooLargeFrom(err) ?? NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413. [goal 143 §1] `null` or any non-object: 400 (a
+  // TypeError on `null.name`, Next's 500, before).
+  const read = await readJsonObject(req, { invalidMessage: 'Invalid JSON body.', notObjectMessage: 'Request body must be a JSON object.' })
+  if (!read.ok) return read.response
+  const body: Record<string, unknown> = read.body
 
   // Required: name. Optional: tier (default 'free'), expiresAt (ISO).
   const name = typeof body.name === 'string' ? body.name.trim() : ''
