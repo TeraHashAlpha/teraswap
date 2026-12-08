@@ -11,7 +11,9 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 - [x] 4. A weak secret counts as unset (P-6)
 - [x] 5. One constant-time comparison, header only (SEC-16, P-7)
 - [x] Mutants: one route's raw message restored; 503 "not configured" restored; a 16-character secret accepted (all killed)
-- [ ] One `agent-verify.sh --codeql` on the last code commit, result here, docs-only commit, push
+- [x] One `agent-verify.sh --codeql` on the last code commit, result here, docs-only commit, push: RUN 1 RED ON CODEQL
+  ONLY (a relabel of main's `auth.ts` alert, evidence 4); it needs no code fix, so no second run; pushed with the red
+  quoted. THE ALERT IS THE OWNER'S DECISION BEFORE THE PR LEAVES DRAFT
 
 ## Owner answers (asked once, 2026-12-08; they supersede the goal text)
 1. **`?token=` on /api/health:** Bearer only; the two curl examples in `docs/RUNBOOKS.md` (:108, :318) and the
@@ -23,7 +25,16 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
    one allowed exception.
 
 ## Evidence
-(filled in as the work goes)
+1. **Findings** (every new test run on origin/main `045f0e91` first). P-3: `src/lib/body-limit.ts:99` readJsonObject (+ readJsonBody, `bodyTooLargeFrom` :57) at `orders/route.ts:190`, `orders/[id]/route.ts:105` and 12 more routes (14 read through them): 34 of 60 fail on main. SEC-7/P-11: `src/lib/sanitize-error.ts:38` errorDetailForLog, `src/lib/quote-errors.ts:38`: 22 fail on main.
+   P-4: `src/lib/auth.ts:92` configuredSecret: 15 of 73 + 1 of 6 (v2 flow) fail. P-6: `src/lib/auth.ts:27-30` isWeakSecret: 34 of 99 fail. SEC-16/P-7: `src/lib/auth.ts:69` secretMatches, `validation.ts:53`, `health/route.ts:24`, `workers/monitor-tick-cron/src/auth.ts:32` + `index.ts:35`: 9 fail.
+   Mutants, all killed: spender's raw message (2 fail), kill-switch's 503 "not configured" (3), a 16-character secret accepted (19). Already fixed on main, not redone: log-swap and src/app/api/stats error text, v1/swap, the CoW relay; api-keys already 401 when unset; validate-execution closed (404).
+2. **Routes:** all 46 `route.ts` swept (route-sweep.test.ts §1 req.json + §2 error text; secret-compare.sweep.test.ts §5); 24 changed, listed per commit in the notes. Named exceptions: /api/swap (owner 3), the Telegram webhook (owner 2; its own constant-time compare), oracle-coverage's `token` (an ERC-20 address).
+3. **Owner, BEFORE merge: confirm each production value has 32 characters or more** (I read none): KILL_SWITCH_SECRET, DCA_FREEZE_SECRET, UI_V2_ADMIN_SECRET, ADMIN_API_KEYS_SECRET, MONITOR_CRON_SECRET (Vercel + the Worker's wrangler secret), MONITOR_SECRET (Vercel + the daily-health-report repo secret), DEBUG_QUOTE_TOKEN, HEALTH_TOKEN.
+   `?token=` callers (repo, workers, workflows incl. the daily health report, runbooks, scripts, e2e): only `docs/RUNBOOKS.md` :108 and :318 and the route's own hint; all now send `Authorization: Bearer`.
+4. **Verify run 1, the only one:** `scripts/agent-verify.sh --codeql` on `08366076` (signed merge of origin/main `284d28a5`, PR #740, no file overlap; the code commits end at `11682b2c`), `node -v` v22.23.5, gate GO at 13:45:32Z (load `{ 4.80 9.22 7.60 }`, no other verify/CodeQL). PASS: suite 12800/0 (610 files), lint-delta +0/+0, tsc, build, v1-css, v1v2-parity 126, rpc-budget 36.
+   **codeql FAIL**: head 5 alerts, base 11, 1 new by rule+file+message: `js/insufficient-password-hash` `src/lib/auth.ts:73` "Password from a call to configuredSecret": the same rule, file and HMAC sink as main's `auth.ts:47` ("from an access to ADMIN_API_KEYS_SECRET"), relabelled because every secret now reads through configuredSecret (§3/§4).
+   No code fix: renaming the reader or swapping the per-process HMAC for a "password hash" would only dodge the query, and dismissing is not mine to do. Also gone on head: 6 `js/user-controlled-bypass` in orders POST (main :240/:249/:331), because CodeQL no longer traces the body through readJsonObject (the conditions are unchanged): lost coverage, not a fix.
+   This red needs no code fix (the goal's "new commit, one new run" is for one that does), so there is no run 2: **pushed with the codeql red quoted**, the alert is the owner's decision before the PR leaves Draft (Auditor required). Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/api-errors-and-secrets. NOT verified: production secret lengths; the Worker under wrangler (its own `tsc -p` needs @cloudflare/workers-types, not installed); Vercel / Cloudflare behaviour; CI.
 
 ## Notes per commit (working record; the evidence above is the summary)
 - **C1** failing first on `045f0e91`: 34 of 60 new tests fail (e.g. orders `null` → 500 "Cannot read properties of null
@@ -111,3 +122,20 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   Left: the Telegram webhook keeps its own SHA-256 constant-time compare (TELEGRAM_WEBHOOK_SECRET is not one of the 8; the
   32-character rule on it could lock out a shorter production value); the Worker's scheduled tick still sends `Bearer
   ${env.MONITOR_CRON_SECRET}` when the secret is unset (the app refuses it as before; §5 named the comparison only).
+
+## Feedback for the Architect (verify run 1)
+
+### Concern
+- CodeQL's remote-flow tracking does not follow a request body through `readJsonBody` / `readJsonObject`
+  (`src/lib/body-limit.ts`): the 6 `js/user-controlled-bypass` alerts of orders POST vanished on head with their
+  conditions unchanged. The 14 routes that now read their body through these helpers (admin/api-keys, admin/dca-freeze,
+  admin/kill-switch, admin/ui-version, log-activity, log-quote, log-swap, orders, orders/[id], quote, rpc, swap,
+  telegram/webhook, v1/swap) may have lost other CodeQL coverage the same way. Not measured per query.
+- `js/insufficient-password-hash` on `src/lib/auth.ts` exists on main (`:47`) and on head (`:73`, the one comparison);
+  the agent-verify comparator counts the relabel as new. The HMAC under a per-process random key is a comparator, not
+  credential storage (documented in auth.ts since CodeQL #1). How to treat the alert (keep and accept, or change the
+  construction) is the owner's decision; I changed nothing to make the check pass.
+
+### Edge case
+- With one helper reading every secret by NAME, CodeQL now sees all 8 secrets reach the HMAC sink (main saw only
+  ADMIN_API_KEYS_SECRET): more flows into the same pre-existing alert, no new sink.
