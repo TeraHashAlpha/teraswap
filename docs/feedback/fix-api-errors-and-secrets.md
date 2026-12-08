@@ -14,6 +14,9 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 - [x] One `agent-verify.sh --codeql` on the last code commit, result here, docs-only commit, push: RUN 1 RED ON CODEQL
   ONLY (a relabel of main's `auth.ts` alert, evidence 4); it needs no code fix, so no second run; pushed with the red
   quoted. THE ALERT IS THE OWNER'S DECISION BEFORE THE PR LEAVES DRAFT
+- [x] Owner answer 4 (asked after run 1): 6. Compare secrets at one fixed width, no hash (the CodeQL red's code fix)
+- [ ] Mutants for 6: HMAC restored; length field dropped; 1020-byte ceiling dropped
+- [ ] Verify run 2, the one new run, on the last code commit; result here, docs-only commit, push
 
 ## Owner answers (asked once, 2026-12-08; they supersede the goal text)
 1. **`?token=` on /api/health:** Bearer only; the two curl examples in `docs/RUNBOOKS.md` (:108, :318) and the
@@ -23,6 +26,9 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
    body; SEC-9 owns the bot's exposure).
 3. **/api/swap:** left as it is (it already redacts through `sanitizeUpstreamError`); the sweep test names it as the
    one allowed exception.
+4. **The verify-run-1 CodeQL red** (asked after run 1, 2026-12-08): "Fixed-width, no hash". secretMatches compares
+   two fixed 1024-byte buffers (4-byte length + the UTF-8 value, zero-padded) with timingSafeEqual, no HMAC; a
+   configured secret over 1020 bytes counts as unset, like a weak one. One new code commit, one new verify run.
 
 ## Evidence
 1. **Findings** (every new test run on origin/main `045f0e91` first). P-3: `src/lib/body-limit.ts:99` readJsonObject (+ readJsonBody, `bodyTooLargeFrom` :57) at `orders/route.ts:190`, `orders/[id]/route.ts:105` and 12 more routes (14 read through them): 34 of 60 fail on main. SEC-7/P-11: `src/lib/sanitize-error.ts:38` errorDetailForLog, `src/lib/quote-errors.ts:38`: 22 fail on main.
@@ -122,6 +128,19 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   Left: the Telegram webhook keeps its own SHA-256 constant-time compare (TELEGRAM_WEBHOOK_SECRET is not one of the 8; the
   32-character rule on it could lock out a shorter production value); the Worker's scheduled tick still sends `Bearer
   ${env.MONITOR_CRON_SECRET}` when the secret is unset (the app refuses it as before; §5 named the comparison only).
+- **C6** (owner answer 4, after verify run 1's CodeQL red) `secretMatches` writes both sides at `COMPARE_WIDTH` = 1024
+  bytes (4-byte big-endian length, UTF-8 bytes, zeros) and calls `timingSafeEqual` on them; no HMAC, no key, no
+  `createHmac`/`randomBytes` import. `MAX_SECRET_BYTES` = 1020: an expected secret over it is refused, never cut to
+  fit (Buffer.copy would cut it silently, and a cut secret would accept any token sharing its first 1020 bytes and
+  length); `configuredSecret` logs it once by NAME ("is longer than 1020 bytes and counts as unset") and returns ''; a
+  presented token over 1020 bytes is refused (it cannot match). Every accept/refuse for a secret of 32 characters to
+  1020 bytes is the HMAC version's. Docs: auth.ts and validation.ts comments, .env.example (the 8 secrets' lines),
+  TERASWAP-TECHNICAL-OVERVIEW.md Layer 15 (it still said SHA-256 pre-hash). The Worker keeps its own Web Crypto HMAC +
+  XOR compare (not in owner answer 4, not flagged by CodeQL). Tests (auth.test.ts, the CodeQL #1 block rewritten; 6
+  CHANGED EXPECTATIONS marked in CAPITALS there: no key drawn, no MAC, 1024 vs 1024 where it was 32 vs 32, both module
+  instances keyless): failing first on `045f0e91`: 9 of the 11 new or changed tests fail. The 2 that pass on main
+  (a value vs the same value plus NUL bytes; a presented token over 1020 bytes) passed there because the HMAC already
+  told those apart; they guard the new construction (mutants below). Lint and root `tsc` clean.
 
 ## Feedback for the Architect (verify run 1)
 

@@ -48,7 +48,8 @@ export function isAllowedOrigin(origin: string | null): boolean {
  * [goal 143 §4 / A110 P-6] A weak secret `b` (under 32 characters, or "undefined"/"null": isWeakSecret in auth.ts)
  * counts as unset: false, whatever `a` is.
  * [goal 143 §5 / A85 SEC-16] No length short-circuit any more (it told a caller the secret's length): the one
- * comparison, secretMatches in auth.ts, MACs both sides first. No route calls this now; they use verifyBearerToken.
+ * comparison, secretMatches in auth.ts, writes both sides at one fixed width first. No route calls this now; they use
+ * verifyBearerToken.
  */
 export function safeCompare(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false
