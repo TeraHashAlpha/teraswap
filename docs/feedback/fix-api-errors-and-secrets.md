@@ -174,3 +174,22 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   upper bound too.
 - The cron Worker keeps its own Web Crypto HMAC + full-length XOR compare (C5): not in owner answer 4 and not reported
   by CodeQL; two comparison constructions remain (app: fixed width; Worker: HMAC).
+
+## Feedback for the Architect (reads against the goal's list, after run 2)
+
+### Assumption that turned out wrong
+- The goal names `src/lib/adapters/shared.ts` for `sanitizeUpstreamError`: it is in `src/lib/sanitize-error.ts:9`, and
+  shared.ts never held it (`git log -S sanitizeUpstreamError -- src/lib/adapters/shared.ts` is empty). Further read:
+  `src/lib/sanitize-error.ts` (C2's `errorDetailForLog` is built on it; /api/swap keeps calling it, owner answer 3).
+
+### Checked against `src/app/api/CLAUDE.md`
+- "Body cap first": all 13 other routes that read through readJsonBody / readJsonObject still call `bodySizeGuard`
+  before the read, as on main (one call each). "Errors and upstream hosts": the C2 bodies are fixed text, the detail
+  only in logs through errorDetailForLog. "Closed routes": validate-execution untouched (already 404 on main). The
+  `api-hardening-guard` CI job's files all ran inside run 2's suite (12806 passed).
+
+### Concern (pre-existing, not changed)
+- `/api/swap` has no `bodySizeGuard`, on main or here: its cap is the header-only `Content-Length` check
+  (`swap/route.ts:53-60`), which a chunked body without that header skips, and readJsonObject does not cap by itself
+  (the streaming cap is bodySizeGuard's wrapper, `body-limit.ts:123-172`). CLAUDE.md's "Body cap first" asks for
+  bodySizeGuard. Left: the goal forbids changing any limit, and owner answer 3 left /api/swap as it is.
