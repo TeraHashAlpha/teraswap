@@ -22,7 +22,7 @@ export default function GlobalError({
         <div style={{ textAlign: 'center', maxWidth: 400, padding: 24 }}>
           <h2 style={{ fontSize: 24, marginBottom: 12 }}>Something went wrong</h2>
           <p style={{ fontSize: 14, opacity: 0.6, marginBottom: 24 }}>
-            An unexpected error occurred. The team has been notified.
+            An unexpected error occurred. Please try again.
           </p>
           <p style={{ fontSize: 13, opacity: 0.6, marginBottom: 24 }}>
             Need help? Contact{' '}

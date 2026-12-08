@@ -141,3 +141,27 @@ Sentry row of `security-headers.test.ts` (:99) and the marker DSN in `e2e.yml` (
   configs put back in place: 4 failed (package.json, lockfile, imports, config files), 9 passed. Restored after.
 - Mutant `src/instrumentation-client.ts`: 1 failed (the instrumentation check). Removed after.
 - The two still-red-between-commits facts of commit 1 are gone: this guard no longer asks for the three config files.
+
+## Commit 4 — visible text (owner decided)
+
+- `src/components/DocsPage.tsx` (v1 roadmap, Phase 1) and `src/ui/v2/docs-legal/DocsTabV2.tsx` (v2, same list): the item
+  `'Sentry error monitoring'` is removed.
+- `src/app/global-error.tsx`: "An unexpected error occurred. The team has been notified." → "An unexpected error
+  occurred. Please try again."
+- New `src/app/global-error.test.tsx` (3 tests): the sentence, no "notified", `console.error` called exactly once with the
+  error object, "Try Again" calls `reset`. Mutant (origin/main's text and no logging): 2 of 3 fail.
+- The 9 test files that read DocsPage / DocsTabV2 (`git grep -l -E "DocsPage|DocsTabV2"`): 262 passed; parity sweep 39 passed.
+
+Every other visible mention of Sentry or of error reporting (v1, v2, legal pages), from `git grep -i` over `src` for
+sentry, error-report, error monitor/track, crash report, session replay, notified, telemetry, "something went wrong",
+"encountered an error", "unexpected error". Changed: none (the goal says ask once):
+
+| # | Where | Text | Still true without Sentry? |
+|---|---|---|---|
+| 1 | Privacy Policy §8, v1 `src/components/LegalPage.tsx:128` | "No third-party error-reporting or session-replay service runs in your browser." | Yes (more so: none is installed). Privacy text is out of scope (Do NOT). |
+| 2 | Privacy Policy §8, v2 `src/ui/v2/docs-legal/LegalPageV2.tsx:240` | same sentence | Yes, same |
+| 3 | v1 swap error boundary `src/components/SwapErrorBoundary.tsx:40-42` | "Something went wrong" / "The swap interface encountered an error. Your funds are safe." (+ the error message, contact link) | Yes: it claims no report; it logs with `console.error` (:32) |
+| 4 | v1 order notification `src/hooks/useOrderNotifications.ts:138` | "An order encountered an error." | Yes: no report claim |
+
+No other visible "Sentry" anywhere in `src/` (the rest are code comments: `telemetry` in WalletConnect / keeper / log-route
+comments, none rendered).
