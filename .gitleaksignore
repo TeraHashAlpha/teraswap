@@ -119,3 +119,8 @@ ec6b1c4656977030020b2c7570e236ff932b1e40:src/lib/sanitize-error.test.ts:stripe-a
 
 # src/app/api/body-limit.routes.test.ts — test fixture (fake bearer secret for route tests), never a credential, PR #713.
 b0c8df9fafd257874fa339d586515c9c8dfebac7:src/app/api/body-limit.routes.test.ts:generic-api-key:71
+
+# src/app/api/admin/kill-switch/route.test.ts, src/lib/auth.test.ts — test fixtures of PR #764 (made 32 characters or longer by the weak-secret rule), never credentials, owner-approved 2026-12-08.
+c7c63ab9d3ddad2ba40e2919e48c85c452ab903a:src/app/api/admin/kill-switch/route.test.ts:generic-api-key:99
+c7c63ab9d3ddad2ba40e2919e48c85c452ab903a:src/lib/auth.test.ts:generic-api-key:244
+c7c63ab9d3ddad2ba40e2919e48c85c452ab903a:src/lib/auth.test.ts:generic-api-key:245
