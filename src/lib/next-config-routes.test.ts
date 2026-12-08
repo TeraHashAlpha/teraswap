@@ -45,6 +45,13 @@ describe('next.config.js serves the same headers, redirects and rewrites as befo
     expect((await served())[key]).toEqual(BEFORE[key])
   })
 
+  it('a webpack() callback comes with a turbopack config, or a default (Turbopack) `next build` stops', () => {
+    // Mirrors next/dist/lib/turbopack-warning.js: TURBOPACK === 'auto' && config.webpack && !config.turbopack → error.
+    const cfg = require(join(ROOT, 'next.config.js')) as { webpack?: unknown; turbopack?: unknown }
+    expect(typeof cfg.webpack).toBe('function')
+    expect(cfg.turbopack).toEqual({})
+  })
+
   it('the fixture is not empty: 9 headers on one rule, one redirect, no rewrites', () => {
     const rules = BEFORE.headers as Array<{ source: string; headers: Array<{ key: string }> }>
     expect(rules.map((r) => [r.source, r.headers.length])).toEqual([['/(.*)', 9]])

@@ -79,6 +79,14 @@ const nextConfig = {
     ]
   },
 
+  // [chore/remove-sentry-package] `next build` defaults to Turbopack (TURBOPACK=auto) and stops with
+  // "This build is using Turbopack, with a `webpack` config and no `turbopack` config" when the config
+  // has the webpack() callback below and no `turbopack` key (next/dist/lib/turbopack-warning.js).
+  // withSentryConfig used to add a `turbopack` object (Sentry-only loader rules for instrumentation
+  // files that do not exist here, and debugIds); without it the key is needed on its own. Empty: no
+  // Turbopack option is set. Pinned by src/lib/next-config-routes.test.ts.
+  turbopack: {},
+
   // [P92] Webpack chunk splitting for viem/wagmi/rainbowkit.
   // NOTE: Next.js 16 defaults to Turbopack for `next build`, which silently
   // ignores this webpack() callback. Kept here for two reasons: (a) it

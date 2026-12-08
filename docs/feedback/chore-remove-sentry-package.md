@@ -300,3 +300,57 @@ teraswap@0.1.0 /Users/tiagocruz/ts-worktrees/remove-sentry-package
   └── minimatch@3.1.5 deduped
 
 ```
+
+## Commit 7 — `turbopack: {}` (found by the evidence-1 build; not in the goal's list)
+
+The first AFTER build (HEAD `91dba756`) **failed**, exit 1: "⨯ ERROR: This build is using Turbopack, with a `webpack`
+config and no `turbopack` config." Cause, read in `node_modules/next/dist/lib/turbopack-warning.js:157`: the build stops when
+`process.env.TURBOPACK === 'auto' && hasWebpackConfig && !hasTurboConfig`. My commit 1 capture had run without
+`TURBOPACK` set and missed this. Under `TURBOPACK=auto`, origin/main's `withSentryConfig` (measured on the main checkout,
+`@sentry/nextjs` 10.78.0, same next.config.js as origin/main) also added:
+
+- `turbopack: { debugIds: true, rules: { '**/instrumentation-client.*': Sentry valueInjectionLoader, '**/instrumentation.*': same } }`.
+  The rules only apply to files that do not exist here. They would have injected `_sentryRouteManifest` and
+  `__SENTRY_SERVER_MODULES__` (a list of every dependency and its version).
+- `productionBrowserSourceMaps: true` and `compiler.runAfterProductionCompile` (Sentry's post-build source-map step).
+  Whether `.map` files survived in the deployed `.next/static` before was **not measured** (the BEFORE build's `.next`
+  was deleted before I learned this). Inference only: none of the 4 BEFORE static files that contain "sentry" was a `.map`.
+  AFTER: Next's default (off); 0 `.map` files under `.next/static`.
+- `headers()`, `redirects()`, `rewrites()` under `TURBOPACK=auto` on origin/main: equal to the fixture (all three `True`).
+
+Fix: `turbopack: {}` in nextConfig with the reason in a comment. That is the remedy the Next error itself names; the
+`webpack()` callback stays (its comment documents it as inactive under Turbopack). New test in `next-config-routes.test.ts`:
+webpack is a function, so turbopack must be `{}`. Without the fix (`git stash` of next.config.js): that test fails
+(1 failed, 5 passed); with it, 6 passed. The build then passed (below).
+
+Not asked: I had used the one question already, and the goal's commit 1 ("exports nextConfig directly") still holds.
+The alternative, `next build --turbopack` in package.json's `build` script, would change the command CI and the verify run.
+
+## Evidence 1 — build with `NEXT_PUBLIC_SENTRY_DSN` set to a marker
+
+Marker DSN `https://tsmarker5e1d2c@o4500000000000000.ingest.sentry.io/4500000000000001`, `npm run build` (Node v22.23.5),
+counted with `grep -rlF` / `grep -roF` (marker) and `grep -rli` / `grep -roi` (`sentry`, case-insensitive):
+
+| Build | `.next/static` marker (files / hits) | `.next/static` "sentry" (files / hits) | `.next/server` marker | `.next/server` "sentry" (files / hits) |
+|---|---|---|---|---|
+| BEFORE, origin/main `e3a45a74` | 0 / 0 | 4 / 15 | 0 / 0 | 27 / 9729 |
+| AFTER, HEAD with commit 7 | 0 / 0 | 1 / 3 | 0 / 0 | 4 / 20 |
+
+- BEFORE static: `Sentry error monitoring` (docs roadmap, 2 chunks), the Sentry SDK's `__SENTRY__` / `__SENTRY_DEBUG__`
+  globals (1 chunk, 10 hits; bundled although never initialised), and supabase-js's tracing message (1 chunk).
+  BEFORE server: mostly `*.nft.json` traces listing `@sentry/*` files, plus bundled SDK code.
+- AFTER, every remaining hit is supabase-js's own text: its tracing-interop message ("Sentry detected: set
+  `propagateTraceparent`", keyed on a `sentry-trace` carrier) in the static chunk and two server chunks, and two source
+  comments in the matching `.js.map` (server only). No Sentry code, no DSN.
+
+## Evidence 2 — the headers proof
+
+`src/lib/next-config-routes.test.ts` + fixture `src/lib/__fixtures__/next-config/routes-before-sentry-removal.json`
+(captured from origin/main `e3a45a74` with `withSentryConfig` in place, `NODE_ENV=production`: `headers()` = one rule
+`/(.*)` with 9 headers (CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, HSTS,
+X-DNS-Prefetch-Control, COOP, CORP), `redirects()` = the apex → www 308, `rewrites` not defined (null)).
+
+- The test on origin/main's tree (before any change): 5 passed.
+- After commit 1, and after commit 7 (with `turbopack: {}`): headers, redirects, rewrites deep-equal; 6 passed.
+- Mutant (`nosniff` → `nosniff-mutant`, `permanent: true` → `false`): headers() and redirects() fail (2 failed, 3 passed).
+- The same three under `TURBOPACK=auto` on origin/main equal the fixture too (commit 7 section).
