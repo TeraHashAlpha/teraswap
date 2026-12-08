@@ -302,7 +302,7 @@ const MUTANTS = [
     tests: ["basket-legs-cycle.test.mjs"] },
   { id: "B24", what: "158 commit 6 the pick records a wrong executed count (every pick of a later tick refused)", file: "basket-wiring.js",
     edits: [["done: rows.find((r) => r.id === pick.orderId).dca_executed })", "done: 0 })"]],
-    tests: ["basket-property.test.mjs"] },
+    tests: ["basket-property-control.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

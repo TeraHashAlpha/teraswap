@@ -1,27 +1,18 @@
-// [goal 158 details F.1] The seeded property test: two control seeds (no fault) and twelve fault seeds of the SHIPPED
-// cycle with Split DCA baskets, one or two keeper processes; the faults, the chain model and the four invariants are
-// described in basket-property.fixture.mjs. The restart sweep is basket-restart-sweep-{1,2,3}.test.mjs.
+// [goal 158 details F.1] The seeded property test: twelve fault seeds of the SHIPPED cycle with Split DCA baskets, one
+// or two keeper processes, and the fault mix over all of them; the faults, the chain model and the four invariants are
+// described in basket-property.fixture.mjs. The two control seeds (no fault) are basket-property-control.test.mjs and
+// the restart sweep basket-restart-sweep-{1,2,3}.test.mjs: separate files, so each finishes inside the mutation tool's
+// 120 s limit per file and node --test runs them side by side (this file is not run by a mutant).
 //
 // Run: node --test contracts/order-engine/executor/basket-property.test.mjs
 
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
-import { CONTROL_SEEDS, FAULT_SEEDS, runScenario, summary } from "./basket-property.fixture.mjs"
+import { FAULT_SEEDS, runScenario, summary } from "./basket-property.fixture.mjs"
 
 describe("F.1: the seeded property test", () => {
   const runs = [] // every seed's result, for the last test of this block (node:test runs them in order)
-  for (const seed of CONTROL_SEEDS) {
-    test(`control seed ${seed}: no fault; every stored pick executes exactly once`, { timeout: 300_000 }, async (t) => {
-      const out = await runScenario({ seed, faults: false })
-      runs.push(out)
-      t.diagnostic(`seed ${seed} ${summary(out)}`)
-      assert.deepEqual(out.violations, [])
-      assert.ok(out.picksStored >= 10)
-      assert.equal(out.picksExecuted, out.picksStored)
-      assert.equal(out.stats.refusedSends, 0)
-    })
-  }
   for (const seed of FAULT_SEEDS) {
     test(`seed ${seed}: the four invariants hold under the drawn faults`, { timeout: 300_000 }, async (t) => {
       const out = await runScenario({ seed, faults: true })

@@ -133,6 +133,13 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
   floor and miss ladder then do to the basket is NOT tested here.
 - Commit 7. anvil answers `eth_gasPrice` as base fee + 1 gwei (a fixed tip; `--gas-price` does not change it, measured),
   which the keeper's Base gas tier rightly SKIPs. The fork test's transport answers base fee + 0.001 gwei, as Base does.
+- Commit 8. The mutation tool's control run FAILED on unmutated code at 900f2ba5: it runs each named test file under a
+  120 s limit, and `basket-property.test.mjs` had grown past it with commit 6's mix (about 2 min 20 s; CI and the verify
+  set no per-file limit). The two control seeds moved to `basket-property-control.test.mjs` (20 s), which mutant B24 now
+  runs (KILLED, 2 failing); the twelve fault seeds and the mix over all of them stay in `basket-property.test.mjs`. No
+  seed, case or assertion was cut; the tool's limit is unchanged.
+- Commit 8. CORRECTION of my commit 6 evidence row for F.2: it credited mutants B1, B2, B14 and B17 to
+  `basket-scale.test.mjs`, but no mutant of the tool runs that file (they are killed by the files they name). Row fixed.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.
