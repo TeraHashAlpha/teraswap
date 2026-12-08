@@ -41,6 +41,8 @@ export const BASE_FEEDS = Object.freeze({
   [BASE.USDT]: "0xf19d560eb8d2adf07bd6d13ed03e1d11215721f9",
   [BASE.DAI]: "0x591e79239a7d679378ec8c847e5038150364c78f",
 })
+/** Each token's ERC-20 decimals (Base). */
+export const BASE_DECIMALS = Object.freeze({ [BASE.USDC]: 6, [BASE.WETH]: 18, [BASE.CBBTC]: 8, [BASE.VIRTUAL]: 18, [BASE.USDT]: 6, [BASE.DAI]: 18 })
 // 1inch v6, as in executor-cycle.fixture.mjs: a router the keeper builds a DCA route for.
 export const LEG_ROUTER = "0x111111125421cA6dc452d289314280a0f8842A65"
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -127,8 +129,8 @@ export function makeBasket(
       order_type: "dca",
       token_in: tokenIn,
       token_out: tokenOut,
-      token_in_decimals: 6,
-      token_out_decimals: 18,
+      token_in_decimals: BASE_DECIMALS[tokenIn] ?? 18,
+      token_out_decimals: BASE_DECIMALS[tokenOut] ?? 18,
       price_feed: ZERO_ADDRESS,
       amount_in: amounts[i].toString(),
       expiry,

@@ -241,7 +241,9 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
         break
       }
       const own = LEGS.map((i) => legHashOf(basket, i))
-      const rows = legRows.filter((r) => own.includes(String(r.order_hash).toLowerCase()))
+      // Only this basket's own rows: a second row storing the same signed order (basket_id not this basket's) is
+      // never a leg of it. It is kept out of the scan by its computed hash (basket-legs.js) and never runs.
+      const rows = legRows.filter((r) => own.includes(String(r.order_hash).toLowerCase()) && r.basket_id === basket.id)
       // The leg rows' stored order_hash must be the hash of their signed fields: the contract counts chunks under the
       // computed hash. A row whose two hashes differ refuses the basket (fail closed), before any decision.
       const mismatch = rows.some((r) => {

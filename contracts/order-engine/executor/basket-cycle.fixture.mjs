@@ -2,7 +2,7 @@
 // fixture with the basket tables present, Base's basket tokens priced by the keeper's three sources, and a recorder of
 // the order in which the database and the chain were asked.
 
-import { ABI_EXPORTS, DEFAULT_EXPORTS, createWorld, loadExecutor } from "./executor-cycle.fixture.mjs"
+import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor } from "./executor-cycle.fixture.mjs"
 import { BASE, BASE_FEEDS } from "./basket.fixture.mjs"
 
 export const BASKET_EXPORTS = [...DEFAULT_EXPORTS, ...ABI_EXPORTS, "bootBaskets"]
@@ -13,7 +13,7 @@ export const BASKET_PRICES = Object.freeze({ [BASE.WETH]: 3000, [BASE.CBBTC]: 90
  * and their legs stored, and Base's basket tokens priced by Chainlink (registry + feed), DefiLlama and CoinGecko.
  */
 export async function basketWorld({ rows = [], baskets = [], exports = BASKET_EXPORTS, tables = "present", boot = true, loaded = null, from = null } = {}) {
-  loaded ??= await loadExecutor({ exports })
+  loaded ??= (await loadedAt(exports)).loaded
   const world = createWorld({ loaded, rows, baskets: tables, from, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
   if (!from) {
     for (const [token, usd] of Object.entries(BASKET_PRICES)) {
@@ -31,8 +31,10 @@ export async function basketWorld({ rows = [], baskets = [], exports = BASKET_EX
 }
 
 /** The fixture's clock in unix seconds before any world exists (a basket's t0 is set from it). */
-export async function loadedAt(exports = BASKET_EXPORTS) {
-  const loaded = await loadExecutor({ exports })
+export async function loadedAt(exports = BASKET_EXPORTS, extraVars = {}) {
+  // The swap API is the fixture's (a DCA fill builds its route there), as in the DCA tests of the cycle fixture.
+  const vars = Object.assign({ TERASWAP_API_URL: FAKE_API_URL }, extraVars)
+  const loaded = await loadExecutor({ exports, env: vars })
   return { loaded, nowSec: Math.floor(loaded.clock.now / 1000) }
 }
 

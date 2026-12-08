@@ -50,3 +50,43 @@ put on the wiring. "Where" names the planned place; the final file:line is fille
 
 Not on the wiring: the API's checks (SPEC:84, :89, :125; EV R2.3 rows 11 and 13, API half; SPEC:74-75), the UI, the
 migration's application, `cancelled` from the chain (DET G).
+
+
+## §2 Per commit: file:line, tests, failing-first or mutant proof
+
+Paths are under `contracts/order-engine/executor/` unless named. Mutants: one replacement, the named tests run,
+the file restored from the index (`git checkout --`); every one below was KILLED unless the row says otherwise.
+
+### Commit 2 (`5946eec5`): the database adapter and the missing-tables state (C)
+
+| Item | file:line | Tests | Proof |
+|---|---|---|---|
+| Boot probe, one row of each table; PGRST205 / 42P01 = missing | `basket-db.js:119` | `basket-db.test.mjs`, `basket-tables-missing.test.mjs` | M4 missing treated as an error: KILLED |
+| Journal insert; 23505 = read the stored row back (exactly one); 23503 and other 409 = failure | `basket-db.js:301` | `basket-db.test.mjs` | M1 read-back removed, M2 FK read back as stored: KILLED |
+| Journal read counted (`count=exact`), partial = error | `basket-db.js:223` | `basket-db.test.mjs` | M3 count check removed: KILLED |
+| Missing: one line at boot, then hourly; a basket_id row is never executed | `basket-wiring.js:28`; `executor.js:2309`, `:3589` | `basket-tables-missing.test.mjs` | M5 hourly line, M6 basket rows allowed when missing: KILLED |
+| `basket_capable` column (owner answer 1) | migration 20261116120000, `supabase/schema.sql` | `scripts/orders/production-columns.test.ts` (71 vitest) | CHANGED EXPECTATION in `basket-coordinator.test.mjs` |
+| C.2 the database's half (real Postgres) | `basket-doubles.pg.test.mjs` | skipped with no `BASKET_DOUBLES_DSN` | NOT verified |
+
+### Commit 3 (`b4e91f6c`): the basket step (B.3 to B.8), R2-1
+
+| Item | file:line | Tests | Proof |
+|---|---|---|---|
+| B.5 clock: monotonic, never back | `basket-wiring.js:102` | `basket-step.test.mjs` | M7 clamp removed: KILLED |
+| B.4 in flight: executing + reconcile + boot-held; boot unknown = null (no decision) | `basket-wiring.js:216` | `basket-step.test.mjs` | M8 in-flight list defaulting to empty: KILLED |
+| E R2-1 a pick on a complete leg is not offered | `basket-wiring.js:282` | `basket-step.test.mjs` (forged row) | M9: KILLED |
+| B.6 time limits; a DB transport/timeout stops the remaining decisions | `basket-wiring.js:228-231` | `basket-step.test.mjs` (mock.timers on the real limits) | M10: KILLED |
+| B.7 prices: quorum; stable leg own feed (deviationBps) else quorum, band 0 | `basket-prices.js:39`, `:76`; `price-sources.js:91`, `:95` | `basket-prices.test.mjs`, `basket-cycle.test.mjs` | M11 single source, M12 staleness: KILLED |
+| leg_hash_mismatch | `basket-wiring.js:111` | `basket-step.test.mjs` | M13: KILLED |
+| B.8 order of work: basket step before the scan | `executor.js:2394` | `basket-cycle.test.mjs` | M14 step removed: KILLED |
+
+### Commit 4: legs kept out of the scan, the check before the lock (B.1, B.2)
+
+| Item | file:line | Tests | Proof |
+|---|---|---|---|
+| Leg = basket_id set OR computed hash of a SIGNED V3 DCA order in the leg hashes; key carried on the scan record | `basket-legs.js:39`; `executor.js:867` | `basket-legs.test.mjs` | M19 basket_id only: KILLED |
+| B.1 the scan's input: picks of this cycle + overdue legs; non-pick legs leave the ready list | `basket-legs.js:107`; `executor.js:1692`, `:2397` | `basket-legs-cycle.test.mjs` | M15 filter removed, M18 ready list kept, M25 overdue legs out: KILLED. Failing first: the first wiring asked 2 non-pick legs (probe) |
+| No basket read answered yet: V3 DCA rows held | `basket-legs.js` isLeg | `basket-legs-cycle.test.mjs` | M20: KILLED |
+| B.2 check before the lock, clock read again: tick, slot, cycle, basket, R2-1, tables | `basket-legs.js:122`, `:133`; `executor.js:1707`, `:2473` | `basket-legs.test.mjs`, `basket-legs-cycle.test.mjs` | M16 check removed, M17 no tick re-check, M21 missing allowed, M22 any cycle: KILLED |
+| F.3 the same signed order stored twice | `basket-wiring.js:246` | `basket-legs-cycle.test.mjs` (3 shapes + same-basket copy) | M24 basket filter removed: KILLED (after F.3 asserted the leg ran; it passed vacuously first) |
+| Answer of this cycle only | `executor.js:2394` (set every cycle; `runBasketStep` never throws) | | M23 a reset before the step: EQUIVALENT (unreachable), the reset was removed |

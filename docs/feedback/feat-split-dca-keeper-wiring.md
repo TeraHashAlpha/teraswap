@@ -8,7 +8,7 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - [x] 1. The duty list (details A): evidence §1, written before any code.
 - [x] 2. The database adapter and the missing-tables state (C). Evidence §2, commit 2.
 - [x] 3. The basket step of the cycle: read, in flight, clock, time limits, prices, order of work (B.3 to B.8).
-- [ ] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
+- [x] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
 - [ ] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
 - [ ] 6. Tests and mutants (F); runbook section for the new line, fields, alerts and the deploy order.
 - [ ] Mutation tool; keeper suite by hand on Node 20 and 22; gitleaks on the branch; load-gate self-test.
@@ -59,6 +59,22 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
   order runs. Nothing executes meanwhile; only the status lags.
 - Commit 3. The redaction source guard (`redact.test.mjs`) caught a log line that passed an error through a helper
   inside the sink. The helper returns a kind, an HTTP status or a name only; the label is now built before the sink.
+- Commit 4. The scan holds RECORDS, not rows (goal 150b R3.1), so a leg is told by a key built while the row is whole
+  (`basketLeg` on the record: basket_id, whether its SIGNED order is V3 DCA, its computed hash). CHANGED EXPECTATION
+  in `scan-memory.test.mjs` (CAPITALS there): a record has ONE MORE KEY, `basketLeg`, null for any row that can never
+  be a leg. A first wiring that filtered rows by their order_data asked non-pick legs anyway; the probe caught it.
+- Commit 4. CHANGED EXPECTATION in `execution-path-unchanged.test.mjs` (CAPITALS there): ONE MORE ADDED LINE, the B.2
+  check before the lock; the loop is otherwise the frozen main copy.
+- Commit 4. Leg by computed hash: only rows whose SIGNED order is V3 DCA are hashed (column `order_type` is not
+  trusted), and only while the tables are there. Tables there and no basket read answered yet: every signed V3 DCA
+  row is held out (never asked) until one answers; limit orders go on (test).
+- Commit 4. The same signed order stored again (F.3): `orders.order_hash` uniqueness in production is not proven
+  (the order-hash PR's feedback says "assumed"). The basket's legs are its own rows (basket_id = the basket): a copy
+  with basket_id null is held out by its computed hash and never runs, and does not block the basket; a copy that
+  claims the same basket makes four rows and the coordinator's exactly-three rule blocks it. Both are tests.
+- Commit 4. A leg past its expiry stays in the scan's input so the scan marks it expired as any order (never asked).
+- Commit 4. `basket-coordinator.test.mjs` guards that executor.js never names basket_id: still true (the leg logic is
+  in basket-legs.js); a comment of mine was reworded, the guard is unchanged.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.

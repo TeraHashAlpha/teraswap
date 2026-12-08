@@ -250,6 +250,7 @@ import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publish
 import { createBasketDb, probeBasketTables } from "./basket-db.js"
 import { createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
+import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -459,6 +460,8 @@ const basketStep = createBasketStep({
   orderHashOf: (row) => orderTargetOf(row)?.orderHash?.toLowerCase() ?? null,
 })
 let basketCycle = null
+// basketLegs    which rows are Split DCA legs (basket-legs.js: a basket set on the row, or a leg hash) (B.1, B.2)
+const basketLegs = createLegIndex({ orderHashOf: (row) => orderTargetOf(row)?.orderHash ?? null, active: () => basketTables.active() })
 
 // [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
 // (the handlers are at the end of this file; main() attaches the cycle loop).
@@ -860,6 +863,8 @@ function scanRecordOf(row) {
     scanCall: canExecuteCallFor(row),
     // [goal 150b R5.1, 150c R2-1(b)] a non-DCA order whose pinned route the path refuses: failed at first contact
     routeNotCommitted: isRouteNotCommitted(row.order_type, od),
+    // [goal 158 details B.1] what tells a Split DCA leg (basket-legs.js keyOf): null for a row that can never be one
+    basketLeg: basketLegs.keyOf(row),
   }
 }
 
@@ -1680,6 +1685,37 @@ async function runBasketStep(publicClient, rows) {
 }
 
 /**
+ * [goal 158 details B.1] The scan's input of this cycle: `orders` without the legs (basket-legs.js), except this cycle's
+ * picks and the legs past their expiry. A leg that is not a pick leaves the ready list: never asked, never ready, never
+ * struck, never counted. `allRows`: every row read (executing ones too), so a locked leg leaves the ready list as well.
+ */
+function keepLegsOutOfScan(orders, allRows, present) {
+  basketLegs.prune(present)
+  const answer = basketCycle
+  const { rows } = scanInput(orders, answer, basketLegs, Math.floor(Date.now() / 1000))
+  for (const row of allRows) {
+    if (scanState.ready.has(row.id) && !answer.picks.has(row.id) && basketLegs.isLeg(row, answer.legHashes)) scanState.ready.remove(row.id)
+  }
+  return rows
+}
+
+/**
+ * [goal 158 details B.2] The second check, at the execution path's entry, before the lock (basket-legs.js legRefusal),
+ * with the basket clock read again. null: the row goes on (not a leg, or a pick of this cycle that may run now). Else
+ * the reason it is skipped, logged here. Never throws: a check that fails is a refusal.
+ */
+function basketRefusal(dbOrder) {
+  let reason
+  try {
+    reason = legRefusal(dbOrder, { answer: basketCycle, index: basketLegs, tables: basketTables, nowSec: basketClock() })
+  } catch {
+    reason = "the check failed"
+  }
+  if (reason !== null) log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT run: ${reason}`)
+  return reason
+}
+
+/**
  * [goal 158 details C.3] Ask once, at boot, whether the basket tables are there (one row of each). Missing: the one
  * line, and nothing else of the basket code runs. Never throws.
  */
@@ -2353,12 +2389,17 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 158 details B.8] The order of work: the reconcile (above, first), THEN the baskets, then the scan, then the
   // execution path. The baskets are decided before anything of this cycle is asked or locked, and never around a row
   // the reconcile holds (it is in flight). An error here is the basket step's own: it never ends the cycle.
+  // [goal 158 details B.2] Set every cycle, before the scan and the path (runBasketStep never throws): a pick is only
+  // ever this cycle's.
   basketCycle = await runBasketStep(publicClient, scanRead.rows)
+  // [goal 158 details B.1] The legs leave the scan's input before anything is asked: only this cycle's picks (and
+  // legs past their expiry, which the scan marks expired without asking) stay in. With no leg, `scanRows` IS `orders`.
+  const scanRows = keepLegsOutOfScan(orders, scanRead.rows, present)
 
   // [ADR-028] The scan: which of these rows may go to the execution path this cycle. It asks canExecute
   // WITHOUT locking; the path below then locks each row it is given and asks canExecute again.
   // [goal 150b R3.1] The scan holds records, not rows: the rows the path gets are read again, whole, by id.
-  const { batch: readyRecords } = await scanOrders(publicClient, orders, scanRead.complete, present)
+  const { batch: readyRecords } = await scanOrders(publicClient, scanRows, scanRead.complete, present)
   const readyBatch = await readRowsForPath(readyRecords)
 
   // [ADR-024 / feat/keeper-price-quorum] ONE price-quote context per cycle: the off-chain sources
@@ -2429,6 +2470,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         continue // Still inside the infra-miss window — retry a later cycle
       }
 
+      if (basketRefusal(dbOrder) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current: else skipped, with its reason
       // Atomic lock
       const locked = await lockOrder(dbOrder.id)
       if (!locked) {
