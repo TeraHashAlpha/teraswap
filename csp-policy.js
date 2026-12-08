@@ -22,7 +22,7 @@
  *    and the limit-order price to /api/cow/quote (src/lib/cow-proxy.ts). Before A76 S-1 the page POSTed the
  *    signed order to api.cow.fi itself — which this policy refused, and which handed CoW the visitor's IP.
  *  - Supabase: order status is polled through /api/orders; the browser-side realtime socket is gone.
- *  - Sentry ingest: the SDK is not initialised in the browser (see docs/security/SENTRY-STATUS.md).
+ *  - Sentry ingest: Sentry is not installed (package removed 2026-12-08, see docs/security/SENTRY-STATUS.md).
  *  - pulse.walletconnect.org: Reown / WalletConnect TELEMETRY. Refused here because the SDK offers no
  *    switch for it on our path (src/lib/lazy-walletconnect.ts). AppKit swallows the failed request.
  *  - rpc.walletconnect.org: WalletConnect's own RPC. The provider is given our proxy for every chain
