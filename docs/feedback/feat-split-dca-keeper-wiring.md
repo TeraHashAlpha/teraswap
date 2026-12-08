@@ -11,8 +11,8 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - [x] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
 - [x] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
 - [x] 6. Tests and mutants (F); runbook section for the new line, fields, alerts and the deploy order.
-- [ ] Mutation tool; keeper suite by hand on Node 20 and 22; gitleaks on the branch; load-gate self-test.
-- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; docs commit; push.
+- [x] Mutation tool; keeper suite by hand on Node 20 and 22; gitleaks on the branch; load-gate self-test.
+- [x] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; docs commit; push.
 
 ## Owner answers (asked once, 2026-12-08; they supersede the goal text)
 1. `keeper_runtime_config.basket_capable` exists nowhere. Added to the unapplied migration
@@ -140,6 +140,30 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
   seed, case or assertion was cut; the tool's limit is unchanged.
 - Commit 8. CORRECTION of my commit 6 evidence row for F.2: it credited mutants B1, B2, B14 and B17 to
   `basket-scale.test.mjs`, but no mutant of the tool runs that file (they are killed by the files they name). Row fixed.
+- Merge. origin/main moved to f146e639 (14 commits, the Sentry package removal; no file of this branch): merged with a
+  signed `--no-ff` commit, `npm ci` again at the root and in the keeper folder; the mutation tool, the hand checks and
+  the verify ran on that merge commit, 146842eb.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
-1. Duty table: evidence §1.
+1. Duty table: evidence §1 (36 duties, source and place each); where each landed and its test: §2.
+2. Per commit: evidence §2 (2 to 6), §5 (7), FEEDBACK (8): file:line, tests, mutant or failing-first proof. Defects found and fixed,
+   failing first: the B.2 stale pick (my commit 4, found by F.1, seed 23), one unparseable basket stopping all (my
+   commit 3), legs signed with minAmountOut 1 (my fixture, found by the fork test: InvalidMinOutput on the real V3).
+3. Property test (F.1): evidence §3. Invariants (a) to (d) plus the fake chain's ADR-028 check: 0 violations in 2 control
+   and 12 fault seeds. Mix: down 9, price 54, journal 18, restart 15 (7 landed), rpc 53, stable out of band 48, cancelled
+   4, expired 2, two processes 4 (85 concurrent rounds, 16 duplicate inserts). Restart sweep: 64 calls x landed/not =
+   128 runs, 0 violations. Refused sends 2 (two processes only: the pre-existing lockOrder race, FEEDBACK commit 6).
+4. Ordinary orders (F.2): evidence §4. 0 baskets: request for request equal to origin/main's executor.js (seeds 1-3; 36,
+   35, 33 fills), tables present or missing; ADR-028 property numbers byte-identical to origin/main. 100 baskets: every
+   basket and ADR-028 bound in each of 24 cycles; 6 to 15 eth_call and 5 sends per cycle; non-pick legs 0 RPC calls.
+5. Fork test (F.5): evidence §5. Real V3 on a Base fork (block 67,853,673): ticks 0, 1, 3 stored, tick 2 never; 4 fills,
+   each on a pick of its tick; per leg dcaExecutions = dca_executed = picks: 2, 1, 1.
+6. CHANGED EXPECTATIONS (CAPITALS in each test): scan-memory (record key `basketLeg`); execution-path-unchanged x2 (one
+   added line; it awaits); ops-alert-cooldown (never-suppressed `basket-leg-without-pick`); basket-coordinator migration
+   test (two new columns). Mutation tool at 146842eb, Node v22.23.5: 74 of 79 KILLED, 0 survived, 5 NOT RUN (A7, A8, A9,
+   A13, A15: no ORDERS_SQL_TEST_DSN); B1 to B24 all KILLED. Keeper suite by hand: 3058 tests, 0 fail, 2 skipped, Node
+   22.23.5 and 20.20.2. Verify: PASS at 146842eb (`node -v` v22.23.5; load `{ 1.92 5.01 4.98 }`, gate GO, self-test 15.66 WAIT / 9.5 GO): suite 12653 pass 0 fail, lint-delta +0/+0, tsc 0, build ok, v1-css, v1v2-parity 126, rpc-budget 36, codeql new 0 (head 11 = base 11), keeper node20 and node22 3056 pass 0 fail; 14 min 24 s. SHAs: last code commit 146842eb, docs commit in the report. Compare:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-wiring
+   NOT verified: C.2 database half (no Postgres); SQL mutants A7, A8, A9, A13, A15 (no DSN); the fork test in CI (no RPC: skipped);
+   two keeper processes racing inside one request; what the floor and miss ladder do to a basket whose leg falls under
+   its own signed minimum; anything in production (no basket tables there).
