@@ -7,7 +7,7 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 ## Checklist
 - [x] 1. The duty list (details A): evidence §1, written before any code.
 - [x] 2. The database adapter and the missing-tables state (C). Evidence §2, commit 2.
-- [ ] 3. The basket step of the cycle: read, in flight, clock, time limits, prices, order of work (B.3 to B.8).
+- [x] 3. The basket step of the cycle: read, in flight, clock, time limits, prices, order of work (B.3 to B.8).
 - [ ] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
 - [ ] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
 - [ ] 6. Tests and mutants (F); runbook section for the new line, fields, alerts and the deploy order.
@@ -44,6 +44,21 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - Commit 2. C.2: no Postgres client is installed and none may be added. `basket-doubles.pg.test.mjs` runs the
   database's half through `psql` when `BASKET_DOUBLES_DSN` is set (a DSN with no psql FAILS); here it is skipped:
   the database's half is NOT verified.
+- Commit 3. Commit 3 alone is not deployable: legs still reach the ordinary scan until commit 4 keeps them out.
+- Commit 3. B.6 read as "the keeper loop goes on": a DATABASE call that timed out or lost its connection stops the
+  remaining decisions of the cycle (logged; they wait for the next cycle), so 100 baskets never cost 100 x 10 s. A
+  price that times out is that basket's price_error and the loop over baskets goes on.
+- Commit 3. A price's age is judged by the price module's own clock, exactly as the ordinary DCA path judges its
+  quotes; decisions use the clamped basket clock (B.5). The basket step has its OWN cycle quote context, so the
+  ordinary orders' context (its batches and their order) is untouched.
+- Commit 3. Two wiring refusals, both fail closed: `no_v3_executor` (no V3 executor configured: the baskets are read
+  so their legs stay out of the ordinary path, none is decided) and `leg_hash_mismatch` (a leg row whose stored
+  order_hash is not the hash of its signed fields).
+- Commit 3. Edge (not changed): the basket step runs after the cycle's "no active order" return. On a chain with
+  no active order at all, a basket whose legs all finished keeps status `active` until a cycle with an active
+  order runs. Nothing executes meanwhile; only the status lags.
+- Commit 3. The redaction source guard (`redact.test.mjs`) caught a log line that passed an error through a helper
+  inside the sink. The helper returns a kind, an HTTP status or a name only; the label is now built before the sink.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.

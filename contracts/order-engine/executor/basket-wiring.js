@@ -4,6 +4,13 @@
 //
 // This file holds, in order:
 //   1. the state of the basket tables (details C.3)
+//   2. the basket clock: unix seconds that never step back in this process (B.5)
+//   3. the basket step of one cycle (B.3 to B.8): ONE read of this chain's baskets and the journals of the active
+//      ones, the leg rows, the in-flight list, coordinateBasket for each active basket under CALL_TIME_LIMITS_MS, and
+//      the picks of THIS cycle (only those may become ready and execute: B.1 and B.2)
+
+import { CALL_TIME_LIMITS_MS, basketTimeline, coordinateBasket } from "./basket-coordinator.js"
+import { BasketDbError, errorName, withTimeLimit } from "./basket-db.js"
 
 /** While the tables are missing, the one line is logged at boot and then once an hour (details C.3). */
 export const BASKET_TABLES_LINE_EVERY_MS = 3_600_000
@@ -76,6 +83,224 @@ export function createBasketTables({ log, nowMs = () => Date.now(), chainId }) {
     /** Once an hour while missing (only after the boot line: a process that never probed says nothing). */
     hourly() {
       if (state === "missing" && lineAt !== null && nowMs() - lineAt >= BASKET_TABLES_LINE_EVERY_MS) say()
+    },
+  }
+}
+
+// ── 2. the clock (B.5) ───────────────────────────────────────────────────────────────────────────
+
+/**
+ * Unix seconds that never go back within this process: a reading lower than the last one handed out gives the last
+ * one again (the coordinator remembers nothing between calls; S-7 makes that the wiring's duty). The pre-lock check
+ * reads the SAME clock again.
+ * @param {() => number} nowMs
+ */
+export function createBasketClock(nowMs = () => Date.now()) {
+  let last = 0
+  return () => {
+    const s = Math.floor(nowMs() / 1000)
+    if (s > last) last = s
+    return last
+  }
+}
+
+// ── 3. the basket step of one cycle (B.3 to B.8) ──────────────────────────────────────────────────
+
+/** Reasons the wiring itself answers with (the coordinator's own are COORDINATOR_REASONS). All fail closed. */
+export const WIRING_REASONS = Object.freeze({
+  LEG_HASH_MISMATCH: "leg_hash_mismatch",
+  PICK_LEG_COMPLETE: "pick_leg_complete",
+  DB_TROUBLE: "db_trouble_this_cycle",
+  NO_V3_EXECUTOR: "no_v3_executor",
+})
+
+const shortId = (id) => String(id).slice(0, 8)
+/** A failure as a log may show it: a BasketDbError's message is built from its kind and HTTP status only; any other
+ *  error gives its name. Never a provider's message (it may hold a keyed URL). */
+const describe = (err) => (err instanceof BasketDbError ? err.message : errorName(err))
+const TRANSPORT_NAMES = new Set(["TimeoutError", "AbortError", "TypeError"])
+const isTransportOrTimeout = (err) => TRANSPORT_NAMES.has(errorName(err))
+const legHashOf = (basket, i) => String(basket[`leg${i}_order_hash`]).toLowerCase()
+const LEGS = [0, 1, 2]
+
+/**
+ * The basket step. One instance per process; `run` once per cycle, AFTER the reconcile and BEFORE the scan (B.8).
+ * @param {object} p
+ * @param {object} p.db           basket-db.js createBasketDb(...)
+ * @param {object} p.tables       createBasketTables(...)
+ * @param {number} p.chainId
+ * @param {() => number} p.clock  createBasketClock(...)
+ * @param {(line: string) => void} p.log
+ * @param {(row: object) => string|null} p.orderHashOf  the struct hash the executor computes for a row (lowercase)
+ * @param {object} [p.limits]     CALL_TIME_LIMITS_MS (a test may shorten them; the bounds stay the coordinator's)
+ */
+export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf, limits = CALL_TIME_LIMITS_MS }) {
+  let legHashes = null // every leg hash of this chain's active and recent baskets, from the last GOOD read
+  let cycle = 0
+
+  /** An empty answer: nothing picked. `legHashes` is what the scan keeps out (null = never read, while it matters). */
+  const answer = () => ({
+    cycle,
+    picks: new Map(),
+    legHashes: tables.state === "present" || tables.state === "unknown" ? legHashes : new Set(),
+    readOk: false,
+    stats: { baskets: 0, decided: 0, picks: 0, blocked: 0, readErrors: 0 },
+    outcomes: [],
+  })
+
+  /**
+   * @param {object} c
+   * @param {number} c.nowMs            the keeper's clock (the read window of recent baskets)
+   * @param {Iterable<string>} c.executingIds the rows of this chain read `executing` this cycle (a tx may be in flight)
+   * @param {Iterable<string>} c.reconcileIds rows whose fill is still to be recorded (held: never decided around)
+   * @param {Set<string>|null} c.bootHeldIds rows the boot reconcile still holds; null = not read yet (unreadable)
+   * @param {Iterable<string>} c.batchIds this cycle's execution batch (empty at decision time by B.8; kept explicit)
+   * @param {(tokens: string[]) => Function} c.priceResolverFor a resolvePrice for this cycle (basket-prices.js)
+   * @param {boolean} c.canDecide  false when no V3 executor is configured: the baskets are still read (their legs stay
+   *   out of the ordinary path) but none is decided (no_v3_executor, fail closed)
+   */
+  async function run({ nowMs, executingIds, reconcileIds, bootHeldIds, batchIds = [], priceResolverFor, canDecide }) {
+    cycle++
+    if (!tables.active()) return answer()
+    const out = answer()
+    const failed = (what, err) => {
+      if (err instanceof BasketDbError && err.kind === "missing-table") {
+        tables.readAnswered(false, `${what}: table missing (HTTP ${err.status})`)
+        return answer()
+      }
+      out.stats.readErrors++
+      const why = describe(err) // a BasketDbError's kind and HTTP status, or an error's name: never a message
+      log(`  baskets: ${what} FAILED (${why}) -- no basket decision this cycle; ordinary orders go on`)
+      return out
+    }
+
+    // B.3: ONE read of this chain's baskets (active ones and recent ones: owner answer 4), in pages, each under its
+    // time limit (basket-db.js). Any page failing ends the basket work of this cycle; the last good leg hashes stay.
+    let baskets
+    try {
+      baskets = await db.readBaskets({ nowMs })
+    } catch (err) {
+      return failed("basket read", err)
+    }
+    tables.readAnswered(true)
+    const hashes = new Set()
+    for (const b of baskets) for (const i of LEGS) if (typeof b[`leg${i}_order_hash`] === "string") hashes.add(legHashOf(b, i))
+    legHashes = hashes
+    out.legHashes = hashes
+    const active = baskets.filter((b) => b.status === "active")
+    out.stats.baskets = active.length
+    if (active.length === 0) {
+      out.readOk = true
+      return out
+    }
+    if (canDecide !== true) {
+      out.readOk = true
+      out.stats.blocked = active.length
+      for (const b of active) out.outcomes.push({ basketId: b.id, tick: null, reason: WIRING_REASONS.NO_V3_EXECUTOR, detail: "no V3 executor is configured on this keeper", failClosed: true, picks: [], wrote: [] })
+      return out
+    }
+
+    let journals
+    let legRows
+    try {
+      journals = await db.readJournals(active.map((b) => b.id))
+      legRows = await db.readLegRows(active.flatMap((b) => LEGS.map((i) => legHashOf(b, i))))
+    } catch (err) {
+      return failed("journal or leg read", err)
+    }
+    out.readOk = true
+
+    // B.4: in flight = executing, held for reconcile (or by the boot reconcile), or in this cycle's batch. A list that
+    // cannot be built (the boot reconcile has not read its rows yet) is never "nothing in flight": inFlight null makes
+    // the coordinator refuse the basket (in_flight_unreadable).
+    const inFlight = bootHeldIds === null ? null : new Set([...executingIds, ...reconcileIds, ...bootHeldIds, ...batchIds])
+
+    const tokens = [...new Set(active.flatMap((b) => LEGS.map((i) => String(b[`leg${i}_token_out`]).toLowerCase())))]
+    let resolver = null
+    const resolvePrice = (token, hint) => {
+      resolver ??= priceResolverFor(tokens)
+      return resolver(token, hint)
+    }
+
+    // B.6: every injected call under its limit. A database call that timed out or lost its connection stops the
+    // decisions of this cycle (the rest wait for the next one, so one cycle never waits 10 s per basket); the reason
+    // is logged and the keeper loop goes on to the scan.
+    let dbTrouble = null
+    const limited = (name, call) =>
+      withTimeLimit(limits[name], call).catch((err) => {
+        if (name !== "resolvePrice" && isTransportOrTimeout(err)) dbTrouble ??= `${name}: ${describe(err)}`
+        throw err
+      })
+
+    for (let k = 0; k < active.length; k++) {
+      const basket = active[k]
+      if (dbTrouble !== null) {
+        log(`  baskets: a database call failed (${dbTrouble}) -- ${active.length - k} basket(s) wait for the next cycle`)
+        for (const rest of active.slice(k)) out.outcomes.push({ basketId: rest.id, tick: null, reason: WIRING_REASONS.DB_TROUBLE, detail: dbTrouble, failClosed: true, picks: [], wrote: [] })
+        out.stats.blocked = out.stats.blocked + (active.length - k)
+        break
+      }
+      const own = LEGS.map((i) => legHashOf(basket, i))
+      const rows = legRows.filter((r) => own.includes(String(r.order_hash).toLowerCase()))
+      // The leg rows' stored order_hash must be the hash of their signed fields: the contract counts chunks under the
+      // computed hash. A row whose two hashes differ refuses the basket (fail closed), before any decision.
+      const mismatch = rows.some((r) => {
+        try {
+          return orderHashOf(r) !== String(r.order_hash).toLowerCase()
+        } catch {
+          return true
+        }
+      })
+      let result
+      if (mismatch) {
+        result = { basketId: basket.id, tick: null, picks: [], wrote: [], reason: WIRING_REASONS.LEG_HASH_MISMATCH, detail: "a leg row's order_hash is not the hash of its signed fields", failClosed: true }
+      } else {
+        const legIds = new Set(rows.map((r) => r.id))
+        result = await coordinateBasket(
+          { basket, orders: rows, inFlight: inFlight === null ? null : [...inFlight].filter((id) => legIds.has(id)).map((orderId) => ({ orderId })) },
+          {
+            chainId,
+            now: clock,
+            resolvePrice: (token, hint) => limited("resolvePrice", () => resolvePrice(token, hint)),
+            db: {
+              readTicks: (id) => limited("readTicks", async () => journals.get(id) ?? []),
+              insertTick: (row) => limited("insertTick", (signal) => db.insertTick(row, { signal })),
+              setBasketStatus: (id, status) => limited("setBasketStatus", (signal) => db.setBasketStatus(id, status, { signal })),
+            },
+          },
+        )
+      }
+      if (result.wrote.some((w) => w.table === "basket_ticks")) out.stats.decided++
+
+      // E / R2-1: a pick on a leg the order row says is complete is never executable (only a forged or corrupted
+      // journal row could hold one). Checked here, before the pick can be asked.
+      const kept = []
+      for (const pick of result.picks) {
+        const row = rows.find((r) => r.id === pick.orderId)
+        if (row && Number.isSafeInteger(row.dca_executed) && Number.isSafeInteger(row.dca_total) && row.dca_executed < row.dca_total) kept.push(pick)
+        else log(`  baskets: ${shortId(basket.id)} tick ${pick.tick} leg ${pick.leg}: the pick names a complete leg (${WIRING_REASONS.PICK_LEG_COMPLETE}) -- not executable`)
+      }
+      if (result.picks.length > 0 && kept.length === 0) {
+        result = { ...result, reason: WIRING_REASONS.PICK_LEG_COMPLETE, detail: "every pick named a complete leg", failClosed: true }
+      }
+      const timeline = basketTimeline(basket)
+      for (const pick of kept) out.picks.set(pick.orderId, { ...pick, basketId: basket.id, cycle, timeline })
+      out.stats.picks = out.stats.picks + kept.length
+      if (result.failClosed) out.stats.blocked++
+      if (result.wrote.length > 0 || kept.length > 0 || result.failClosed) {
+        const what = kept.length > 0 ? `${kept.length} pick(s): ${kept.map((p) => `leg ${p.leg} slot ${p.slot} ${p.kind}`).join(", ")}` : `${result.reason}${result.detail ? ` (${result.detail})` : ""}`
+        log(`  baskets: ${shortId(basket.id)} tick ${result.tick ?? "-"} ${result.failClosed ? "BLOCKED " : ""}${what}`)
+      }
+      out.outcomes.push({ basketId: basket.id, tick: result.tick, reason: result.reason, detail: result.detail, failClosed: result.failClosed, picks: kept, wrote: result.wrote })
+    }
+    return out
+  }
+
+  return {
+    run,
+    /** The leg hashes of the last good read (null: never read). */
+    get legHashes() {
+      return legHashes
     },
   }
 }

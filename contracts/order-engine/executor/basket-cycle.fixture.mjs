@@ -1,0 +1,57 @@
+// basket-cycle.fixture.mjs — TEST-ONLY helpers (not a test) for goal 158's shipped-cycle tests: a world of the cycle
+// fixture with the basket tables present, Base's basket tokens priced by the keeper's three sources, and a recorder of
+// the order in which the database and the chain were asked.
+
+import { ABI_EXPORTS, DEFAULT_EXPORTS, createWorld, loadExecutor } from "./executor-cycle.fixture.mjs"
+import { BASE, BASE_FEEDS } from "./basket.fixture.mjs"
+
+export const BASKET_EXPORTS = [...DEFAULT_EXPORTS, ...ABI_EXPORTS, "bootBaskets"]
+export const BASKET_PRICES = Object.freeze({ [BASE.WETH]: 3000, [BASE.CBBTC]: 90_000, [BASE.USDT]: 1.0002, [BASE.DAI]: 0.9998, [BASE.VIRTUAL]: 1.5 })
+
+/**
+ * A world with the basket tables present (or `tables`), the boot probe run (unless `boot: false`), the given baskets
+ * and their legs stored, and Base's basket tokens priced by Chainlink (registry + feed), DefiLlama and CoinGecko.
+ */
+export async function basketWorld({ rows = [], baskets = [], exports = BASKET_EXPORTS, tables = "present", boot = true, loaded = null, from = null } = {}) {
+  loaded ??= await loadExecutor({ exports })
+  const world = createWorld({ loaded, rows, baskets: tables, from, abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+  if (!from) {
+    for (const [token, usd] of Object.entries(BASKET_PRICES)) {
+      world.chain.registry.set(token, BASE_FEEDS[token])
+      world.chain.feedPrices.set(BASE_FEEDS[token], usd)
+      world.api.prices.set(token, usd)
+    }
+    for (const { basket, legs } of baskets) {
+      world.db.tables.baskets.push(structuredClone(basket))
+      world.db.tables.orders.push(...legs.map((l) => structuredClone(l)))
+    }
+  }
+  if (boot) await world.run((mod) => mod.bootBaskets())
+  return world
+}
+
+/** The fixture's clock in unix seconds before any world exists (a basket's t0 is set from it). */
+export async function loadedAt(exports = BASKET_EXPORTS) {
+  const loaded = await loadExecutor({ exports })
+  return { loaded, nowSec: Math.floor(loaded.clock.now / 1000) }
+}
+
+/** Every database request and chain call of the world, in the order they happened, as short strings. */
+export function recordOrder(world) {
+  const events = []
+  const handle = world.db.handle
+  world.db.handle = (url, init = {}) => {
+    const table = url.pathname.replace(/^\/rest\/v1\//, "")
+    events.push(`db ${(init.method || "GET").toUpperCase()} ${table}${table === "orders" && url.searchParams.has("id") ? " by-id" : ""}`)
+    return handle(url, init)
+  }
+  const pc = world.chain.publicClient
+  for (const m of ["call", "readContract"]) {
+    const real = pc[m]
+    pc[m] = (args) => {
+      events.push(`chain ${m} ${args.functionName ?? "call"}`)
+      return real(args)
+    }
+  }
+  return events
+}

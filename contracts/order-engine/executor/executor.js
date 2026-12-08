@@ -247,8 +247,9 @@ import { createCycleQuoteContext } from "./price-sources.js"
 // fill cap to keeper_runtime_config — logged, never fatal, tolerates the table not existing yet.
 import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publishPausedState } from "./runtime-config.js"
 // [goal 158] Split DCA: the basket tables' adapter (details C) and the keeper's side of the coordinator (B, C.3, D).
-import { probeBasketTables } from "./basket-db.js"
-import { createBasketTables } from "./basket-wiring.js"
+import { createBasketDb, probeBasketTables } from "./basket-db.js"
+import { createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
+import { createBasketPriceResolver } from "./basket-prices.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -445,7 +446,19 @@ const scanState = {
 // ── [goal 158] Split DCA ("basket"): the tables' state and their adapter ─────────────────────────
 // basketTables  off (no probe ran) | missing (production today: one line at boot and once an hour, no basket code) |
 //               present | unknown (the boot probe failed; the cycle's basket read decides). Details C.3.
+// basketClock   unix seconds that never step back in this process (B.5): the coordinator's clock and the pre-lock check's
+// basketStep    one basket read, the decisions and the picks of each cycle (B.3 to B.8); basketCycle: the last answer
 const basketTables = createBasketTables({ log, nowMs: () => Date.now(), chainId: CHAIN_ID })
+const basketClock = createBasketClock(() => Date.now())
+const basketStep = createBasketStep({
+  db: createBasketDb({ supabaseFetch, chainId: CHAIN_ID }),
+  tables: basketTables,
+  chainId: CHAIN_ID,
+  clock: basketClock,
+  log,
+  orderHashOf: (row) => orderTargetOf(row)?.orderHash?.toLowerCase() ?? null,
+})
+let basketCycle = null
 
 // [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
 // (the handlers are at the end of this file; main() attaches the cycle loop).
@@ -1644,6 +1657,29 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
  * @returns {Promise<boolean>} false when the write failed
  */
 /**
+ * [goal 158 details B.3 to B.8] The basket step of one cycle (basket-wiring.js). `rows`: this cycle's read, active and
+ * executing rows (an executing row may have a transaction in flight: B.4). Never throws: an unexpected error is a
+ * basket read error of this cycle, with nothing picked.
+ */
+async function runBasketStep(publicClient, rows) {
+  try {
+    return await basketStep.run({
+      nowMs: Date.now(),
+      executingIds: rows.filter((o) => o.status === "executing").map((o) => o.id),
+      reconcileIds: scanState.reconcile.ids(),
+      bootHeldIds: scanState.boot.heldIds(),
+      batchIds: [],
+      canDecide: Boolean(V3_CONTRACT_ADDRESS),
+      priceResolverFor: (tokens) =>
+        createBasketPriceResolver({ chainId: CHAIN_ID, publicClient, v3Address: V3_CONTRACT_ADDRESS, ethUsdFeed: ETH_USD_FEED, tokens }),
+    })
+  } catch (err) {
+    log(`  baskets: the basket step failed (${redactError(err, { max: 80 })}) -- nothing picked this cycle`)
+    return { cycle: null, picks: new Map(), legHashes: basketStep.legHashes, readOk: false, stats: { baskets: 0, decided: 0, picks: 0, blocked: 0, readErrors: 1 }, outcomes: [] }
+  }
+}
+
+/**
  * [goal 158 details C.3] Ask once, at boot, whether the basket tables are there (one row of each). Missing: the one
  * line, and nothing else of the basket code runs. Never throws.
  */
@@ -2313,6 +2349,11 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     reportScan(0)
     return orders.length
   }
+
+  // [goal 158 details B.8] The order of work: the reconcile (above, first), THEN the baskets, then the scan, then the
+  // execution path. The baskets are decided before anything of this cycle is asked or locked, and never around a row
+  // the reconcile holds (it is in flight). An error here is the basket step's own: it never ends the cycle.
+  basketCycle = await runBasketStep(publicClient, scanRead.rows)
 
   // [ADR-028] The scan: which of these rows may go to the execution path this cycle. It asks canExecute
   // WITHOUT locking; the path below then locks each row it is given and asks canExecute again.
