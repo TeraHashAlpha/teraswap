@@ -35,10 +35,13 @@ function loopBody(src, header) {
 // THIS CYCLE WHOSE TICK IS STILL CURRENT (basket-legs.js legRefusal, the basket clock read again); ANY OTHER LEG, OR ANY
 // DOUBT, IS SKIPPED WITH ITS REASON. A ROW THAT IS NOT A LEG GETS null AND GOES ON EXACTLY AS BEFORE. THE ONLY CHANGE TO
 // THE PATH (details B.2); its behaviour for ordinary rows is the differential's (execution-path-differential.test.mjs).
+// [goal 158 F.1] CHANGED EXPECTATION: THAT LINE NOW AWAITS THE CHECK, WHICH READS A PICK'S ROW AGAIN JUST BEFORE THE LOCK
+// (the path's rows are read once before the loop; the property test's two processes ran one pick twice through that
+// gap). A ROW THAT IS NOT A PICK IS NOT READ AGAIN.
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
-  "if (basketRefusal(dbOrder) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current: else skipped, with its reason",
+  "if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
   'if (gasTier.tier === "SKIP") pathStoppedAt = dbOrder.id // [ADR-028 §4.5] this row and the rows after it keep their place',
   "const fill = fillWrites() // [ADR-028 §4.7] the two writes below record this fill; no time limit; a failed one is reconciled from the chain",

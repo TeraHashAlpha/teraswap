@@ -10,7 +10,7 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - [x] 3. The basket step of the cycle: read, in flight, clock, time limits, prices, order of work (B.3 to B.8).
 - [x] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
 - [x] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
-- [ ] 6. Tests and mutants (F); runbook section for the new line, fields, alerts and the deploy order.
+- [x] 6. Tests and mutants (F); runbook section for the new line, fields, alerts and the deploy order.
 - [ ] Mutation tool; keeper suite by hand on Node 20 and 22; gitleaks on the branch; load-gate self-test.
 - [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; docs commit; push.
 
@@ -95,6 +95,27 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
   with picks needs it. Failing first: the new test fails with the old line (mutant on `basket-wiring.js`).
 - Commit 5. E: R2-2 is comment text in `basket-coordinator.js` (no rule touched); R2-3 corrected in the coordinator's
   evidence row 10; R2-4 the old signature is marked SUPERSEDED in place, not removed.
+- Commit 6. DEFECT IN MY COMMIT 4, FOUND BY THE PROPERTY TEST (F.1) AND FIXED: with two keeper processes, one pick ran
+  twice (seed 23). The path reads its rows once before its loop, so the check before the lock judged a row another
+  process had run meanwhile. Fix: a pick records the `dca_executed` it was made on, and just before the lock a pick's
+  row is read again (by id, active, this chain) and refused if that count moved, if it is no longer active, or if it
+  cannot be read. Rows that are not picks are not read again. CHANGED EXPECTATION in `execution-path-unchanged.test.mjs`
+  (CAPITALS there): THE ADDED LINE NOW AWAITS THE CHECK. `basket-legs.test.mjs`'s `pickOf` gains `done` (the shape of a
+  pick, not an assertion).
+- Commit 6. Pre-existing, not changed (`lockOrder` is byte-pinned; `docs/feedback/fix-keeper-order-scan-adr028.md:226`):
+  a lock lost to another process is not detected when PostgREST answers `*/*`, so two processes can both SEND one pick;
+  the V3 contract's `dcaInterval` refuses the second (2 refused sends in one seed, two processes; 0 with one process in
+  every seed and sweep run). A reverted send of a leg may count an order miss under ADR-026. One keeper per chain is
+  the deployment rule (`executor.js:46-60`); this matters only if two run.
+- Commit 6. Picks share the 5 executions per cycle (`MAX_BATCH`) with ordinary orders, ordinary rows that were ready
+  first go first: 100 baskets' 100 picks take at least 20 cycles (measured: 38 of them were still waiting at the end of
+  tick 0). A pick not run in its tick is not replayed; the coordinator catches the leg up in the next tick (133 picks
+  for 100 baskets). Whether picks should go before ordinary orders is a product question for the Architect.
+- Commit 6. M26 (commit 5, SURVIVED) is now KILLED: a test loads a copy of executor.js whose one import of the
+  self-check names a double that refuses (no hook in shipped code).
+- Commit 6. The property test and the restart sweep pay CoinGecko's 250 ms pacing in real time (7 min in one file); they
+  are a fixture plus four test files that node --test runs side by side (about 2.5 min). No case, seed or call was cut.
+- Commit 6. The spec puts Arbitrum out of phase 1 (SPEC §1, line 29): the runbook's deploy order says Base only.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.

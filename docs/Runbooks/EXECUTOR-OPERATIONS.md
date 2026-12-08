@@ -481,6 +481,81 @@ snapshot yet; the read that would start one:
 select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'order_executions';
 ```
 
+
+---
+
+## 11. Split DCA baskets in the keeper (ADR-027, goal 158)
+
+A Split DCA basket is three ordinary signed DCA orders (its legs) that the keeper buys in an order it decides once per
+tick (`docs/Prompts/SPEC-BASKET-DCA.md` §4 to §6, ADR-027). The decision is a row in `basket_ticks` (the journal); a leg
+is executed only on a pick stored in that row for the CURRENT tick, and every failure is fail closed: the basket waits,
+its legs never fall back to the ordinary DCA path. Ordinary orders are scanned and executed exactly as in § 9.
+
+**Each cycle**, after the reconcile and before the scan: read the active baskets of the chain (pages of 500, 10 s each),
+their journal rows (50 basket ids per request) and their leg rows (60 order hashes per request); decide each basket whose
+tick has no row yet and store that row (one per basket and tick; a second process's insert of the same tick reads the
+stored row back); take every leg out of the scan; give the scan only the legs picked in this tick's row, not yet run. Just
+before the lock, a pick's row is read again: it must still be active, on the same tick, and not have run since the pick.
+A pick shares the 5 executions per cycle with ordinary orders (`MAX_BATCH`).
+
+### Deploy order (nothing to do until the API exists)
+
+1. Apply migration `20261116120000_baskets_split_dca.sql` (the `baskets` and `basket_ticks` tables, `orders.basket_id`,
+   `keeper_runtime_config.basket_capable`), then refresh the production column snapshots (§ 10).
+2. Restart the keeper of the chain. At boot it reads both tables and publishes `basket_capable` (below).
+3. Then the API (SPEC §6: `POST /api/baskets` refuses with 503 unless `basket_capable` is true for the chain and `BASKET_DCA_ENABLED`
+   is set), then the interface. Phase 1 is Base only (SPEC §1).
+
+Never the other way round: a keeper without this wiring would run the three legs as three independent DCA orders.
+
+### Boot lines (pm2 log)
+
+| Line | Means |
+|---|---|
+| `baskets: tables missing on chain N (...; migration 20261116120000 not applied) -- Split DCA is off: ...` | The tables are not there (production before step 1). Said at boot and once an hour. The keeper behaves as before this change, except that a row with `basket_id` is never executed. No alert. |
+| `baskets: tables present on chain N (...)` | Both tables answered. |
+| `baskets: tables NOT confirmed on chain N (...) -- no basket decision until a basket read answers; ...` | The boot read failed (not a missing table). Nothing is decided and no leg runs until a basket read answers. |
+| `baskets: basket_capable=true on chain N (...)` | Stored in `keeper_runtime_config`: the API may accept baskets on this chain. |
+| `baskets: basket_capable=false on chain N (<reason>)` | Stored false. Reasons: `no V3 executor is configured`, `the coordinator's self-check failed: ...`. |
+| `... -- NOT stored: <reason>` (end of either line above) | The write failed: the stored value is the previous one. Restart once the database answers. |
+| `baskets: basket_capable NOT published on chain N (the basket tables are <state>)` | Tables missing or not confirmed: nothing is written. |
+
+### Cycle lines
+
+| Line | Means |
+|---|---|
+| `baskets: <id> tick T BLOCKED <reason>` | That basket is refused this cycle: none of its legs executes. |
+| `baskets: <id> its timeline cannot be read -- no pick this cycle` | The basket row does not describe a valid schedule. |
+| `baskets: <id> tick T leg L: the pick names a complete leg (...) -- not executable` | A stored pick on a leg already complete (a corrupted or forged row): not run. |
+| `Order <id>... Split DCA leg NOT run: <reason>` | The check before the lock refused a leg: not a pick of this cycle, its tick ended, `the pick has run already (dca_executed is X, the pick was made at Y)` (another process ran it), `the row is no longer active (...)`, `the row cannot be read again (...)`, or the tables are not there. The row is not locked. |
+
+### The `scan` line, with the tables there
+
+```
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12 decided=3 picks=4 blocked=0
+```
+
+| Field | Meaning | Look closer when |
+|---|---|---|
+| `baskets` | active baskets read this cycle | |
+| `decided` | journal rows this keeper stored this cycle (one per basket and tick at most) | |
+| `picks` | leg picks given to the scan this cycle | picks stay above 0 while `executed` stays 0 |
+| `blocked` | baskets refused this cycle (nothing of them executes) | above 0 for several cycles: `stats.baskets.lastBlocked` |
+
+With the tables missing the line ends at `read_errors` (exactly as in § 9). A failed basket read counts in `read_errors`.
+
+`GET /health` has the same numbers under `stats.baskets`: `tables` (`missing` / `present` / `unknown` / `off`),
+`capable` (what was stored at boot), `baskets`, `decided`, `picks`, `blocked`, `readErrors`, `blockedTotal` (baskets
+blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `reason`, `since`, `ticks` in a row) and `at`.
+
+### Alerts
+
+| Kind | Means | Do |
+|---|---|---|
+| `basket-blocked` | one basket has been refused in 3 ticks in a row (the ops cooldown applies) | The reason code is in the alert and in `lastBlocked`: one of the coordinator's fail-closed codes (`FAIL_CLOSED_REASONS` in `basket-coordinator.js`, e.g. `price_error`, `journal_unreadable`, `orders_mismatch`) or the wiring's (`WIRING_REASONS` in `basket-wiring.js`: `leg_hash_mismatch`, `db_trouble_this_cycle`, `no_v3_executor`). None of its legs runs until it clears. |
+| `basket-leg-without-pick` | a leg's row counts more fills than the journal has picks for it, after the journal was read again | Never held back. A leg ran outside a decision: stop the keeper (`pm2 stop`), keep the logs, open an incident. |
+| `🆕 New Split DCA basket` (Telegram, not an ops alert) | one message per new basket (its three legs are never announced as DCA orders) | |
+
 ---
 
 ## References

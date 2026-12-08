@@ -91,7 +91,7 @@ the file restored from the index (`git checkout --`); every one below was KILLED
 | F.3 the same signed order stored twice | `basket-wiring.js:246` | `basket-legs-cycle.test.mjs` (3 shapes + same-basket copy) | M24 basket filter removed: KILLED (after F.3 asserted the leg ran; it passed vacuously first) |
 | Answer of this cycle only | `executor.js:2394` (set every cycle; `runBasketStep` never throws) | | M23 a reset before the step: EQUIVALENT (unreachable), the reset was removed |
 
-### Commit 5: capability, scan line, /health, alerts (D); the audit carry-over (E)
+### Commit 5 (`bd073543`): capability, scan line, /health, alerts (D); the audit carry-over (E)
 
 | Item | file:line | Tests | Proof |
 |---|---|---|---|
@@ -104,3 +104,92 @@ the file restored from the index (`git checkout --`); every one below was KILLED
 | D.3 one alert per new basket; legs never announced as DCA | `basket-wiring.js:370`; `executor.js:1716`, `:1794`; `alert.js:177` | `basket-visibility.test.mjs` | M34 legs announced, M36 running basket announced: KILLED |
 | Defect fix (my commit 3): one unparseable basket stopped every basket | `basket-wiring.js:307` | `basket-step.test.mjs` | failing first: the test fails with the old line |
 | E R2-2, R2-3, R2-4 | `basket-coordinator.js:140-144` (comment); coordinator evidence row 10; coordinator feedback §3 | text | `basket-coordinator.test.mjs` 482 pass |
+
+### Commit 6: tests and mutants (F); runbook § 11; the B.2 defect the property test found
+
+| Item | file:line | Tests | Proof |
+|---|---|---|---|
+| B.2 defect found by F.1: two processes ran one pick twice (the path's rows are read before the loop, so the check saw a row another process had just run). A pick records the leg's `dca_executed` it was made on | `basket-wiring.js:318` | `basket-property.test.mjs` (seeds with two processes) | B24 pick recorded at 0: KILLED |
+| ... and the check before the lock refuses a row whose count moved | `basket-legs.js:138` | `basket-legs.test.mjs` (new case) | B22: KILLED; failing first: seed 23 ran a pick twice before the fix |
+| ... and reads a pick's row again, by id, active, just before the lock (a row that is not a pick is not read again) | `executor.js:1728`, `:1748`, `:2595` | `basket-legs-cycle.test.mjs` (3 new: run by another process, held by another, re-read fails) | B21 no re-read, B23 a failed re-read lets the pick through: KILLED |
+| F.1 property test, 2 control + 12 fault seeds, plus the restart sweep (death at every outbound call of a deciding cycle, landed and not) | `basket-property.fixture.mjs`; `basket-property.test.mjs`; `basket-restart-sweep-{1,2,3}.test.mjs` | 15 + 3 pass (Node 22; 2 min 20 s and 2 min 27 s wall) | §3 below |
+| F.2 0 baskets: request-for-request equal to origin/main's executor.js (`fixtures/executor.main-e3a45a74.js.txt`), tables present and missing; 100 baskets: every bound | `basket-scale.test.mjs` | 4 pass | §4 below; B1, B2, B14, B17 |
+| D.1 the boot publishes false when the self-check fails (a copy of executor.js with a double of its one self-check import: no hook in shipped code) | `basket-visibility.test.mjs` | 17 pass | M26 (SURVIVED at commit 5): now KILLED; B16 |
+| F.6 the six named faults as mutants of the tool, plus one or more per commit | `adr028-mutants.mjs` B1 to B24 | the tool | B1 to B24: 24 of 24 KILLED (control 106 pass) |
+| Runbook § 11: lines, `stats.baskets`, alerts, deploy order; a guard test like § 9's | `docs/Runbooks/EXECUTOR-OPERATIONS.md` § 11 | `runbook-basket-section.test.mjs` (6 pass) | the guard reads the code's constants and texts |
+
+The four commit 6 mutants were first run by hand (scratch `mutate.sh`, restored from the index), then in the tool as B21 to B24.
+
+## §3 The property test (F.1): invariants per seed and the fault mix
+
+Invariants, checked as each run goes: (a) no leg transaction without a stored pick of the current tick, and fills per
+(basket, tick, leg) never more than that tick's picks; (b) one stored journal row and one successful insert per
+(basket, tick); (c) at the end, the chain's count equals `dca_executed` for every leg, and in the control seeds every
+stored pick executed; (d) at every insert that stored a row, no leg of that basket executing and the chain's count
+equal to the row's; plus the fake chain's own ADR-028 check for the ordinary rows (an untrusted row never asked inside
+a batch nor alone at another gas limit). The mix: a soft basket (stable leg USDT) and a rigid one (stable leg DAI), the
+stables in or out of their band tick by tick, beside a trusted Limit, a trusted DCA and an untrusted Limit order.
+
+| Seed | Plan (two processes from tick / cancel / expire) | Cycles | Decisions | Picks executed / stored | Down ticks | Deaths / landed | Journal | Price | RPC | Out of band | Concurrent rounds | 409 inserts | Refused sends | Violations |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 7 (control) | - | 43 | 13 | 12/12 | 0 | 0/0 | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 0 |
+| 13 (control) | - | 43 | 12 | 12/12 | 0 | 0/0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 0 |
+| 11 | - | 39 | 12 | 12/12 | 1 | 1/1 | 2 | 3 | 5 | 1 | 0 | 0 | 0 | 0 |
+| 23 | two=1 | 74 | 12 | 12/12 | 1 | 2/0 | 2 | 3 | 4 | 3 | 26 | 4 | 2 | 0 |
+| 37 | expire leg 2 | 39 | 7 | 8/8 | 1 | 0/0 | 0 | 2 | 4 | 1 | 0 | 0 | 0 | 0 |
+| 41 | - | 43 | 14 | 12/12 | 0 | 2/0 | 2 | 6 | 3 | 7 | 0 | 0 | 0 | 0 |
+| 59 | two=2, cancel tick 1 leg 0 | 70 | 9 | 7/7 | 1 | 0/0 | 2 | 7 | 8 | 5 | 21 | 4 | 0 | 0 |
+| 61 | - | 43 | 12 | 12/12 | 0 | 1/1 | 4 | 3 | 6 | 5 | 0 | 0 | 0 | 0 |
+| 73 | - | 43 | 12 | 12/12 | 0 | 1/1 | 0 | 6 | 2 | 2 | 0 | 0 | 0 | 0 |
+| 89 | cancel tick 3 leg 2, expire leg 0 | 39 | 9 | 9/9 | 1 | 4/3 | 0 | 2 | 4 | 6 | 0 | 0 | 0 | 0 |
+| 97 | cancel tick 3 leg 1 | 43 | 9 | 9/9 | 0 | 1/0 | 1 | 5 | 3 | 5 | 0 | 0 | 0 | 0 |
+| 101 | two=3 | 66 | 12 | 12/14 | 1 | 0/0 | 2 | 8 | 6 | 4 | 21 | 6 | 0 | 0 |
+| 131 | two=3, cancel tick 1 leg 0 | 54 | 4 | 6/7 | 3 | 3/1 | 1 | 6 | 2 | 4 | 17 | 2 | 0 | 0 |
+| 149 | - | 43 | 12 | 12/12 | 0 | 0/0 | 2 | 3 | 6 | 5 | 0 | 0 | 0 | 0 |
+
+Fault mix over the 12 fault seeds (the aggregate test asserts each kind happened): down 9, price 54, journal 18,
+restart 15 (7 after the call landed), rpc 53, cancelled 4, expired 2, two processes 4 (85 concurrent rounds, 16 inserts
+that met the unique key), the stables out of band in 48 ticks of the fault seeds (9 of the control seeds). Restart sweep: the deciding cycle of one
+basket makes 64 outbound calls; a process dies at each (landed and not): 128 runs in three shards (44 / 42 / 42), 0
+violations, exactly one death each, 0 refused sends.
+
+"Refused sends" = a send the contract model refuses (the V3 contract's `dcaInterval`): 2, in seed 23 only, with two
+processes. Pre-existing (`docs/feedback/fix-keeper-order-scan-adr028.md:226`): `lockOrder` cannot tell a lost race from a
+win when PostgREST answers `*/*`, so two processes can both send one pick; the contract refuses the second. With one
+process: 0 in every seed and every sweep run. Not modelled: a race inside one HTTP request (the two processes interleave
+at awaits in one Node process); a death during a price API read or a Telegram send (the same as a death at the next call).
+
+## §4 Ordinary orders (F.2)
+
+0 baskets, seeds 1 to 3, 30 ordinary rows (20% DCA, 20% untrusted Limit, the rest Limit), 8 cycles each: origin/main's
+executor.js, this branch with the tables present and no basket, and this branch with the tables missing make the SAME
+requests to `orders` and every other table (method, path, query, body), the same eth_calls and sends, the same fills,
+API requests and Telegram messages, and the same ADR-028 `scan` line. Tables present adds exactly one limited GET of
+`baskets` per cycle and the tail ` baskets=0 decided=0 picks=0 blocked=0`; tables missing adds nothing.
+
+| Seed | Fills (all three) | RPC per cycle, eth_call / send (all three) |
+|---|---|---|
+| 1 | 36 | 13/5, 11/5, 8/5, 7/5, 6/5, 6/5, 4/3, 4/3 |
+| 2 | 35 | 13/5, 11/5, 11/5, 8/5, 8/5, 8/5, 5/2, 6/3 |
+| 3 | 33 | 10/4, 10/5, 10/5, 7/5, 7/5, 7/5, 4/2, 4/2 |
+
+The ADR-028 property test (`scan-property.test.mjs`, 500 cycles x 3 seeds, page faults, restarts): its printed numbers
+(PROPERTY x 3, L3-PAGES, L3-RESTARTS) are byte-identical on origin/main `e3a45a74` and on this branch (`diff` empty).
+
+100 baskets (300 legs) beside 30 ordinary rows (7 untrusted), 24 cycles (12 in tick 0 slot 1, 6 at its slot 2, 6 in
+tick 1). Every cycle: one `baskets` GET, two `basket_ticks` GETs, five leg GETs by hash (chunks of 50 ids and 60 hashes),
+all under a time limit; at most 100 inserts, one per (basket, tick); pages of 500, Multicall3 chunks of 100, untrusted
+asks at most 25 and each alone at 300,000 gas; at most 15 rows read for the path, 5 executions. A leg that sent held a
+pick of the current tick with fewer fills in that tick than picks; every other leg cost 0 RPC calls.
+
+| Cycles | eth_call | sends (legs) | scan line (ADR-028 head: trusted / ready / executed) | tail |
+|---|---|---|---|---|
+| 1 (tick 0 decided) | 15 | 5 (0) | 123 / 125 / 5 | baskets=100 decided=100 picks=100 blocked=0 |
+| 2 to 4 | 7 | 5 (0) | 120 to 110 / 120 to 110 / 5 | decided=0 picks=100 |
+| 5 to 18 | 6 to 7 | 5 (2 at cycle 5, then 5) | 105 to 41 / 105 to 40 / 5 | picks 100 down to 38 |
+| 19 (tick 1 decided) | 8 | 5 (5) | 136 / 135 / 5 | decided=100 picks=133 |
+| 20 to 24 | 7 | 5 (5) | 131 to 111 / 130 to 110 / 5 | picks 128 down to 108 |
+
+Picks share the 5 executions per cycle with ordinary orders (`MAX_BATCH`): the ordinary rows ready first go first (the
+ready list is in order), so 300 picks need at least 60 cycles. Picks not run by the end of their tick are not replayed;
+the coordinator's next decision catches the leg up (tick 1: 133 picks for 100 baskets).

@@ -7,7 +7,12 @@
 import { test, describe, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 
-import { FAKE_SUPABASE_URL, createFakeDb, makeRow } from "./executor-cycle.fixture.mjs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+
+import { FAKE_API_URL, FAKE_SUPABASE_URL, createFakeDb, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { BASE, makeBasket, v3OrderHash } from "./basket.fixture.mjs"
 import { BASKET_EXPORTS, basketWorld, loadedAt } from "./basket-cycle.fixture.mjs"
 import { coordinateBasket } from "./basket-coordinator.js"
@@ -65,6 +70,32 @@ describe("D.1: basket_capable at boot", () => {
     assert.deepEqual(capabilityWrites(world).map((w) => [w.search.replace(/^\?/, "").split("&")[0], w.body.basket_capable]), [["chain_id=eq.8453", true]])
     assert.equal(world.db.tables.keeper_runtime_config[0].basket_capable, true)
     assert.ok(world.logs.some((l) => l.includes("baskets: basket_capable=true on chain 8453 (a V3 executor is configured, both basket tables answered, the coordinator's self-check passed)")))
+  })
+
+  test("the self-check fails (executor.js loaded with a double of its one self-check import): basket_capable=false is published, with the reason", async () => {
+    // [goal 158 commit 6] No hook in shipped code: a copy of THIS executor.js whose one import of basket-selfcheck.js
+    // names a double that refuses. The boot must publish false and say why (the mutant: the publish ignores the check).
+    const dir = mkdtempSync(join(tmpdir(), "basket-selfcheck-double-"))
+    try {
+      const double = join(dir, "selfcheck-double.mjs")
+      writeFileSync(double, 'export async function basketSelfCheck() { return { ok: false, reason: "the test double refuses" } }\n')
+      const src = readFileSync(new URL("./executor.js", import.meta.url), "utf8")
+      const from = 'import { basketSelfCheck } from "./basket-selfcheck.js"'
+      assert.equal(src.split(from).length, 2, "executor.js imports the self-check exactly once")
+      const copy = join(dir, "executor.js")
+      writeFileSync(copy, src.replace(from, `import { basketSelfCheck } from "${pathToFileURL(double).href}"`))
+      const loaded = await loadExecutor({ source: copy, exports: EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL } })
+      const nowSec = Math.floor(loaded.clock.now / 1000)
+      const b = makeBasket(1, { firstBuy: "now", t0: nowSec - 100, cadence: T })
+      const world = await basketWorld({ loaded, baskets: [b], boot: false })
+      world.db.tables.keeper_runtime_config.push({ chain_id: 8453, updated_at: null })
+      await world.run((mod) => mod.bootBaskets())
+      assert.deepEqual(capabilityWrites(world).map((w) => w.body.basket_capable), [false])
+      assert.equal(world.db.tables.keeper_runtime_config[0].basket_capable, false)
+      assert.ok(world.logs.some((l) => l.includes("baskets: basket_capable=false on chain 8453 (the coordinator's self-check failed: the test double refuses)")), world.logs.join("\n"))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("no V3 executor configured: basket_capable=false is published, with the reason", async () => {

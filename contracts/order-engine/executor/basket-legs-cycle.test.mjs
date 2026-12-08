@@ -1,7 +1,8 @@
 // [goal 158 details B.1, B.2, C.3, F.3] The SHIPPED cycle with Split DCA legs among its rows:
 //   B.1 a leg that is not a pick of this cycle is never asked, never ready, never executed; a pick is asked through the
 //       scan's own path and executed; ordinary rows go on
-//   B.2 a pick whose tick ends between the scan and the lock is refused before the lock
+//   B.2 a pick whose tick ends between the scan and the lock is refused before the lock; so is a pick whose row,
+//       read again just before the lock, another process has run or holds, or that cannot be read again
 //   C.3 tables missing: a row with basket_id is never executed
 //   F.3 the same signed order stored again as an ordinary row is never executed on the ordinary path
 //
@@ -104,6 +105,61 @@ describe("B.2: the check before the lock", () => {
     const locks = world.db.writes().filter((w) => w.table === "orders" && w.body?.status === "executing")
     assert.deepEqual(locks, [], "no leg was locked")
     assert.ok(world.logs.some((l) => /Split DCA leg NOT run: tick 0 has ended \(the clock says tick 1\)/.test(l)))
+  })
+
+  // The path's rows are read once, before its loop (readRowsForPath). Whatever another keeper process does to a pick's
+  // row after that read is what the check reads again, just before the lock (F.1 found two processes running one pick
+  // twice through that gap).
+  async function afterPathRead(change) {
+    const { world, basket, legs } = await oneBasket({ rows: [] })
+    const base = world.db.handle
+    world.db.handle = async (url, init = {}) => {
+      const res = await base(url, init)
+      const id = url.searchParams.get("id") ?? ""
+      if (url.pathname.endsWith("/orders") && (init.method ?? "GET") === "GET" && id.startsWith("in.") && url.searchParams.get("select") === "*") {
+        const picked = pickedIds(world, basket, legs)
+        for (const leg of legs.filter((l) => picked.has(l.id))) change(world, world.db.tables.orders.find((o) => o.id === leg.id))
+      }
+      return res
+    }
+    await world.cycle()
+    const picks = [...pickedIds(world, basket, legs)]
+    assert.ok(picks.length >= 1, "tick 0 picked a leg")
+    const locks = world.db.writes().filter((w) => w.table === "orders" && w.body?.status === "executing")
+    return { world, legs, picks, locks }
+  }
+
+  test("another process ran the pick after this path read its rows: the row read again says so; refused before the lock", async () => {
+    const { world, locks } = await afterPathRead((w, row) => {
+      // the other process's whole fill: the chain's count, the interval, the row
+      const hash = row.order_hash.toLowerCase()
+      w.chain.dcaCount.set(hash, (w.chain.dcaCount.get(hash) ?? 0) + 1)
+      w.chain.set(row, { ready: false, reason: "DCA interval not reached" })
+      row.dca_executed += 1
+    })
+    assert.deepEqual(locks, [], "no leg was locked")
+    assert.deepEqual(filled(world), [])
+    assert.ok(world.logs.some((l) => /Split DCA leg NOT run: the pick has run already \(dca_executed is 1, the pick was made at 0\)/.test(l)))
+  })
+
+  test("another process holds the pick's row (executing): refused before the lock", async () => {
+    const { world, locks } = await afterPathRead((_w, row) => {
+      row.status = "executing"
+    })
+    assert.deepEqual(locks, [], "no leg was locked")
+    assert.deepEqual(filled(world), [])
+    assert.ok(world.logs.some((l) => /Split DCA leg NOT run: the row is no longer active/.test(l)))
+  })
+
+  test("the row cannot be read again: refused before the lock (fail closed)", async () => {
+    const { world, basket, legs } = await oneBasket({ rows: [] })
+    world.db.fail = (req) => (req.table === "orders" && req.method === "GET" && (req.params.get("id") ?? "").startsWith("eq.") ? { status: 503 } : null)
+    await world.cycle()
+    assert.ok(pickedIds(world, basket, legs).size >= 1)
+    const locks = world.db.writes().filter((w) => w.table === "orders" && w.body?.status === "executing")
+    assert.deepEqual(locks, [], "no leg was locked")
+    assert.deepEqual(filled(world), [])
+    assert.ok(world.logs.some((l) => /Split DCA leg NOT run: the row cannot be read again \(HTTP 503\)/.test(l)))
   })
 })
 

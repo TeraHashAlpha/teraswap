@@ -102,7 +102,8 @@ describe("the check before the lock (B.2)", () => {
   const { basket, legs } = makeBasket(1, { t0: T0, firstBuy: "now", cadence: T })
   const timeline = basketTimeline(basket)
   const hashes = new Set([0, 1, 2].map((i) => basket[`leg${i}_order_hash`]))
-  const pickOf = (leg, extra = {}) => ({ orderId: leg.id, leg: 0, tick: 0, slot: 1, kind: "select", basketId: basket.id, cycle: 7, timeline, ...extra })
+  // `done`: the leg's dca_executed the step offered the pick on (basket-wiring.js records it with every pick)
+  const pickOf = (leg, extra = {}) => ({ orderId: leg.id, leg: 0, tick: 0, slot: 1, kind: "select", basketId: basket.id, cycle: 7, timeline, done: leg.dca_executed, ...extra })
   const answer = (picks = [], extra = {}) => ({ cycle: 7, picks: new Map(picks.map((p) => [p.orderId, p])), legHashes: hashes, ...extra })
   const check = (row, a, nowSec = T0 + 10, tables = present()) => legRefusal(row, { answer: a, index: index().idx, tables, nowSec })
 
@@ -126,5 +127,11 @@ describe("the check before the lock (B.2)", () => {
     assert.match(check(legs[0], answer([pickOf(legs[0])]), T0 + T), /tick 0 has ended \(the clock says tick 1\)/)
     assert.match(check(legs[0], answer([pickOf(legs[0], { slot: 2 })]), T0 + T / 2 - 1), /slot 2 of tick 0 has not come/)
     assert.match(check({ ...legs[0], dca_executed: legs[0].dca_total }, answer([pickOf(legs[0])])), /the leg is complete/)
+  })
+  test("a fill since the pick was made (another keeper process ran it): refused, the slot is used", () => {
+    const filled = { ...legs[0], dca_executed: legs[0].dca_executed + 1 }
+    assert.match(check(filled, answer([pickOf(legs[0])])), /the pick has run already \(dca_executed is 1, the pick was made at 0\)/)
+    // a count lower than the one the pick was made on is not trusted either
+    assert.match(check(legs[0], answer([pickOf(legs[0], { done: 1 })])), /the pick has run already/)
   })
 })

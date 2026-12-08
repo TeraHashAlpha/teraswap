@@ -313,7 +313,9 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
           kept.length = 0
           result = { ...result, reason: "internal_error", detail: "the basket's timeline cannot be read", failClosed: true }
         }
-        for (const pick of kept) out.picks.set(pick.orderId, { ...pick, basketId: basket.id, cycle, timeline })
+        // `done`: the leg's dca_executed this pick was offered on. At the lock the row read again must still say it
+        // (basket-legs.js legRefusal): a fill that came in between, another keeper process's included, used the slot.
+        for (const pick of kept) out.picks.set(pick.orderId, { ...pick, basketId: basket.id, cycle, timeline, done: rows.find((r) => r.id === pick.orderId).dca_executed })
       }
       out.stats.picks = out.stats.picks + kept.length
       if (result.failClosed) out.stats.blocked++

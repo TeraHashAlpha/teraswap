@@ -133,5 +133,8 @@ export function legRefusal(row, { answer, index, tables, nowSec }) {
   if (tick !== pick.tick) return `tick ${pick.tick} has ended (the clock says ${tick === null ? "before the first tick" : `tick ${tick}`})`
   if (nowSec < pick.timeline.slotTime(pick.tick, pick.slot)) return `slot ${pick.slot} of tick ${pick.tick} has not come`
   if (!Number.isSafeInteger(row.dca_executed) || !Number.isSafeInteger(row.dca_total) || row.dca_executed >= row.dca_total) return "the leg is complete"
+  // The pick was offered on the leg's executed count of this cycle's read. A row that says otherwise had a fill in
+  // between (another keeper process ran this very pick): the slot is used, the pick is stale.
+  if (row.dca_executed !== pick.done) return `the pick has run already (dca_executed is ${row.dca_executed}, the pick was made at ${pick.done})`
   return null
 }

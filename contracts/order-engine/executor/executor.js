@@ -1725,15 +1725,44 @@ function keepLegsOutOfScan(orders, allRows, present) {
  * with the basket clock read again. null: the row goes on (not a leg, or a pick of this cycle that may run now). Else
  * the reason it is skipped, logged here. Never throws: a check that fails is a refusal.
  */
-function basketRefusal(dbOrder) {
+async function basketRefusal(dbOrder) {
   let reason
   try {
-    reason = legRefusal(dbOrder, { answer: basketCycle, index: basketLegs, tables: basketTables, nowSec: basketClock() })
+    const ask = { answer: basketCycle, index: basketLegs, tables: basketTables }
+    reason = legRefusal(dbOrder, { ...ask, nowSec: basketClock() })
+    // The path's rows were read once, before its loop; another keeper process may have run this very pick since. A
+    // pick's row is read again just before the lock: its executed count must still be the pick's. An ordinary row is
+    // never a pick, so it costs nothing.
+    if (reason === null && basketCycle !== null && basketCycle.picks.has(dbOrder.id)) {
+      const again = await readPickRowAgain(dbOrder.id)
+      reason = again.row === null ? again.reason : legRefusal(again.row, { ...ask, nowSec: basketClock() })
+    }
   } catch {
     reason = "the check failed"
   }
   if (reason !== null) log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT run: ${reason}`)
   return reason
+}
+
+/** [goal 158 details B.2] One active row of this chain, whole, by id: { row } or { row: null, reason }. Never throws. */
+async function readPickRowAgain(id) {
+  let res
+  try {
+    res = await supabaseFetch(`orders?id=eq.${id}&status=eq.active&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "unknown"
+    return { row: null, reason: `the row cannot be read again (${name})` }
+  }
+  if (!res.ok) return { row: null, reason: `the row cannot be read again (HTTP ${res.status})` }
+  let rows
+  try {
+    rows = await jsonOf(res)
+  } catch {
+    rows = null
+  }
+  if (!Array.isArray(rows)) return { row: null, reason: "the row cannot be read again (the answer is not a list)" }
+  const row = rows.find((r) => r && r.id === id)
+  return row ? { row } : { row: null, reason: "the row is no longer active (another process holds it, or it has finished)" }
 }
 
 /**
@@ -2563,7 +2592,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         continue // Still inside the infra-miss window — retry a later cycle
       }
 
-      if (basketRefusal(dbOrder) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current: else skipped, with its reason
+      if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason
       // Atomic lock
       const locked = await lockOrder(dbOrder.id)
       if (!locked) {
