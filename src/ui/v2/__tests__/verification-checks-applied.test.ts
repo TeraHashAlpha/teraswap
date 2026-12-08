@@ -31,11 +31,13 @@ const APPLIED: Record<string, readonly Link[]> = {
     [V2_SWAP, 'useChainlinkPrice'],
     [V2_SWAP, 'evaluatePairOracle'],
   ],
-  // per-feed staleness (heartbeat x 1.5, else the caller's fallback) inside evaluateFeedLeg -> the price hook -> both swap
-  // screens; CHAINLINK_MAX_STALENESS_SEC is the fallback of the server-side reader in the same module
+  // [goal 145] the one price-age rule: getFeedStalenessSec (HEARTBEAT_STALENESS_FACTOR x the feed's heartbeat, else
+  // CHAINLINK_MAX_STALENESS_SEC) inside evaluateFeedLeg -> the price hook -> both swap screens. The server reader in
+  // chainlink.ts calls the same evaluateFeedLeg; the caller no longer passes a fallback of its own.
   'chainlink-staleness': [
+    ['src/lib/chains/chainlink-feeds.ts', 'HEARTBEAT_STALENESS_FACTOR'],
+    ['src/lib/chains/chainlink-feeds.ts', 'CHAINLINK_MAX_STALENESS_SEC'],
     ['src/lib/chainlink.ts', 'getFeedStalenessSec'],
-    ['src/lib/chainlink.ts', 'CHAINLINK_MAX_STALENESS_SEC'],
     ['src/hooks/useChainlinkPrice.ts', 'evaluateFeedLeg'],
     [V1_SWAP, 'useChainlinkPrice'],
     [V2_SWAP, 'useChainlinkPrice'],
