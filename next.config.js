@@ -1,4 +1,3 @@
-const { withSentryConfig } = require('@sentry/nextjs')
 const { buildContentSecurityPolicy } = require('./csp-policy')
 
 /** @type {import('next').NextConfig} */
@@ -109,9 +108,7 @@ const nextConfig = {
   },
 }
 
-module.exports = withSentryConfig(nextConfig, {
-  // Suppress noisy build logs
-  silent: true,
-  // Hide source maps from browser devtools
-  hideSourceMaps: true,
-})
+// [chore/remove-sentry-package] Exported as-is: @sentry/nextjs was never initialised and is no longer
+// a dependency (docs/security/SENTRY-STATUS.md). src/lib/next-config-routes.test.ts pins that headers(),
+// redirects() and rewrites() return what they returned under the old withSentryConfig() wrapper.
+module.exports = nextConfig

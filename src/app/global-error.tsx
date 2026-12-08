@@ -1,6 +1,5 @@
 'use client'
 
-import * as Sentry from '@sentry/nextjs'
 import { useEffect } from 'react'
 
 import { SUPPORT_EMAIL } from '@/lib/constants'
@@ -13,7 +12,8 @@ export default function GlobalError({
   reset: () => void
 }) {
   useEffect(() => {
-    Sentry.captureException(error)
+    // No error reporting service: the error goes to the browser console only.
+    console.error(error)
   }, [error])
 
   return (
