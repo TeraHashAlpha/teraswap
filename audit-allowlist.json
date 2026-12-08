@@ -18,6 +18,8 @@
     "braces (GHSA-vfj7-8cjw-p6xm) removed 2026-10-23: resolved upstream (no longer in npm audit).",
     "follow-redirects (GHSA-mrwp-f3q8-3g9p) removed 2026-11-02: 1.16.2 aged past min-release-age, now pinned via `overrides`.",
     "deepmerge (GHSA-gcqx-w48m-w2h4) and picomatch (GHSA-fc5q-39xc-vjpf) removed 2026-12-01: GitHub withdrew both advisories (2026-11-16 and 2026-11-18); the installed versions are unchanged.",
+    "cross-spawn (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) removed 2026-12-07: 7.1.2 (published 2026-11-29T03:57Z) aged past min-release-age on 2026-12-06T03:57Z, now pinned via `overrides`.",
+    "glob (GHSA-3g3m-2fjr-6pw4) removed 2026-12-07: the advisory now lists 13.0.7 (published 2026-11-06) as the fix in the 13.x line; pinned via `overrides`, no major bump. glob stays in npm audit as moderate for GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g (fix 14.0.6, major only), which the gate does not block.",
     "EXPIRY IS ENFORCED by scripts/audit-gate.mjs: an entry whose `expires` (YYYY-MM-DD) is in the past stops allowlisting and",
     "the advisory blocks (`EXPIRED allowlist entry ...`). An entry with no `expires` is INVALID and blocks, unless it is explicitly",
     "`noPatch: true` with a `reviewDate` (YYYY-MM-DD) that is not yet past. Renewal needs Architect review."
@@ -42,15 +44,6 @@
       "reason": "Moderate, dev-only (build/lint tooling). Patch 11.0.1 is a major bump that glob@13.0.6 and @typescript-eslint/typescript-estree (both ^10.2.2) cannot take without a breaking upgrade; not overridden per sweep rule. Owner decision: upgrade the chain or accept. Delete when fixed."
     },
     {
-      "id": "GHSA-3g3m-2fjr-6pw4",
-      "package": "glob",
-      "vulnerableRange": ">=9.0.0 <=14.0.1 (13.0.6 via rimraf@6 and @sentry/bundler-plugins, dev/build)",
-      "fixedIn": "14.0.2 (major only; advisory lists no 13.x fix)",
-      "added": "2026-11-06",
-      "expires": "2026-12-06",
-      "reason": "Moderate, build-time only. Patch 14.0.2 is a major bump that rimraf@6 (^13.0.3) and @sentry/bundler-plugins (^13.0.6) cannot take without breaking upgrades; not overridden per sweep rule. Owner decision. Delete when fixed."
-    },
-    {
       "id": "GHSA-w5hq-g745-h8pq",
       "package": "uuid",
       "vulnerableRange": "<11.1.1 (9.0.1 via @metamask/utils, 8.3.2 via @metamask/sdk, 7.0.3 via xcode)",
@@ -67,36 +60,6 @@
       "added": "2026-11-06",
       "expires": "2026-12-06",
       "reason": "Low, dev-only (hardhat tooling under contracts/order-engine; not in the executor runtime). No upstream patch exists. Re-check on the 2026-12-06 expiry; delete if a fix lands or the @ethersproject chain is removed."
-    },
-    {
-      "id": "GHSA-ghv9-86vm-4v8m",
-      "package": "cross-spawn",
-      "vulnerableRange": ">=7.0.0 <7.1.0 (7.0.6 via eslint 9.39.5, dev)",
-      "fixedIn": "7.1.2",
-      "added": "2026-12-01",
-      "ageInOn": "2026-12-05",
-      "expires": "2026-12-08",
-      "reason": "Owner decision 2026-12-01: time-boxed exception (CVE-2026-137199, CRITICAL, CVSS 4.0 9.2). Windows only: cross-spawn escaped arguments for batch files incompletely, so a crafted argument runs commands through cmd.exe; other platforms are not affected. Why not pinned: every patched release is under .npmrc min-release-age=7 (npm refused 7.1.0, 7.1.2 and ^7.1.0 with ETARGET on 2026-12-01). 7.1.0 is installable from 2026-12-05T18:48Z, 7.1.2 (newest 7.x) from 2026-12-06T03:57Z, so the STALE nudge of 2026-12-05 is early for 7.1.2. No parent bump removes it: eslint 9.39.5 is the newest 9.x, and eslint 10.16.0 still needs ^7.0.6. Where it is for us: one lockfile copy, 7.0.6, dev only, parent eslint (spawned only by --init, --mcp, --inspect-config and --env-info); no copy in either keeper lockfile; all workflow runners are ubuntu-24.04. next also vendors a copy (next/dist/compiled/cross-spawn, not seen by npm audit and not reached by an override) used by its CLI and build helpers. Measured on npm run build: neither copy's code is in 255 client or 772 server JS files, nor named by any of 66 function traces. To close: add overrides \"cross-spawn\": \"7.1.2\" and delete this entry; the gate blocks again from 2026-12-09 UTC."
-    },
-    {
-      "id": "GHSA-m6qr-m48x-3xhh",
-      "package": "cross-spawn",
-      "vulnerableRange": ">=7.0.4 <7.1.0 (7.0.6 via eslint 9.39.5, dev)",
-      "fixedIn": "7.1.2",
-      "added": "2026-12-04",
-      "ageInOn": "2026-12-06",
-      "expires": "2026-12-08",
-      "reason": "Owner decision 2026-12-04: time-boxed exception (CVE-2026-137198, HIGH, CVSS 4.0 8.3), second advisory on the same 7.0.6 copy. Windows only: since 7.0.4, backslash runs before a double quote were not doubled correctly for cmd.exe, so one argument could split into extra arguments or swallow the next ones (no other command runs); other platforms are not affected. Why not pinned: every patched release is under .npmrc min-release-age=7 (npm refused 7.1.0, 7.1.2 and ^7.1.0 with ETARGET on 2026-12-04). 7.1.0 is installable from 2026-12-05T18:48:49Z but is still affected by GHSA-w3gc-668g-rf8f, so the pin is 7.1.2, installable from 2026-12-06T03:57:01Z. Where it is for us: one lockfile copy, 7.0.6, dev only, parent eslint (spawned only by --init, --mcp, --inspect-config and --env-info; npm run lint passes none); no copy in either keeper lockfile; all workflow runners are ubuntu-24.04. next also vendors a copy (next/dist/compiled/cross-spawn), not seen by npm audit and not reached by an override. Re-measured 2026-12-04 on npm run build: neither copy's code is in 255 client or 772 server JS files, nor named by any of 68 trace files (66 under .next/server). To close: add overrides \"cross-spawn\": \"7.1.2\" and delete all three cross-spawn entries; the gate blocks again from 2026-12-09 UTC."
-    },
-    {
-      "id": "GHSA-w3gc-668g-rf8f",
-      "package": "cross-spawn",
-      "vulnerableRange": ">=7.0.0 <7.1.1 (7.0.6 via eslint 9.39.5, dev)",
-      "fixedIn": "7.1.2",
-      "added": "2026-12-04",
-      "ageInOn": "2026-12-06",
-      "expires": "2026-12-08",
-      "reason": "Owner decision 2026-12-04: listed ahead of npm audit, on the same terms (CVE-2026-137197, HIGH). Published in the cross-spawn repository's advisories 2026-11-28T23:12Z; not in GitHub's global database on 2026-12-04, so npm audit did not report it and the gate printed RESOLVED for this entry. Do NOT delete it on that line: it only means npm audit does not list the advisory yet. Windows only: batch-file detection could be bypassed when the command is not a plain program name or path, so a crafted argument runs commands through cmd.exe; other platforms are not affected. 7.1.0 is affected too; first fix 7.1.1 (installable 2026-12-05T23:09:50Z), pin 7.1.2 (installable 2026-12-06T03:57:01Z). Where it is for us: the same single dev-only copy as GHSA-m6qr-m48x-3xhh. To close: add overrides \"cross-spawn\": \"7.1.2\" and delete all three cross-spawn entries; the gate blocks again from 2026-12-09 UTC if the advisory is listed by then."
     }
   ]
 }

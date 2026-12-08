@@ -102,6 +102,9 @@ import { useResolvedChainId } from './useChainId'
  *     to A x B. That is an OUTAGE, and an outage must not leave the leg unpriced.
  * Freshness/staleness are judged per feed (`getFeedStalenessSec`), so the primary's tight 1800s
  * ceiling applies to it alone and does not tighten the composition it falls back to.
+ *
+ * [goal 145] One price-age rule with the server: every leg is judged by getFeedStalenessSec (1.5 x the feed's published
+ * heartbeat, else 60 minutes). Until goal 145 this hook passed its own 25 h fallback, the server 60 min.
  */
 
 /** Neutral, frictionless verdict — a first render or a case with nothing to guard. */
@@ -333,7 +336,6 @@ export function useChainlinkPrice(
         description: descCData as string,
         decimals: Number(decCData),
         roundId: rIdC, answer: ansC, startedAt: startC, updatedAt: updC, answeredInRound: airC,
-        globalStalenessSec: 90_000,
       })
       // The direct feed priced it — one read, its own tight per-feed staleness ceiling. Done.
       if (verdictC.ok) return PRICED(verdictC.price, executionPriceUsd)
@@ -397,14 +399,14 @@ export function useChainlinkPrice(
   // order. Identity is checked FIRST — ahead of even the answer<=0 guard — because a mismatch means
   // the feed cannot be trusted regardless of what its round data says. This is the check that catches
   // a feed whose round is genuinely fresh and valid but which is simply the WRONG feed.
-  // The 90_000 (25h) global fallback is this hook's pre-existing one, preserved.
+  // [goal 145] Staleness: the one rule of getFeedStalenessSec (1.5 x heartbeat, else 60 min), the server's too. This hook's
+  // own 25 h fallback is gone.
   const [roundId, answer, startedAt, updatedAt, answeredInRound] = roundData
   const verdictA = evaluateFeedLeg({
     feed: legA.address,
     description: feedDescription as string,
     decimals: Number(feedDecimals),
     roundId, answer, startedAt, updatedAt, answeredInRound,
-    globalStalenessSec: 90_000,
   })
   if (!verdictA.ok) {
     // Surface a price alongside the block only when the leg's own numbers were internally coherent
@@ -426,7 +428,6 @@ export function useChainlinkPrice(
       description: descB.data as string,
       decimals: Number(decB.data),
       roundId: rIdB, answer: ansB, startedAt: startB, updatedAt: updB, answeredInRound: airB,
-      globalStalenessSec: 90_000,
     })
     if (!verdictB.ok) return LEG_FAILED(executionPriceUsd, verdictB, null)
     // [ADR-018 invariant (d)] Shared composition — price = base × quote, freshness = the older leg.

@@ -1,0 +1,27 @@
+# chore/cross-spawn-pin-allowlist-cleanup: pin cross-spawn 7.1.2 before the allowlist expires (gate red from 2026-12-09)
+
+## Tasks
+- [x] 1. cross-spawn: `npm view` age of 7.1.2, no advisory names it; `overrides` pin, lockfile, delete the three entries
+- [x] 2. glob: pin 13.0.7 if it removes GHSA-3g3m-2fjr-6pw4 with no major bump; then delete its entry
+- [x] 3. contracts/order-engine: `overrides` ws 8.23.0, that lockfile only
+- [x] 4. elliptic: which lockfile still has it, is a fix installable, delete only if gone everywhere
+- [x] 5. Report: entries left, expiries, next date the gate reds by itself
+- [x] Verify: `agent-verify.sh` once on the last code commit (Node 22) + `audit-gate.mjs` exit 0, load gate `$2+0 < 10`
+
+## Evidence
+1. cross-spawn (d3c6c04f): `package.json` overrides +`"cross-spawn": "7.1.2"`; root lockfile 7.0.6 → 7.1.2 (eslint, dev); allowlist 8 → 5 (−ghv9, −m6qr, −w3gc, +1 `$comment` line). `npm view` time 7.1.2 = 2026-11-29T03:57:00Z (8.6 d old on 12-07T18:28Z); no advisory names 7.1.2 (GitHub DB and the cross-spawn repo: every range ends below 7.1.1). glob (aec3ea12): +`"glob": "13.0.7"`; root lockfile 13.0.6 → 13.0.7 (only copy, same major, same dependency ranges); `npm view` 13.0.7 = 2026-11-06T03:54:10Z; GHSA-3g3m-2fjr-6pw4 gone from `npm audit`, so allowlist 5 → 4 (+1 `$comment` line). ws (7fc82abb): `contracts/order-engine/package.json` overrides `"ws": "8.21.1"` → `"8.23.0"`; that lockfile 8.21.1 → 8.23.0 only; `npm view` 8.23.0 = 2026-11-12T21:39:13Z. elliptic: 6.6.1 only in `contracts/order-engine/package-lock.json` (hardhat-verify → @ethersproject/signing-key); 6.6.1 is the newest release and GHSA-848j-6mx2-7j84 has no patched version, so no fix is installable and the entry stays (the root lockfile and the keeper's have no elliptic). Each lockfile diff is only the named entry (npm's other rewrites left out, see Concern).
+2. `npm audit` before → after. Root: 27 (1 critical, 11 high, 15 moderate; 10 distinct advisories) → 29 (0 critical, 11 high, 18 moderate; 6 distinct). The +3 moderate rows are @sentry/bundler-plugins, webpack-plugin and nextjs flagged through glob's other two advisories (GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g, `<=14.0.5`, fix 14.0.6, major only). Once 3g3m is gone, npm finds no fix inside `^13.0.6`, so it lists the parents too: no new advisory. order-engine: 15 (8 high, 7 low) → 12 (5 high, 7 low; ws, isows and viem gone; the 5 highs are the zod chain, GHSA-mrhx). Keeper: 0 → 0. Gate before: `4 present, 4 allowlisted, 0 blocking`, 3 STALE, PASSED, exit 0. After: `1 present, 1 allowlisted, 0 blocking` (zod), PASSED, exit 0. `AUDIT_GATE_TODAY`: 12-09 and 12-22 exit 0, 12-23 exit 1 (`EXPIRED allowlist entry GHSA-mrhx-c7xc-m3w5`).
+3. Entries left (4): zod GHSA-mrhx-c7xc-m3w5 expires 2026-12-22 (HIGH, the only one the gate uses); minimatch GHSA-g3hv-75wg-m249, uuid GHSA-w5hq-g745-h8pq and elliptic GHSA-848j-6mx2-7j84 all have `expires` 2026-12-06, ALREADY PAST, and are unused (moderate, moderate, and low in a lockfile the gate does not audit). The gate next turns red by itself on **2026-12-23 00:00 UTC** (zod), sooner if minimatch or uuid is raised to high (their entries are expired).
+4. `agent-verify.sh`, once, on code SHA `7fc82abb` (base origin/main `4bc9967e`), `node -v` = **v22.23.5** (npm 10.9.9, `/opt/homebrew/opt/node@22/bin` first), started 18:41:20Z at load `{ 9.24 11.50 9.25 }` (gate self-test: `{ 15.66 3 3 }` WAIT, `{ 9.5 3 3 }` GO): **RESULT PASS**. suite 12562/0 (593 files), lint-delta +0/+0, tsc 0, build, v1-css, v1v2-parity 123/0, rpc-budget 36/0; codeql and keeper SKIP (not requested). Then `node scripts/audit-gate.mjs`: `1 present, 1 allowlisted, 0 blocking`, PASSED, **exit 0**. Docs SHA = the commit adding this text. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...chore/cross-spawn-pin-allowlist-cleanup
+   NOT verified: CI and the daily Security Audit; CodeQL; keeper suite; `npm ci` of order-engine (no install there, lock-only); hardhat or forge with ws 8.23.0; eslint `--init/--mcp/--env-info` on cross-spawn 7.1.2; Next's vendored `next/dist/compiled/cross-spawn`; Windows; Dependabot PR #751 (not touched; with this branch it is superseded); production.
+
+## Feedback — (7fc82abb)
+
+### Concern
+- npm 10.9.9 (Node 22, CI's Node) ignores `.npmrc` `min-release-age=7`: in a scratch probe it installed glob@14.0.8, published one day earlier; npm 11.20.0 (Node 26) refused it with ETARGET. Both accepted cross-spawn@7.1.2 and glob@13.0.7. The age rule holds only for whoever installs with npm 11; `npm ci` in CI resolves nothing, so CI is unaffected.
+- `contracts/order-engine/` has no `.npmrc`: neither `legacy-peer-deps` nor `min-release-age` applies there. A plain `npm install` fails ERESOLVE (chai 6.2.2 vs hardhat-chai-matchers' peer `chai@^4`); the lockfile had been written with legacy peer deps, so it was refreshed with `--package-lock-only --legacy-peer-deps --min-release-age=7`.
+- Node 22's npm also rewrote the root lockfile: it dropped 4 `libc` fields from `@next/swc-linux-*` entries. Only the named entries were kept (`npm ci` passes on the result).
+- Three of the four entries left have an `expires` date in the past and are kept only because nothing uses them. The `$comment` rule says such entries must be renewed by Architect review or deleted. Owner call; not changed here.
+
+### Edge case
+- glob 13.0.7 makes the root `npm audit` total go UP by 3 (parent rows) while the number of distinct advisories goes down by 1. A count-based reading of the audit would call this a regression.
