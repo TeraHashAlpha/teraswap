@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getSupabase } from '@/lib/supabase'
 import { safeCompare, isAllowedOrigin } from '@/lib/validation'
+import { configuredSecret } from '@/lib/auth'
 import { checkSourceHealthAlerts, type SourceHealthFinding } from '@/lib/source-health-monitor'
 import { registrySourceNames } from '@/lib/adapters'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
@@ -44,7 +45,8 @@ export async function GET(req: Request) {
   // Auth via Authorization header (never URL query params — those leak in logs/history)
   const authHeader = req.headers.get('authorization')
   const key = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
-  const secret = process.env.MONITOR_SECRET
+  // [goal 143 §4] Unset or weak MONITOR_SECRET: '' → refused, logged once by NAME (configuredSecret).
+  const secret = configuredSecret('MONITOR_SECRET')
 
   // API-CRITICAL-01: Timing-safe comparison prevents token brute-force
   if (!secret || !key || !safeCompare(key, secret)) {

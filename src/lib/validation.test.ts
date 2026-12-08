@@ -235,32 +235,52 @@ describe('isAllowedOrigin', () => {
 })
 
 describe('safeCompare', () => {
+  // [goal 143 §4] The configured side (second argument) must have 32 characters or more, else it counts as unset:
+  // the fixtures below are 41 characters so each test still tests what its name says, not the weak-secret rule.
+  const HELLO = 'hello-padded-to-the-32-character-minimum!'
+  const WORLD = 'world-padded-to-the-32-character-minimum!'
+
   it('returns true for two equal strings', () => {
-    expect(safeCompare('hello', 'hello')).toBe(true)
+    expect(safeCompare(HELLO, HELLO)).toBe(true)
   })
 
   it('returns false for two strings of the same length with different content', () => {
-    expect(safeCompare('hello', 'world')).toBe(false)
+    expect(safeCompare(HELLO, WORLD)).toBe(false)
   })
 
   it('returns false for different-length strings (short-circuit)', () => {
-    expect(safeCompare('hello', 'hello!')).toBe(false)
+    expect(safeCompare(`${HELLO}!`, HELLO)).toBe(false)
   })
 
   it('returns false when either side is not a string', () => {
     // The signature is (string, string) but the runtime guard handles
     // unknown shapes; cast through unknown to exercise that path.
-    expect(safeCompare(null as unknown as string, 'hello')).toBe(false)
-    expect(safeCompare('hello', undefined as unknown as string)).toBe(false)
-    expect(safeCompare(42 as unknown as string, 'hello')).toBe(false)
+    expect(safeCompare(null as unknown as string, HELLO)).toBe(false)
+    expect(safeCompare(HELLO, undefined as unknown as string)).toBe(false)
+    expect(safeCompare(42 as unknown as string, HELLO)).toBe(false)
   })
 
-  it('returns true for two empty strings', () => {
-    expect(safeCompare('', '')).toBe(true)
+  // CHANGED EXPECTATION (goal 143 §4 / A110 P-6): TWO EMPTY STRINGS ARE NOW FALSE, NOT TRUE. An empty configured
+  // secret is an unset one: nothing matches it.
+  it('returns false for two empty strings (an empty secret is unset)', () => {
+    expect(safeCompare('', '')).toBe(false)
   })
 
   it('handles unicode strings (compared byte-by-byte)', () => {
-    expect(safeCompare('café', 'café')).toBe(true)
-    expect(safeCompare('café', 'cafe')).toBe(false) // different byte lengths
+    const CAFE = 'café-padded-to-the-32-character-minimum!'
+    expect(safeCompare(CAFE, CAFE)).toBe(true)
+    expect(safeCompare(CAFE.replace('é', 'e'), CAFE)).toBe(false) // different byte lengths
+  })
+
+  describe('[goal 143 §4 / A110 P-6] a configured secret under 32 characters, "undefined" or "null" counts as unset', () => {
+    const ofLength = (n: number) => 'k'.repeat(n)
+    it('refuses the MATCHING value when the secret has 1, 16 or 31 characters; accepts it at 32', () => {
+      for (const n of [1, 16, 31]) expect(safeCompare(ofLength(n), ofLength(n)), `${n} characters`).toBe(false)
+      expect(safeCompare(ofLength(32), ofLength(32))).toBe(true)
+    })
+    it('refuses "undefined" and "null"', () => {
+      expect(safeCompare('undefined', 'undefined')).toBe(false)
+      expect(safeCompare('null', 'null')).toBe(false)
+    })
   })
 })

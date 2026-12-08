@@ -4,11 +4,11 @@ Spec: `goals/143-details.md` (one section per commit), findings A110 P-3, P-4, P
 Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 
 ## Checklist
-- [ ] 0. This file (first commit)
+- [x] 0. This file (first commit)
 - [x] 1. Malformed input is a 400 or 413, never a 500 (P-3) + the req.json() sweep
 - [x] 2. No internal error text in a response (SEC-7, P-11) + the error-message sweep
 - [x] 3. An unset secret answers like a wrong one (P-4)
-- [ ] 4. A weak secret counts as unset (P-6)
+- [x] 4. A weak secret counts as unset (P-6)
 - [ ] 5. One constant-time comparison, header only (SEC-16, P-7)
 - [ ] Mutants: one route's raw message restored; 503 "not configured" restored; a 16-character secret accepted
 - [ ] One `agent-verify.sh --codeql` on the last code commit, result here, docs-only commit, push
@@ -65,3 +65,25 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   Client: the v2 `_enable` page now shows "Wrong secret." when UI_V2_ADMIN_SECRET is unset
   (its 503 text still covers the cookie secret's post-auth 503). The cron Worker and the daily report read no 503.
   Doc: `docs/TERASWAP-TECHNICAL-OVERVIEW.md` Layer 15 said "503 if secret not configured": updated.
+- **C3 mutant** (on the first C3 commit): kill-switch's `if (!process.env.KILL_SWITCH_SECRET) → 503 'kill-switch not
+  configured'` restored → killed (3 failed: unset-secret §3 kill-switch and its log-once case, kill-switch route test).
+- **C4 secrets these helpers guard, by NAME** (listed before the change from every `verifyBearerToken` / `safeCompare`
+  caller): KILL_SWITCH_SECRET, DCA_FREEZE_SECRET, UI_V2_ADMIN_SECRET, ADMIN_API_KEYS_SECRET, MONITOR_CRON_SECRET,
+  MONITOR_SECRET, DEBUG_QUOTE_TOKEN, HEALTH_TOKEN. Not guarded by them, unchanged: TELEGRAM_WEBHOOK_SECRET (raw header
+  compare), UI_V2_COOKIE_SECRET (an HMAC key), EXECUTOR_VALIDATION_SECRET (read by nothing).
+- **C4** `isWeakSecret` (lib/auth.ts, `MIN_SECRET_LENGTH = 32`): under 32 characters, "undefined" or "null".
+  `configuredSecret` returns '' for it (one `console.error` per NAME per process: "is too weak … counts as unset", never
+  the value or its length); `verifyBearerToken` and `safeCompare` (validation.ts, configured side `b`) refuse it too, as
+  defence in depth. The five direct env reads moved to `configuredSecret`: api-keys, quote `debug=sources`, health,
+  monitor, monitor/alerts (all 12 guarded handlers now read through it). "undefined" and "null" are under 32 anyway: the
+  named check documents intent, no test can tell it from the length rule. Tests: auth.test.ts (1/16/31 refused for the
+  MATCHING token, 32/64 accepted; configuredSecret log once, as too weak, no value), validation.test.ts (same for
+  safeCompare), unset-secret.routes.test.ts §4 (all 12 handlers: a weak secret with the matching token = the pinned
+  wrong-token answer and exactly the wrong-token work; `fetch` and `net.Socket#connect` stubbed, so nothing can leave the
+  process). Failing first on `045f0e91`: 34 of 99 fail. CHANGED EXPECTATION (1): `safeCompare('', '')` TRUE → FALSE.
+  Fixtures under 32 characters lengthened in 18 test files (same suffix everywhere in a file: token and secret stay
+  equal, wrong stays wrong; no assertion changed); the api-keys test's `@/lib/auth` mock made partial. `.env.example`:
+  the 32-character minimum on each of the 8; the three stale "returns 503" lines; MONITOR_SECRET's route list (it named
+  /api/monitor/status, which is public, and heartbeat/admin, which reads MONITOR_CRON_SECRET). Full suite: 12780 passed.
+  On main, the quote §4 case let the weak token into the diagnostic: every outbound call hit the `fetch` stub
+  (`rpcReachable: false` in its log); the socket guard was added after that run.

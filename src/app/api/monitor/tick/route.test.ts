@@ -9,7 +9,7 @@ vi.mock('@/lib/monitoring-loop', () => ({
   runMonitoringTick: vi.fn().mockResolvedValue({ ok: true, sources: [] }),
 }))
 
-const TEST_SECRET = 'test-monitor-cron-secret-abc123'
+const TEST_SECRET = 'test-monitor-cron-secret-abc123-padded-to-32-characters'
 let originalEnv: string | undefined
 
 describe('POST /api/monitor/tick', () => {

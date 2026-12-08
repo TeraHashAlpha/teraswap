@@ -96,7 +96,7 @@ describe('POST /api/admin/kill-switch', () => {
     kvSets.clear()
     _internal.rateLimitMap.clear()
     beginTick() // Clear source-state-machine tick cache between tests
-    process.env = { ...originalEnv, KILL_SWITCH_SECRET: 'test-secret-abc123' }
+    process.env = { ...originalEnv, KILL_SWITCH_SECRET: 'test-secret-abc123-padded-to-32-characters' }
   })
 
   // ── Auth ──────────────────────────────────────────────
@@ -154,7 +154,7 @@ describe('POST /api/admin/kill-switch', () => {
 
   describe('request validation', () => {
     it('returns 400 when sourceId is missing', async () => {
-      const req = makeRequest({}, 'test-secret-abc123')
+      const req = makeRequest({}, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(400)
       const body = await res.json()
@@ -162,7 +162,7 @@ describe('POST /api/admin/kill-switch', () => {
     })
 
     it('returns 400 when sourceId is not a string', async () => {
-      const req = makeRequest({ sourceId: 42 }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 42 }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(400)
       const body = await res.json()
@@ -170,7 +170,7 @@ describe('POST /api/admin/kill-switch', () => {
     })
 
     it('returns 404 when sourceId is not in source index', async () => {
-      const req = makeRequest({ sourceId: 'nonexistent' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'nonexistent' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(404)
       const body = await res.json()
@@ -182,7 +182,7 @@ describe('POST /api/admin/kill-switch', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer test-secret-abc123',
+          Authorization: 'Bearer test-secret-abc123-padded-to-32-characters',
         },
         body: 'not-json{{{',
       })
@@ -200,7 +200,7 @@ describe('POST /api/admin/kill-switch', () => {
       seedSource('cowswap', 'active')
       const req = makeRequest(
         { sourceId: 'cowswap', reason: 'Confirmed frontend exploit' },
-        'test-secret-abc123',
+        'test-secret-abc123-padded-to-32-characters',
       )
       const res = await POST(req)
       expect(res.status).toBe(200)
@@ -215,7 +215,7 @@ describe('POST /api/admin/kill-switch', () => {
 
     it('returns 200 with bare kill-switch-triggered when no reason given', async () => {
       seedSource('1inch', 'degraded')
-      const req = makeRequest({ sourceId: '1inch' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: '1inch' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(200)
 
@@ -229,7 +229,7 @@ describe('POST /api/admin/kill-switch', () => {
       // First kill
       const req1 = makeRequest(
         { sourceId: 'cowswap', reason: 'exploit' },
-        'test-secret-abc123',
+        'test-secret-abc123-padded-to-32-characters',
       )
       const res1 = await POST(req1)
       expect(res1.status).toBe(200)
@@ -237,7 +237,7 @@ describe('POST /api/admin/kill-switch', () => {
       // Second kill — same source, already disabled
       const req2 = makeRequest(
         { sourceId: 'cowswap', reason: 'exploit — confirmed again' },
-        'test-secret-abc123',
+        'test-secret-abc123-padded-to-32-characters',
       )
       const res2 = await POST(req2)
       expect(res2.status).toBe(200)
@@ -248,7 +248,7 @@ describe('POST /api/admin/kill-switch', () => {
 
     it('works on degraded source', async () => {
       seedSource('velora', 'degraded')
-      const req = makeRequest({ sourceId: 'velora' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'velora' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(200)
 
@@ -265,7 +265,7 @@ describe('POST /api/admin/kill-switch', () => {
       seedSource('cowswap', 'active')
       const req = makeRequest(
         { sourceId: 'cowswap', reason: 'DNS hijack confirmed' },
-        'test-secret-abc123',
+        'test-secret-abc123-padded-to-32-characters',
       )
       await POST(req)
 
@@ -287,14 +287,14 @@ describe('POST /api/admin/kill-switch', () => {
       seedSource('cowswap', 'active')
 
       // First kill
-      await POST(makeRequest({ sourceId: 'cowswap', reason: 'first' }, 'test-secret-abc123'))
+      await POST(makeRequest({ sourceId: 'cowswap', reason: 'first' }, 'test-secret-abc123-padded-to-32-characters'))
 
       // Count audit entries
       const countBefore = Array.from(kvStore.keys())
         .filter(k => k.startsWith('teraswap:audit:kill-switch:2')).length
 
       // Second kill (idempotent)
-      await POST(makeRequest({ sourceId: 'cowswap', reason: 'second' }, 'test-secret-abc123'))
+      await POST(makeRequest({ sourceId: 'cowswap', reason: 'second' }, 'test-secret-abc123-padded-to-32-characters'))
 
       const countAfter = Array.from(kvStore.keys())
         .filter(k => k.startsWith('teraswap:audit:kill-switch:2')).length
@@ -304,7 +304,7 @@ describe('POST /api/admin/kill-switch', () => {
 
     it('adds audit key to index set', async () => {
       seedSource('cowswap', 'active')
-      await POST(makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123'))
+      await POST(makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123-padded-to-32-characters'))
 
       const indexSet = getSet('teraswap:audit:kill-switch:index')
       expect(indexSet.size).toBeGreaterThanOrEqual(1)
@@ -321,14 +321,14 @@ describe('POST /api/admin/kill-switch', () => {
 
       // Exhaust the rate limit (10 requests allowed)
       for (let i = 0; i < _internal.RATE_LIMIT_MAX; i++) {
-        const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123')
+        const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123-padded-to-32-characters')
         const res = await POST(req)
         // First 10 should succeed (200) since source exists and auth is valid
         expect(res.status).toBe(200)
       }
 
       // 11th request → rate limited
-      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(429)
       const body = await res.json()
@@ -343,7 +343,7 @@ describe('POST /api/admin/kill-switch', () => {
       }
 
       // 11th request with CORRECT token → still rate limited
-      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(429)
     })
@@ -356,7 +356,7 @@ describe('POST /api/admin/kill-switch', () => {
       seedSource('cowswap', 'active')
       const req = makeRequest(
         { sourceId: 'cowswap', reason: 'CoW DNS hijack 2026-04-14' },
-        'test-secret-abc123',
+        'test-secret-abc123-padded-to-32-characters',
       )
       const res = await POST(req)
       const body = await res.json()
@@ -365,7 +365,7 @@ describe('POST /api/admin/kill-switch', () => {
 
     it('uses bare kill-switch-triggered when reason is empty string', async () => {
       seedSource('cowswap', 'active')
-      const req = makeRequest({ sourceId: 'cowswap', reason: '' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'cowswap', reason: '' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       const body = await res.json()
       expect(body.reason).toBe('kill-switch-triggered')
@@ -373,7 +373,7 @@ describe('POST /api/admin/kill-switch', () => {
 
     it('uses bare kill-switch-triggered when reason is omitted', async () => {
       seedSource('cowswap', 'active')
-      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       const body = await res.json()
       expect(body.reason).toBe('kill-switch-triggered')
@@ -386,7 +386,7 @@ describe('POST /api/admin/kill-switch', () => {
     it('returns 503 when KV smembers fails', async () => {
       mockKvSmembers.mockRejectedValueOnce(new Error('Connection refused'))
 
-      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123')
+      const req = makeRequest({ sourceId: 'cowswap' }, 'test-secret-abc123-padded-to-32-characters')
       const res = await POST(req)
       expect(res.status).toBe(503)
       const body = await res.json()

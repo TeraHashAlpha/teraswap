@@ -11,7 +11,7 @@ import { proxy } from '@/proxy'
 import { POST } from '@/app/api/admin/ui-version/route'
 import { UI_COOKIE_NAME } from '@/ui/v2/ui-cookie'
 
-const ADMIN = 'admin-secret-for-the-test'
+const ADMIN = 'admin-secret-for-the-test-padded-to-32-characters'
 const COOKIE_SECRET = 'cookie-secret-for-the-test'
 const originalEnv = { ...process.env }
 

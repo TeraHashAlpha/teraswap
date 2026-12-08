@@ -8,7 +8,7 @@ import { NextRequest } from 'next/server'
 import { POST } from './route'
 import { isValidUiCookie } from '@/ui/v2/ui-cookie'
 
-const ADMIN = 'test-ui-admin-secret'
+const ADMIN = 'test-ui-admin-secret-padded-to-32-characters'
 const COOKIE_SECRET = 'test-cookie-secret-abc123'
 const originalEnv = { ...process.env }
 

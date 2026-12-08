@@ -61,7 +61,7 @@ vi.mock('@/lib/monitoring-loop', () => ({
 import { ALERT_SETTLE_MAX_MS } from '@/lib/alert-inflight'
 import { TELEGRAM_TOTAL_BUDGET_MS } from '@/lib/alert-channels/telegram'
 
-const SECRET = 'tick-secret-for-alert-test'
+const SECRET = 'tick-secret-for-alert-test-padded-to-32-characters'
 const TIMEOUT_MSG = 'The operation was aborted due to timeout'
 
 /** A channel that fails with a timeout after `ms`, like a real fetch whose AbortSignal.timeout fires. */

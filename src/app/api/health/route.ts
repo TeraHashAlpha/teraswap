@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabase, isSupabaseEnabled } from '@/lib/supabase'
 import { safeCompare } from '@/lib/validation'
+import { configuredSecret } from '@/lib/auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 
@@ -18,7 +19,8 @@ const TABLE_READ_FAILED = 'read failed: detail in the server log'
  */
 export async function GET(request: NextRequest) {
   // ── Auth check (Q10: moved from query params to Authorization header) ──
-  const healthToken = process.env.HEALTH_TOKEN
+  // [goal 143 §4] Unset or weak HEALTH_TOKEN: '' → the public answer only, logged once by NAME (configuredSecret).
+  const healthToken = configuredSecret('HEALTH_TOKEN')
   const authHeader = request.headers.get('authorization')
   const providedToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : request.nextUrl.searchParams.get('token')
   const isAuthed = !!(healthToken && providedToken && safeCompare(providedToken, healthToken))

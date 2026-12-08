@@ -9,10 +9,15 @@
  *  - the route does no work: no body read, no KV access, none of its work functions called, no cookie set;
  *  - the misconfiguration is logged once per process per variable NAME (configuredSecret, lib/auth.ts), never per
  *    request, and never with a value.
+ *
+ * [goal 143 §4 / A110 P-6] A weak secret (under 32 characters, "undefined" or "null") counts as unset, on every route
+ * a configured secret guards (the six above plus api-keys, quote's debug branch, health, monitor, monitor/alerts):
+ * the MATCHING token gets exactly the wrong-token answer and the route does exactly the wrong-token work.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { randomUUID } from 'node:crypto'
+import net from 'node:net'
 
 // ── every way a route could do work, recorded ───────────────────────────────────────────────────────────────────────
 const work = vi.hoisted(() => [] as string[])
@@ -87,10 +92,39 @@ const CASES: RouteCase[] = [
 ]
 const NAMES = [...new Set(CASES.map((c) => c.secret))]
 
+/**
+ * [goal 143 §4] Every route a configured secret guards: the §3 six, plus those that already answered 401 when unset.
+ * `wrong` pins each route's wrong-token answer, so the comparison below runs past the route's auth, never before it.
+ */
+type GuardedRoute = RouteCase
+const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2'
+const WEAK_CASES: GuardedRoute[] = [
+  ...CASES,
+  { name: 'GET /api/admin/api-keys', secret: 'ADMIN_API_KEYS_SECRET', path: '/api/admin/api-keys', method: 'GET',
+    load: async () => (await import('./admin/api-keys/route')).GET,
+    wrong: { status: 401, body: { error: 'Unauthorized.' }, cacheControl: null } },
+  { name: 'GET /api/quote?debug=sources', secret: 'DEBUG_QUOTE_TOKEN', method: 'GET',
+    path: `/api/quote?src=${USDC}&dst=${WETH}&amount=1000000&srcDecimals=6&debug=sources`,
+    load: async () => (await import('./quote/route')).GET,
+    wrong: { status: 401, body: { error: 'unauthorized' }, cacheControl: null } },
+  // Not a 401: the public health answer (no diagnostics). Supabase is not configured in this test, hence DEGRADED.
+  { name: 'GET /api/health', secret: 'HEALTH_TOKEN', path: '/api/health', method: 'GET',
+    load: async () => (await import('./health/route')).GET,
+    wrong: { status: 503, body: { status: 'DEGRADED', hint: 'Provide ?token=HEALTH_TOKEN for detailed diagnostics.' }, cacheControl: null } },
+  { name: 'GET /api/monitor', secret: 'MONITOR_SECRET', path: '/api/monitor', method: 'GET',
+    load: async () => (await import('./monitor/route')).GET as Handler,
+    wrong: { status: 401, body: { error: 'Unauthorized' }, cacheControl: null } },
+  { name: 'GET /api/monitor/alerts', secret: 'MONITOR_SECRET', path: '/api/monitor/alerts', method: 'GET',
+    load: async () => (await import('./monitor/alerts/route')).GET,
+    wrong: { status: 401, body: { error: 'Unauthorized' }, cacheControl: 'no-store' } },
+]
+const WEAK_NAMES = [...new Set(WEAK_CASES.map((c) => c.secret))]
+
 // Built at run time: a configured secret for the "wrong token" leg (41 characters), never a credential.
 const CONFIGURED = `tsus-${randomUUID()}`
 let ipSeq = 1
-function request(c: RouteCase, authorization: string | null): NextRequest {
+function request(c: GuardedRoute, authorization: string | null): NextRequest {
   const headers: Record<string, string> = { 'x-real-ip': `198.51.100.${ipSeq++ % 250}` }
   if (authorization !== null) headers.authorization = authorization
   if (c.body !== undefined) headers['content-type'] = 'application/json'
@@ -116,12 +150,27 @@ beforeEach(() => {
   errors.length = 0
   vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')) })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  for (const name of NAMES) vi.stubEnv(name, '')
+  for (const name of WEAK_NAMES) vi.stubEnv(name, '')
   vi.stubEnv('UI_V2_COOKIE_SECRET', `tsus-cookie-${randomUUID()}`)
+  // health's public answer depends on these: pinned unset so the test reads the same on every machine.
+  vi.stubEnv('SUPABASE_URL', '')
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '')
+  // Any outbound call is work too, and never leaves this process (a mutant that let a weak secret through must not
+  // reach a real source).
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    work.push(`fetch(${String(url)})`)
+    throw new Error('no network in this test')
+  }))
+  // Below fetch too: http, https, tls and undici all connect through net.Socket.
+  vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function connect(this: net.Socket): net.Socket {
+    work.push('socket.connect')
+    throw new Error('no network in this test')
+  })
 })
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
 })
 
 describe('goal 143 §3: an unset secret answers exactly as a wrong token, and the route does no work', () => {
@@ -159,5 +208,61 @@ describe('goal 143 §3: the misconfiguration is logged once per process, by NAME
       expect(lines[0]).not.toContain(CONFIGURED)
     }
     expect(work).toEqual([])
+  })
+})
+
+// ── goal 143 §4 ─────────────────────────────────────────────────────────────────────────────────────────────────────
+/** Random per run, never a credential. */
+const hex = (n: number) => `${randomUUID()}${randomUUID()}`.replace(/-/g, '').slice(0, n)
+const WEAK_VALUES = (): Array<[string, string]> => [
+  ['16 characters', hex(16)],
+  ['31 characters', hex(31)],
+  ['"undefined"', 'undefined'],
+  ['"null"', 'null'],
+]
+/** health's public answer carries the time it was made: everything else must match. */
+function comparable(answer: { status: number; body: unknown; cacheControl: string | null }) {
+  const body = (answer.body && typeof answer.body === 'object') ? { ...(answer.body as Record<string, unknown>) } : answer.body
+  if (body && typeof body === 'object') delete (body as Record<string, unknown>).timestamp
+  return { ...answer, body }
+}
+
+describe('goal 143 §4: a weak secret answers exactly as a wrong token, and the route does exactly the same work', () => {
+  it.each(WEAK_CASES.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
+    const handler = await c.load()
+
+    vi.stubEnv(c.secret, CONFIGURED)
+    work.length = 0
+    const wrong = await answerOf(handler, request(c, `Bearer wrong-${randomUUID()}`))
+    const wrongWork = [...work]
+    expect(comparable(wrong.answer)).toEqual(comparable(c.wrong))
+
+    for (const [label, weak] of WEAK_VALUES()) {
+      vi.stubEnv(c.secret, weak)
+      work.length = 0
+      // The MATCHING token: a weak secret must not be accepted even by the caller who knows it.
+      const got = await answerOf(handler, request(c, `Bearer ${weak}`))
+      expect(comparable(got.answer), label).toEqual(comparable(wrong.answer))
+      expect(got.bodyRead, label).toBe(false)
+      expect(got.setCookie, label).toBeNull()
+      expect(work, label).toEqual(wrongWork)
+    }
+  })
+
+  it('three requests to every route with a 16-character secret: one line per variable, as too weak, never the value', async () => {
+    vi.resetModules() // a fresh process's modules: nothing reported yet
+    const weak = hex(16)
+    for (const name of WEAK_NAMES) vi.stubEnv(name, weak)
+    for (const c of WEAK_CASES) {
+      const handler = await c.load()
+      for (let i = 0; i < 3; i++) await handler(request(c, `Bearer ${weak}`))
+    }
+    for (const name of WEAK_NAMES) {
+      const lines = errors.filter((line) => line.includes(`[auth] ${name} `))
+      expect(lines, name).toHaveLength(1)
+      expect(lines[0], name).toContain('too weak')
+    }
+    expect(errors.filter((line) => line.includes(weak))).toEqual([])
+    expect(work.filter((w) => w.startsWith('fetch('))).toEqual([])
   })
 })

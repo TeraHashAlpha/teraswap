@@ -12,7 +12,7 @@
  * every primitive still runs for real, so every verdict asserted is real.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // ── Instrumentation (hoisted before the module under test loads) ──
 
@@ -47,14 +47,96 @@ vi.mock('node:crypto', async (importOriginal) => {
   }
 })
 
-import { createHmac } from 'node:crypto'
-import { verifyBearerToken } from './auth'
+import { createHmac, randomUUID } from 'node:crypto'
+import { configuredSecret, isWeakSecret, MIN_SECRET_LENGTH, verifyBearerToken } from './auth'
+
+// ─────────────────────────────────────────────────────────
+// [goal 143 §4 / A110 P-6] A weak configured secret counts as unset
+// ─────────────────────────────────────────────────────────
+
+/** A secret of exactly n characters, random per run (never a credential). */
+const ofLength = (n: number): string => Array.from({ length: Math.ceil(n / 32) }, () => randomUUID().replace(/-/g, '')).join('').slice(0, n)
+
+describe('[goal 143 §4] a configured secret under 32 characters, "undefined" or "null" counts as unset', () => {
+  it('the minimum is 32 characters', () => {
+    expect(MIN_SECRET_LENGTH).toBe(32)
+    expect(isWeakSecret(ofLength(31))).toBe(true)
+    expect(isWeakSecret(ofLength(32))).toBe(false)
+  })
+
+  it('verifyBearerToken refuses the MATCHING token when the secret has 1, 16 or 31 characters, and accepts it at 32 and 64', () => {
+    for (const n of [1, 16, 31]) {
+      const weak = ofLength(n)
+      expect(verifyBearerToken(`Bearer ${weak}`, weak), `${n} characters`).toBe(false)
+    }
+    for (const n of [32, 64]) {
+      const strong = ofLength(n)
+      expect(verifyBearerToken(`Bearer ${strong}`, strong), `${n} characters`).toBe(true)
+    }
+  })
+
+  it('verifyBearerToken refuses "undefined" and "null" (a template that interpolated a missing variable)', () => {
+    for (const v of ['undefined', 'null']) expect(verifyBearerToken(`Bearer ${v}`, v), v).toBe(false)
+  })
+
+  describe('configuredSecret(NAME)', () => {
+    let errors: string[]
+    beforeEach(() => {
+      errors = []
+      vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')) })
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllEnvs()
+    })
+    // A fresh NAME per test: the once-per-process memory never carries over between tests.
+    const freshName = () => `TS_GOAL143_${randomUUID().replace(/-/g, '_').toUpperCase()}`
+
+    it('a value of 32 characters or more is returned as it is, and nothing is logged', () => {
+      const name = freshName()
+      const strong = ofLength(32)
+      vi.stubEnv(name, strong)
+      expect(configuredSecret(name)).toBe(strong)
+      expect(errors).toEqual([])
+    })
+
+    it('unset: "" and ONE line across three reads, naming the variable as not configured', () => {
+      const name = freshName()
+      vi.stubEnv(name, '')
+      for (let i = 0; i < 3; i++) expect(configuredSecret(name)).toBe('')
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toContain(`${name} is not configured`)
+    })
+
+    it.each([
+      ['16 characters', () => ofLength(16)],
+      ['31 characters', () => ofLength(31)],
+      ['"undefined"', () => 'undefined'],
+      ['"null"', () => 'null'],
+    ])('weak (%s): "" and ONE line across three reads, naming the variable as too weak, never the value', (_label, make) => {
+      const name = freshName()
+      const weak = make()
+      vi.stubEnv(name, weak)
+      for (let i = 0; i < 3; i++) expect(configuredSecret(name)).toBe('')
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toContain(`${name} is too weak`)
+      if (weak.length >= 16) expect(errors[0]).not.toContain(weak)
+    })
+
+    it('a weak value is refused end to end: configuredSecret → verifyBearerToken answers false for the matching token', () => {
+      const name = freshName()
+      const weak = ofLength(16)
+      vi.stubEnv(name, weak)
+      expect(verifyBearerToken(`Bearer ${weak}`, configuredSecret(name))).toBe(false)
+    })
+  })
+})
 
 describe('verifyBearerToken', () => {
   // ── Positive cases ────────────────────────────────────
 
   it('returns true for matching Bearer token', () => {
-    expect(verifyBearerToken('Bearer my-secret-123', 'my-secret-123')).toBe(true)
+    expect(verifyBearerToken('Bearer my-secret-123-padded-to-32-characters', 'my-secret-123-padded-to-32-characters')).toBe(true)
   })
 
   it('returns true for long matching tokens', () => {
@@ -65,21 +147,22 @@ describe('verifyBearerToken', () => {
   // ── Negative cases ────────────────────────────────────
 
   it('returns false for mismatched tokens (same length)', () => {
-    expect(verifyBearerToken('Bearer abc123', 'xyz789')).toBe(false)
+    // [goal 143 §4] Both 41 characters: a weak (< 32) secret would be refused for being weak, not for the mismatch.
+    expect(verifyBearerToken('Bearer abc123-padded-to-the-32-character-minimum', 'xyz789-padded-to-the-32-character-minimum')).toBe(false)
   })
 
   it('returns false for mismatched tokens (different length)', () => {
-    expect(verifyBearerToken('Bearer short', 'much-longer-token')).toBe(false)
+    expect(verifyBearerToken('Bearer short', 'much-longer-token-padded-to-32-characters')).toBe(false)
   })
 
   // ── Null / empty / malformed ──────────────────────────
 
   it('returns false when authHeader is null', () => {
-    expect(verifyBearerToken(null, 'some-secret')).toBe(false)
+    expect(verifyBearerToken(null, 'some-secret-padded-to-32-characters')).toBe(false)
   })
 
   it('returns false when authHeader is empty string', () => {
-    expect(verifyBearerToken('', 'some-secret')).toBe(false)
+    expect(verifyBearerToken('', 'some-secret-padded-to-32-characters')).toBe(false)
   })
 
   it('returns false when expectedSecret is empty string', () => {
@@ -87,26 +170,26 @@ describe('verifyBearerToken', () => {
   })
 
   it('returns false when Bearer prefix is missing', () => {
-    expect(verifyBearerToken('my-secret-123', 'my-secret-123')).toBe(false)
+    expect(verifyBearerToken('my-secret-123-padded-to-32-characters', 'my-secret-123-padded-to-32-characters')).toBe(false)
   })
 
   it('returns false when Bearer prefix has no token after it', () => {
-    expect(verifyBearerToken('Bearer ', 'some-secret')).toBe(false)
+    expect(verifyBearerToken('Bearer ', 'some-secret-padded-to-32-characters')).toBe(false)
   })
 
   it('returns false for "Bearer" with no space (no token extracted)', () => {
-    expect(verifyBearerToken('Bearer', 'some-secret')).toBe(false)
+    expect(verifyBearerToken('Bearer', 'some-secret-padded-to-32-characters')).toBe(false)
   })
 
   // ── No information leakage ────────────────────────────
 
   it('returns same result shape for all rejection paths (no info leakage)', () => {
     const results = [
-      verifyBearerToken(null, 'secret'),
-      verifyBearerToken('', 'secret'),
-      verifyBearerToken('Bearer wrong', 'secret'),
-      verifyBearerToken('Bearer short', 'much-longer-secret'),
-      verifyBearerToken('no-prefix', 'secret'),
+      verifyBearerToken(null, 'some-secret-padded-to-32-characters'),
+      verifyBearerToken('', 'some-secret-padded-to-32-characters'),
+      verifyBearerToken('Bearer wrong', 'some-secret-padded-to-32-characters'),
+      verifyBearerToken('Bearer short', 'much-longer-secret-padded-to-32-characters'),
+      verifyBearerToken('no-prefix', 'some-secret-padded-to-32-characters'),
     ]
     // All must be exactly false (not falsy — false)
     results.forEach(r => expect(r).toBe(false))
@@ -126,7 +209,7 @@ describe('verifyBearerToken — HMAC-SHA256 keyed per process [CodeQL #1]', () =
   })
 
   it('MACs both sides with the same in-process key, then compares the two 32-byte MACs', () => {
-    expect(verifyBearerToken('Bearer my-secret-123', 'my-secret-123')).toBe(true)
+    expect(verifyBearerToken('Bearer my-secret-123-padded-to-32-characters', 'my-secret-123-padded-to-32-characters')).toBe(true)
     expect(recorder.hmacKeys).toHaveLength(2)
     expect(recorder.hmacKeys[0].equals(recorder.hmacKeys[1])).toBe(true)
     expect(recorder.hmacKeys[0].equals(recorder.randomKeys[0])).toBe(true)
@@ -134,7 +217,7 @@ describe('verifyBearerToken — HMAC-SHA256 keyed per process [CodeQL #1]', () =
   })
 
   it('length mismatch never short-circuits: both sides are MAC’d and timingSafeEqual still sees 32 vs 32 bytes', () => {
-    expect(verifyBearerToken('Bearer short', 'much-longer-secret')).toBe(false)
+    expect(verifyBearerToken('Bearer short', 'much-longer-secret-padded-to-32-characters')).toBe(false)
     expect(recorder.hmacKeys).toHaveLength(2)
     expect(recorder.timingSafeEqualLengths).toEqual([[32, 32]])
   })
@@ -151,15 +234,15 @@ describe('verifyBearerToken — HMAC-SHA256 keyed per process [CodeQL #1]', () =
     expect(keyA.equals(keyB)).toBe(false)
 
     // Same input, different per-process key → different MAC.
-    const macA = createHmac('sha256', keyA).update('my-secret-123').digest()
-    const macB = createHmac('sha256', keyB).update('my-secret-123').digest()
+    const macA = createHmac('sha256', keyA).update('my-secret-123-padded-to-32-characters').digest()
+    const macB = createHmac('sha256', keyB).update('my-secret-123-padded-to-32-characters').digest()
     expect(macA.equals(macB)).toBe(false)
 
     resetRecorder()
-    expect(first('Bearer my-secret-123', 'my-secret-123')).toBe(true)
-    expect(second('Bearer my-secret-123', 'my-secret-123')).toBe(true)
-    expect(first('Bearer wrong-secret', 'my-secret-123')).toBe(false)
-    expect(second('Bearer wrong-secret', 'my-secret-123')).toBe(false)
+    expect(first('Bearer my-secret-123-padded-to-32-characters', 'my-secret-123-padded-to-32-characters')).toBe(true)
+    expect(second('Bearer my-secret-123-padded-to-32-characters', 'my-secret-123-padded-to-32-characters')).toBe(true)
+    expect(first('Bearer wrong-secret', 'my-secret-123-padded-to-32-characters')).toBe(false)
+    expect(second('Bearer wrong-secret', 'my-secret-123-padded-to-32-characters')).toBe(false)
     // Each instance MACs with its own key: 2 calls × 2 sides per instance.
     expect(recorder.hmacKeys.filter(k => k.equals(keyA))).toHaveLength(4)
     expect(recorder.hmacKeys.filter(k => k.equals(keyB))).toHaveLength(4)

@@ -19,12 +19,12 @@ import { GET } from './route'
 
 beforeEach(() => {
   fromTables.length = 0
-  vi.stubEnv('MONITOR_SECRET', 'test-monitor-secret-0123456789')
+  vi.stubEnv('MONITOR_SECRET', 'test-monitor-secret-0123456789-padded-to-32-characters')
 })
 
 describe('GET /api/monitor: usage analytics', () => {
   it('reports usage as not collected and never queries usage_events', async () => {
-    const res = await GET(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer test-monitor-secret-0123456789' } }))
+    const res = await GET(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer test-monitor-secret-0123456789-padded-to-32-characters' } }))
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.usage).toEqual({ collected: false, note: 'not collected' })

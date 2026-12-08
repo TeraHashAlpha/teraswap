@@ -25,7 +25,7 @@ vi.mock('@/lib/source-state-machine', () => ({
   ]),
 }))
 
-const TEST_SECRET = 'heartbeat-admin-secret-xyz'
+const TEST_SECRET = 'heartbeat-admin-secret-xyz-padded-to-32-characters'
 
 describe('GET /api/monitor/heartbeat (public)', () => {
   beforeEach(() => {

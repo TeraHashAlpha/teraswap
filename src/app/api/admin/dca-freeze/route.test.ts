@@ -29,7 +29,7 @@ import { POST, GET } from './route'
 // ── Helpers ─────────────────────────────────────────────
 
 const originalEnv = { ...process.env }
-const SECRET = 'test-freeze-secret-abc123'
+const SECRET = 'test-freeze-secret-abc123-padded-to-32-characters'
 
 function makePost(body: unknown, token?: string): NextRequest {
   return new NextRequest('https://teraswap.app/api/admin/dca-freeze', {

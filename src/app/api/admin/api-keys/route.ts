@@ -25,7 +25,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { randomBytes } from 'node:crypto'
 import { getSupabase } from '@/lib/supabase'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { hashApiKey } from '@/lib/api-auth'
 import { API_KEY_TIERS, isApiKeyTier, type ApiKeyTier } from '@/lib/constants'
 
@@ -41,9 +41,8 @@ const MAX_RATE_LIMIT_PER_DAY = 1_000_000
 // ── Helpers ────────────────────────────────────────────────
 
 function isAuthed(req: NextRequest): boolean {
-  const secret = process.env.ADMIN_API_KEYS_SECRET
-  if (!secret) return false
-  return verifyBearerToken(req.headers.get('authorization'), secret)
+  // [goal 143 §4 / A110 P-6] Unset or weak (under 32 characters, "undefined"/"null"): '' → refused, logged once by NAME.
+  return verifyBearerToken(req.headers.get('authorization'), configuredSecret('ADMIN_API_KEYS_SECRET'))
 }
 
 function unauthorized(): NextResponse {

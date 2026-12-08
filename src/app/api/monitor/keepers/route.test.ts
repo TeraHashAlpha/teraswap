@@ -15,7 +15,7 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
   checkRateLimit: async () => ({ allowed: true, remaining: 29, resetAt: Date.now() + 60_000 }),
 }))
 
-const TEST_SECRET = 'test-monitor-secret-keepers-123'
+const TEST_SECRET = 'test-monitor-secret-keepers-123-padded-to-32-characters'
 const SINCE = '2026-10-30T15:00:00.000Z'
 let originalSecret: string | undefined
 

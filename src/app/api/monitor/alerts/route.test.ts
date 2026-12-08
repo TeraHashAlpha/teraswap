@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.unstubAllEnvs()
   for (const n of NAMES) vi.stubEnv(n, '')
-  vi.stubEnv('MONITOR_SECRET', 'test-monitor-secret')
+  vi.stubEnv('MONITOR_SECRET', 'test-monitor-secret-padded-to-32-characters')
   mockKvSet.mockResolvedValue('OK')
   sendTelegram.mockResolvedValue(undefined)
   sendEmail.mockResolvedValue(undefined)
@@ -40,7 +40,7 @@ describe('GET /api/monitor/alerts', () => {
   })
 
   it('NOT CONFIGURED when no channel is set, with env NAMES but never values', async () => {
-    const res = await GET(req('GET', 'Bearer test-monitor-secret'))
+    const res = await GET(req('GET', 'Bearer test-monitor-secret-padded-to-32-characters'))
     const body = await res.json()
     expect(body.status).toBe('NOT CONFIGURED')
     expect(body.channels).toEqual({ telegram: false, email: false, discord: false })
@@ -50,7 +50,7 @@ describe('GET /api/monitor/alerts', () => {
   it('OK + booleans only when configured; secrets never appear in the body', async () => {
     vi.stubEnv('RESEND_API_KEY', 'SECRET-RESEND-VALUE')
     vi.stubEnv('ALERT_EMAIL_TO', 'owner@example.test')
-    const text = await (await GET(req('GET', 'Bearer test-monitor-secret'))).text()
+    const text = await (await GET(req('GET', 'Bearer test-monitor-secret-padded-to-32-characters'))).text()
     expect(JSON.parse(text)).toMatchObject({ status: 'OK', channels: { email: true, telegram: false, discord: false } })
     expect(text).not.toContain('SECRET-RESEND-VALUE')
     expect(text).not.toContain('owner@example.test')
@@ -65,7 +65,7 @@ describe('POST /api/monitor/alerts (test-fire)', () => {
   })
 
   it('nothing configured: every channel skipped, ok=false, nothing sent', async () => {
-    const body = await (await POST(req('POST', 'Bearer test-monitor-secret'))).json()
+    const body = await (await POST(req('POST', 'Bearer test-monitor-secret-padded-to-32-characters'))).json()
     expect(body.ok).toBe(false)
     expect(body.results).toEqual({ telegram: 'skipped (not configured)', email: 'skipped (not configured)', discord: 'skipped (not configured)' })
     expect(sendTelegram).not.toHaveBeenCalled()
@@ -74,7 +74,7 @@ describe('POST /api/monitor/alerts (test-fire)', () => {
   it('fires only configured channels with a clearly-labelled test payload', async () => {
     vi.stubEnv('TELEGRAM_BOT_TOKEN', 't')
     vi.stubEnv('TELEGRAM_CHAT_ID', 'c')
-    const body = await (await POST(req('POST', 'Bearer test-monitor-secret'))).json()
+    const body = await (await POST(req('POST', 'Bearer test-monitor-secret-padded-to-32-characters'))).json()
     expect(body).toEqual({ ok: true, results: { telegram: 'sent', email: 'skipped (not configured)', discord: 'skipped (not configured)' } })
     expect(sendTelegram).toHaveBeenCalledTimes(1)
     expect(sendTelegram.mock.calls[0][0]).toMatchObject({ sourceId: 'alert-test', from: 'active', to: 'active' })
@@ -86,7 +86,7 @@ describe('POST /api/monitor/alerts (test-fire)', () => {
     vi.stubEnv('DISCORD_WEBHOOK_URL', 'https://discord.com/api/webhooks/1/abc')
     sendDiscord.mockRejectedValue(new Error('Discord webhook 404: {"message":"Unknown Webhook"}'))
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const text = await (await POST(req('POST', 'Bearer test-monitor-secret'))).text()
+    const text = await (await POST(req('POST', 'Bearer test-monitor-secret-padded-to-32-characters'))).text()
     expect(JSON.parse(text)).toMatchObject({ ok: false, results: { discord: 'failed' } })
     expect(text).not.toContain('Unknown Webhook')
     err.mockRestore()
@@ -96,7 +96,7 @@ describe('POST /api/monitor/alerts (test-fire)', () => {
     vi.stubEnv('TELEGRAM_BOT_TOKEN', 't')
     vi.stubEnv('TELEGRAM_CHAT_ID', 'c')
     mockKvSet.mockResolvedValueOnce(null) // NX lock already held
-    const res = await POST(req('POST', 'Bearer test-monitor-secret'))
+    const res = await POST(req('POST', 'Bearer test-monitor-secret-padded-to-32-characters'))
     expect(res.status).toBe(429)
     expect(res.headers.get('retry-after')).toBe('30')
     expect(sendTelegram).not.toHaveBeenCalled()
@@ -106,7 +106,7 @@ describe('POST /api/monitor/alerts (test-fire)', () => {
     vi.stubEnv('TELEGRAM_BOT_TOKEN', 't')
     vi.stubEnv('TELEGRAM_CHAT_ID', 'c')
     mockKvSet.mockRejectedValueOnce(new Error('kv down'))
-    expect((await POST(req('POST', 'Bearer test-monitor-secret'))).status).toBe(200)
+    expect((await POST(req('POST', 'Bearer test-monitor-secret-padded-to-32-characters'))).status).toBe(200)
     expect(sendTelegram).toHaveBeenCalledTimes(1)
   })
 })

@@ -4,6 +4,7 @@
  */
 
 import { timingSafeEqual } from 'crypto'
+import { isWeakSecret } from './auth'
 
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/
 const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/
@@ -43,11 +44,14 @@ export function isAllowedOrigin(origin: string | null): boolean {
 }
 
 /**
- * API-CRITICAL-01: Timing-safe string comparison for secrets.
- * Prevents timing side-channel attacks on bearer tokens.
+ * API-CRITICAL-01: Timing-safe string comparison for secrets: `a` is the token a request sent, `b` the configured
+ * secret. Prevents timing side-channel attacks on bearer tokens.
+ * [goal 143 §4 / A110 P-6] A weak secret `b` (under 32 characters, or "undefined"/"null": isWeakSecret in auth.ts)
+ * counts as unset: false, whatever `a` is.
  */
 export function safeCompare(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false
+  if (isWeakSecret(b)) return false
   if (a.length !== b.length) return false
   try {
     return timingSafeEqual(Buffer.from(a), Buffer.from(b))

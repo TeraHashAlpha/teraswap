@@ -8,7 +8,7 @@ import { publicQuoteError, QUOTE_FAILED } from '@/lib/quote-errors'
 import { checkRateLimitWithin, QUOTE_RATE_LIMIT, QUOTE_SPLIT_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { splitSubAmounts, type SplitBatch } from '@/lib/split-routing-types'
 import { isSystemHalted } from '@/lib/circuit-breaker'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { DEFAULT_CHAIN_ID, getChainStatus } from '@/lib/chains'
 import { withTimeout } from '@/lib/adapters/shared'
 import { clientIpKey } from '@/lib/client-ip-key'
@@ -218,7 +218,8 @@ async function handleQuoteGet(req: NextRequest): Promise<NextResponse> {
   // only behavioural change. Gated behind DEBUG_QUOTE_TOKEN (verifyBearerToken
   // fails closed when the env var is unset). Never alters quote/swap behaviour.
   if (searchParams.get('debug') === 'sources') {
-    if (!verifyBearerToken(req.headers.get('authorization'), process.env.DEBUG_QUOTE_TOKEN ?? '')) {
+    // [goal 143 §4] Unset or weak DEBUG_QUOTE_TOKEN: refused, logged once by NAME (configuredSecret).
+    if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('DEBUG_QUOTE_TOKEN'))) {
       return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
     }
     const diagChainId = chainIdParam ? Number(chainIdParam) : DEFAULT_CHAIN_ID

@@ -40,7 +40,10 @@ vi.mock('@/lib/supabase', () => ({
   getSupabase: () => supabaseChain,
 }))
 
-vi.mock('@/lib/auth', () => ({
+// [goal 143 §4] Partial: the route now reads its secret through the real configuredSecret; only the comparison is
+// stubbed open (this file tests the rate-limit caps, not auth: unset-secret.routes.test.ts tests the auth).
+vi.mock('@/lib/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/auth')>()),
   verifyBearerToken: () => true,
 }))
 
@@ -57,7 +60,7 @@ function postKey(body: Record<string, unknown>): NextRequest {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: 'Bearer test-secret',
+      Authorization: 'Bearer test-secret-padded-to-32-characters',
     },
     body: JSON.stringify(body),
   })
@@ -66,7 +69,7 @@ function postKey(body: Record<string, unknown>): NextRequest {
 describe('POST /api/admin/api-keys — rate limit caps [11-L-05]', () => {
   beforeEach(() => {
     insertCalls.length = 0
-    process.env.ADMIN_API_KEYS_SECRET = 'test-secret'
+    process.env.ADMIN_API_KEYS_SECRET = 'test-secret-padded-to-32-characters'
   })
   afterEach(() => {
     vi.clearAllMocks()
