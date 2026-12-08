@@ -42,6 +42,7 @@ import { withOrdersReadCacheControl } from './read-cache'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
 import { checkRateLimitWithin, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { bodySizeGuard, clientIp, readJsonObject } from '@/lib/body-limit'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 import { NATIVE_ETH } from '@/lib/constants'
 import { fetchDefiLlamaPrice } from '@/lib/defillama'
 import { computeTokenAmountUsd, fetchErc20Decimals } from '@/lib/chainlink'
@@ -476,8 +477,9 @@ export async function POST(req: NextRequest) {
           throw new Error('the signed fields could not be stored as signed')
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'unknown'
-        return NextResponse.json({ error: `Signature verification failed: ${msg}` }, { status: 400 })
+        // [goal 143 §2 / A110 P-11] A fixed text: the recovery library's message stays in the server log.
+        console.warn('[orders] signature check threw:', errorDetailForLog(err))
+        return NextResponse.json({ error: 'Signature verification failed' }, { status: 400 })
       }
     }
 
@@ -1016,16 +1018,19 @@ export async function POST(req: NextRequest) {
         logOutcome('exists')
         return NextResponse.json({ error: 'Order already exists (duplicate hash)' }, { status: 409 })
       case 'insert_error':
-        // The insert refused the row's own data: answered as before the function, with the database's message.
+        // The insert refused the row's own data. [goal 143 §2 / A110 P-11] A fixed text: the database's message goes to
+        // the server log, never to the caller (it named columns and constraints).
         logOutcome('error')
-        return NextResponse.json({ error: created.message }, { status: 500 })
+        console.error('[orders] insert refused:', errorDetailForLog(created.message))
+        return NextResponse.json({ error: 'Could not save the order. Try again.' }, { status: 500 })
       default:
         // unavailable, or a second `class_needed` (the class was given): fail closed.
         return ceilingUnavailable()
     }
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Internal error'
-    return NextResponse.json({ error: msg }, { status: 500 })
+    // [goal 143 §2 / A110 P-11] A fixed text; the throw's detail goes to the server log.
+    console.error('[orders] POST failed:', errorDetailForLog(err))
+    return NextResponse.json({ error: 'Internal error' }, { status: 500 })
   }
 }
 
@@ -1110,6 +1115,11 @@ async function listOrders(req: NextRequest) {
     }
     return query
   })
-  if (error) return NextResponse.json({ orders: [], error: error.message })
+  if (error) {
+    // [goal 143 §2 / A110 P-11] Still a 200 with no rows and an `error` (the client then leaves "Sign to view" up), but a
+    // fixed text: the database's message goes to the server log.
+    console.error('[orders] GET read failed:', errorDetailForLog(error))
+    return NextResponse.json({ orders: [], error: 'Could not read orders.' })
+  }
   return NextResponse.json({ orders: data ?? [] })
 }

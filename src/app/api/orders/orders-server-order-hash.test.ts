@@ -31,6 +31,8 @@ const fake = vi.hoisted(() => {
     /** When set, each lookup waits until `needed` lookups have arrived: requests racing past the lookup together. */
     barrier: null as null | { needed: number; arrived: number; release: () => void; open: Promise<void> },
     lookupError: null as null | { message: string },
+    /** [goal 143 §2] When set, the insert refuses the row with this database error. */
+    insertError: null as null | { code: string; message: string },
   }
 })
 
@@ -45,6 +47,7 @@ function ilike(value: unknown, pattern: string): boolean {
 const fakeInsert = (row: Record<string, unknown>) => ({
   select: () => ({
     single: async () => {
+      if (fake.insertError) return { data: null, error: fake.insertError }
       if (fake.rows.some((r) => r.order_hash === row.order_hash)) {
         return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "unique_order_hash"' } }
       }
@@ -124,7 +127,9 @@ vi.mock('@/lib/chainlink', () => ({
   fetchErc20Decimals: vi.fn(async () => 18),
 }))
 
+import { randomUUID } from 'node:crypto'
 import { POST } from './route'
+import { getDcaFreezeState } from '@/lib/dca-freeze'
 import { CREATE_ORDER_RPC, createOrderRpc, rpcResult } from '@/test-utils/order-create-rpc'
 import { ORDER_EIP712_TYPES, ORDER_V3_EIP712_TYPES, ORDER_V3_TYPE_STRING } from '@/lib/order-engine/types'
 
@@ -219,6 +224,7 @@ beforeEach(() => {
   fake.lookups.length = 0
   fake.barrier = null
   fake.lookupError = null
+  fake.insertError = null
   vi.useFakeTimers()
   vi.setSystemTime(NOW_MS)
   vi.stubEnv('SUPABASE_URL', 'https://fake.supabase.co')
@@ -537,5 +543,34 @@ describe('the orders_order_hash_mismatch line [A86 S-7]', () => {
     fake.lookupError = { message: 'connection reset' }
     expect((await post({ ...body, orderHash: 'x'.repeat(200) })).status).toBe(503)
     expect(mismatchLines()).toMatchObject([{ outcome: 'error', callerHash: '<string len 200>' }])
+  })
+})
+
+// [goal 143 §2 / A110 P-11] The database's or an exception's text stays in the server log: the caller gets a fixed text.
+describe('POST /api/orders answers a fixed text for a database or internal error [goal 143 §2]', () => {
+  // Built at run time: a key-shaped value inside a URL, the way a client error can carry one.
+  const KEY = `leak-${randomUUID()}`
+  const DB_TEXT = `null value in column "min_amount_out" of relation "orders" violates not-null constraint (https://db.example/rest/v1/orders?apikey=${KEY})`
+  let error: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { error = vi.spyOn(console, 'error').mockImplementation(() => {}) })
+  afterEach(() => { error.mockRestore() })
+  const logged = () => error.mock.calls.map((c: unknown[]) => c.map(String).join(' ')).join('\n')
+
+  it('the insert refuses the row (a SQLSTATE): 500 with a fixed text, the database text in the log, redacted', async () => {
+    const { body } = await signedDca(3)
+    fake.insertError = { code: '23502', message: DB_TEXT }
+    expect(await post(body)).toEqual({ status: 500, json: { error: 'Could not save the order. Try again.' } })
+    expect(logged()).toContain('violates not-null constraint')
+    expect(logged()).not.toContain(KEY)
+    expect(fake.rows).toEqual([])
+  })
+
+  it('an unexpected throw: 500 "Internal error", the text in the log, redacted', async () => {
+    const { body } = await signedDca(3)
+    vi.mocked(getDcaFreezeState).mockRejectedValueOnce(new Error(DB_TEXT))
+    expect(await post(body)).toEqual({ status: 500, json: { error: 'Internal error' } })
+    expect(logged()).toContain('violates not-null constraint')
+    expect(logged()).not.toContain(KEY)
+    expect(fake.rows).toEqual([])
   })
 })

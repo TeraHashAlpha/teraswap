@@ -14,6 +14,7 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
 import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 import { withOrderReadColumns, type OrderReadRow } from '../order-read-columns'
 import { withOrdersReadCacheControl } from '../read-cache'
 
@@ -167,7 +168,11 @@ export async function PATCH(
     .eq('chain_id', chainId)
     .select('id')
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    // [goal 143 §2 / A110 P-11] A fixed text: the database's message goes to the server log.
+    console.error('[orders/id] cancel update failed:', errorDetailForLog(error))
+    return NextResponse.json({ error: 'Could not cancel the order. Try again.' }, { status: 500 })
+  }
 
   if (!updated || updated.length === 0) {
     // Determine why it failed: order not found, wrong wallet, wrong chain, or wrong status

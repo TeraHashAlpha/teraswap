@@ -15,6 +15,7 @@ import { bodySizeGuard } from '@/lib/body-limit'
 import { runMonitoringTick } from '@/lib/monitoring-loop'
 import { verifyBearerToken } from '@/lib/auth'
 import { runWithAlertsSettled } from '@/lib/alert-inflight'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30 // Allow up to 30s for all health checks
@@ -59,10 +60,9 @@ export async function POST(req: NextRequest) {
       headers: { 'Cache-Control': 'no-store' },
     })
   } catch (err) {
-    console.error('[MONITOR-TICK] Error:', err)
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unknown error' },
-      { status: 500 },
-    )
+    // [goal 143 §2, owner 2026-12-08 "HTTP fixed"] A fixed text, also behind MONITOR_CRON_SECRET; the detail is in the
+    // server log, redacted (it used to log the whole error object).
+    console.error('[MONITOR-TICK] Error:', errorDetailForLog(err))
+    return NextResponse.json({ error: 'tick failed' }, { status: 500 })
   }
 }

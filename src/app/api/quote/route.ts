@@ -2,7 +2,9 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { fetchMetaQuote, diagnoseQuoteSources, type NormalizedQuote } from '@/lib/api'
 import { isValidAddress } from '@/lib/validation'
-import { SequencerDownError } from '@/lib/chains/sequencer-check'
+import { SequencerDownError, sequencerDownMessage } from '@/lib/chains/sequencer-check'
+import { errorDetailForLog } from '@/lib/sanitize-error'
+import { publicQuoteError, QUOTE_FAILED } from '@/lib/quote-errors'
 import { checkRateLimitWithin, QUOTE_RATE_LIMIT, QUOTE_SPLIT_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { splitSubAmounts, type SplitBatch } from '@/lib/split-routing-types'
 import { isSystemHalted } from '@/lib/circuit-breaker'
@@ -125,10 +127,15 @@ function haltResponse(): NextResponse {
  * debug branch, all of which run OUTSIDE the inner fetchMetaQuote try/catch —
  * is converted to a JSON 500. /api/quote must NEVER return an HTML 502 again
  * (the browser can't JSON-parse it → "Unexpected token '<'").
+ * [goal 143 §2 / A85 SEC-7] The answer is a fixed text; the throw's detail goes to the server log (logQuoteError).
  */
-function jsonServerError(err: unknown): NextResponse {
-  const message = err instanceof Error ? err.message : 'Unknown error'
-  return NextResponse.json({ error: message }, { status: 500 })
+function jsonServerError(): NextResponse {
+  return NextResponse.json({ error: QUOTE_FAILED }, { status: 500 })
+}
+
+/** [goal 143 §2] A quote failure's detail, for the server log only (redacted, one line). */
+function logQuoteError(where: string, err: unknown): void {
+  console.error(`[quote] ${where}:`, errorDetailForLog(err))
 }
 
 /**
@@ -145,7 +152,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     return await handleQuoteGet(req)
   } catch (err) {
-    return jsonServerError(err)
+    logQuoteError('GET unhandled', err)
+    return jsonServerError()
   }
 }
 
@@ -229,10 +237,12 @@ async function handleQuoteGet(req: NextRequest): Promise<NextResponse> {
       const r = await fetchMetaQuote(src, dst, amount, srcDecimals, dstDecimals, undefined, diagChainId)
       pipeline = { totalMs: Date.now() - pipelineStart, status: 'ok', quoteCount: r.all.length, bestSource: r.best.source }
     } catch (e) {
+      // [goal 143 §2, owner 2026-12-08 "HTTP fixed"] The case, never the text: the detail is in the server log.
+      logQuoteError('debug pipeline', e)
       pipeline = {
         totalMs: Date.now() - pipelineStart,
         status: 'error',
-        error: (e instanceof Error ? e.message : String(e)).slice(0, 200),
+        error: publicQuoteError(e),
       }
     }
     return NextResponse.json({ ...diag, pipeline }, { headers: { 'Cache-Control': 'no-store, max-age=0' } })
@@ -278,17 +288,24 @@ async function handleQuoteGet(req: NextRequest): Promise<NextResponse> {
       },
     })
   } catch (err) {
-    // [E-2] L2 sequencer down/recovering — calm, typed 503 the client can
-    // surface as "quotes paused" (vs a generic upstream failure).
-    if (err instanceof SequencerDownError) {
-      return NextResponse.json(
-        { error: err.message, sequencerDown: true },
-        { status: 503, headers: { 'Retry-After': '60' } },
-      )
-    }
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    return NextResponse.json({ error: message }, { status: 502 })
+    if (err instanceof SequencerDownError) return sequencerDownResponse(err.chainId)
+    console.warn('[quote] GET no quote:', errorDetailForLog(err))
+    return NextResponse.json({ error: publicQuoteError(err) }, { status: 502 })
   }
+}
+
+/*
+ * [goal 143 §2 / A85 SEC-7] A failed quote answers a fixed text per case (lib/quote-errors.ts), never the error's own
+ * text, which goes to the server log. "No valid quotes." still starts every no-quote 502: the order panel's route
+ * check reads that text (lib/order-engine/check-route.ts).
+ */
+
+/** [E-2] L2 sequencer down/recovering: a calm, typed 503 the client can surface as "quotes paused". */
+function sequencerDownResponse(chainId: number): NextResponse {
+  return NextResponse.json(
+    { error: sequencerDownMessage(chainId), sequencerDown: true },
+    { status: 503, headers: { 'Retry-After': '60' } },
+  )
 }
 
 // Also support POST for larger payloads (future-proofing)
@@ -299,7 +316,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (tooLarge) return tooLarge
     return await handleQuotePost(req)
   } catch (err) {
-    return jsonServerError(err)
+    logQuoteError('POST unhandled', err)
+    return jsonServerError()
   }
 }
 
@@ -376,15 +394,9 @@ async function handleQuotePost(req: NextRequest): Promise<NextResponse> {
     })
   } catch (err) {
     // [SEC-8] The 413 for a read past the cap is answered above, by readJsonObject: the body is read before this try.
-    // [E-2] L2 sequencer down/recovering — calm, typed 503 the client can
-    // surface as "quotes paused" (vs a generic upstream failure).
-    if (err instanceof SequencerDownError) {
-      return NextResponse.json(
-        { error: err.message, sequencerDown: true },
-        { status: 503, headers: { 'Retry-After': '60' } },
-      )
-    }
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    return NextResponse.json({ error: message }, { status: 502 })
+    // [E-2] / [goal 143 §2] the same answers as GET: the sequencer 503, else a fixed text per case.
+    if (err instanceof SequencerDownError) return sequencerDownResponse(err.chainId)
+    console.warn('[quote] POST no quote:', errorDetailForLog(err))
+    return NextResponse.json({ error: publicQuoteError(err) }, { status: 502 })
   }
 }

@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSupabase, isSupabaseEnabled } from '@/lib/supabase'
 import { safeCompare } from '@/lib/validation'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
+import { errorDetailForLog } from '@/lib/sanitize-error'
+
+/** [goal 143 §2] What a failed table read shows in the authed diagnostics: the database's text goes to the log. */
+const TABLE_READ_FAILED = 'read failed: detail in the server log'
 
 /**
  * GET /api/health?token=<HEALTH_TOKEN>
@@ -58,7 +62,9 @@ export async function GET(request: NextRequest) {
 
   checks.swapsTableExists = !swapErr
   if (swapErr) {
-    checks.swapsTableError = swapErr.message
+    // [goal 143 §2, owner 2026-12-08 "HTTP fixed"] A fixed text, also behind HEALTH_TOKEN; the detail is in the log.
+    console.error('[health] swaps read failed:', errorDetailForLog(swapErr))
+    checks.swapsTableError = TABLE_READ_FAILED
   } else {
     checks.swapsRowCount = '≥' + (swapTest?.length ?? 0)
   }
@@ -71,7 +77,8 @@ export async function GET(request: NextRequest) {
 
   checks.quotesTableExists = !quoteErr
   if (quoteErr) {
-    checks.quotesTableError = quoteErr.message
+    console.error('[health] quotes read failed:', errorDetailForLog(quoteErr))
+    checks.quotesTableError = TABLE_READ_FAILED
   }
 
   // [BUGFIX] Write test removed — inserting/deleting test rows into production tables

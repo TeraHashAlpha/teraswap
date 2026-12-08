@@ -6,7 +6,7 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 ## Checklist
 - [ ] 0. This file (first commit)
 - [x] 1. Malformed input is a 400 or 413, never a 500 (P-3) + the req.json() sweep
-- [ ] 2. No internal error text in a response (SEC-7, P-11) + the error-message sweep
+- [x] 2. No internal error text in a response (SEC-7, P-11) + the error-message sweep
 - [ ] 3. An unset secret answers like a wrong one (P-4)
 - [ ] 4. A weak secret counts as unset (P-6)
 - [ ] 5. One constant-time comparison, header only (SEC-16, P-7)
@@ -34,3 +34,20 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   the 16 not-JSON seeds 502 → 400 `Invalid JSON body`, every other seed still main's record (golden file untouched).
   Further read: `src/lib/cow-proxy.ts:278` `readRequestJson` is a second guarded reader (undefined on bad JSON, rethrows
   the cap error → 413); the CoW routes call it, not `req.json()`, so it stays.
+- **C2** sites changed (fixed text per case, detail logged through `errorDetailForLog` = `sanitizeUpstreamError` + `forLog`):
+  orders POST (signature catch, insert 23502, outer catch), orders GET (200 `error`), orders/[id] PATCH, executions (200),
+  orders/stats, analytics (200), spender, quote (500 envelope, GET/POST 502 → `lib/quote-errors.ts`, sequencer 503 built
+  from the chain id, `debug=sources` `pipeline.error`), health authed diagnostics, monitor/tick 500. Already fixed on main:
+  log-swap (A110 listed it), `src/app/api/stats`, v1/swap, the CoW relay (`sanitizeCowError`), api-auth.
+  Owner answer 2 applied to a site found after the question: `lib/api.ts` `rawDiagError`, the `debug=sources` per-source
+  `error`, now a fixed case (`diagErrorCase`: auth / not configured / timeout / 429 / 5xx / no route / network / other).
+  Left as they are: Telegram replies and /api/swap (owner), the tick's 200 body (monitor statuses; the owner scoped
+  tick to its 500). Failing first on `045f0e91`: 22 tests fail (main's bodies carry the database text and the key, e.g.
+  quote 502 `No valid quotes. 1inch: relation "public.swaps" does not exist (https://…?apikey=leak-…)`), plus
+  `src/lib/error-text.test.ts` (its modules are new). CHANGED EXPECTATIONS (5, each pinned the leak; now the exact fixed
+  text): orders-cancel (`db exploded`), orders-create.validation (`…failed: bad sig`), orders-ceilings (the 23502 column
+  text), stats-read-signature (`Invalid supabaseUrl…`), api.diagnose (`toContain` raw → `toBe` the case).
+  Clients: v1/v2 analytics and spender read `dashboard`/`spender` only; v1 timeline hides on any executions `error`, the
+  v2 hook ignores it; `fetchUserOrders` still sees a truthy `error` (no "Sign to view" drop); createOrder shows the fixed
+  text; useQuote shows the fixed text; `No valid quotes.` still starts both no-quote texts (check-route); the keeper
+  fails open on any non-ok /api/quote and reads no text.

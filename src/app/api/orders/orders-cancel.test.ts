@@ -240,11 +240,19 @@ describe('PATCH /api/orders/[id] — atomic cancel outcomes', () => {
     expect(eqArgs).toContainEqual(['status', 'active'])
   })
 
-  it('UPDATE error → 500 with the supabase error message', async () => {
-    selectResult = { data: null, error: { message: 'db exploded' } }
-    const res = await PATCH(patchReq(validPatchBody()), ctx())
-    expect(res.status).toBe(500)
-    expect((await res.json()).error).toBe('db exploded')
+  // CHANGED EXPECTATION (goal 143 §2 / A110 P-11): THE ANSWER IS A FIXED TEXT, NEVER THE DATABASE'S MESSAGE (this test
+  // used to pin the leak: the body was 'db exploded'). The database's text goes to the server log only.
+  it('UPDATE error → 500 with a fixed text; the supabase error message only in the server log', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      selectResult = { data: null, error: { message: 'db exploded' } }
+      const res = await PATCH(patchReq(validPatchBody()), ctx())
+      expect(res.status).toBe(500)
+      expect(await res.json()).toEqual({ error: 'Could not cancel the order. Try again.' })
+      expect(logged.mock.calls.map((c) => c.map(String).join(' '))).toEqual(['[orders/id] cancel update failed: db exploded'])
+    } finally {
+      logged.mockRestore()
+    }
   })
 
   it('UPDATE matched nothing + probe finds no order → 404 "Order not found"', async () => {
