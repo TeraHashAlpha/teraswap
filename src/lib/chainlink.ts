@@ -3,7 +3,6 @@ import { fmtPct } from '@/lib/format'
 import {
   PRICE_DEVIATION_WARN,
   PRICE_DEVIATION_BLOCK,
-  CHAINLINK_MAX_STALENESS_SEC,
 } from './constants'
 import { getChainlinkFeed, getFeedStalenessSec, getFeedExpectation, resolveFeed } from './chains/chainlink-feeds'
 import { isSequencerUp } from './chains/sequencer-check'
@@ -245,8 +244,11 @@ export function validateRoundData(
  * previous local `getRpcUrl()` did — byte-identical. Any other chain hits THAT
  * chain's RPC via `getRpcUrlForChain` and never falls back to mainnet, so an
  * L2 (Base) feed read is never made against the mainnet RPC.
+ *
+ * [goal 145b S-3] An optional AbortSignal is handed to fetch, so a caller with a deadline (token-decimals.ts) can stop the
+ * request itself rather than only stop waiting for it. Without one the request is exactly as before.
  */
-async function rpcCall(to: string, data: string, chainId: number = DEFAULT_CHAIN_ID): Promise<string> {
+async function rpcCall(to: string, data: string, chainId: number = DEFAULT_CHAIN_ID, signal?: AbortSignal): Promise<string> {
   const res = await fetch(getRpcUrlForChain(chainId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -255,6 +257,7 @@ async function rpcCall(to: string, data: string, chainId: number = DEFAULT_CHAIN
       method: 'eth_call',
       params: [{ to, data }, 'latest'],
     }),
+    ...(signal ? { signal } : {}),
   })
   if (!res.ok) throw new Error(`RPC request failed: ${res.status}`)
   const json = await res.json()
@@ -343,9 +346,10 @@ export function verifyFeedIdentity(feed: string, description: string, decimals: 
 
 /**
  * [ADR-018] Evaluate ONE feed leg: self-identification → round integrity → per-feed staleness.
- * Pure; the caller supplies the values it read. `globalStalenessSec` is the caller's own fallback
- * ceiling for a feed with no declared heartbeat (raw gate 3600s, UI hook 90_000s — preserved
- * per-caller so neither path's behaviour shifts).
+ * Pure; the caller supplies the values it read. [goal 145] The staleness ceiling is getFeedStalenessSec(feed) for every
+ * caller (1.5 x the feed's heartbeat, else 60 min): the caller no longer passes a fallback of its own, so the swap screens
+ * (useChainlinkPrice) and the server reader (fetchSingleFeedRaw) apply one rule. Until goal 145 the screens passed 25 h and
+ * the server 1 h for a feed with no recorded heartbeat.
  */
 export function evaluateFeedLeg(opts: {
   feed: string
@@ -356,7 +360,6 @@ export function evaluateFeedLeg(opts: {
   startedAt: bigint
   updatedAt: bigint
   answeredInRound: bigint
-  globalStalenessSec: number
   nowSec?: number
 }): FeedLegVerdict {
   const { feed, description, decimals, roundId, answer, startedAt, updatedAt, answeredInRound } = opts
@@ -374,7 +377,7 @@ export function evaluateFeedLeg(opts: {
     return { ok: false, reason: 'incomplete-round', ageSeconds }
   }
 
-  if (ageSeconds > getFeedStalenessSec(feed, opts.globalStalenessSec)) {
+  if (ageSeconds > getFeedStalenessSec(feed)) {
     return { ok: false, reason: 'outdated', ageSeconds }
   }
 
@@ -455,14 +458,13 @@ async function fetchSingleFeedRaw(
   // [SPRINT-9G G8 / SPRINT-9V V1 / ADR-018] Round integrity + per-feed staleness, via the SHARED
   // evaluateFeedLeg — the same function the UI hook calls, so the two paths cannot diverge on what
   // counts as a valid leg. Covers answer<=0, answeredInRound<roundId, startedAt<=0, and
-  // heartbeat×1.5 staleness (else the global CHAINLINK_MAX_STALENESS_SEC, unchanged for mainnet).
+  // [goal 145] the one staleness rule: heartbeat×1.5, else 60 min (getFeedStalenessSec).
   // Decimals are normalised per-leg from the feed's own ON-CHAIN value inside the shared evaluator.
   const verdict = evaluateFeedLeg({
     feed,
     description: identity.description,
     decimals: identity.decimals,
     roundId, answer, startedAt, updatedAt, answeredInRound,
-    globalStalenessSec: CHAINLINK_MAX_STALENESS_SEC,
   })
   if (!verdict.ok) return null
 
@@ -733,6 +735,31 @@ const ERC20_DECIMALS_ABI = [
 ] as const
 
 /**
+ * [goal 145b] One ERC-20 `decimals()` read via direct RPC, with NO range check: the caller applies its own bounds
+ * (token-decimals.ts accepts 0 to 36; fetchErc20Decimals below keeps 1 to 30). Returns the decoded integer, or null when the
+ * call reverts, answers empty, the RPC fails, or `signal` aborts the request (S-3: the caller's deadline stops it).
+ */
+export async function readErc20Decimals(
+  tokenAddress: string,
+  chainId: number = DEFAULT_CHAIN_ID,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  try {
+    const data = encodeFunctionData({ abi: ERC20_DECIMALS_ABI, functionName: 'decimals' })
+    const result = await rpcCall(tokenAddress, data, chainId, signal)
+    if (!result || result === '0x') return null
+    const decoded = decodeFunctionResult({
+      abi: ERC20_DECIMALS_ABI,
+      functionName: 'decimals',
+      data: result as `0x${string}`,
+    }) as number
+    return Number.isInteger(decoded) ? decoded : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Fetch an ERC-20 token's `decimals()` value via direct RPC.
  *
  * Returns null when the call fails or the result is outside the typical
@@ -744,20 +771,9 @@ export async function fetchErc20Decimals(
   tokenAddress: string,
   chainId: number = DEFAULT_CHAIN_ID,
 ): Promise<number | null> {
-  try {
-    const data = encodeFunctionData({ abi: ERC20_DECIMALS_ABI, functionName: 'decimals' })
-    const result = await rpcCall(tokenAddress, data, chainId)
-    if (!result || result === '0x') return null
-    const decoded = decodeFunctionResult({
-      abi: ERC20_DECIMALS_ABI,
-      functionName: 'decimals',
-      data: result as `0x${string}`,
-    }) as number
-    if (!Number.isInteger(decoded) || decoded < 1 || decoded > 30) return null
-    return decoded
-  } catch {
-    return null
-  }
+  const decoded = await readErc20Decimals(tokenAddress, chainId)
+  if (decoded === null || decoded < 1 || decoded > 30) return null
+  return decoded
 }
 
 /**
