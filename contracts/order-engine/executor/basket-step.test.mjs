@@ -164,6 +164,21 @@ describe("B.5: the clock never steps back", () => {
   })
 })
 
+describe("one basket row that does not parse", () => {
+  test("is refused alone (basket_unreadable); the other baskets of the cycle are decided and picked", async () => {
+    const w = setup({ n: 2 })
+    w.db.tables.baskets[0].cadence_s = 3 // odd: the coordinator refuses it, and basketTimeline throws on it
+    const out = await w.run()
+    assert.deepEqual(out.outcomes.map((o) => [o.basketId, o.reason, o.failClosed]), [
+      [w.made[0].basket.id, "basket_unreadable", true],
+      [w.made[1].basket.id, null, false],
+    ])
+    assert.ok(out.picks.size >= 1)
+    assert.ok([...out.picks.values()].every((p) => p.basketId === w.made[1].basket.id))
+    assert.equal(out.stats.blocked, 1)
+  })
+})
+
 describe("B.6: every injected call under its limit (the real CALL_TIME_LIMITS_MS, mocked timers)", () => {
   test("insertTick never answers: it rejects at 10 s (journal_write_failed); the other baskets wait for the next cycle; the cycle goes on", async () => {
     mock.timers.enable({ apis: ["setTimeout"] })

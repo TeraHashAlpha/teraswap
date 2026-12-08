@@ -80,12 +80,20 @@ export function emptyScanStats(poolMax) {
  *     failed_unexecutable    rows marked failed / unexecutable_token this cycle
  *     read_errors            reads that failed this cycle (a page of orders, the registry, a batch, a single call)
  * Numbers only: nothing an order or a provider said is in it.
+ * [goal 158 details D.2] While the Split DCA basket tables are there (`baskets` not null), four more numbers end it:
+ *   baskets=N decided=N picks=N blocked=N
+ *     baskets                active baskets read this cycle
+ *     decided                journal rows this keeper stored this cycle (one per basket and tick, at most)
+ *     picks                  leg picks offered to the scan this cycle
+ *     blocked                baskets refused this cycle (fail closed: nothing of them executes)
+ * With the tables missing the line is exactly the one above.
  */
-export function formatScanLine(s) {
+export function formatScanLine(s, baskets = null) {
   const n = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.trunc(Number(v))) : 0)
+  const tail = baskets === null || baskets === undefined ? "" : ` baskets=${n(baskets.baskets)} decided=${n(baskets.decided)} picks=${n(baskets.picks)} blocked=${n(baskets.blocked)}`
   return (
     `scan trusted=${n(s.trusted)} asked=${n(s.trustedAsked)} untrusted=${n(s.untrusted)} asked=${n(s.untrustedAsked)} ` +
     `pool=${n(s.pool)}/${n(s.poolMax)} ready=${n(s.ready)} executed=${n(s.executed)} ` +
-    `failed_unexecutable=${n(s.failedUnexecutable)} read_errors=${n(s.readErrors)}`
+    `failed_unexecutable=${n(s.failedUnexecutable)} read_errors=${n(s.readErrors)}${tail}`
   )
 }

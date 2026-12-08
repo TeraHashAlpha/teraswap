@@ -161,6 +161,7 @@ import {
 } from "./record-execution.js"
 import {
   alertNewDcaPosition,
+  alertNewSplitDcaBasket,
   alertLowGas,
   alertUnexplainedOutflow,
   alertOps as sendOpsAlert,
@@ -251,6 +252,7 @@ import { createBasketDb, probeBasketTables } from "./basket-db.js"
 import { createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
+import { basketSelfCheck } from "./basket-selfcheck.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -451,8 +453,9 @@ const scanState = {
 // basketStep    one basket read, the decisions and the picks of each cycle (B.3 to B.8); basketCycle: the last answer
 const basketTables = createBasketTables({ log, nowMs: () => Date.now(), chainId: CHAIN_ID })
 const basketClock = createBasketClock(() => Date.now())
+const basketDb = createBasketDb({ supabaseFetch, chainId: CHAIN_ID })
 const basketStep = createBasketStep({
-  db: createBasketDb({ supabaseFetch, chainId: CHAIN_ID }),
+  db: basketDb,
   tables: basketTables,
   chainId: CHAIN_ID,
   clock: basketClock,
@@ -460,6 +463,10 @@ const basketStep = createBasketStep({
   orderHashOf: (row) => orderTargetOf(row)?.orderHash?.toLowerCase() ?? null,
 })
 let basketCycle = null
+// basketStatsNow  this cycle's basket numbers (null until the basket step runs): the `scan …` line's tail and /health
+// basketCapable   what the boot published as keeper_runtime_config.basket_capable: true | false | null (not published)
+let basketStatsNow = null
+let basketCapable = null
 // basketLegs    which rows are Split DCA legs (basket-legs.js: a basket set on the row, or a leg hash) (B.1, B.2)
 const basketLegs = createLegIndex({ orderHashOf: (row) => orderTargetOf(row)?.orderHash ?? null, active: () => basketTables.active() })
 
@@ -1077,7 +1084,19 @@ function reportScan(executed) {
   scan.ready = scanState.ready.size
   stats.scan = { ...scan, at: new Date().toISOString() }
   stats.scanReadErrors += scan.readErrors
-  log(`  ${formatScanLine(scan)}`)
+  // [goal 158 details D.2] While the basket tables are there: four more numbers on the line, and /health stats.baskets
+  // with the last blocked reason of each blocked basket. Tables missing: the line is exactly the one before.
+  const baskets = basketTables.state === "present" ? (basketStatsNow ?? { baskets: 0, decided: 0, picks: 0, blocked: 0, readErrors: 0 }) : null
+  const blocked = basketStep.blockedReport()
+  stats.baskets = {
+    tables: basketTables.state,
+    capable: basketCapable,
+    ...(baskets === null ? {} : { baskets: baskets.baskets, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, readErrors: baskets.readErrors }),
+    blockedTotal: blocked.total,
+    lastBlocked: blocked.list,
+    at: new Date().toISOString(),
+  }
+  log(`  ${formatScanLine(scan, baskets)}`)
 }
 
 /**
@@ -1692,7 +1711,9 @@ async function runBasketStep(publicClient, rows) {
 function keepLegsOutOfScan(orders, allRows, present) {
   basketLegs.prune(present)
   const answer = basketCycle
-  const { rows } = scanInput(orders, answer, basketLegs, Math.floor(Date.now() / 1000))
+  const { rows, legIds } = scanInput(orders, answer, basketLegs, Math.floor(Date.now() / 1000))
+  // [goal 158 details D.3] A leg is never announced as a DCA position: its basket is, once (basketAlerts).
+  for (const id of legIds) seenDcaOrderIds.add(id)
   for (const row of allRows) {
     if (scanState.ready.has(row.id) && !answer.picks.has(row.id) && basketLegs.isLeg(row, answer.legHashes)) scanState.ready.remove(row.id)
   }
@@ -1717,10 +1738,79 @@ function basketRefusal(dbOrder) {
 
 /**
  * [goal 158 details C.3] Ask once, at boot, whether the basket tables are there (one row of each). Missing: the one
- * line, and nothing else of the basket code runs. Never throws.
+ * line, and nothing else of the basket code runs. Then D.1: what this keeper publishes as basket_capable. Never throws.
  */
 async function bootBaskets() {
   basketTables.boot(await probeBasketTables({ supabaseFetch }))
+  basketCapable = await publishBasketCapability()
+}
+
+/**
+ * [goal 158 details D.1] basket_capable in keeper_runtime_config for this chain: true only when a V3 executor is
+ * configured, both basket tables answered the boot read, and the coordinator's self-check passed (basket-selfcheck.js:
+ * a fixture basket decided in memory). Otherwise false (tables there) or not published (tables not there: the column
+ * is the same migration's), with the reason in the boot log. Never throws.
+ * @returns {Promise<boolean|null>} what was stored (null: nothing stored)
+ */
+async function publishBasketCapability() {
+  if (basketTables.state !== "present") {
+    log(`  baskets: basket_capable NOT published on chain ${CHAIN_ID} (the basket tables are ${basketTables.state})`)
+    return null
+  }
+  const why = []
+  if (!V3_CONTRACT_ADDRESS) why.push("no V3 executor is configured")
+  const check = await basketSelfCheck({ chainId: CHAIN_ID })
+  if (!check.ok) why.push(`the coordinator's self-check failed: ${check.reason}`)
+  const capable = why.length === 0
+  const stored = await basketDb.publishBasketCapable(capable, new Date().toISOString())
+  const because = capable ? "a V3 executor is configured, both basket tables answered, the coordinator's self-check passed" : why.join("; ")
+  log(`  baskets: basket_capable=${capable} on chain ${CHAIN_ID} (${because})${stored.ok ? "" : ` -- NOT stored: ${stored.reason}`}`)
+  return stored.ok ? capable : null
+}
+
+/**
+ * [goal 158 details D.3] The basket step's events, as alerts:
+ *   new-basket               ONE Telegram alert per new basket (its legs are never announced one by one)
+ *   basket-blocked           a basket blocked for 3 ticks in a row (the ops cooldown applies)
+ *   basket-leg-without-pick  a leg executed with no stored pick (never held back: alert.js OPS_ALERT_NEVER_SUPPRESSED)
+ * Counts, ids and reason codes only. Never throws.
+ */
+async function basketAlerts(events, obsCtx) {
+  const runbook = "Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11."
+  for (const e of events) {
+    try {
+      const basket = `${String(e.basketId ?? e.basket?.id).slice(0, 8)}...`
+      if (e.kind === "new-basket") await announceBasket(e, obsCtx)
+      else if (e.kind === "basket-blocked") {
+        await alertOps({ kind: "basket-blocked", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has been blocked in ${e.ticks} ticks in a row (last reason: ${e.reason}); none of its legs executes while it is. ${runbook}` }, TIER_WARN_THRESHOLD)
+      } else if (e.kind === "basket-leg-without-pick") {
+        await alertOps({ kind: "basket-leg-without-pick", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID}: leg ${e.leg} has ${e.fills} fill(s) and ${e.picks} stored pick(s) -- a leg executed with no stored pick. ${runbook}` }, TIER_WARN_THRESHOLD)
+      }
+    } catch { /* alerts are best-effort */ }
+  }
+}
+
+/** [goal 158 details D.3] One alert for a new basket, from its three leg rows. Never throws. */
+async function announceBasket({ basket, legs }, obsCtx) {
+  try {
+    const byHash = new Map(legs.map((r) => [String(r.order_hash).toLowerCase(), r]))
+    const ordered = [0, 1, 2].map((i) => byHash.get(String(basket[`leg${i}_order_hash`]).toLowerCase())).filter(Boolean)
+    if (ordered.length !== 3) return
+    let capitalHuman = "?"
+    try {
+      capitalHuman = formatUnits(ordered.reduce((sum, r) => sum + BigInt(r.amount_in), 0n), Number(ordered[0].token_in_decimals ?? 18))
+    } catch { /* the raw amounts are not readable: "?" */ }
+    await alertNewSplitDcaBasket(
+      {
+        tokenInSymbol: ordered[0].token_in_symbol || "?",
+        capitalHuman,
+        legs: ordered.map((r) => ({ symbol: r.token_out_symbol || "?", parts: Number(r.dca_total) })),
+        cadence: basket.cadence_s,
+        cycles: basket.cycles,
+      },
+      scoreFromContext(obsCtx),
+    )
+  } catch { /* never throw */ }
 }
 
 async function unlockStaleOrders() {
@@ -2307,6 +2397,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
   // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
   basketTables.hourly()
+  basketStatsNow = null
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
 
@@ -2392,6 +2483,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 158 details B.2] Set every cycle, before the scan and the path (runBasketStep never throws): a pick is only
   // ever this cycle's.
   basketCycle = await runBasketStep(publicClient, scanRead.rows)
+  basketStatsNow = basketCycle.stats
+  await basketAlerts(basketCycle.events ?? [], obsCtx)
   // [goal 158 details B.1] The legs leave the scan's input before anything is asked: only this cycle's picks (and
   // legs past their expiry, which the scan marks expired without asking) stay in. With no leg, `scanRows` IS `orders`.
   const scanRows = keepLegsOutOfScan(orders, scanRead.rows, present)
@@ -3268,6 +3361,8 @@ const stats = {
   // that failed since this process started
   scan: null,
   scanReadErrors: 0,
+  // [goal 158 details D.2] the Split DCA numbers of the last cycle and the blocked baskets (null before the first cycle)
+  baskets: null,
 }
 
 // ---- Health check HTTP server ------------------------------------------
@@ -3321,6 +3416,8 @@ function startHealthServer() {
           reconciled: stats.reconciled,
           reconcileUnresolved: stats.reconcileUnresolved,
           reconcileHeld: scanState.reconcile.size,
+          // [goal 158 details D.2] additive: the Split DCA numbers of the last cycle, the last blocked reason per basket
+          baskets: stats.baskets,
         },
       }, null, 2))
     } else if (req.url === "/") {

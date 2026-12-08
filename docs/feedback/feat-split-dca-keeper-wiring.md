@@ -9,7 +9,7 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - [x] 2. The database adapter and the missing-tables state (C). Evidence §2, commit 2.
 - [x] 3. The basket step of the cycle: read, in flight, clock, time limits, prices, order of work (B.3 to B.8).
 - [x] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
-- [ ] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
+- [x] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
 - [ ] 6. Tests and mutants (F); runbook section for the new line, fields, alerts and the deploy order.
 - [ ] Mutation tool; keeper suite by hand on Node 20 and 22; gitleaks on the branch; load-gate self-test.
 - [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; docs commit; push.
@@ -75,6 +75,26 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - Commit 4. A leg past its expiry stays in the scan's input so the scan marks it expired as any order (never asked).
 - Commit 4. `basket-coordinator.test.mjs` guards that executor.js never names basket_id: still true (the leg logic is
   in basket-legs.js); a comment of mine was reworded, the guard is unchanged.
+- Commit 5. D.1: basket_capable is published false when the tables are there but there is no V3 executor or the
+  self-check fails, and not published at all when the tables are not there (the column is the same migration's). The
+  self-check is a known answer (`SELF_CHECK_KNOWN_PICKS`) plus "the same tick twice is one row" and "no pick while in
+  flight": a change to the coordinator or the selection module that changes the answer turns basket_capable off
+  until the constant is reviewed. Mutant M26 (the boot publish ignoring the self-check) SURVIVES: no cycle test can
+  make the shipped coordinator fail its own self-check without a test hook in production code; the self-check's
+  refusals are unit tests (five broken coordinators).
+- Commit 5. D.3 "blocked for 3 ticks in a row" counts basket TICKS (its timeline), not cycles; a tick it was not
+  blocked in, or a tick nobody saw, starts the run again; one alert per run. "A leg executed with no stored pick":
+  the journal is read before the leg rows (the coordinator needs leg rows no older than the journal), so a pick
+  another process stored and filled in between would look missing; the basket's journal is read again and only a
+  count still short alerts, once per leg and fill count. CHANGED EXPECTATION in `ops-alert-cooldown.test.mjs`
+  (CAPITALS there): ONE MORE NEVER-SUPPRESSED KIND, `basket-leg-without-pick`.
+- Commit 5. A new basket is announced once per process when none of its legs has executed (the DCA rule: a restart
+  before the first fill announces it again); its legs never get the "New DCA position" alert.
+- Commit 5. Defect in MY commit 3 code, found and fixed: the step computed every basket's timeline, and the timeline
+  throws on a basket row that does not parse, so ONE such row stopped every basket of the cycle. Now only a basket
+  with picks needs it. Failing first: the new test fails with the old line (mutant on `basket-wiring.js`).
+- Commit 5. E: R2-2 is comment text in `basket-coordinator.js` (no rule touched); R2-3 corrected in the coordinator's
+  evidence row 10; R2-4 the old signature is marked SUPERSEDED in place, not removed.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.

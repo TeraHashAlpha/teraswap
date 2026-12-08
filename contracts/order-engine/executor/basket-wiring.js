@@ -122,6 +122,12 @@ const TRANSPORT_NAMES = new Set(["TimeoutError", "AbortError", "TypeError"])
 const isTransportOrTimeout = (err) => TRANSPORT_NAMES.has(errorName(err))
 const legHashOf = (basket, i) => String(basket[`leg${i}_order_hash`]).toLowerCase()
 const LEGS = [0, 1, 2]
+/** D.3: a basket blocked in this many ticks in a row is one alert. */
+export const BLOCKED_TICKS_TO_ALERT = 3
+/** D.2: the blocked baskets /health lists (the longest-blocked first). */
+export const BLOCKED_REPORT_MAX = 50
+/** The baskets (and legs) the announcement and the no-pick alert remember, at most. */
+const ANNOUNCED_MAX = 10_000
 
 /**
  * The basket step. One instance per process; `run` once per cycle, AFTER the reconcile and BEFORE the scan (B.8).
@@ -137,6 +143,10 @@ const LEGS = [0, 1, 2]
 export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf, limits = CALL_TIME_LIMITS_MS }) {
   let legHashes = null // every leg hash of this chain's active and recent baskets, from the last GOOD read
   let cycle = 0
+  // D.2 / D.3, kept in memory for this process (bounded by the active baskets of the chain: pruned on every good read)
+  const blocked = new Map() // basketId -> { reason, since (ms), lastTick, streak, alerted }
+  const announced = new Set() // baskets this process has looked at for the "new basket" alert
+  const unpickedAlerted = new Map() // `${basketId}:${leg}` -> the fill count already alerted
 
   /** An empty answer: nothing picked. `legHashes` is what the scan keeps out (null = never read, while it matters). */
   const answer = () => ({
@@ -146,6 +156,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     readOk: false,
     stats: { baskets: 0, decided: 0, picks: 0, blocked: 0, readErrors: 0 },
     outcomes: [],
+    events: [],
   })
 
   /**
@@ -197,6 +208,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       out.readOk = true
       out.stats.blocked = active.length
       for (const b of active) out.outcomes.push({ basketId: b.id, tick: null, reason: WIRING_REASONS.NO_V3_EXECUTOR, detail: "no V3 executor is configured on this keeper", failClosed: true, picks: [], wrote: [] })
+      track(active, out, nowMs)
       return out
     }
 
@@ -273,6 +285,10 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
         )
       }
       if (result.wrote.some((w) => w.table === "basket_ticks")) out.stats.decided++
+      if (!mismatch && rows.length === 3) {
+        newBasket(basket, rows, out)
+        await legsWithoutPick(basket, own, rows, journals.get(basket.id) ?? [], result.wrote, out)
+      }
 
       // E / R2-1: a pick on a leg the order row says is complete is never executable (only a forged or corrupted
       // journal row could hold one). Checked here, before the pick can be asked.
@@ -285,8 +301,20 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       if (result.picks.length > 0 && kept.length === 0) {
         result = { ...result, reason: WIRING_REASONS.PICK_LEG_COMPLETE, detail: "every pick named a complete leg", failClosed: true }
       }
-      const timeline = basketTimeline(basket)
-      for (const pick of kept) out.picks.set(pick.orderId, { ...pick, basketId: basket.id, cycle, timeline })
+      // Only a basket with picks needs its timeline (the coordinator read the basket, so it parses): a basket row that
+      // does not parse must never stop the other baskets (basketTimeline throws on one). If it ever threw here, the
+      // picks would go: fail closed for this basket alone.
+      if (kept.length > 0) {
+        let timeline = null
+        try {
+          timeline = basketTimeline(basket)
+        } catch {
+          log(`  baskets: ${shortId(basket.id)} its timeline cannot be read -- no pick this cycle`)
+          kept.length = 0
+          result = { ...result, reason: "internal_error", detail: "the basket's timeline cannot be read", failClosed: true }
+        }
+        for (const pick of kept) out.picks.set(pick.orderId, { ...pick, basketId: basket.id, cycle, timeline })
+      }
       out.stats.picks = out.stats.picks + kept.length
       if (result.failClosed) out.stats.blocked++
       if (result.wrote.length > 0 || kept.length > 0 || result.failClosed) {
@@ -295,7 +323,91 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       }
       out.outcomes.push({ basketId: basket.id, tick: result.tick, reason: result.reason, detail: result.detail, failClosed: result.failClosed, picks: kept, wrote: result.wrote })
     }
+    track(active, out, nowMs)
     return out
+  }
+
+  /**
+   * D.2 / D.3: the last blocked reason of each basket, and its run of blocked TICKS (a tick it was blocked in, then the
+   * next one, ...; a tick it was not blocked in, or a gap, starts it again). The run reaching 3 is one event (one alert
+   * per run). A basket no longer active is forgotten. Ticks come from the basket's own timeline (the decision clock).
+   */
+  function track(active, out, nowMs) {
+    const ids = new Set(active.map((b) => b.id))
+    for (const id of [...blocked.keys()]) if (!ids.has(id)) blocked.delete(id)
+    const byId = new Map(active.map((b) => [b.id, b]))
+    for (const o of out.outcomes) {
+      if (!o.failClosed) {
+        blocked.delete(o.basketId)
+        continue
+      }
+      let tick = o.tick
+      if (tick === null || tick === undefined) {
+        try {
+          tick = basketTimeline(byId.get(o.basketId)).tickAt(clock())
+        } catch {
+          tick = null
+        }
+      }
+      const e = blocked.get(o.basketId)
+      if (!e) {
+        blocked.set(o.basketId, { reason: o.reason, since: nowMs, lastTick: tick, streak: 1, alerted: false })
+        continue
+      }
+      e.reason = o.reason
+      if (tick === null || tick === e.lastTick) continue
+      if (e.lastTick !== null && tick === e.lastTick + 1) e.streak += 1
+      else e.streak = 1
+      e.lastTick = tick
+      if (e.streak >= BLOCKED_TICKS_TO_ALERT && !e.alerted) {
+        e.alerted = true
+        out.events.push({ kind: "basket-blocked", basketId: o.basketId, reason: o.reason, ticks: e.streak, since: e.since })
+      }
+    }
+  }
+
+  /** D.3: one announcement per new basket (all three legs read, none executed), once per process. */
+  function newBasket(basket, rows, out) {
+    if (announced.has(basket.id)) return
+    announced.add(basket.id)
+    if (announced.size > ANNOUNCED_MAX) announced.delete(announced.values().next().value)
+    if (rows.every((r) => r.dca_executed === 0)) out.events.push({ kind: "new-basket", basket, legs: rows })
+  }
+
+  /**
+   * D.3: a leg whose row counts more fills than the journal has picks for it (a leg that took the ordinary path). The
+   * journal was read BEFORE the leg rows, so a pick stored and executed by another process in between looks missing:
+   * the basket's journal is read again, and only a count still short is an event (once per leg and fill count).
+   */
+  async function legsWithoutPick(basket, own, rows, journalRows, wrote, out) {
+    const fillsOf = own.map((h) => rows.find((r) => String(r.order_hash).toLowerCase() === h)?.dca_executed ?? 0)
+    const picksOf = (ticks) => {
+      const byTick = new Map()
+      for (const r of ticks) byTick.set(r.tick, Array.isArray(r.picks) ? r.picks : [])
+      const counts = [0, 0, 0]
+      for (const picks of byTick.values()) for (const p of picks) if (LEGS.includes(p?.leg)) counts[p.leg] += 1
+      return counts
+    }
+    const stored = [...journalRows, ...wrote.filter((w) => w.table === "basket_ticks").map((w) => w.row)]
+    let picks = picksOf(stored)
+    if (!LEGS.some((i) => fillsOf[i] > picks[i])) return
+    try {
+      const again = await db.readJournals([basket.id])
+      picks = picksOf(again.get(basket.id) ?? [])
+    } catch (err) {
+      const why = describe(err)
+      log(`  baskets: ${shortId(basket.id)} counts more fills than picks; the journal could not be read again (${why}) -- checked next cycle`)
+      return
+    }
+    for (const i of LEGS) {
+      if (fillsOf[i] <= picks[i]) continue
+      const key = `${basket.id}:${i}`
+      if (unpickedAlerted.get(key) === fillsOf[i]) continue
+      unpickedAlerted.set(key, fillsOf[i])
+      if (unpickedAlerted.size > ANNOUNCED_MAX) unpickedAlerted.delete(unpickedAlerted.keys().next().value)
+      log(`  baskets: ${shortId(basket.id)} leg ${i} has ${fillsOf[i]} fill(s) and ${picks[i]} stored pick(s) -- a leg executed with no stored pick`)
+      out.events.push({ kind: "basket-leg-without-pick", basketId: basket.id, leg: i, fills: fillsOf[i], picks: picks[i] })
+    }
   }
 
   return {
@@ -303,6 +415,17 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     /** The leg hashes of the last good read (null: never read). */
     get legHashes() {
       return legHashes
+    },
+    /**
+     * D.2: the last blocked reason of each basket still blocked (id prefix, reason, since, blocked ticks in a row), the
+     * longest-blocked first, at most BLOCKED_REPORT_MAX of them; `total` is how many are blocked.
+     */
+    blockedReport() {
+      const list = [...blocked.entries()]
+        .sort((a, b) => a[1].since - b[1].since)
+        .slice(0, BLOCKED_REPORT_MAX)
+        .map(([id, e]) => ({ basket: shortId(id), reason: e.reason, since: new Date(e.since).toISOString(), ticks: e.streak }))
+      return { total: blocked.size, list }
     },
   }
 }

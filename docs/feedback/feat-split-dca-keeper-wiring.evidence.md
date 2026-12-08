@@ -80,7 +80,7 @@ the file restored from the index (`git checkout --`); every one below was KILLED
 | leg_hash_mismatch | `basket-wiring.js:111` | `basket-step.test.mjs` | M13: KILLED |
 | B.8 order of work: basket step before the scan | `executor.js:2394` | `basket-cycle.test.mjs` | M14 step removed: KILLED |
 
-### Commit 4: legs kept out of the scan, the check before the lock (B.1, B.2)
+### Commit 4 (`fa27f61a`): legs kept out of the scan, the check before the lock (B.1, B.2)
 
 | Item | file:line | Tests | Proof |
 |---|---|---|---|
@@ -90,3 +90,17 @@ the file restored from the index (`git checkout --`); every one below was KILLED
 | B.2 check before the lock, clock read again: tick, slot, cycle, basket, R2-1, tables | `basket-legs.js:122`, `:133`; `executor.js:1707`, `:2473` | `basket-legs.test.mjs`, `basket-legs-cycle.test.mjs` | M16 check removed, M17 no tick re-check, M21 missing allowed, M22 any cycle: KILLED |
 | F.3 the same signed order stored twice | `basket-wiring.js:246` | `basket-legs-cycle.test.mjs` (3 shapes + same-basket copy) | M24 basket filter removed: KILLED (after F.3 asserted the leg ran; it passed vacuously first) |
 | Answer of this cycle only | `executor.js:2394` (set every cycle; `runBasketStep` never throws) | | M23 a reset before the step: EQUIVALENT (unreachable), the reset was removed |
+
+### Commit 5: capability, scan line, /health, alerts (D); the audit carry-over (E)
+
+| Item | file:line | Tests | Proof |
+|---|---|---|---|
+| D.1 self-check: known answer, one row per tick, no pick in flight | `basket-selfcheck.js:65`, `:75` | `basket-visibility.test.mjs` (3 chains; 5 broken coordinators) | refusals are tests; M26 (boot ignores the self-check): SURVIVED, see FEEDBACK |
+| D.1 publish: true only with V3 + both tables + self-check; false otherwise; absent with tables not there | `executor.js:1755` | `basket-visibility.test.mjs` | M27 V3 not required, M28 published with tables missing: KILLED |
+| D.2 the line's tail `baskets= decided= picks= blocked=` only with tables there | `scan-housekeeping.js:91`; `executor.js:1089` | `basket-visibility.test.mjs`, `runbook-scan-section.test.mjs` | M29: KILLED |
+| D.2 /health `stats.baskets`, last blocked reason per basket (≤ 50) | `executor.js:3420`; `basket-wiring.js:423` | `basket-visibility.test.mjs` | M31 unblocked stays listed: KILLED |
+| D.3 blocked 3 ticks in a row: one alert per run | `basket-wiring.js:335`; `executor.js:1778` | `basket-visibility.test.mjs` (run, broken run) | M30 run never grows, M37 repeated: KILLED |
+| D.3 leg executed with no stored pick: journal read again, once per fill count, never suppressed | `basket-wiring.js:382`; `alert.js:390` | `basket-visibility.test.mjs` | M32 no re-read, M33 every cycle, M35 cooldown: KILLED |
+| D.3 one alert per new basket; legs never announced as DCA | `basket-wiring.js:370`; `executor.js:1716`, `:1794`; `alert.js:177` | `basket-visibility.test.mjs` | M34 legs announced, M36 running basket announced: KILLED |
+| Defect fix (my commit 3): one unparseable basket stopped every basket | `basket-wiring.js:307` | `basket-step.test.mjs` | failing first: the test fails with the old line |
+| E R2-2, R2-3, R2-4 | `basket-coordinator.js:140-144` (comment); coordinator evidence row 10; coordinator feedback §3 | text | `basket-coordinator.test.mjs` 482 pass |
