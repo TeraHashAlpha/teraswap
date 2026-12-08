@@ -902,7 +902,6 @@ export default function DocsPage() {
                 'Token-catalog guard (on-chain identity check in CI)',
                 'Fee collection smart contract (deployed & verified)',
                 'Order Engine smart contract (EIP-712 signed orders, deployed & verified)',
-                'Sentry error monitoring',
               ] },
               { phase: 'Phase 2', status: 'Ships with launch', color: '#C8B89A', items: [
                 'DCA on Base (schedule-based, keeper-executed)',

@@ -731,7 +731,6 @@ export function DocsTabV2() {
                     'Token-catalog guard (on-chain identity check in CI)',
                     'Fee collection smart contract (deployed & verified)',
                     'Order Engine smart contract (EIP-712 signed orders, deployed & verified)',
-                    'Sentry error monitoring',
                   ],
                 },
                 {

@@ -20,6 +20,7 @@
     "deepmerge (GHSA-gcqx-w48m-w2h4) and picomatch (GHSA-fc5q-39xc-vjpf) removed 2026-12-01: GitHub withdrew both advisories (2026-11-16 and 2026-11-18); the installed versions are unchanged.",
     "cross-spawn (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) removed 2026-12-07: 7.1.2 (published 2026-11-29T03:57Z) aged past min-release-age on 2026-12-06T03:57Z, now pinned via `overrides`.",
     "glob (GHSA-3g3m-2fjr-6pw4) removed 2026-12-07: the advisory now lists 13.0.7 (published 2026-11-06) as the fix in the 13.x line; pinned via `overrides`, no major bump. glob stays in npm audit as moderate for GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g (fix 14.0.6, major only), which the gate does not block.",
+    "minimatch (GHSA-g3hv-75wg-m249) removed 2026-12-08: of its two minimatch@10.2.5 paths, glob@13.0.7 left with @sentry/nextjs (removed, chore/remove-sentry-package) and typescript-eslint moved 8.59.1 -> 8.74.0 (published 2026-11-23, inside eslint-config-next's ^8.56.0, lockfile only), whose typescript-estree takes minimatch ^11.0.1 (11.0.10, published 2026-11-30). No override, no major bump; lint 0 errors / 87 warnings before and after.",
     "EXPIRY IS ENFORCED by scripts/audit-gate.mjs: an entry whose `expires` (YYYY-MM-DD) is in the past stops allowlisting and",
     "the advisory blocks (`EXPIRED allowlist entry ...`). An entry with no `expires` is INVALID and blocks, unless it is explicitly",
     "`noPatch: true` with a `reviewDate` (YYYY-MM-DD) that is not yet past. Renewal needs Architect review."
@@ -33,15 +34,6 @@
       "added": "2026-10-23",
       "expires": "2026-12-22",
       "reason": "Renewed 2026-11-16 (owner decision). Two transitive 3.x copies, 3.25.76 under @coinbase/cdp-sdk (^3.25.76) and 3.22.4 under @reown/appkit-wallet (exact), have no patched 3.x release. The only fix is zod 4.6.6, reachable only through a parent major: wagmi 3 (npm audit fixAvailable 3.7.11), which this repo forbids; the root app copy is already 4.6.6. Measured on `npm run build` (docs/feedback/chore-dependabot-alerts-2026-11.evidence.md, section C): neither vulnerable copy is in the browser output (258 chunks) or the server output, and neither is traced into a Vercel function. 3.22.4 has no handleArrayResult, the function the advisory names; 3.25.76 has it only in its v4 subtree, and cdp-sdk imports bare \"zod\", the v3 API. The advisory is an uncontrolled-memory bug for an array schema with no length cap parsing an oversized array. Delete on a 3.x patch or when wagmi 3 is allowed."
-    },
-    {
-      "id": "GHSA-g3hv-75wg-m249",
-      "package": "minimatch",
-      "vulnerableRange": ">=7.0.0 <11.0.1 (10.2.5 via glob@13 and typescript-estree, dev)",
-      "fixedIn": "11.0.1 (major only; no 10.x patch)",
-      "added": "2026-11-06",
-      "expires": "2026-12-06",
-      "reason": "Moderate, dev-only (build/lint tooling). Patch 11.0.1 is a major bump that glob@13.0.6 and @typescript-eslint/typescript-estree (both ^10.2.2) cannot take without a breaking upgrade; not overridden per sweep rule. Owner decision: upgrade the chain or accept. Delete when fixed."
     },
     {
       "id": "GHSA-w5hq-g745-h8pq",
