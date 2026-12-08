@@ -46,7 +46,8 @@ vi.mock('@/lib/limit-order-api', () => ({
 }))
 
 import { getChainlinkPriceUSD, isTriggerMet } from './price-monitor'
-import { NATIVE_ETH, CHAINLINK_MAX_STALENESS_SEC } from './constants'
+import { NATIVE_ETH } from './constants'
+import { getChainlinkFeed, getFeedStalenessSec } from './chains/chainlink-feeds'
 
 const nowSec = () => Math.floor(Date.now() / 1000)
 
@@ -82,12 +83,26 @@ afterEach(() => {
 })
 
 describe('price-monitor — getChainlinkPriceUSD staleness gates [P211]', () => {
-  it('returns null on a stale round (updatedAt beyond the staleness threshold)', async () => {
+  // CHANGED EXPECTATION (goal 145b S-2): WAS "STALE" = OLDER THAN CHAINLINK_MAX_STALENESS_SEC (A FLAT 3600 s FOR EVERY FEED),
+  // NOW OLDER THAN THE FEED'S OWN LIMIT, getFeedStalenessSec (1.5 x ITS PUBLISHED HEARTBEAT, ROUNDED DOWN; MAINNET ETH/USD:
+  // 3600 s -> 5400 s), THE RULE THE SWAP SCREENS AND THE SERVER APPLY TO THE SAME FEED. A ROUND 3601 s OLD IS NOW PRICED.
+  it('returns null on a stale round (updatedAt beyond the feed\'s staleness limit)', async () => {
+    const limit = getFeedStalenessSec(getChainlinkFeed(NATIVE_ETH, 1)!)
+    expect(limit).toBe(5400)
     mockRound({
       answer: 300_000_000_000n, // $3000 * 1e8
-      updatedAt: BigInt(nowSec() - CHAINLINK_MAX_STALENESS_SEC - 1),
+      updatedAt: BigInt(nowSec() - limit - 1),
     })
     expect(await getChainlinkPriceUSD(NATIVE_ETH)).toBeNull()
+  })
+
+  it('[goal 145b S-2] the limit is the feed\'s own: priced at 3601 s (past the old flat hour) and at 5400 s, null at 5401 s', async () => {
+    const NOW = 1_800_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(NOW * 1000)
+    for (const [age, priced] of [[3601, true], [5400, true], [5401, false]] as const) {
+      mockRound({ answer: 300_000_000_000n, updatedAt: BigInt(NOW - age) })
+      expect((await getChainlinkPriceUSD(NATIVE_ETH)) !== null, `age ${age}s`).toBe(priced)
+    }
   })
 
   it('returns null on an incomplete round (answeredInRound < roundId)', async () => {

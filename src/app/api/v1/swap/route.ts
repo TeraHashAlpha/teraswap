@@ -30,6 +30,12 @@
  * for third-party consumers, and rate-limited on the tier the API key
  * was issued at.
  *
+ * [SEC-11 / goal 145] The adapter's answer passes the SAME checks /api/swap runs, through the one shared
+ * runSwapChecks (src/lib/swap-checks.ts): the selector allow-list on the router calldata, then this route's own
+ * recipient check, then the oracle price check on the NET amount the router swaps. A failed check is refused with
+ * /api/swap's status and JSON body (plus CORS and the key's rate-limit headers). An unpriceable pair answers 409
+ * `unpriced_ack_required`; the caller may resubmit with `unpricedAck: true`, as on /api/swap.
+ *
  * @internal — Next.js route handler. Public surface starts at the request boundary.
  */
 
@@ -60,6 +66,7 @@ import {
 } from '@/lib/constants'
 import { analyzeGasless } from '@/lib/gasless-engine'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
+import { runSwapChecks } from '@/lib/swap-checks'
 
 export const dynamic = 'force-dynamic'
 
@@ -145,6 +152,8 @@ interface SwapRequestBody {
   // it must be a valid non-zero address; the adapter routes output to it
   // and the calldata-recipient check below compares against it (not sender).
   recipient?: unknown
+  // [SEC-11] Informed consent for a pair no oracle can price; only the boolean `true` counts (checked in runSwapChecks).
+  unpricedAck?: unknown
 }
 
 interface ParsedSwapRequest {
@@ -158,6 +167,8 @@ interface ParsedSwapRequest {
   source: AggregatorName | null
   /** [P102] Output destination — null defers to `sender`. */
   recipient: `0x${string}` | null
+  /** [SEC-11] Passed through to runSwapChecks, which accepts only the boolean `true`. */
+  unpricedAck: unknown
 }
 
 /**
@@ -251,6 +262,7 @@ function parseBody(raw: SwapRequestBody): ParsedSwapRequest | NextResponse {
     sender: sender as `0x${string}`,
     source: pinned,
     recipient: parsedRecipient,
+    unpricedAck: raw.unpricedAck,
   }
 }
 
@@ -503,41 +515,59 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return jsonError(502, 'Upstream service error. Please retry.', auth.rateLimitHeaders)
   }
 
-  // [P102] Validate the inner adapter calldata routes output to the
-  // expected recipient. Before P101 the comparison was always against
-  // sender (= taker = receiver). Now that recipient can diverge, the
-  // check compares against whichever address the caller asked the output
-  // to go to.
-  //
-  // Two failure modes from validateCallDataRecipient:
-  //  1. extracted != expected — we detected a real mismatch and block.
-  //  2. unknown selector / decode error — we can't tell. We log loudly
-  //     and let the request through; FeeCollector V2's on-chain
-  //     minimumOutput revert (H-04) is the authoritative safety net,
-  //     and it always checks the SENDER's balance delta. /api/swap
-  //     (in-app) is stricter because it has no such on-chain backstop.
-  // [ADR-023] async: 0x's exec target is checked against the chain's live
-  // Settler registry, which needs an on-chain read.
-  const recipientCheck = await validateCallDataRecipientAsync(
-    swapData.tx.data as string,
-    expectedRecipient,
-  )
-  if (!recipientCheck.valid && recipientCheck.extracted) {
-    console.error(
-      `[v1/swap][R1] BLOCKED: adapter '${source}' calldata recipient mismatch — `
-        + `expected ${expectedRecipient}, got ${recipientCheck.extracted}: ${recipientCheck.reason}`,
-    )
-    return jsonError(
-      400,
-      'Swap calldata recipient does not match the requested recipient.',
-      auth.rateLimitHeaders,
-    )
-  }
-  if (!recipientCheck.valid) {
-    console.warn(
-      `[v1/swap][R1] adapter '${source}' calldata recipient could not be verified `
-        + `(${recipientCheck.reason}). Proceeding — FeeCollector minimumOutput is the safety net.`,
-    )
+  // [SEC-11 / goal 145] The checks /api/swap runs, in the same order, through the one shared function: the selector
+  // allow-list (SC-04), then this route's recipient check (below, unchanged), then the oracle price check on the NET
+  // amount the router swaps. Before this, v1 ran only the recipient check.
+  const checks = await runSwapChecks({
+    source,
+    src: parsed.tokenIn,
+    dst: parsed.tokenOut,
+    amount: netAmount.toString(),
+    txData: swapData.tx.data,
+    toAmount: swapData.toAmount,
+    chainId: CHAIN_ID,
+    unpricedAck: parsed.unpricedAck,
+    recipientCheck: async (txData) => {
+      // [P102] Validate the inner adapter calldata routes output to the
+      // expected recipient. Before P101 the comparison was always against
+      // sender (= taker = receiver). Now that recipient can diverge, the
+      // check compares against whichever address the caller asked the output
+      // to go to.
+      //
+      // Two failure modes from validateCallDataRecipient:
+      //  1. extracted != expected — we detected a real mismatch and block.
+      //  2. unknown selector / decode error — we can't tell. We log loudly
+      //     and let the request through; FeeCollector V2's on-chain
+      //     minimumOutput revert (H-04) is the authoritative safety net,
+      //     and it always checks the SENDER's balance delta. /api/swap
+      //     (in-app) is stricter because it has no such on-chain backstop.
+      // [ADR-023] async: 0x's exec target is checked against the chain's live
+      // Settler registry, which needs an on-chain read.
+      const recipientCheck = await validateCallDataRecipientAsync(
+        txData,
+        expectedRecipient,
+      )
+      if (!recipientCheck.valid && recipientCheck.extracted) {
+        console.error(
+          `[v1/swap][R1] BLOCKED: adapter '${source}' calldata recipient mismatch — `
+            + `expected ${expectedRecipient}, got ${recipientCheck.extracted}: ${recipientCheck.reason}`,
+        )
+        return {
+          status: 400,
+          body: { error: 'Swap calldata recipient does not match the requested recipient.' },
+        }
+      }
+      if (!recipientCheck.valid) {
+        console.warn(
+          `[v1/swap][R1] adapter '${source}' calldata recipient could not be verified `
+            + `(${recipientCheck.reason}). Proceeding — FeeCollector minimumOutput is the safety net.`,
+        )
+      }
+      return null
+    },
+  })
+  if (!checks.ok) {
+    return NextResponse.json(checks.body, { status: checks.status, headers: withCors(auth.rateLimitHeaders) })
   }
 
   // 7. Wrap in FeeCollector V2 calldata.
