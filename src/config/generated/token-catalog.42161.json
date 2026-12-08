@@ -19,11 +19,11 @@
     "uniswap"
   ],
   "counts": {
-    "included": 417,
-    "verified": 228,
+    "included": 418,
+    "verified": 234,
     "sourceCounts": {
-      "uniswap": 227,
-      "coingecko": 3224,
+      "uniswap": 226,
+      "coingecko": 3219,
       "oneinch": 137,
       "trustwallet": 6,
       "arbitrumBridge": 99
@@ -60,9 +60,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 96.95,
+      "volume24hUsd": 124.89,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6314C31A7a1652cE482cffe247E9CB7c3f4BB9aF",
@@ -79,9 +79,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 22356545,
+      "volume24hUsd": 13947779,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xed242f35bf53ce7757C74ECB9E6De070157A74c0",
@@ -111,19 +111,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 6364507,
+      "volume24hUsd": 6894256,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          8455177.597293822,
-          6961992.422626175,
-          7279398.5339926705,
-          3192893.0828074557,
-          5854410.184728909,
-          3965915.065313392,
-          6164526.607322209
+          6382454.209250787,
+          5556525.76764697,
+          4930953.318879781,
+          8871541.16047726,
+          6235323.95080267,
+          6173155.850566101,
+          9599035.045932125
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -145,7 +145,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6533afac2E7BCCB20dca161449A13A32D391fb00",
@@ -163,7 +163,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x82E64f49Ed5EC1bC6e43DAD4FC8Af9bb3A2312EE",
@@ -181,7 +181,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6d80113e533a2C0fe82EaBD35f1875DcEA89Ea97",
@@ -199,7 +199,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x38d693cE1dF5AaDF7bC62595A37D667aD57922e5",
@@ -217,7 +217,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x191c10Aa4AF7C30e871E70C95dB0E4eb77237530",
@@ -235,7 +235,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x8ffDf2DE812095b1D19CB146E4c004587C0A0692",
@@ -253,7 +253,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x8Eb270e296023E9D92081fdF967dDd7878724424",
@@ -271,7 +271,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x625E7708f30cA75bfd92586e17077590C60eb4cD",
@@ -289,7 +289,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x724dc807b04555b71ed48a6896b6F41593b8C637",
@@ -307,7 +307,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6ab707Aca953eDAeFBc4fD23bA73294241490620",
@@ -325,7 +325,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x078f358208685046a11C85e8ad32895DED33A249",
@@ -343,7 +343,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xe50fA9b3c56FfB159cB0FCA61F5c9D750e8128c8",
@@ -361,7 +361,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x513c7E3a9c69cA3e22550eF58AC1C0088e918FFf",
@@ -379,7 +379,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xba5DdD1f9d7F570dc94a51479a000E3BCE967196",
@@ -396,9 +396,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 152167960,
+      "volume24hUsd": 151984900,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6362767DF5bf9D9B6C945D1ff5e2bf96188A1df1",
@@ -426,9 +426,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 10284.84,
+      "volume24hUsd": 14568.87,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xC1566b43Ee3D9F507C75435C5eeA81De7E7515F3",
@@ -456,9 +456,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 7415.13,
+      "volume24hUsd": 14192.44,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x03183Ce31b1656B72A55fa6056e287f50C35BbEB",
@@ -471,9 +471,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 10236.5,
+      "volume24hUsd": 16595.27,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x53691596d1BCe8CEa565b84d4915e69e03d9C99d",
@@ -489,9 +489,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 56708,
+      "volume24hUsd": 57669,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xCCc9e8d1182f64b15E350dB929fF6c6F98ebea29",
@@ -759,9 +759,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 0,
+      "volume24hUsd": 32.34,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x9CE59fc950eDA062492CECA15f2a13467fc388fE",
@@ -789,9 +789,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 358.52,
+      "volume24hUsd": 288.99,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x0d9CAF20E33Fcb7ADf6Cb95C3F9bB012FdB2fD97",
@@ -866,19 +866,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4150451,
+      "volume24hUsd": 3976573,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5223354.216335323,
-          3689701.1379131405,
-          5945180.700596431,
-          2109220.9814200224,
-          3899964.955556689,
-          1648343.9607881329,
-          2746771.1013370883
+          4944969.414802458,
+          5919324.850338138,
+          5447383.277876631,
+          6605382.389795749,
+          4864906.014435093,
+          3952594.632624025,
+          5511235.22071816
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -899,9 +899,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 2989085,
+      "volume24hUsd": 3047787,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xAeAeeD23478c3a4b798e4ed40D8B7F41366Ae861",
@@ -916,19 +916,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3260560,
+      "volume24hUsd": 3449931,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3568733.727130615,
-          3545151.812444528,
-          5195905.067513103,
-          4663219.69833476,
-          3341898.8413194166,
-          3115688.846681721,
-          3196680.2525412254
+          3309700.9246964264,
+          3601467.5563597614,
+          3582641.727453854,
+          4589028.533489819,
+          5041001.0132886395,
+          5216195.734941191,
+          4266351.730816835
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -947,19 +947,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 135720,
+      "volume24hUsd": 159260,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          276175.85849360895,
-          154064.82741588936,
-          157699.7023071576,
-          180651.63806316096,
-          126156.20566322081,
-          135235.44623954457,
-          130524.69669505901
+          188032.98744570775,
+          171347.18339374062,
+          145654.50437115342,
+          201395.1592590306,
+          205300.69948794696,
+          178477.8421001796,
+          284419.08817190945
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -976,9 +976,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 85288,
+      "volume24hUsd": 75881,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x909369940f22dC1c143aC78753A33f41597138B1",
@@ -989,21 +989,23 @@
       "logoURI": "/api/token-logo?chainId=42161&address=0x909369940f22dc1c143ac78753a33f41597138b1",
       "verified": true,
       "sources": [
-        "coingecko"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 11112698,
+      "volume24hUsd": 4544603,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          14485110.748840058,
-          10231158.99170828,
-          9166052.200320864,
-          6249105.098531244,
-          11009546.201016463,
-          5625067.114564274,
-          5260754.408620958
+          12679269.096466487,
+          9669317.900917223,
+          7924481.20600114,
+          13895203.674630199,
+          9987393.82041633,
+          4685372.28743988,
+          5143965.762507543
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -1052,19 +1054,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 6606930,
+      "volume24hUsd": 19601981,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          10881376.215274625,
-          7696232.2241122285,
-          9477188.584997324,
-          5137120.857976168,
-          6098831.006678608,
-          5617029.88582775,
-          7027999.0190500105
+          6793416.3956767805,
+          7784401.975942436,
+          82389961.70756221,
+          43593595.61402815,
+          31856081.006024316,
+          20976251.520392887,
+          22534592.80751385
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -1083,19 +1085,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 943105,
+      "volume24hUsd": 2206347,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3222539.072890983,
-          1478866.3812435002,
-          1772115.9984384335,
-          1001262.86912592,
-          1103818.3945739765,
-          1252003.0080604672,
-          1010113.7788298033
+          970598.8746879913,
+          1061914.6365577306,
+          1134516.8916920603,
+          2014246.3342275284,
+          1937786.599258676,
+          2521985.266124964,
+          2611002.1715267347
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -1157,9 +1159,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 14370.35,
+      "volume24hUsd": 473.41,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
@@ -1176,9 +1178,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 62703603,
+      "volume24hUsd": 82391293,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x96180d4B7c607816eEEe8D58228D05B009366852",
@@ -1254,9 +1256,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 6481659,
+      "volume24hUsd": 6545134,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x9d05846CeB65e27052AD783181cf8364460b1fab",
@@ -1302,9 +1304,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2.07,
+      "volume24hUsd": 2.08,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xD687759f35bb747A29246a4b9495C8f52C49E00C",
@@ -1320,9 +1322,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 12003.99,
+      "volume24hUsd": 35079,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a",
@@ -1338,9 +1340,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2814730,
+      "volume24hUsd": 5139863,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x38BAC69cbBd28156796e4163B2B6dcb81E336565",
@@ -1353,9 +1355,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 125940,
+      "volume24hUsd": 84642,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x66aA8475A988006c6B9E6297B2D0cA6021017A08",
@@ -1416,9 +1418,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1984563,
+      "volume24hUsd": 2179772,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xEB466342C4d449BC9f53A865D5Cb90586f405215",
@@ -1431,9 +1433,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 61441,
+      "volume24hUsd": 77997,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x98c04F53AeE02Cc622Ab49352f0165B4799aFb84",
@@ -1461,9 +1463,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 308.09,
+      "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xb68396Bb3D29447019F360E2106996Fd23856BD4",
@@ -1491,9 +1493,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 58.22,
+      "volume24hUsd": 1039.12,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xBfa641051Ba0a0Ad1b0AcF549a89536A0D76472E",
@@ -1511,9 +1513,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 3927.06,
+      "volume24hUsd": 2146.66,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x040d1EdC9569d4Bab2D15287Dc5A4F10F56a56B8",
@@ -1531,9 +1533,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 299418,
+      "volume24hUsd": 355707,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x60143Db3B316A95771435b5cF6A1d71b7A09bBed",
@@ -1639,9 +1641,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4006086,
+      "volume24hUsd": 2124054,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xB954C3C643050CB532A4082D3Def7FC29eCed300",
@@ -1748,9 +1750,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 12.35,
+      "volume24hUsd": 16.79,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x09199d9A5F4448D0848e4395D065e1ad9c4a1F74",
@@ -1766,9 +1768,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 15914085,
+      "volume24hUsd": 22392133,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x1f2C8792148e4DC81A86109504810f2d5f2F26e4",
@@ -1796,9 +1798,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 22871,
+      "volume24hUsd": 228360,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x8B992e525990069BAE4eBCF52Cb76Ca50358D5E6",
@@ -1841,9 +1843,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 157014,
+      "volume24hUsd": 336726,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7796F4E23a62eF3653829c21032A9E24bEaf4Cf5",
@@ -1856,9 +1858,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 170.99,
+      "volume24hUsd": 583.86,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x5fe45d4B2CAd6eB5Ef6Bda8626764817FdB4E940",
@@ -1886,9 +1888,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 88.91,
+      "volume24hUsd": 157.57,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xBBc5399873223b7B4Aa877685e57837643e54ce4",
@@ -1979,9 +1981,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 33325287,
+      "volume24hUsd": 41651465,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x46464de7eC96039CC22b58eBBcB718Ed3E7B6957",
@@ -2012,9 +2014,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 986442,
+      "volume24hUsd": 503617,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xEeD0831dAAf44Eec5fA82B067F1828F23A996024",
@@ -2060,9 +2062,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 4435.54,
+      "volume24hUsd": 14388.08,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
@@ -2079,9 +2081,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 443006774,
+      "volume24hUsd": 543929432,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x1DEBd73E752bEaF79865Fd6446b0c970EaE7732f",
@@ -2097,9 +2099,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4857139,
+      "volume24hUsd": 1152582,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xc7acC638da6A8F61559342A36Bfb3ce8D5032Cb4",
@@ -2191,9 +2193,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1286141,
+      "volume24hUsd": 1013330,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x010D5e78A62879Ebc58F04Cb9EAdedd73A4E43e6",
@@ -2268,19 +2270,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 5482996,
+      "volume24hUsd": 4143763,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          12389481.025531802,
-          6481227.804240928,
-          7771318.198868731,
-          4195976.182198971,
-          4418083.584856763,
-          2482752.2082666303,
-          4223137.514538875
+          5524269.329095905,
+          10898300.12045418,
+          4717020.771649472,
+          10842772.129390243,
+          7423152.001704073,
+          6968700.397237288,
+          4104279.6097278907
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -2372,9 +2374,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 0,
+      "volume24hUsd": 129.04,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7a1C7312Aa5AB60D6deD33bb5cF23e1B15430b65",
@@ -2432,9 +2434,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 4382.83,
+      "volume24hUsd": 10686.98,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x388Bd41Aaf969D13e3538d62c051d08302a7fa6E",
@@ -2569,19 +2571,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 5192094,
+      "volume24hUsd": 12604115,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          6834081.763079899,
-          5304223.320627214,
-          18146208.76894984,
-          3597116.5496635116,
-          5707947.084757106,
-          3335210.167588664,
-          4593053.383468501
+          5734038.416641901,
+          6905399.461489995,
+          4906027.829581507,
+          12998883.401833365,
+          15007429.674595585,
+          19628284.25646168,
+          11157704.429445734
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -2603,9 +2605,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 6029352,
+      "volume24hUsd": 21323567,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6655a43472C21583bd1590ab66fa670A27D7BB7e",
@@ -2650,19 +2652,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1281224,
+      "volume24hUsd": 1307942,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1531276.4512473883,
-          1464484.385675318,
-          1591843.9031939046,
-          1554016.753665112,
-          1551670.6036443897,
-          1565703.9522907515,
-          1512584.6906684474
+          1468152.9925543233,
+          1396415.2317067133,
+          1418406.566141371,
+          1131580.2324313978,
+          1073553.3861364634,
+          1030288.2037899108,
+          1182046.3590188748
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -2697,9 +2699,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1594137,
+      "volume24hUsd": 1441508,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x4e30b8A21d1e8A5581e3226D8e85eD03fC1c4732",
@@ -2774,19 +2776,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4704117,
+      "volume24hUsd": 13806849,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          9065348.39695336,
-          6763543.2006453825,
-          15488268.64153152,
-          2083087.6179636058,
-          4870361.420103672,
-          1946178.0081482204,
-          3670085.3989220937
+          5191110.593657221,
+          5216222.855750169,
+          6490301.335587244,
+          15952037.885158885,
+          11848365.88786762,
+          21936958.311482888,
+          12793087.340455081
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -2803,9 +2805,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 7.28,
+      "volume24hUsd": 1903.53,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x4A4073f2EAF299A1be22254DCD2C41727F6F54a2",
@@ -2818,9 +2820,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 6.1,
+      "volume24hUsd": 203.79,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7FedAC22A2E1369eB3D850cCe752067dbB93588F",
@@ -2853,9 +2855,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 28926494,
+      "volume24hUsd": 33760633,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x498Bf2B1e120FeD3ad3D42EA2165E9b73f99C1e5",
@@ -2871,9 +2873,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 36098830,
+      "volume24hUsd": 33565584,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x214151022C2a5E380aB80CdaC31f23Ae554a7345",
@@ -2886,9 +2888,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 504.13,
+      "volume24hUsd": 1577.47,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x16314D1032E6476c9451d1F02ba365A249fF36c7",
@@ -2916,9 +2918,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 11723.73,
+      "volume24hUsd": 28619,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xd5a68aD7413EacC211F2382F55BCBBCF8F30030a",
@@ -3009,9 +3011,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 974485,
+      "volume24hUsd": 1165626,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x708E74a00C49cA0CBBf892eBBb9efDE84e9844DD",
@@ -3069,9 +3071,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 484.11,
+      "volume24hUsd": 1711.57,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x88829e4e48eB5e41a7EB0118603036B75F0C685F",
@@ -3120,9 +3122,9 @@
         "trustwallet",
         "defillama"
       ],
-      "volume24hUsd": 231743,
+      "volume24hUsd": 379181,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "core": true
     },
     {
@@ -3153,19 +3155,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 955836,
+      "volume24hUsd": 378108,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          306557.14455402654,
-          631922.8828768666,
-          397554.48506709293,
-          344347.5847876371,
-          298160.4616241865,
-          362045.50614244543,
-          1174552.0492670366
+          717831.836680832,
+          1066650.338083262,
+          687599.6506882593,
+          2658577.214761067,
+          2020051.806628938,
+          230358.15088043283,
+          125825.02137202561
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3244,19 +3246,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2288755,
+      "volume24hUsd": 2994970,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2595716.3831040985,
-          2144642.0657134503,
-          2849609.7460149783,
-          3176638.8598200358,
-          2313340.488250859,
-          2213365.8238553996,
-          2515663.899703093
+          2287477.039400795,
+          2326276.705206177,
+          2284960.080743246,
+          2599087.7127263304,
+          2352146.619971682,
+          2390023.364987892,
+          2967894.826200265
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3291,9 +3293,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 34.69,
+      "volume24hUsd": 136.07,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x521860bB5dF5468358875266B89BFE90d990C6e7",
@@ -3306,9 +3308,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 68159,
+      "volume24hUsd": 63448,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x12C2dE43878FB1A06C1Ead481f11E0C693a719c7",
@@ -3325,9 +3327,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 20214134,
+      "volume24hUsd": 21031223,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xE4F827151471Be4C2f0e5C754E74F89F3D6888c0",
@@ -3385,9 +3387,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 6079.63,
+      "volume24hUsd": 7115.78,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x8038F3C971414FD1FC220bA727F2D4A0fC98cb65",
@@ -3400,9 +3402,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 35.39,
+      "volume24hUsd": 67.25,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xb07F6ED1496Aa9bb751Dc3cB901328Dc08A64ac4",
@@ -3508,9 +3510,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 9855603,
+      "volume24hUsd": 3657213,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x4425742F1EC8D98779690b5A3A6276Db85Ddc01A",
@@ -3526,9 +3528,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 13261.79,
+      "volume24hUsd": 15905.88,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6A7661795C374c0bFC635934efAddFf3A7Ee23b6",
@@ -3543,19 +3545,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 841926,
+      "volume24hUsd": 2102847,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          791842.8717168955,
-          2089472.4111097266,
-          2809687.8713902137,
-          1459354.2558051813,
-          1368991.5583764506,
-          357795.0041426606,
-          760106.85810857
+          830216.4242386936,
+          1140090.96839927,
+          591012.2670501017,
+          6010554.316734874,
+          10473864.683055092,
+          7691145.0742235305,
+          1755804.5098360246
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3620,9 +3622,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 7693595,
+      "volume24hUsd": 6123641,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x573833074A35e5cCf1835646F0D4A15ced7527d7",
@@ -3698,9 +3700,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1201440,
+      "volume24hUsd": 2262376,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x89D59a38eb2A91dF58A709bB249BF1D13Ad11037",
@@ -3715,19 +3717,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 525382,
+      "volume24hUsd": 477247,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          494223.63026996807,
-          424606.4199477561,
-          609913.7217921612,
-          393167.5311190517,
-          477940.3234462552,
-          324709.8506333353,
-          478853.4412297487
+          523781.66086406383,
+          483800.700488943,
+          505560.1890675691,
+          639107.5377836535,
+          361984.509902192,
+          555921.1578960284,
+          466708.434476469
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3746,19 +3748,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 163546145,
+      "volume24hUsd": 148756443,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          324225773.5522041,
-          187977222.6977251,
-          195062196.32490087,
-          150963963.0237137,
-          186590113.94205612,
-          90823598.37864797,
-          152359807.1004388
+          170147233.82969967,
+          243182626.85745093,
+          176371453.36424136,
+          532975310.11166674,
+          372726677.37739414,
+          382188429.07223016,
+          167430333.80885515
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3777,19 +3779,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4004723,
+      "volume24hUsd": 40601482,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5121660.10259111,
-          3815706.2157520847,
-          6569758.222961592,
-          3182541.673825525,
-          2645984.0058750487,
-          3315374.9608655497,
-          6420866.623920773
+          4167654.0344207697,
+          2823008.273212617,
+          2341994.567253526,
+          3968933.865469564,
+          3408904.0119382218,
+          3261995.7944399216,
+          20844925.19349099
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3809,9 +3811,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4363263,
+      "volume24hUsd": 40495748,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7189fb5B6504bbfF6a852B13B7B82a3c118fDc27",
@@ -3827,9 +3829,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 21635612,
+      "volume24hUsd": 20692509,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x462cD9E0247b2e63831c3189aE738E5E9a5a4b64",
@@ -3844,19 +3846,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 217590659,
+      "volume24hUsd": 4536123,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          852129.4109356141,
-          791367.3078492357,
-          1309474.7191839353,
-          563713.8665848448,
-          809029.8603979369,
-          768582.3337622738,
-          1140827.9910105283
+          93574868.69828923,
+          118142186.0355962,
+          53341441.86303721,
+          10639144.531719655,
+          6338960.604974272,
+          17997673.564662144,
+          7848777.404471581
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3877,9 +3879,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 9328.61,
+      "volume24hUsd": 18945.11,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x0c06cCF38114ddfc35e07427B9424adcca9F44F8",
@@ -3895,9 +3897,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 305549,
+      "volume24hUsd": 233820,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x2416092f143378750bb29b79eD961ab195CcEea5",
@@ -3913,9 +3915,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 4749.5,
+      "volume24hUsd": 21628,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xC96dE26018A54D51c097160568752c4E3BD6C364",
@@ -3930,19 +3932,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 636009,
+      "volume24hUsd": 1080337,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          665961.7231530454,
-          599558.4308641643,
-          820285.3329836517,
-          294742.8658463961,
-          477108.65611343813,
-          138970.44814083102,
-          432704.2259181945
+          644458.3464779381,
+          427963.0999177149,
+          363114.2769116911,
+          2073798.0427571633,
+          1753043.2096160604,
+          3030693.779227485,
+          1141251.1698261122
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -3962,9 +3964,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 73141016,
+      "volume24hUsd": 124450162,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x61E030A56D33e8260FdD81f03B162A79Fe3449Cd",
@@ -3979,19 +3981,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3896989,
+      "volume24hUsd": 1684778,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2105812.346359603,
-          1039309.5385923006,
-          1247644.4084532193,
-          844333.773299287,
-          1569048.2137829508,
-          726409.5420794607,
-          781276.0450098664
+          3722236.7349511166,
+          1404972.9190503063,
+          773608.1180652818,
+          1701530.5409838643,
+          1485408.2262613282,
+          1668309.2369140412,
+          1501567.4614714165
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4011,9 +4013,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 19.36,
+      "volume24hUsd": 443.6,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x3088E120b220E67a2e092F5dA8cdf02ea0170F6A",
@@ -4028,19 +4030,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 286501,
+      "volume24hUsd": 384156,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          382361.3630597929,
-          381569.0030967591,
-          377009.72225230816,
-          404824.38730038604,
-          409061.72743334074,
-          398947.19239382364,
-          227117.20864595275
+          285849.4197632223,
+          321255.77638533356,
+          370280.47582888446,
+          411424.5057079079,
+          127644.87652806132,
+          182915.31793410992,
+          343015.87709349487
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4060,9 +4062,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 404781,
+      "volume24hUsd": 1201550,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x3A1429d50E0cBBc45c997aF600541Fe1cc3D2923",
@@ -4078,9 +4080,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 307190,
+      "volume24hUsd": 292766,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xf929de51D91C77E42f5090069E0AD7A09e513c73",
@@ -4096,9 +4098,38 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 13129.67,
+      "volume24hUsd": 14696.38,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
+    },
+    {
+      "address": "0x17FC002b466eEc40DaE837Fc4bE5c67993ddBd6F",
+      "symbol": "FRAX",
+      "name": "Legacy Frax Dollar",
+      "decimals": 18,
+      "category": "Stablecoin",
+      "logoURI": "/api/token-logo?chainId=42161&address=0x17fc002b466eec40dae837fc4be5c67993ddbd6f",
+      "verified": true,
+      "sources": [
+        "coingecko"
+      ],
+      "volume24hUsd": 431835,
+      "volumeSource": "coingecko",
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          496795.4341168833,
+          205197.1068257247,
+          276466.51145649015,
+          1695617.3389512505,
+          2296071.6188747804,
+          3835261.108964505,
+          566544.6078806971
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x5E817F2AbCCB9095585D26c2a3ce234a440574Fc",
@@ -4114,9 +4145,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 29.47,
+      "volume24hUsd": 21.89,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x178412e79c25968a32e89b11f63B33F733770c2A",
@@ -4125,13 +4156,29 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0x178412e79c25968a32e89b11f63b33f733770c2a",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 104761,
+      "volume24hUsd": 2773873,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          172285.2570781076,
+          162733.16857730388,
+          401562.80396664405,
+          2259647.532580731,
+          4195144.614945887,
+          4832369.480345929,
+          1218057.2460312017
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x80Eede496655FB9047dd39d9f418d5483ED600df",
@@ -4146,19 +4193,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4990423,
+      "volume24hUsd": 10546713,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5992853.329509924,
-          4296551.751952959,
-          3111991.8060171613,
-          5265995.078490582,
-          4272348.274325316,
-          3907344.9324193276,
-          5157887.938387931
+          4586810.132398976,
+          4243965.404996662,
+          7057226.745230985,
+          13094759.913480258,
+          11045247.341948602,
+          16462153.574503032,
+          2449701.510327887
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4177,19 +4224,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 295035,
+      "volume24hUsd": 227073,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          279242.3147405912,
-          304576.4008816687,
-          246677.6138712991,
-          292855.0098782707,
-          313483.0125013627,
-          315036.0182948417,
-          315478.23092385713
+          298834.9017604101,
+          271635.6263410575,
+          240188.64867729726,
+          217139.70716192038,
+          275832.45335971523,
+          223770.00905736058,
+          228283.96694679858
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4208,19 +4255,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 148634,
+      "volume24hUsd": 203665,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          233573.59528589374,
-          222202.74871742987,
-          201723.26324982286,
-          208871.08864652793,
-          186520.71008547692,
-          148767.58373022082,
-          141526.84193398576
+          161042.56226678216,
+          153124.32317666043,
+          166486.59972395224,
+          158586.40931241802,
+          155030.13253798982,
+          206904.62454429505,
+          205615.01608000882
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4240,9 +4287,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 2441945,
+      "volume24hUsd": 4103272,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x2380F2673C640fB67E2d6B55B44C62F0E0e69DA9",
@@ -4257,19 +4304,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2520055,
+      "volume24hUsd": 1741217,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2646619.5440839836,
-          3718644.7585268375,
-          4278542.512884599,
-          1862401.047076402,
-          2206815.8249843577,
-          1564591.7443206478,
-          1974966.573372983
+          2387968.5471546673,
+          2438762.6812022366,
+          2615795.4172131494,
+          5466152.208744037,
+          3154000.985868188,
+          1282015.4119149405,
+          734577.2506946077
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4286,9 +4333,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 123931,
+      "volume24hUsd": 107331,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xfc5A1A6EB076a2C7aD06eD22C90d7E710E35ad0a",
@@ -4306,9 +4353,9 @@
         "trustwallet",
         "defillama"
       ],
-      "volume24hUsd": 3729198,
+      "volume24hUsd": 3005772,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xa0b862F60edEf4452F25B4160F177db44DeB6Cf1",
@@ -4325,9 +4372,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1307904,
+      "volume24hUsd": 929967,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xe92f673Ca36C5E2Efd2DE7628f815f84807e803F",
@@ -4342,19 +4389,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2530671,
+      "volume24hUsd": 5318703,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5938738.50238239,
-          2619178.358161753,
-          3574708.7242810265,
-          1431783.7399898318,
-          2493007.4223616007,
-          1388816.9169828922,
-          1773064.789815247
+          3679246.1653673784,
+          3272188.082027314,
+          2735195.647879607,
+          5075637.3969325265,
+          3633056.6264135987,
+          3042743.03846188,
+          3348195.952200444
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4371,9 +4418,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 0,
+      "volume24hUsd": 6759.5,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7CE42E8A5A42eb15f0C9A08ee9a079d99B1D83cf",
@@ -4388,19 +4435,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 276803,
+      "volume24hUsd": 341921,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          290396.0865831916,
-          263373.01118490135,
-          301623.8867676384,
-          361579.47847142624,
-          268358.42928469,
-          298522.4979124612,
-          311248.15463799203
+          284460.9977444692,
+          264448.1597814958,
+          325995.1738751676,
+          261981.4291253828,
+          232680.53938544067,
+          295744.54119344044,
+          335997.1185926227
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4423,9 +4470,9 @@
         "trustwallet",
         "defillama"
       ],
-      "volume24hUsd": 4094287,
+      "volume24hUsd": 5192324,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xb08D8BeCAB1bf76A9Ce3d2d5fa946F65EC1d3e83",
@@ -4434,16 +4481,13 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0xb08d8becab1bf76a9ce3d2d5fa946f65ec1d3e83",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "oneinch",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 219.45,
+      "volume24hUsd": 26.05,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x589d35656641d6aB57A545F08cf473eCD9B6D5F7",
@@ -4459,9 +4503,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1.55,
+      "volume24hUsd": 7.63,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xE1385FDd5ffB10081Cd52C56584F25EFa9084015",
@@ -4470,13 +4514,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0xe1385fdd5ffb10081cd52c56584f25efa9084015",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 3905206,
+      "volume24hUsd": 6573371,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          4485425.565164718,
+          3047345.0109432368,
+          2770774.8593049594,
+          10163762.701777972,
+          9318473.442173036,
+          8856100.095071157,
+          3976681.665422631
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x17E1E5c6bc9ebb11647C94e1c5e3Ba619F2781ea",
@@ -4491,19 +4551,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4290738,
+      "volume24hUsd": 3352141,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          4259124.469286717,
-          3214135.140381784,
-          3551681.029125262,
-          3304888.1341496035,
-          3985241.085402873,
-          3382626.264674784,
-          3536649.5479900506
+          4195876.954142681,
+          3298562.672526216,
+          2958534.351603053,
+          4440437.921124961,
+          4483743.393812459,
+          2979593.2764012683,
+          8004115.531578905
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4522,19 +4582,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1463250,
+      "volume24hUsd": 1034228,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1535251.0420047853,
-          1644682.7141648731,
-          1976806.9611165535,
-          1604013.183712321,
-          6014578.839654358,
-          1996760.0428305531,
-          1452690.7679177362
+          1673264.2082955162,
+          1413415.6098600426,
+          1278481.6642948687,
+          2307188.7723873155,
+          1814065.37252085,
+          2228364.223721137,
+          1245206.8096273332
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4554,9 +4614,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1956.01,
+      "volume24hUsd": 6013.72,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xf8A80D1cb9cFD70D03D655D9dF42339846F3B3C8",
@@ -4569,9 +4629,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 98839,
+      "volume24hUsd": 100509,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x371c7ec6D8039ff7933a2AA28EB827Ffe1F52f07",
@@ -4588,9 +4648,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 3919184,
+      "volume24hUsd": 4211221,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6E401189c8A68D05562c9Bab7f674f910821EAcF",
@@ -4605,19 +4665,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3701498,
+      "volume24hUsd": 3406756,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          4662777.081797229,
-          5375839.979809568,
-          6913709.581520726,
-          4054785.6359491167,
-          3770409.681845702,
-          4324737.844626973,
-          5351639.087209536
+          3408269.8066484546,
+          3606848.1678241473,
+          3545763.6561127785,
+          4659982.466161515,
+          4683074.554940681,
+          4001163.1415448207,
+          3109095.9843972083
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4635,19 +4695,19 @@
         "curated",
         "coingecko"
       ],
-      "volume24hUsd": 1082157,
+      "volume24hUsd": 1056368,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1307071.243780695,
-          1281027.1013240966,
-          1352745.6044527069,
-          1072562.0592921427,
-          861416.7929889899,
-          950941.9401894873,
-          1103478.505840466
+          925963.9729360128,
+          911855.4540671664,
+          1017854.5306718413,
+          2589467.1585575123,
+          2126530.202989874,
+          2139788.5584216625,
+          1220394.3279506804
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4667,9 +4727,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 77385,
+      "volume24hUsd": 121187,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x55fF62567f09906A85183b866dF84bf599a4bf70",
@@ -4685,9 +4745,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 5.08,
+      "volume24hUsd": 55.16,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x46777C76dBbE40fABB2AAB99E33CE20058e76C59",
@@ -4696,13 +4756,29 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0x46777c76dbbe40fabb2aab99e33ce20058e76c59",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 129271,
+      "volume24hUsd": 156780,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          143958.755738585,
+          168141.90204674285,
+          227907.21868738384,
+          165525.2485662588,
+          243727.78921411742,
+          201241.19964893186,
+          177899.03089882448
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x3b60FF35D3f7F62d636b067dD0dC0dFdAd670E4E",
@@ -4715,9 +4791,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 88862,
+      "volume24hUsd": 103191,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x11e969e9B3f89cB16D686a03Cd8508C9fC0361AF",
@@ -4733,9 +4809,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 511322,
+      "volume24hUsd": 600796,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x13Ad51ed4F1B7e9Dc168d8a00cB3f4dDD85EfA60",
@@ -4752,9 +4828,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 16352037,
+      "volume24hUsd": 15326501,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xf97f4df75117a78c1A5a0DBb814Af92458539FB4",
@@ -4772,9 +4848,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 235626668,
+      "volume24hUsd": 228557695,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x527e8D368298deA5a53be257e5300F4DBafb7a97",
@@ -4790,9 +4866,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 15226.2,
+      "volume24hUsd": 22398,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x289ba1701C2F088cf0faf8B3705246331cB8A839",
@@ -4808,9 +4884,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 5772225,
+      "volume24hUsd": 3147228,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xfb9E5D956D889D91a82737B9bFCDaC1DCE3e1449",
@@ -4826,9 +4902,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1251931,
+      "volume24hUsd": 757995,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x46d0cE7de6247b0A95f67b43B589b4041BaE7fbE",
@@ -4845,9 +4921,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1955658,
+      "volume24hUsd": 1447238,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x93b346b6BC2548dA6A1E7d98E9a421B42541425b",
@@ -4863,9 +4939,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 422711,
+      "volume24hUsd": 877799,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x83A32F2818b6754F7d58af0e559fA9d3fA99ce13",
@@ -4880,19 +4956,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 416388,
+      "volume24hUsd": 423548,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          344974.1227143937,
-          385191.43970334,
-          417306.82708609046,
-          417027.9724612584,
-          420473.7071072748,
-          421399.51840531133,
-          427535.45944443607
+          412903.5116201519,
+          427978.56171031675,
+          416793.2665563121,
+          417977.2903109888,
+          416233.7110052579,
+          418187.69774036185,
+          418806.9668103744
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -4914,9 +4990,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 3219135,
+      "volume24hUsd": 9437485,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x99F40b01BA9C469193B360f72740E416B17Ac332",
@@ -4933,9 +5009,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 27342,
+      "volume24hUsd": 82050,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x4e352cF164E64ADCBad318C3a1e222E9EBa4Ce42",
@@ -4952,9 +5028,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 369.94,
+      "volume24hUsd": 741.92,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x80A77a372c1e12AcCdA84299492f404902E2DA67",
@@ -4969,19 +5045,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 164752,
+      "volume24hUsd": 2726316,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1350866.8815699073,
-          880553.5031257289,
-          1551988.0085558002,
-          562433.5785650526,
-          1078716.9030291282,
-          423788.47545531404,
-          1109788.0850676638
+          176105.85437665824,
+          341491.9835089557,
+          980003.4512275938,
+          4183354.263030856,
+          2454132.4279495836,
+          3112520.420549762,
+          4816952.552370809
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5000,19 +5076,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2579410,
+      "volume24hUsd": 2182726,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3092801.847918716,
-          2801428.6262442274,
-          3699742.087924802,
-          1191705.3298237382,
-          2502011.1087447503,
-          1125999.3680666725,
-          1887778.5401728647
+          2753111.430580556,
+          2508455.439244487,
+          2354516.170110887,
+          5474957.21198219,
+          3645063.7026647786,
+          3135329.1112733744,
+          6132863.8900443725
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5032,9 +5108,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 146.87,
+      "volume24hUsd": 136.16,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x374c5FB7979d5fDBAAd2d95409e235e5CBdfD43C",
@@ -5049,19 +5125,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 218857,
+      "volume24hUsd": 153156,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          138802.00606837973,
-          281991.85311533767,
-          1192721.940775853,
-          343985.2740723913,
-          243984.16361553126,
-          2588802.2805822794,
-          281776.4721291858
+          240346.0046680962,
+          641915.4272874035,
+          189871.65286056034,
+          1257108.9099896557,
+          1581090.0984239818,
+          844145.1386711003,
+          191122.4085915135
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5081,9 +5157,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 48176,
+      "volume24hUsd": 51356,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x40BD670A58238e6E230c430BBb5cE6ec0d40df48",
@@ -5098,19 +5174,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 8959342,
+      "volume24hUsd": 26073844,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          20877336.36128259,
-          12482429.470783077,
-          11319184.06309912,
-          9151599.916315805,
-          10009239.524848953,
-          6366959.9570597345,
-          8186395.61712985
+          10254201.346750794,
+          11594452.991868863,
+          7896085.503220272,
+          36900556.17661455,
+          26056110.9179091,
+          25106677.978767864,
+          21939131.61032733
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5123,13 +5199,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x5621737f42dae558b81269fcb9e9e70c19aa6b35",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 179896,
+      "volume24hUsd": 418985,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          249600.8089117192,
+          281127.86823310313,
+          412373.1804951882,
+          670475.3055323303,
+          546074.6507762624,
+          401881.7683750278,
+          990186.9602030698
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0xAE2f842EF90C0d5213259Ab82639D5BBF649b08E",
@@ -5144,19 +5236,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 6121387,
+      "volume24hUsd": 5227923,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2869284.6766409352,
-          2088541.9862146454,
-          2641599.5422649425,
-          1343361.7860147213,
-          3440065.9532064013,
-          893396.2601314828,
-          1310165.4515933623
+          9331823.76496464,
+          3444052.4957976784,
+          1908626.0370680266,
+          7999870.73550668,
+          3760002.9218678097,
+          4035462.229858662,
+          6195134.3582508005
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5176,9 +5268,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 867.5,
+      "volume24hUsd": 7293.11,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x88a269Df8fe7F53E590c561954C52FCCC8EC0cFB",
@@ -5193,19 +5285,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 344416,
+      "volume24hUsd": 402768,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          166927.20755490332,
-          136811.40048301624,
-          227832.23058943555,
-          336845.74376951926,
-          352701.98567527864,
-          348862.06690802233,
-          398079.65074095293
+          380653.6048044222,
+          367240.4654458501,
+          360126.00433437736,
+          533203.9186369182,
+          447119.66352075705,
+          248044.3209833874,
+          387473.9686485221
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5222,9 +5314,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 85159,
+      "volume24hUsd": 333724,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xc845b2894dBddd03858fd2D643B4eF725fE0849d",
@@ -5239,19 +5331,48 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 13880402,
+      "volume24hUsd": 14061193,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          79717184.12523855,
-          27138645.99813239,
-          19418306.984328587,
-          9203228.371490115,
-          16797235.647623677,
-          4812088.364234623,
-          8194451.637316832
+          16448088.740824692,
+          15821037.353671484,
+          10995969.873637144,
+          21188731.66509694,
+          19354600.029707763,
+          9850798.967057524,
+          12654134.664296
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
+    },
+    {
+      "address": "0xf0cb2dc0db5e6c66B9a70Ac27B06b878da017028",
+      "symbol": "OHM",
+      "name": "Olympus",
+      "decimals": 9,
+      "category": "Other",
+      "logoURI": "/api/token-logo?chainId=42161&address=0xf0cb2dc0db5e6c66b9a70ac27b06b878da017028",
+      "verified": true,
+      "sources": [
+        "coingecko"
+      ],
+      "volume24hUsd": 225684,
+      "volumeSource": "coingecko",
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          394568.25092937454,
+          405685.4576268663,
+          301854.7058658785,
+          1274499.950175732,
+          835755.5937990196,
+          1108296.1178825665,
+          293006.4082593082
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5270,19 +5391,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2053904,
+      "volume24hUsd": 712246,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          884750.694505392,
-          895626.1431957475,
-          1331480.5376413288,
-          632597.8784313462,
-          640109.740280644,
-          556704.6653061196,
-          1125711.141687858
+          894865.5311143684,
+          1808732.0184058396,
+          1286446.5572093658,
+          1107265.306934659,
+          921882.2040738248,
+          1225062.6366208557,
+          665611.8757671515
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5301,19 +5422,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1859003,
+      "volume24hUsd": 1288467,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2387831.2169900057,
-          2291229.5652940045,
-          2092717.8861763678,
-          1510481.1910341878,
-          1776153.1162240463,
-          1120312.3510038233,
-          1069104.4900536796
+          3394787.115755682,
+          1514088.1782584093,
+          1584221.6159681308,
+          3801205.6376021868,
+          2832445.275358613,
+          1717546.3901611122,
+          946167.2913419035
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5328,21 +5449,23 @@
       "logoURI": "/api/token-logo?chainId=42161&address=0xf7d4e7273e5015c96728a6b02f31c505ee184603",
       "verified": true,
       "sources": [
-        "coingecko"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 2744440,
+      "volume24hUsd": 3368927,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          262720.21602199133,
-          199021.01171101208,
-          698937.6784495723,
-          295202.81687986373,
-          1211885.4432692756,
-          577596.1695955037,
-          1835778.8065393001
+          5817633.73845288,
+          2312823.556004449,
+          3966971.376922175,
+          14871184.221246663,
+          2960490.9956871117,
+          6019511.763190316,
+          2108132.468601808
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5363,9 +5486,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 41471469,
+      "volume24hUsd": 31520288,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x25d887Ce7a35172C62FeBFD67a1856F20FaEbB00",
@@ -5380,19 +5503,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 302460838,
+      "volume24hUsd": 594436282,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          387203020.7880425,
-          319434260.770174,
-          353599753.34064317,
-          246261212.4589416,
-          297250168.5685857,
-          178981217.07354504,
-          285135202.64179343
+          298170223.7721125,
+          425714877.6507563,
+          260189727.6105907,
+          703464704.9487271,
+          483132801.90329033,
+          728638031.8756838,
+          778014582.8286668
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5413,9 +5536,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 21696,
+      "volume24hUsd": 93807,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x1Ac765B5BEa23184802C7d2d497f7c33f1444A9e",
@@ -5424,29 +5547,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x1ac765b5bea23184802c7d2d497f7c33f1444a9e",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 344823,
+      "volume24hUsd": 35386,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          346301.244651522,
-          347509.03189794184,
-          333179.5309562219,
-          320187.91923483444,
-          322339.0917764749,
-          361436.09006556735,
-          347167.5928683416
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x965772e0E9c84b6f359c8597C891108DcF1c5B1A",
@@ -5455,13 +5562,16 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0x965772e0e9c84b6f359c8597c891108dcf1c5b1a",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "arbitrumBridge",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 130.6,
+      "volume24hUsd": 10.53,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x764A726d9ceD0433A8D7643335919dEb03a9a935",
@@ -5474,9 +5584,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 34297,
+      "volume24hUsd": 67452,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xdA0a57B710768ae17941a9Fa33f8B720c8bD9ddD",
@@ -5492,9 +5602,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 771257,
+      "volume24hUsd": 721632,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x51fC0f6660482Ea73330E414eFd7808811a57Fa2",
@@ -5508,12 +5618,11 @@
         "curated",
         "arbitrumBridge",
         "coingecko",
-        "oneinch",
-        "defillama"
+        "oneinch"
       ],
-      "volume24hUsd": 257.74,
+      "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x46850aD61C2B7d64d08c9C754F45254596696984",
@@ -5529,9 +5638,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 65378932,
+      "volume24hUsd": 45758766,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xa753A7395cAe905Cd615Da0B82A53E0560f250af",
@@ -5546,19 +5655,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1799274,
+      "volume24hUsd": 2595912,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3036763.2127307723,
-          2291859.97209522,
-          3889730.5963829514,
-          1050844.3144161252,
-          1996316.576217379,
-          686977.8660158732,
-          1247768.0843203824
+          1803436.6807934702,
+          1374253.9876336204,
+          924077.805553338,
+          1842653.855386958,
+          1985895.7196219026,
+          1280371.5847163503,
+          3999906.056149295
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5578,9 +5687,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 11010287,
+      "volume24hUsd": 9140468,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x3fde83D2D577f21f1c0F61c7a53f4F578F8D800F",
@@ -5595,19 +5704,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1182623,
+      "volume24hUsd": 439836,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2634659.5809152913,
-          3150267.2687445995,
-          3488627.354825035,
-          1624460.1679625695,
-          3420380.697641575,
-          297630.81813527853,
-          680097.3658808921
+          1107358.9075440157,
+          385243.31475973886,
+          505491.9763444121,
+          289990.8991151861,
+          253355.60845532976,
+          1081753.9975351898,
+          847572.7101254961
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5624,9 +5733,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 243624,
+      "volume24hUsd": 184570,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xb3619c2a4604273F465742a35FF3603FeEd54eBB",
@@ -5639,9 +5748,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 241885,
+      "volume24hUsd": 194533,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x1A0279b9Da7cabffF39bf978F3A6608C14A712c0",
@@ -5656,19 +5765,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 546277,
+      "volume24hUsd": 357910,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1755969.8617952443,
-          1431321.0446615482,
-          1034898.6381272468,
-          645297.2713615723,
-          1009313.3549834281,
-          238358.78306142843,
-          531532.6188698617
+          388084.3233220011,
+          587206.2488669585,
+          279149.69899021037,
+          327108.63626535673,
+          121034.31171832018,
+          513147.3895744286,
+          392242.4939056611
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5683,21 +5792,23 @@
       "logoURI": "/api/token-logo?chainId=42161&address=0x7e120a8ae6a6e14c13970adcf6fe8ad1df564900",
       "verified": true,
       "sources": [
-        "coingecko"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 439457,
+      "volume24hUsd": 366253,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1202304.8864363055,
-          624793.7761701307,
-          527750.8410089479,
-          158129.2378404839,
-          807550.361348326,
-          151758.10221599886,
-          305709.27631490864
+          418049.77350089175,
+          260540.1207007983,
+          383506.63620547537,
+          711804.3540725965,
+          465649.46000400785,
+          452847.85682207503,
+          569540.4080332703
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5716,19 +5827,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 465504,
+      "volume24hUsd": 310570,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1373234.0951401824,
-          867779.9164425397,
-          992547.8991694619,
-          471637.4288770053,
-          1209623.0128358775,
-          222981.24341880923,
-          522714.03402456443
+          441647.38976780843,
+          750839.1519474835,
+          117365.51564824882,
+          414319.15968432947,
+          112944.87783823042,
+          506221.937733554,
+          340944.64316050126
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5747,19 +5858,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1008542,
+      "volume24hUsd": 1024241,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1086672.8978132554,
-          659656.2426148787,
-          634809.7381098467,
-          755171.5188636729,
-          771082.5047126584,
-          790350.4954690024,
-          1412370.4176123023
+          604735.3810632869,
+          461852.68585417524,
+          450657.28289860365,
+          2487632.261126729,
+          1037285.4851473601,
+          4544213.036033761,
+          2489758.850089623
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5778,19 +5889,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2823596,
+      "volume24hUsd": 1974307,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3186844.7590466626,
-          804901.1451346782,
-          1514777.8468504245,
-          2251959.60667795,
-          1035466.1080903319,
-          2167164.234071002,
-          4253001.551088204
+          1392324.9065605924,
+          759041.3443157542,
+          786387.2645687966,
+          3568308.4387062085,
+          1336591.8969901928,
+          11243576.370251678,
+          6605747.267040457
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5807,9 +5918,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 430471,
+      "volume24hUsd": 303581,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x3082CC23568eA640225c2467653dB90e9250AaA0",
@@ -5825,9 +5936,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 10708.03,
+      "volume24hUsd": 7546.77,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xDAa61aa3D01ef52D71982b52B06dcC84479f8036",
@@ -5836,13 +5947,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0xdaa61aa3d01ef52d71982b52b06dcc84479f8036",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 2243687,
+      "volume24hUsd": 1131121,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          2068297.8746581718,
+          1006126.5214630195,
+          811299.7767042957,
+          1569839.2754239887,
+          3270637.3944402556,
+          2459926.3924926394,
+          1458326.4537306465
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0xEC70Dcb4A1EFa46b8F2D97C310C9c4790ba5ffA8",
@@ -5858,9 +5985,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 2086270,
+      "volume24hUsd": 2003534,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x76cE01F0Ef25AA66cC5F1E546a005e4A63B25609",
@@ -5869,13 +5996,29 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0x76ce01f0ef25aa66cc5f1e546a005e4a63b25609",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 7488186,
+      "volume24hUsd": 5611076,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          8695637.529750055,
+          1387019.080304475,
+          2847743.0458879652,
+          6097106.896925124,
+          9092452.77737089,
+          18966946.236311372,
+          1884151.704704204
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x716e5ACBf09813435112AD314fc7499203a0766f",
@@ -5888,9 +6031,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 981593,
+      "volume24hUsd": 318146,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xcA1942EdEB697A85AF98eF8C74C4910fe9587afB",
@@ -5905,19 +6048,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 5929757,
+      "volume24hUsd": 2032461,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          17982702.258757215,
-          10483965.903945506,
-          14676331.121349808,
-          1972933.5539503393,
-          18683019.79587887,
-          1104093.0120344795,
-          2093362.8014876607
+          5963906.619185569,
+          1579638.7040128973,
+          378606.54096526396,
+          970513.5103188553,
+          2346290.154381119,
+          2071255.252332276,
+          1048002.3124407711
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5930,27 +6073,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x485cb1ed5662a911eba7f8547eb9e253cf43b8ae",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "coingecko"
+        "curated"
       ],
-      "volume24hUsd": 448521,
+      "volume24hUsd": 250988,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          298481.38405572803,
-          605257.774312582,
-          809077.6896716629,
-          359864.4051991367,
-          393564.77125704015,
-          190631.92059907582,
-          294030.2051234747
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xe5e851b01DD3Eda24FDe709a407dB44555B6d1E0",
@@ -5965,19 +6094,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 8333257,
+      "volume24hUsd": 7248844,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          7005678.699661136,
-          7256106.029107288,
-          7093128.123929804,
-          8536259.140760215,
-          8681257.15048067,
-          11862452.636337461,
-          9096537.134055719
+          7773973.073839737,
+          7794593.734848462,
+          7191809.420107661,
+          8306948.861919898,
+          7491598.846330248,
+          7975235.114238852,
+          7339067.555957952
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -5996,19 +6125,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 501769,
+      "volume24hUsd": 865838,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1910020.6598370872,
-          1887075.8594353166,
-          1876854.187181848,
-          402593.9389161841,
-          1906742.7623793422,
-          205947.00858031417,
-          375644.3728731913
+          525588.0336386114,
+          208334.94007158998,
+          166262.10956532194,
+          653053.2257280644,
+          394198.457010089,
+          1028448.0056366352,
+          691319.3603406626
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6021,13 +6150,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x798b5967a0debe6ed3dc16aa36d5cecda1e19f93",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 1466301,
+      "volume24hUsd": 320445,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          1414482.6502416753,
+          414212.80015633797,
+          302955.41471596766,
+          941793.6518469945,
+          380264.5525101963,
+          353859.9404705057,
+          193964.22899754927
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0xe649e6a1F2afc63ca268C2363691ceCAF75CF47C",
@@ -6042,19 +6187,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2756824,
+      "volume24hUsd": 2867634,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1950415.432463476,
-          1598389.5140998322,
-          2273609.29489053,
-          1340146.218884088,
-          1660934.0076888562,
-          1610897.568384746,
-          1738137.084549818
+          3041480.369008226,
+          1556437.456221056,
+          2192908.0547997714,
+          3858627.423569421,
+          3770785.966063159,
+          4179067.9089642838,
+          2807022.1085898974
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6073,19 +6218,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2005769,
+      "volume24hUsd": 795356,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1025905.7033255559,
-          408778.24168132234,
-          483456.0530826719,
-          929014.8343398189,
-          1369615.6691604522,
-          325257.342901491,
-          1778427.1076600915
+          1414601.480018068,
+          540092.9469996385,
+          239060.78144506278,
+          136573.13327538915,
+          414019.58070416853,
+          1171304.3861241508,
+          1038159.3240146338
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6098,29 +6243,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0xb65f3005ab2aeede3707f56223c7c45f68cca008",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 594989,
+      "volume24hUsd": 311365,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          577355.4982636946,
-          472413.34021819296,
-          673757.0432687454,
-          874457.8166717459,
-          837386.5767545459,
-          272449.65719262086,
-          398844.2824477397
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x0EE2b4C14e7d3016db60A25241D656A7CFb1d12b",
@@ -6135,19 +6264,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 776963,
+      "volume24hUsd": 355354,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          818220.1803589269,
-          979415.2024055822,
-          1716084.1408027774,
-          871279.8654952168,
-          1611515.1131123542,
-          148758.48181464357,
-          561279.2430878766
+          798521.8038952106,
+          1411692.3481350462,
+          817536.9231668889,
+          694716.613082184,
+          218707.2132225102,
+          944803.6983407303,
+          274334.340963957
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6164,9 +6293,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 326493,
+      "volume24hUsd": 341942,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x10FE806857055D3b5ae00d2EAbAFd3e61F0E89aA",
@@ -6181,19 +6310,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1565427,
+      "volume24hUsd": 2349722,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2371665.4936648128,
-          1471765.4987491593,
-          2565866.2749184477,
-          1095125.6262190607,
-          2428469.5884823888,
-          498003.45825921535,
-          842323.2810161231
+          1672914.042834346,
+          939669.5667639244,
+          416385.3100706279,
+          3914373.858166083,
+          1265249.9832510331,
+          2401377.5241189906,
+          1494016.7293357183
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6212,19 +6341,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 8116188,
+      "volume24hUsd": 4302594,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5975256.355836549,
-          3630481.859978689,
-          3450089.4047839646,
-          11659250.660501603,
-          6082801.594092549,
-          2582009.488263931,
-          9191634.267494887
+          5945889.716037945,
+          1964128.134604827,
+          1712160.6035430504,
+          2600235.2030032016,
+          1063030.2478102534,
+          10766347.778743677,
+          5203599.455920322
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6243,19 +6372,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2297398,
+      "volume24hUsd": 1616245,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1915648.986326421,
-          2087840.1947496615,
-          2199268.3099656315,
-          4522830.312055221,
-          2016874.2130393046,
-          685359.8843994748,
-          2336442.861494794
+          1789693.9723452884,
+          640001.9293824036,
+          230442.20127271872,
+          126915.28878591531,
+          161925.84409493493,
+          3852161.14045856,
+          2734495.2142929756
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6274,19 +6403,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 20389939,
+      "volume24hUsd": 17552219,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          21776880.064440932,
-          3753356.932881068,
-          8887883.013807634,
-          14941762.408301068,
-          13700760.523510212,
-          4142318.384747297,
-          9235334.431836236
+          20715441.54139218,
+          8193867.858915001,
+          6010705.041311773,
+          17521884.937479876,
+          10491501.763268882,
+          12882566.424404062,
+          8105441.7708762875
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6299,29 +6428,13 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0xee0a242f28034fce0bdfac33c0ad2a58ec35fd38",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 212251,
+      "volume24hUsd": 59391,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          215000.21446706733,
-          198229.22106853002,
-          182173.01039041142,
-          171676.08917305985,
-          164644.9260349885,
-          141564.5380730304,
-          159234.63678939056
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xB766039cc6DB368759C1E56B79AFfE831d0Cc507",
@@ -6338,9 +6451,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 886555,
+      "volume24hUsd": 737851,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6760E0064Eee21c89C21F6C00b752E37CB1cD6De",
@@ -6355,19 +6468,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2085773,
+      "volume24hUsd": 1677116,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5026761.62410761,
-          980108.2392004373,
-          4599037.654025935,
-          1717257.8889388782,
-          4550504.454690033,
-          319934.3470107048,
-          1402759.670604302
+          2766685.433960919,
+          1611216.4723495934,
+          567635.3723385893,
+          2860723.880572324,
+          1556211.073462565,
+          2707258.973716711,
+          1402841.1952667972
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6387,9 +6500,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 3733.71,
+      "volume24hUsd": 34603,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x8c61758C719780D62d17470ec94362433bdFD8D5",
@@ -6404,19 +6517,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3665977,
+      "volume24hUsd": 1861324,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2413953.1658530645,
-          2951311.082229409,
-          4113033.3381484356,
-          919320.2641013884,
-          3725420.10474426,
-          221665.54789942448,
-          869113.2509020097
+          3778709.0803172835,
+          2183566.682645175,
+          1108906.8290011822,
+          1351228.7046782267,
+          1836609.69393624,
+          2610339.2480693767,
+          2126682.7104177484
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6435,19 +6548,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 6405175,
+      "volume24hUsd": 3765534,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          9372438.00654821,
-          6121437.459609529,
-          10067287.440710677,
-          9342945.798669316,
-          12092224.528412769,
-          3593506.842738963,
-          7217981.1987557085
+          4852241.269444262,
+          2408937.5985214254,
+          1011052.8059901601,
+          4547625.330072873,
+          1922952.73135458,
+          8676476.060727788,
+          1049798.9658188156
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6460,27 +6573,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x124a2c80686d84a11b20f11c271137f2e192dd98",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "coingecko"
+        "curated"
       ],
-      "volume24hUsd": 10755467,
+      "volume24hUsd": 19999181,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          5058847.402935322,
-          15380365.333365895,
-          49488667.446284965,
-          1312041.2232547712,
-          42215007.200668134,
-          121547.93349074518,
-          138588.53610744324
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x99e46324f2DBEdDFf40C6CCB1c10434b3C0cffD7",
@@ -6489,13 +6588,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x99e46324f2dbeddff40c6ccb1c10434b3c0cffd7",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 5728021,
+      "volume24hUsd": 1286391,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          7354750.512288124,
+          16437444.559910148,
+          4854433.696298749,
+          452701.7006883898,
+          2468750.6054703197,
+          2901522.0286354525,
+          1308336.4457924222
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x8E4Ad4Ee23d909AEfcC50A93fF367C36881C6fc0",
@@ -6504,13 +6619,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x8e4ad4ee23d909aefcc50a93ff367c36881c6fc0",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 1096698,
+      "volume24hUsd": 527239,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          905484.5055752714,
+          638220.762851256,
+          534785.8532282495,
+          723581.6309131862,
+          472123.7135442572,
+          461634.0842388973,
+          221946.6703845269
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x5181b7Dd097B42d7787ee78Efab86f43D4E12f44",
@@ -6525,19 +6656,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1377154,
+      "volume24hUsd": 1246153,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5903070.791880501,
-          3268583.936183826,
-          5073476.727181865,
-          1183532.332117711,
-          5159662.231236386,
-          123550.80318869613,
-          594516.8047592639
+          1319594.8171495264,
+          1833584.6188468959,
+          789161.5847176189,
+          833987.5837773563,
+          860936.9390531733,
+          3917186.89694919,
+          687857.1602565625
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6556,19 +6687,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 910102,
+      "volume24hUsd": 951641,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1461082.5853153686,
-          1166346.3814462821,
-          992004.5738633714,
-          694396.3597748143,
-          1652966.4476290767,
-          117798.4043767979,
-          620196.815502023
+          904962.7375296493,
+          1065945.1564794073,
+          262028.19950149723,
+          542544.9737804489,
+          734341.8557395687,
+          1305953.9240438342,
+          433383.51012570556
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6581,29 +6712,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x0e24eadee70cbaaf5c5c6b395c68b87344180e5a",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 191903,
+      "volume24hUsd": 1211111,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          2395936.477825668,
-          2514673.7815603185,
-          122766.25460663823,
-          537330.1225863991,
-          167931.59752171722,
-          323409.4674669334,
-          140955.82395663805
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xCa5Ca9083702c56b481D1eec86F1776FDbd2e594",
@@ -6619,9 +6734,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2267525,
+      "volume24hUsd": 3087369,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x04586DC15d791a9bc918f7183f0F1a3d490773C3",
@@ -6634,9 +6749,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 96697,
+      "volume24hUsd": 384620,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xf1d1BA0fC7829648906657e75436E45662586EBC",
@@ -6649,9 +6764,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 334562,
+      "volume24hUsd": 238907,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x947f0803216092d13c9a5A27b8BaF66538699965",
@@ -6666,19 +6781,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1650219,
+      "volume24hUsd": 1909316,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5559633.255776843,
-          1656052.5068350865,
-          6376171.524850584,
-          2105608.34684528,
-          2626617.0422896347,
-          615645.9880621519,
-          1007348.4908867746
+          1765100.2017198608,
+          1242533.0728725765,
+          418861.8651598859,
+          1254266.015560805,
+          5802850.528767879,
+          1997972.8451572817,
+          760090.124915931
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6697,19 +6812,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2590956,
+      "volume24hUsd": 2144811,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1875862.8990774495,
-          677311.6895963446,
-          763162.1665906793,
-          2304173.2393423673,
-          996709.5779781182,
-          685918.8299957786,
-          1621506.8185112386
+          1958741.1433561097,
+          257633.54848015323,
+          174528.44396448272,
+          834230.7910424565,
+          627319.1572694757,
+          2749460.758395662,
+          1049893.5736686569
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6722,29 +6837,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x5a313745bc19509ec7bc8b7e2937e9f0bf0e2dcc",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 402232,
+      "volume24hUsd": 366557,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          1145429.6611299561,
-          1373016.758437032,
-          1666347.167330914,
-          491861.7228723918,
-          1853309.7780297368,
-          138029.05238662072,
-          256516.02545726922
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x2F3842aEC3c1e3ee6B505b1d5a7F9B794989b6BD",
@@ -6753,29 +6852,13 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x2f3842aec3c1e3ee6b505b1d5a7f9b794989b6bd",
-      "verified": true,
+      "verified": false,
       "sources": [
-        "curated",
-        "coingecko",
-        "defillama"
+        "curated"
       ],
-      "volume24hUsd": 1172742,
+      "volume24hUsd": 634154,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
-      "admission": {
-        "rule": "single-source-volume",
-        "dailyVolumeUsd": [
-          798073.3222678998,
-          353470.40568725823,
-          192662.90999636514,
-          347113.78605341364,
-          377578.70017654035,
-          246978.55940534046,
-          1617412.9259501293
-        ],
-        "minDailyVolumeUsd": 100000,
-        "days": 7
-      }
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7bA4a00d54A07461D9DB2aEF539e91409943AdC9",
@@ -6788,9 +6871,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 870.88,
+      "volume24hUsd": 6880.87,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xFF0490bF1a58a4151D4D6EC6cb3d2959a561874c",
@@ -6806,9 +6889,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 35716,
+      "volume24hUsd": 57799,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0",
@@ -6821,9 +6904,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 33227,
+      "volume24hUsd": 2257350,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x9E758B8a98a42d612b3D38B66a22074DC03D7370",
@@ -6839,9 +6922,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 59389,
+      "volume24hUsd": 64980,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x61DBbBb552dc893ab3aAd09F289f811E67cEf285",
@@ -6857,9 +6940,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 1977.97,
+      "volume24hUsd": 709.09,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x31DbA3c96481FDe3CD81C2aaF51F2D8bf618C742",
@@ -6874,19 +6957,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2368355,
+      "volume24hUsd": 9470364,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3522029.4927388867,
-          3008222.9058886995,
-          3016010.993280635,
-          5939688.237800744,
-          9473376.527428819,
-          3565770.2622676636,
-          3068148.671242549
+          5770456.078721405,
+          9230220.206152208,
+          8401566.126568671,
+          3315594.2585553783,
+          3489081.2720227935,
+          3036322.018455676,
+          1827223.1873283603
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6906,9 +6989,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 106787,
+      "volume24hUsd": 189189,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x68fa48B1C2FE52b3D776E1953e0E782b5044Ce28",
@@ -6923,19 +7006,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 4891561,
+      "volume24hUsd": 6705335,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5700518.438408549,
-          5406899.850960796,
-          16589637.018013813,
-          1958535.8605090235,
-          5116629.236556992,
-          1504057.991093613,
-          2446668.1169308955
+          5884303.650696345,
+          4865844.961103928,
+          8151034.645601076,
+          10739760.425879177,
+          6279442.0984582435,
+          4868566.824116021,
+          2721486.539579869
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -6957,9 +7040,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 551402,
+      "volume24hUsd": 719995,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x90A2a4c76b5D8c0bc892A69EA28Aa775a8f2dD48",
@@ -6974,19 +7057,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3258404,
+      "volume24hUsd": 5224593,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          8205986.821917861,
-          4975497.617992267,
-          6709316.421570001,
-          2235208.6522423653,
-          4074137.9222565563,
-          1380370.0984652725,
-          1828747.9109482293
+          3696649.9362338823,
+          6543359.476869306,
+          5085818.517406495,
+          7813479.002475897,
+          6510968.92175806,
+          2922006.393247482,
+          3746272.075101406
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7007,9 +7090,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 1493495,
+      "volume24hUsd": 859932,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6694340fc020c5E6B96567843da2df01b2CE1eb6",
@@ -7025,9 +7108,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 28287,
+      "volume24hUsd": 8077.96,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x0B2b2B2076d95dda7817e785989fE353fe955ef9",
@@ -7043,9 +7126,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 5136088,
+      "volume24hUsd": 2208963,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x211Cc4DD073734dA055fbF44a2b4667d5E5fE5d2",
@@ -7061,9 +7144,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 4963822,
+      "volume24hUsd": 4419684,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xdDb46999F8891663a8F2828d25298f70416d7610",
@@ -7079,9 +7162,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 198789,
+      "volume24hUsd": 706245,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xd4d42F0b6DEF4CE0383636770eF773390d85c61A",
@@ -7099,9 +7182,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 3100203,
+      "volume24hUsd": 4827821,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x080F6AEd32Fc474DD5717105Dba5ea57268F46eb",
@@ -7116,19 +7199,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3366873,
+      "volume24hUsd": 3893737,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3191911.6634302614,
-          3478175.1964906356,
-          5283551.464114104,
-          4007112.7174104904,
-          3208763.088138847,
-          2878644.3209463586,
-          2865513.174788938
+          3358052.3625351083,
+          2808275.782425436,
+          3179913.462415079,
+          4658578.440768143,
+          5088336.95427314,
+          5374628.563470909,
+          4024641.1032552314
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7148,9 +7231,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 854856,
+      "volume24hUsd": 677713,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6c84a8f1c29108F47a79964b5Fe888D4f4D0dE40",
@@ -7159,13 +7242,29 @@
       "decimals": 18,
       "category": "Wrapped BTC",
       "logoURI": "/api/token-logo?chainId=42161&address=0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 7368323,
+      "volume24hUsd": 8144890,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          7186932.587661659,
+          7627276.981689442,
+          2528656.710246596,
+          61350910.176250085,
+          36577904.13497473,
+          39270648.876828246,
+          8686694.640238289
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x0419E8bfBBB2623728c3A6129090DA4Ff4e48113",
@@ -7199,9 +7298,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 138090,
+      "volume24hUsd": 637539,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x193f4A4a6ea24102F49b931DEeeb931f6E32405d",
@@ -7216,19 +7315,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 270361,
+      "volume24hUsd": 243731,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          326017.28755265265,
-          1107275.1638534474,
-          274707.8652420237,
-          294417.9801487542,
-          321143.1541405673,
-          254858.14788925278,
-          259413.1078156888
+          286900.790177879,
+          328615.1669929005,
+          297306.22115129506,
+          287010.7200820222,
+          272240.9102139479,
+          253407.45181691664,
+          238180.0172863462
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7245,9 +7344,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 196677,
+      "volume24hUsd": 95734,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xd58D345Fd9c82262E087d2D0607624B410D88242",
@@ -7263,9 +7362,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 5374959,
+      "volume24hUsd": 5609782,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x8aD3c73F833d3F9A523aB01476625F269aEB7Cf0",
@@ -7280,19 +7379,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 11063901,
+      "volume24hUsd": 15745154,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          10177044.612360071,
-          8620421.179086154,
-          11110168.589710576,
-          2695276.3972892957,
-          8068372.513097874,
-          1861597.8050167726,
-          5874671.161837046
+          10187515.723267734,
+          10504070.988758665,
+          4793860.469950774,
+          11694525.461064827,
+          10785500.06137451,
+          7776367.9218051275,
+          10106358.278501365
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7312,9 +7411,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1084.35,
+      "volume24hUsd": 10704.21,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xFa7F8980b0f1E64A2062791cc3b0871572f1F7f0",
@@ -7332,9 +7431,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 209871286,
+      "volume24hUsd": 348397166,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x0A1a1A107E45b7Ced86833863f482BC5f4ed82EF",
@@ -7350,9 +7449,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 17132.56,
+      "volume24hUsd": 3254774,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
@@ -7369,9 +7468,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 11790718273,
+      "volume24hUsd": 18888408016,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "core": true
     },
     {
@@ -7391,9 +7490,9 @@
         "trustwallet",
         "defillama"
       ],
-      "volume24hUsd": 1971648,
+      "volume24hUsd": 2152914,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34",
@@ -7409,9 +7508,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 38823913,
+      "volume24hUsd": 32907473,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x004B506865409877C9fA29bfb1ebA929984B9bbC",
@@ -7428,9 +7527,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 479846059,
+      "volume24hUsd": 367367859,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x59D9356E565Ab3A36dD77763Fc0d87fEaf85508C",
@@ -7446,9 +7545,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 14.14,
+      "volume24hUsd": 54.3,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6491c05A82219b8D1479057361ff1654749b876b",
@@ -7465,9 +7564,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 210201859,
+      "volume24hUsd": 539865964,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x26C358F7c5fEdB20a6ddEf108cD91Efb6B8Da0Cb",
@@ -7483,9 +7582,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 46653,
+      "volume24hUsd": 1299.26,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
@@ -7503,9 +7602,9 @@
         "trustwallet",
         "defillama"
       ],
-      "volume24hUsd": 71261104,
+      "volume24hUsd": 95302347,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "core": true
     },
     {
@@ -7521,19 +7620,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2358114,
+      "volume24hUsd": 2860999,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          3922504.3882690766,
-          5768876.1873237295,
-          6128307.802378208,
-          1047609.8862025082,
-          4485662.020219959,
-          776601.8975061578,
-          857089.8937949162
+          3145594.356303479,
+          3497725.012796097,
+          4507596.5054192245,
+          12035417.094486304,
+          3973439.049316201,
+          1439139.3927351618,
+          3767189.7989386125
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7552,19 +7651,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 26064495,
+      "volume24hUsd": 3817109,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2594895.566293199,
-          2321398.046234196,
-          2489487.14436531,
-          3609099.12888538,
-          2139246.214984135,
-          1491694.5027025754,
-          1883908.980149212
+          34995111.3683208,
+          41688668.277517386,
+          26813190.155886672,
+          15452323.905514004,
+          6499174.492306181,
+          13187106.247924335,
+          5668928.705001059
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7583,19 +7682,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 232583,
+      "volume24hUsd": 285415,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          392145.8021514683,
-          341220.511134636,
-          366561.2209633771,
-          455443.4109390824,
-          433043.0277657998,
-          340147.5347941472,
-          387208.7667690985
+          346766.19917298754,
+          540451.8282565457,
+          352691.6780803732,
+          590776.4635818019,
+          339435.0436292609,
+          486682.7034424567,
+          219876.86937758146
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7608,13 +7707,29 @@
       "decimals": 18,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0x6fbbbd8bfb1cd3986b1d05e7861a0f62f87db74b",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 5206103,
+      "volume24hUsd": 2548082,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          6049409.866619817,
+          4050414.0267077843,
+          2046345.2007465544,
+          6017738.650456569,
+          2122052.149458761,
+          2758459.064774033,
+          2196374.128596024
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0xB0fFa8000886e57F86dd5264b9582b2Ad87b2b91",
@@ -7630,27 +7745,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 9026625,
+      "volume24hUsd": 11592754,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
-    },
-    {
-      "address": "0xD089B4cb88Dacf4e27be869A00e9f7e2E3C18193",
-      "symbol": "waArbGHO",
-      "name": "Wrapped Aave Arbitrum GHO",
-      "decimals": 18,
-      "category": "Other",
-      "logoURI": "/api/token-logo?chainId=42161&address=0xd089b4cb88dacf4e27be869a00e9f7e2e3c18193",
-      "verified": true,
-      "sources": [
-        "curated",
-        "coingecko",
-        "oneinch",
-        "defillama"
-      ],
-      "volume24hUsd": 0,
-      "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x7F6501d3B98eE91f9b9535E4b0ac710Fb0f9e0bc",
@@ -7668,25 +7765,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
-    },
-    {
-      "address": "0xa6D12574eFB239FC1D2099732bd8b5dC6306897F",
-      "symbol": "waArbUSDT",
-      "name": "Wrapped Aave Arbitrum USDT",
-      "decimals": 6,
-      "category": "Other",
-      "logoURI": "/api/token-logo?chainId=42161&address=0xa6d12574efb239fc1d2099732bd8b5dc6306897f",
-      "verified": true,
-      "sources": [
-        "curated",
-        "coingecko",
-        "oneinch",
-        "defillama"
-      ],
-      "volume24hUsd": 0,
-      "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x4cE13a79f45C1Be00BdABD38B764aC28C082704E",
@@ -7702,27 +7781,38 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 9235.48,
-      "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
-    },
-    {
-      "address": "0xe98fc055c99DECD8Da0c111B090885d5d15C774E",
-      "symbol": "waArbwstETH",
-      "name": "Wrapped Aave Arbitrum wstETH",
-      "decimals": 18,
-      "category": "Other",
-      "logoURI": "/api/token-logo?chainId=42161&address=0xe98fc055c99decd8da0c111b090885d5d15c774e",
-      "verified": true,
-      "sources": [
-        "curated",
-        "coingecko",
-        "oneinch",
-        "defillama"
-      ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
+    },
+    {
+      "address": "0xdaD5623B32C81AeAa75478fcfe934e9e97018c58",
+      "symbol": "WBMNRX",
+      "name": "Wrapped Bitmine xStock",
+      "decimals": 18,
+      "category": "Stocks",
+      "logoURI": "/api/token-logo?chainId=42161&address=0xdad5623b32c81aeaa75478fcfe934e9e97018c58",
+      "verified": true,
+      "sources": [
+        "coingecko"
+      ],
+      "volume24hUsd": 302432,
+      "volumeSource": "coingecko",
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          185089.96530181094,
+          212352.05301130065,
+          178714.18305688704,
+          449403.6083366076,
+          635433.7482251767,
+          394585.0910994276,
+          102453.03349388907
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f",
@@ -7740,9 +7830,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 44983981,
+      "volume24hUsd": 61030532,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "core": true
     },
     {
@@ -7759,9 +7849,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 16229.63,
+      "volume24hUsd": 46776,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x0c3FF025AAcfA2670420F1D4CB593DD2a0A0383E",
@@ -7776,7 +7866,7 @@
       ],
       "volume24hUsd": 0,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
@@ -7795,9 +7885,9 @@
         "trustwallet",
         "defillama"
       ],
-      "volume24hUsd": 61288573,
+      "volume24hUsd": 77006326,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "core": true
     },
     {
@@ -7809,21 +7899,23 @@
       "logoURI": "/api/token-logo?chainId=42161&address=0x64445f0aecc51e94ad52d8ac56b7190e764e561a",
       "verified": true,
       "sources": [
-        "coingecko"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 277069,
+      "volume24hUsd": 262956,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          215812.00441854072,
-          314198.1366059338,
-          295684.56695122964,
-          155026.8144528919,
-          267094.2936775745,
-          128933.51926836261,
-          186254.59875194216
+          235496.4952708415,
+          163300.3785390541,
+          144457.9559692123,
+          494164.1553201745,
+          366452.52621948574,
+          504166.76698086655,
+          281122.61620164756
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7836,13 +7928,29 @@
       "decimals": 18,
       "category": "Stocks",
       "logoURI": "/api/token-logo?chainId=42161&address=0x1630f08370917e79df0b7572395a5e907508bbbc",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 636512,
+      "volume24hUsd": 637609,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          727998.5486799581,
+          708595.0409675001,
+          515361.1208545132,
+          425328.18679947156,
+          779842.4227915333,
+          304065.63521352457,
+          228806.68772187736
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0xD77B108d4f6cefaa0Cae9506A934e825BEccA46E",
@@ -7858,9 +7966,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 1470.36,
+      "volume24hUsd": 674.52,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x63Ad27614231767C8C489745B9145272De50D09b",
@@ -7873,9 +7981,38 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 220574,
+      "volume24hUsd": 275786,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
+    },
+    {
+      "address": "0x266E5923F6118F8b340cA5a23AE7f71897361476",
+      "symbol": "WMSTRX",
+      "name": "Wrapped MicroStrategy xStock",
+      "decimals": 18,
+      "category": "Stocks",
+      "logoURI": "/api/token-logo?chainId=42161&address=0x266e5923f6118f8b340ca5a23ae7f71897361476",
+      "verified": true,
+      "sources": [
+        "coingecko"
+      ],
+      "volume24hUsd": 663476,
+      "volumeSource": "coingecko",
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          425814.05166844063,
+          395759.371241043,
+          326896.893154037,
+          1317970.0048038943,
+          764359.3325644439,
+          563737.8109107749,
+          287179.87614711135
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0x93E62845C1DD5822EbC807ab71A5Fb750DecD15A",
@@ -7890,19 +8027,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3833205,
+      "volume24hUsd": 3597611,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          13726421.360973561,
-          10206922.547751274,
-          10006349.536474928,
-          6637748.11844208,
-          7145849.455752086,
-          756231.8552300058,
-          1691713.2188993644
+          3848579.616580511,
+          4061762.67687424,
+          2704714.075626977,
+          4744131.3768022815,
+          4553922.675804349,
+          1908427.9297706704,
+          1895751.9056112969
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7924,9 +8061,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 957460,
+      "volume24hUsd": 7220608,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x4C1AE29c159838fC1b224636E28E086EB69101f7",
@@ -7941,19 +8078,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 2196666,
+      "volume24hUsd": 3028824,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          6198081.658353168,
-          5725956.063126612,
-          6108429.219583896,
-          1334550.789843058,
-          2916245.4783220417,
-          380437.0178071465,
-          1001401.3865340323
+          2309725.7043362823,
+          1929793.032930034,
+          1378810.1865868699,
+          2074866.0068818207,
+          3556657.56949221,
+          1502591.4290415442,
+          845771.8383198541
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -7972,19 +8109,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1935865,
+      "volume24hUsd": 1958426,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          5364915.672102402,
-          4494094.204736905,
-          5830954.405592754,
-          2117095.4272659314,
-          3352511.4991129674,
-          194952.75039839547,
-          669568.5533049335
+          2241603.0776947187,
+          1994403.3907684046,
+          757964.0078131242,
+          2048897.07365456,
+          2764816.4270107765,
+          1088601.4533944947,
+          341679.9369209256
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -8004,9 +8141,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 243315,
+      "volume24hUsd": 1896539,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x43680aBF18cf54898Be84C6eF78237CFBD441883",
@@ -8021,19 +8158,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1728836,
+      "volume24hUsd": 4095888,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          2551396.4793868074,
-          2311976.176786722,
-          2919717.3233318054,
-          527806.1632561171,
-          1725296.412133425,
-          109306.06512083286,
-          237028.07515974852
+          1922539.5834373385,
+          1253122.193755022,
+          883003.1967231646,
+          1370009.9710126992,
+          1833492.1110120881,
+          518475.6973515641,
+          284747.23214643553
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -8053,9 +8190,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 4947300,
+      "volume24hUsd": 3021741,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x40461291347e1eCbb09499F3371D3f17f10d7159",
@@ -8071,9 +8208,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 3081702,
+      "volume24hUsd": 3013625,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xE333e7754a2DC1E020a162Ecab019254b9DaB653",
@@ -8082,13 +8219,29 @@
       "decimals": 6,
       "category": "Other",
       "logoURI": "/api/token-logo?chainId=42161&address=0xe333e7754a2dc1e020a162ecab019254b9dab653",
-      "verified": false,
+      "verified": true,
       "sources": [
-        "curated"
+        "curated",
+        "coingecko",
+        "defillama"
       ],
-      "volume24hUsd": 681281,
+      "volume24hUsd": 517908,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07",
+      "admission": {
+        "rule": "single-source-volume",
+        "dailyVolumeUsd": [
+          731498.9603799228,
+          822608.512427169,
+          762002.9764432857,
+          2199423.2065871856,
+          2374874.831189845,
+          2373468.7884688224,
+          924086.560625219
+        ],
+        "minDailyVolumeUsd": 100000,
+        "days": 7
+      }
     },
     {
       "address": "0xe80772Eaf6e2E18B651F160Bc9158b2A5caFCA65",
@@ -8101,9 +8254,9 @@
       "sources": [
         "curated"
       ],
-      "volume24hUsd": 946.09,
+      "volume24hUsd": 111.2,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xc1Eb7689147C81aC840d4FF0D298489fc7986d52",
@@ -8118,19 +8271,19 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 806737,
+      "volume24hUsd": 819523,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30",
+      "volumeFetchedAt": "2026-12-07",
       "admission": {
         "rule": "single-source-volume",
         "dailyVolumeUsd": [
-          1136988.032862361,
-          754446.1236398706,
-          980369.585987207,
-          977428.7135469291,
-          896216.1730956022,
-          978215.5594247679,
-          893814.0762139672
+          758347.776941888,
+          868778.2915544602,
+          1158386.5597395508,
+          1645347.5102354097,
+          2199823.359426377,
+          1287967.2786002075,
+          1217902.3081958757
         ],
         "minDailyVolumeUsd": 100000,
         "days": 7
@@ -8151,9 +8304,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 5533215,
+      "volume24hUsd": 6529487,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0xD4dD9e2F021BB459D5A5f6c24C12fE09c5D45553",
@@ -8169,9 +8322,9 @@
         "coingecko",
         "defillama"
       ],
-      "volume24hUsd": 1388297,
+      "volume24hUsd": 1002311,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     },
     {
       "address": "0x6985884C4392D348587B19cb9eAAf157F13271cd",
@@ -8188,9 +8341,9 @@
         "oneinch",
         "defillama"
       ],
-      "volume24hUsd": 47899393,
+      "volume24hUsd": 47874640,
       "volumeSource": "coingecko",
-      "volumeFetchedAt": "2026-11-30"
+      "volumeFetchedAt": "2026-12-07"
     }
   ]
 }
