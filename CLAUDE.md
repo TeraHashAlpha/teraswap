@@ -79,7 +79,7 @@ Major versions below; exact pins live only in `package.json` (Dependabot moves t
 - **Blockchain:** Solidity 0.8.28 / Foundry (`contracts/`, `contracts/order-engine/`); Chainlink feed registry per chain in `src/lib/chains/chainlink-feeds.ts`; contracts per chain in the state section below
 - **Keeper:** self-hosted Node process, one instance per chain (`contracts/order-engine/executor/executor.js:40-44`), tests via `node --test`
 - **Browser → server:** on-chain reads go through `/api/rpc` (Ethereum, Base, Arbitrum — `src/app/api/rpc/route.ts:20-27`), CoW Protocol through `/api/cow/*` (`src/lib/kv-rate-limiter.ts:47-48`); the CSP `connect-src` is `'self'` plus wallet hosts only (`csp-policy.js:12-13`) and the CI job `third-party-hosts` fails any other host (`.github/workflows/e2e.yml:93-99`)
-- **Monitoring:** Cloudflare Worker scheduler (ADR-003), GitHub Actions watchdog (`monitoring-watchdog.yml`), Telegram alerts (`@teraswap_monitor_bot` — `docs/Runbooks/MONITORING-ALERTS.md:17`), Sentry (`@sentry/nextjs`)
+- **Monitoring:** Cloudflare Worker scheduler (ADR-003), GitHub Actions watchdog (`monitoring-watchdog.yml`), Telegram alerts (`@teraswap_monitor_bot` — `docs/Runbooks/MONITORING-ALERTS.md:17`); no Sentry (removed 2026-12-08, `docs/security/SENTRY-STATUS.md`)
 - **Infra:** Vercel (`vercel.json`), Supabase, Cloudflare (DNS + Worker, `workers/`), GitHub Actions CI — Node 22 for the app jobs, Node 20 in `keeper-tests.yml`
 
 ---

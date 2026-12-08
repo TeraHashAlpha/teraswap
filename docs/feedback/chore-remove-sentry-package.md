@@ -165,3 +165,22 @@ sentry, error-report, error monitor/track, crash report, session replay, notifie
 
 No other visible "Sentry" anywhere in `src/` (the rest are code comments: `telemetry` in WalletConnect / keeper / log-route
 comments, none rendered).
+
+Owner answer (asked once, 2026-12-08): keep all four as they are. Second question in the same ask: CLAUDE.md's Stack line
+"Monitoring: ... Sentry (`@sentry/nextjs`)" was false after this branch; owner: fix it in commit 5, and if AGENTS.md
+mirrors it or carries a parity pin, update it with `node scripts/check-agents-parity.mjs --write`.
+
+## Commit 5 — docs
+
+- `docs/security/SENTRY-STATUS.md`: title and first section say the package was removed on 2026-12-08 (the guard's phrase
+  "Sentry sends nothing from production today" kept); "Why it was removed" keeps the 2026-11-06 measurement; "What keeps
+  it that way" names the new guard; "If Sentry is wanted later" is kept, and now also lists adding the package back.
+- `.env.example`: the `NEXT_PUBLIC_SENTRY_DSN` block (3 lines + blank) is gone. `.github/workflows/e2e.yml:129` still sets
+  the marker DSN for the capture build, as the goal says.
+- `csp-policy.js`: the comment now says Sentry is not installed. No CSP value changed: `security-headers.test.ts` and
+  `next-config-routes.test.ts` pass (38 tests across the three files with the guard).
+- `CLAUDE.md` Stack "Monitoring": "Sentry (`@sentry/nextjs`)" → "no Sentry (removed 2026-12-08,
+  `docs/security/SENTRY-STATUS.md`)". AGENTS.md has no Sentry line, but its line-1 `claude-md-sha256` pin hashes
+  CLAUDE.md: `check-agents-parity.mjs` exit 1 before, `--write` moved the pin `17c0795acff0c2b5` → `d1fdc01206392308` (first 16 hex), recheck exit 0.
+  `gen-claude-state.mjs --check`: "state block is current".
+- `scripts/e2e-third-party-hosts-ci.test.mjs` (reads e2e.yml's marker env): 17 passed under vitest.
