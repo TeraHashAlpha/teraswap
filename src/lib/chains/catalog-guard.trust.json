@@ -10048,6 +10048,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0xEd2138f9799fA07E9815b9d0FCD570A9a1cfa212",
+   "symbol": "AI",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "AI",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0x681A09A902D9C7445b3B1Ab282C38D60c72F1f09",
    "symbol": "AIKEK",
    "inTrustedList": true,
@@ -10138,6 +10148,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x011890cdDBD63AE7EDC0165a6eb2ACb4a31694BA",
+   "symbol": "AM",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "AM",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0xB2000000000000000000000d8Ce462E99ee7A47B",
    "symbol": "AMDC",
    "inTrustedList": true,
@@ -10178,6 +10198,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0xb20000000000000000000016e38FD364d271Ba28",
+   "symbol": "ANTC",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "ANTc",
+   "decimals": 8
+  },
+  {
+   "chainId": 8453,
    "address": "0xe67F39FbE8C24ef8b3542efED1eE9963cEFC1f2a",
    "symbol": "ANYONE",
    "inTrustedList": true,
@@ -10204,6 +10234,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "apyUSD",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0xB2798C409e58db6bE0998cD9bF8Ab8081BC949a4",
+   "symbol": "ARG",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "ARG",
    "decimals": 18
   },
   {
@@ -10325,6 +10365,16 @@
    "transferable": true,
    "onchainSymbol": "AVGOc",
    "decimals": 8
+  },
+  {
+   "chainId": 8453,
+   "address": "0x6Ffa94C13A938d39159Cf8847bA0E2Ff5071A25c",
+   "symbol": "AVL",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "AVL",
+   "decimals": 18
   },
   {
    "chainId": 8453,
@@ -10464,6 +10514,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "BELG",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0x4AC77502Bd0CB186fDBF49E57e963771BD1e2d94",
+   "symbol": "BENFICA",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "BENFICA",
    "decimals": 18
   },
   {
@@ -10615,6 +10675,16 @@
    "transferable": true,
    "onchainSymbol": "BRIUN",
    "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0x0000006238e3C7797Ae71827da303560bae1B125",
+   "symbol": "BRS",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "BRS",
+   "decimals": 6
   },
   {
    "chainId": 8453,
@@ -10895,6 +10965,16 @@
    "transferable": true,
    "onchainSymbol": "CP",
    "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0xB20000000000000000000019f6E7C675b73C2e4D",
+   "symbol": "CRCLC",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "CRCLc",
+   "decimals": 8
   },
   {
    "chainId": 8453,
@@ -11468,6 +11548,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0xeC133b2984F7E96cf578AbE78F532463C859981F",
+   "symbol": "GOZ",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "GOZ",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0x0C1dC73159e30c4b06170F2593D3118968a0DCa5",
    "symbol": "GPS",
    "inTrustedList": true,
@@ -11568,6 +11658,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0xb2000000000000000000006F944897540579D3f2",
+   "symbol": "HOODC",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "HOODc",
+   "decimals": 8
+  },
+  {
+   "chainId": 8453,
    "address": "0xc5102fE9359FD9a28f877a67E36B0F050d81a3CC",
    "symbol": "HOP",
    "inTrustedList": true,
@@ -11658,12 +11758,52 @@
   },
   {
    "chainId": 8453,
+   "address": "0x9f4c76F421f47b3C234f841F477897f1D895177D",
+   "symbol": "INFI",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "INFI",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0xB2000000000000000000004AFF16039bA04bdFBc",
+   "symbol": "INTCC",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "INTCc",
+   "decimals": 8
+  },
+  {
+   "chainId": 8453,
+   "address": "0x932Ad1cD4A30A34fFca266a85ff7B3e883F6D5e2",
+   "symbol": "INTER",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "INTER",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0xBCBAf311ceC8a4EAC0430193A528d9FF27ae38C1",
    "symbol": "IOTX",
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "IOTX",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0x40A4185740561D8aE61A56690B1Fc24eD2313b02",
+   "symbol": "ITA",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "ITA",
    "decimals": 18
   },
   {
@@ -12248,6 +12388,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x91870860D41d51263255d93aFCd6CB6a2C2d9CAB",
+   "symbol": "NAP",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "NAP",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0xE6bAA3Fedb5Dc88b2c59ba4812388Bb0906D19dB",
    "symbol": "NCT",
    "inTrustedList": false,
@@ -12415,6 +12565,16 @@
    "transferable": true,
    "onchainSymbol": "OGN",
    "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0x060cb087a9730E13aa191f31A6d86bFF8DfcdCC0",
+   "symbol": "OHM",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "OHM",
+   "decimals": 9
   },
   {
    "chainId": 8453,
@@ -12668,6 +12828,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x00A030340b89eEA5dAfeEbC1Da4fE76Db374996e",
+   "symbol": "POR",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "POR",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0x0FfebC403F2d3dd9EA5501ca03916E98967aCB2D",
    "symbol": "PORTAL",
    "inTrustedList": true,
@@ -12908,6 +13078,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x8d58C0C60B8D6b88Fa98B291a646dB34d0F98258",
+   "symbol": "RLUSD",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "RLUSD",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0xa53887F7e7c1bf5010b8627F1C1ba94fE7a5d6E0",
    "symbol": "RNBW",
    "inTrustedList": true,
@@ -12984,6 +13164,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "SAFA",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0x7f2f0f3DC03b621645D29B3Be369aCca9C8cDdBf",
+   "symbol": "SAM",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "SAM",
    "decimals": 18
   },
   {
@@ -13278,6 +13468,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x6751B1a8B117DD02a212E46F208079f0328E60E3",
+   "symbol": "SPAIN",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "SPAIN",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0xb2000000000000000000007b9fcbd005511aCBd5",
    "symbol": "SPCXC",
    "inTrustedList": true,
@@ -13295,6 +13495,16 @@
    "transferable": true,
    "onchainSymbol": "SPOT",
    "decimals": 9
+  },
+  {
+   "chainId": 8453,
+   "address": "0xBC338400BbCFb75C671c048b4fb9EA5FB2447b76",
+   "symbol": "SPURS",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "SPURS",
+   "decimals": 18
   },
   {
    "chainId": 8453,
@@ -13848,6 +14058,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x45020Ec5119A3FB54eBDFeFCC6674319C615d0AA",
+   "symbol": "VCF",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "VCF",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0xdCf5130274753c8050aB061B1a1DCbf583f5bFd0",
    "symbol": "VCNT",
    "inTrustedList": true,
@@ -13968,6 +14188,16 @@
   },
   {
    "chainId": 8453,
+   "address": "0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D",
+   "symbol": "WARS",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "wARS",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
    "address": "0x0555E30da8f98308EdB960aa94C0Db47230d2B9c",
    "symbol": "WBTC",
    "inTrustedList": true,
@@ -14024,6 +14254,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "WEXO",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0x0CEAC003B0d2479BebeC9f4b2EBAd0a803759bbf",
+   "symbol": "WFRAX",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "WFRAX",
    "decimals": 18
   },
   {
@@ -14184,6 +14424,16 @@
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "ZAMIC",
+   "decimals": 18
+  },
+  {
+   "chainId": 8453,
+   "address": "0xE205b4e7Ac03E3f7b2060C3EDf2171AA7126C0d5",
+   "symbol": "ZARU",
+   "inTrustedList": true,
+   "hasBytecode": true,
+   "transferable": true,
+   "onchainSymbol": "ZARU",
    "decimals": 18
   },
   {
@@ -14608,52 +14858,12 @@
   },
   {
    "chainId": 8453,
-   "address": "0x729F75Aff28c726e32403e80cef2aFb518CFbfa7",
-   "symbol": "waBasEURC",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waBasEURC",
-   "decimals": 6
-  },
-  {
-   "chainId": 8453,
-   "address": "0x88b1Cd4b430D95b406E382C3cDBaE54697a0286E",
-   "symbol": "waBasGHO",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waBasGHO",
-   "decimals": 18
-  },
-  {
-   "chainId": 8453,
-   "address": "0xC768c589647798a6EE01A91FdE98EF2ed046DBD6",
-   "symbol": "waBasUSDC",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waBasUSDC",
-   "decimals": 6
-  },
-  {
-   "chainId": 8453,
    "address": "0xe298b938631f750DD409fB18227C4a23dCdaab9b",
    "symbol": "waBasWETH",
    "inTrustedList": true,
    "hasBytecode": true,
    "transferable": true,
    "onchainSymbol": "waBasWETH",
-   "decimals": 18
-  },
-  {
-   "chainId": 8453,
-   "address": "0x0830820D1A9aa1554364752d6D8F55C836871B74",
-   "symbol": "waBaswstETH",
-   "inTrustedList": true,
-   "hasBytecode": true,
-   "transferable": true,
-   "onchainSymbol": "waBaswstETH",
    "decimals": 18
   },
   {
