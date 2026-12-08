@@ -44,3 +44,83 @@ under `NODE_ENV=production`:
 - `serverExternalPackages`: 22 entries (`amqplib`, `connect`, `dataloader`, `express`, `generic-pool` and 17 more)
 
 All of those go with the wrapper. `headers()`, `redirects()` and `rewrites()` do not change (evidence 2).
+
+## Commit 2 — lockfile
+
+Regenerated with `npm install --package-lock-only` (npm 10.9.9, Node v22.23.5); node_modules untouched by that step.
+Classified entry by entry against `origin/main:package-lock.json` (`packages` map):
+
+- **79 entries removed, 0 added, 0 with a changed `version`, `resolved` or `integrity`.**
+- Root entry: `dependencies` loses `@sentry/nextjs`.
+- npm 10 also dropped the `libc` field from the four `@next/swc-linux-*` entries (the known Node 22 npm artifact). It was
+  grafted back from origin/main, so those four entries are byte-identical to origin/main.
+- 48 entries gained only `"dev": true`, with the same version: with Sentry gone, only dev tooling still pulls them (Babel
+  via vitest/eslint tooling, browserslist, picomatch and others). No new code comes in. They are still listed with publish
+  dates (`npm view NAME time`, at the locked version), as the goal asks. All are older than 7 days; the newest is
+  brace-expansion 5.0.12, published 2026-09-14:
+
+| Package@version (locked, unchanged) | Field changed | Published |
+|---|---|---|
+| `@babel/code-frame@7.29.0` | `dev` | 2026-01-31 |
+| `@babel/compat-data@7.29.0` | `dev` | 2026-01-31 |
+| `@babel/core@7.29.6` | `dev` | 2026-05-25 |
+| `semver@6.3.1` | `dev` | 2023-07-10 |
+| `@babel/generator@7.29.7` | `dev` | 2026-05-25 |
+| `@babel/helper-compilation-targets@7.28.6` | `dev` | 2026-01-12 |
+| `semver@6.3.1` | `dev` | 2023-07-10 |
+| `@babel/helper-globals@7.28.0` | `dev` | 2025-07-02 |
+| `@babel/helper-module-imports@7.28.6` | `dev` | 2026-01-12 |
+| `@babel/helper-module-transforms@7.28.6` | `dev` | 2026-01-12 |
+| `@babel/helper-string-parser@7.29.7` | `dev` | 2026-05-25 |
+| `@babel/helper-validator-identifier@7.29.7` | `dev` | 2026-05-25 |
+| `@babel/helper-validator-option@7.27.1` | `dev` | 2025-04-30 |
+| `@babel/helpers@7.29.2` | `dev` | 2026-03-16 |
+| `@babel/parser@7.29.7` | `dev` | 2026-05-25 |
+| `@babel/template@7.28.6` | `dev` | 2026-01-12 |
+| `@babel/traverse@7.29.0` | `dev` | 2026-01-31 |
+| `@babel/types@7.29.7` | `dev` | 2026-05-25 |
+| `@jridgewell/gen-mapping@0.3.13` | `dev` | 2025-08-12 |
+| `@jridgewell/remapping@2.3.5` | `dev` | 2025-08-12 |
+| `@jridgewell/resolve-uri@3.1.2` | `dev` | 2024-02-14 |
+| `@jridgewell/sourcemap-codec@1.5.5` | `dev` | 2025-08-12 |
+| `@jridgewell/trace-mapping@0.3.31` | `dev` | 2025-09-10 |
+| `@types/estree@1.0.8` | `dev` | 2025-06-06 |
+| `balanced-match@4.0.4` | `dev` | 2026-02-22 |
+| `brace-expansion@5.0.12` | `dev` | 2026-09-14 |
+| `browserslist@4.28.7` | `dev` | 2026-07-21 |
+| `convert-source-map@2.0.0` | `dev` | 2022-10-17 |
+| `electron-to-chromium@1.5.414` | `dev` | 2026-08-25 |
+| `escalade@3.2.0` | `dev` | 2024-08-29 |
+| `fdir@6.5.0` | `dev` | 2025-08-14 |
+| `find-up@5.0.0` | `dev` | 2020-08-11 |
+| `fsevents@2.3.3` | `dev` | 2023-08-21 |
+| `gensync@1.0.0-beta.2` | `dev` | 2020-10-27 |
+| `isexe@2.0.0` | `dev` | 2017-03-23 |
+| `jsesc@3.1.0` | `dev` | 2024-12-11 |
+| `json5@2.2.3` | `dev` | 2022-12-31 |
+| `locate-path@6.0.0` | `dev` | 2020-08-10 |
+| `lru-cache@5.1.1` | `dev` | 2018-11-21 |
+| `magic-string@0.30.21` | `dev` | 2025-10-24 |
+| `node-releases@2.0.51` | `dev` | 2026-07-09 |
+| `p-limit@3.1.0` | `dev` | 2020-11-25 |
+| `p-locate@5.0.0` | `dev` | 2020-08-10 |
+| `picomatch@4.0.7` | `dev` | 2026-08-24 |
+| `update-browserslist-db@1.2.3` | `dev` | 2025-12-16 |
+| `which@2.0.2` | `dev` | 2019-11-18 |
+| `yallist@3.1.1` | `dev` | 2019-09-30 |
+| `yocto-queue@0.1.0` | `dev` | 2020-11-24 |
+
+`semver@6.3.1` appears twice (`@babel/core/node_modules/semver` and `@babel/helper-compilation-targets/node_modules/semver`).
+
+Removed (79): 25 `@sentry/*` (9 of them `@sentry/cli*`), 8 `@opentelemetry/*`, `rollup` + 25 `@rollup/rollup-*`
+platform binaries + `@rollup/plugin-commonjs` + `@rollup/pluginutils`, `glob@13.0.7` (its nested
+`minimatch@10.2.5`), `path-scurry` (+ nested lru-cache 11.3.5), `minipass`, `import-in-the-middle` (+ nested
+es-module-lexer), `require-in-the-middle`, `cjs-module-lexer`, `module-details-from-path`, `dotenv`, `progress`,
+`proxy-from-env`, `stacktrace-parser`, `type-fest@0.7.1`, `commondir`, `estree-walker@2.0.2`, `is-reference`.
+
+`npm ci` on the new lockfile: exit 0, 896 packages added (origin/main's lockfile: 944; most of the 79 are optional platform binaries
+never installed on macOS); `node_modules/@sentry` absent.
+
+Note for the Architect: `package.json` `overrides.glob: "13.0.7"` now pins a package nothing in the tree uses (glob was
+only pulled by `@sentry/bundler-plugins`). Left as is: the goal forbids touching any other dependency.
+
