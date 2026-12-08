@@ -10,13 +10,14 @@ Base: origin/main `e3a45a74` (PR #763). Worktree `~/ts-worktrees/remove-sentry-p
 
 ## Checklist
 
-- [ ] 1. Remove the package (package.json, next.config.js, the three `sentry.*.config.ts`, global-error.tsx) + headers proof test
-- [ ] 2. Lockfile: only loses packages
-- [ ] 3. Guard: "Sentry is not installed"
-- [ ] 4. Visible text: the two docs lines + the global-error sentence; list every other mention, ask once
-- [ ] 5. Docs: SENTRY-STATUS.md, .env.example, csp-policy.js comment
-- [ ] 6. minimatch GHSA-g3hv-75wg-m249
-- [ ] Verify (once), FEEDBACK, push
+- [x] 1. Remove the package (package.json, next.config.js, the three `sentry.*.config.ts`, global-error.tsx) + headers proof test
+- [x] 2. Lockfile: only loses packages
+- [x] 3. Guard: "Sentry is not installed"
+- [x] 4. Visible text: the two docs lines + the global-error sentence; list every other mention, ask once
+- [x] 5. Docs: SENTRY-STATUS.md, .env.example, csp-policy.js comment
+- [x] 6. minimatch GHSA-g3hv-75wg-m249
+- [x] 7. `turbopack: {}` (found by the evidence-1 build, see below)
+- [x] Verify (once), FEEDBACK, push
 
 ## Reads beyond the goal's list
 
@@ -354,3 +355,55 @@ X-DNS-Prefetch-Control, COOP, CORP), `redirects()` = the apex → www 308, `rewr
 - After commit 1, and after commit 7 (with `turbopack: {}`): headers, redirects, rewrites deep-equal; 6 passed.
 - Mutant (`nosniff` → `nosniff-mutant`, `permanent: true` → `false`): headers() and redirects() fail (2 failed, 3 passed).
 - The same three under `TURBOPACK=auto` on origin/main equal the fixture too (commit 7 section).
+
+## Evidence 5 — the verify run
+
+One run of `scripts/agent-verify.sh` (no flags, as the goal says) on the last code commit
+**`1cabc4928df3e403caa296224953e0c35118f5dc`**, `node -v` = **v22.23.5** (`/opt/homebrew/opt/node@22/bin` first on PATH),
+started 2026-12-08T18:22:40Z.
+
+Load gate: the second field of `LC_ALL=C sysctl -n vm.loadavg`, compared as a number (`tr ',' '.'`, `LC_ALL=C awk '($2 + 0) < 10'`).
+Self-test first: `{ 15.66 3.00 3.00 }` → WAIT 15.66, `{ 9.5 20.00 20.00 }` → GO 9.5, `{ 15,66 3,00 3,00 }` → WAIT 15.66.
+The waiter needed two GO readings 30 s apart with no `agent-verify.sh` shell and no `codeql` process running: READY at
+2026-12-08T18:22:34Z (GO 5.12); load at start `{ 4.79 10.58 13.31 }`. Before it: `git worktree list --porcelain | wc -c`
+= 3771 (well under 16,384), no `e2e/category-chips/.harness`, clean tree.
+
+```
+=== EVIDENCE ===
+branch: chore/remove-sentry-package @ 1cabc492 (base origin/main @ 58762324)
+suite:       PASS 12642 tests passed, 0 failed, 603 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1291 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      SKIP not requested (--codeql)
+keeper:      SKIP not requested (--keeper)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...chore/remove-sentry-package
+RESULT: PASS
+=== END EVIDENCE ===
+```
+
+(`diff --stat origin/main...HEAD`: 21 files, +900 / -1384.) No red anywhere, so nothing to quote from `scripts/grok-dispatch.test.mjs`.
+
+**origin/main moved during the goal**: `e3a45a74` → `58762324` (PR #741, viem 2.57.17 → 2.58.8), changing `package.json`
+and `package-lock.json`, the same two files this branch changes. Not merged: the files overlap. `git merge-tree
+--write-tree HEAD origin/main` exit 0, no conflicts, so a merge would be textually clean. The merged lockfile was not run
+through `npm ci`, and the lockfile evidence above is against `e3a45a74`. The verify's base was `58762324`; lint-delta
+uses the merge-base `e3a45a74`.
+
+- Last code commit: `1cabc4928df3e403caa296224953e0c35118f5dc`. Docs commit: this file's last edit; its SHA is in the push report.
+- Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...chore/remove-sentry-package
+- **NOT verified:** CI (not polled; the owner reads it); CodeQL and keeper (not requested, the goal runs the plain verify);
+  the e2e `third-party-hosts` capture and its bundle-marker check (CI only; locally the marker build shows 0 marker hits);
+  a Vercel deployment build; the merged state with origin/main `58762324`; that the Sentry project receives no events (it
+  never could: the DSN was never in the bundle); whether `.map` files reached `.next/static` BEFORE (see commit 7).
+
+Not changed, for the Architect:
+- `package.json` `overrides` `"glob": "13.0.7"` and `"minimatch@10.2.5": {...}` now match nothing (dormant).
+- The audit gate still asks to delete the `elliptic` GHSA-848j-6mx2-7j84 entry (also on origin/main).
+- CLAUDE.md "audit-allowlist.json holds 6 entries": 3 now.
+- Old docs still describe Sentry as part of the stack: `TERASWAP-EXECUTION-PLAN.md:57,909,929,932` and
+  `SPRINT4-AUDIT-BRIEF.md:92` (history), plus `docs/feedback/fix-privacy-no-usage-tracking.md:103`, which names the
+  old guard file.
