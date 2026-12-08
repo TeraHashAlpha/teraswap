@@ -47,17 +47,29 @@ export function isWeakSecret(value: string): boolean {
  * latency to every admin/monitor call with no security gain.
  *
  * [goal 143 §4 / A110 P-6] A weak expected secret ({@link isWeakSecret}) refuses every token, as an unset one does.
+ * [goal 143 §5 / A85 SEC-16, A110 P-7] The token comes from the Authorization header only, never from a URL.
  *
  * @param authHeader  The raw Authorization header value (e.g., "Bearer abc123")
  * @param expectedSecret  The expected secret (from env var, through {@link configuredSecret})
  * @returns true if the Bearer token matches the expected secret
  */
 export function verifyBearerToken(authHeader: string | null, expectedSecret: string): boolean {
-  if (!authHeader || !expectedSecret || isWeakSecret(expectedSecret)) return false
+  if (!authHeader) return false
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : ''
-  if (!token) return false
+  return secretMatches(token, expectedSecret)
+}
+
+/**
+ * [goal 143 §5 / A85 SEC-16, A110 P-7] THE comparison of a presented secret with a configured one: every route
+ * compares through here (verifyBearerToken, and safeCompare in validation.ts, which used to short-circuit on a length
+ * mismatch and so leaked the secret's length). Both sides are MAC'd to 32 bytes first, so the time taken does not
+ * depend on where, or whether, the two differ, nor on their lengths. An empty presented value, or an unset or weak
+ * ({@link isWeakSecret}) configured one, is refused.
+ */
+export function secretMatches(presented: string, expectedSecret: string): boolean {
+  if (!presented || !expectedSecret || isWeakSecret(expectedSecret)) return false
   try {
-    const macA = createHmac('sha256', COMPARISON_KEY).update(token).digest()
+    const macA = createHmac('sha256', COMPARISON_KEY).update(presented).digest()
     const macB = createHmac('sha256', COMPARISON_KEY).update(expectedSecret).digest()
     return timingSafeEqual(macA, macB)
   } catch {

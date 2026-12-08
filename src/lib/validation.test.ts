@@ -248,7 +248,8 @@ describe('safeCompare', () => {
     expect(safeCompare(HELLO, WORLD)).toBe(false)
   })
 
-  it('returns false for different-length strings (short-circuit)', () => {
+  // [goal 143 §5] No longer a short-circuit: both sides are MAC'd first (auth.test.ts proves it with the crypto recorder).
+  it('returns false for different-length strings', () => {
     expect(safeCompare(`${HELLO}!`, HELLO)).toBe(false)
   })
 

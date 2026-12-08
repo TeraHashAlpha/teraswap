@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getSupabase } from '@/lib/supabase'
-import { safeCompare, isAllowedOrigin } from '@/lib/validation'
-import { configuredSecret } from '@/lib/auth'
+import { isAllowedOrigin } from '@/lib/validation'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { checkSourceHealthAlerts, type SourceHealthFinding } from '@/lib/source-health-monitor'
 import { registrySourceNames } from '@/lib/adapters'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
@@ -39,17 +39,13 @@ interface SwapEvent {
  * Advanced monitoring endpoint for the TeraSwap security dashboard.
  * Combines analytics data with security events, source health, and anomaly signals.
  *
- * Protected by API key: ?key=MONITOR_SECRET
+ * Protected by `Authorization: Bearer <MONITOR_SECRET>` (header only, never a URL parameter).
  */
 export async function GET(req: Request) {
   // Auth via Authorization header (never URL query params — those leak in logs/history)
-  const authHeader = req.headers.get('authorization')
-  const key = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
-  // [goal 143 §4] Unset or weak MONITOR_SECRET: '' → refused, logged once by NAME (configuredSecret).
-  const secret = configuredSecret('MONITOR_SECRET')
-
-  // API-CRITICAL-01: Timing-safe comparison prevents token brute-force
-  if (!secret || !key || !safeCompare(key, secret)) {
+  // API-CRITICAL-01 / [goal 143 §5, A85 SEC-16]: the shared constant-time check (no length short-circuit).
+  // [goal 143 §4] Unset or weak MONITOR_SECRET: refused, logged once by NAME (configuredSecret).
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_SECRET'))) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: corsHeaders(req) })
   }
 

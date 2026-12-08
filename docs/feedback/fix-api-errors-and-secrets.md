@@ -9,8 +9,8 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 - [x] 2. No internal error text in a response (SEC-7, P-11) + the error-message sweep
 - [x] 3. An unset secret answers like a wrong one (P-4)
 - [x] 4. A weak secret counts as unset (P-6)
-- [ ] 5. One constant-time comparison, header only (SEC-16, P-7)
-- [ ] Mutants: one route's raw message restored; 503 "not configured" restored; a 16-character secret accepted
+- [x] 5. One constant-time comparison, header only (SEC-16, P-7)
+- [x] Mutants: one route's raw message restored; 503 "not configured" restored; a 16-character secret accepted (all killed)
 - [ ] One `agent-verify.sh --codeql` on the last code commit, result here, docs-only commit, push
 
 ## Owner answers (asked once, 2026-12-08; they supersede the goal text)
@@ -87,3 +87,27 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   /api/monitor/status, which is public, and heartbeat/admin, which reads MONITOR_CRON_SECRET). Full suite: 12780 passed.
   On main, the quote §4 case let the weak token into the diagnostic: every outbound call hit the `fetch` stub
   (`rpcReachable: false` in its log); the socket guard was added after that run.
+- **C4 mutant** (on `c7c63ab9`): `MIN_SECRET_LENGTH = 16` (a 16-character secret accepted) → killed (19 failed: every
+  §4 route case, the log-once case, 5 auth.test cases, 1 validation.test case); file restored from git.
+- **C5** `secretMatches` (lib/auth.ts) is the one comparison: both sides HMAC'd under the per-process key, then
+  `timingSafeEqual` on 32 vs 32 bytes; `verifyBearerToken` parses the header and calls it; `safeCompare` delegates to
+  it (its `a.length !== b.length` return is gone; no route calls it now). health, monitor, monitor/alerts →
+  `verifyBearerToken(header, configuredSecret(NAME))`; health is Bearer only (`?token=` gets the public answer even
+  when right) and its hint names the header; `docs/RUNBOOKS.md` :108 and :318 curl with `-H "Authorization: Bearer
+  $HEALTH_TOKEN"` (owner answer 1). `?token=` callers searched before the change (repo, workers, workflows incl. the
+  daily health report, runbooks, scripts, e2e): only those two curl lines and the route's own hint. Cron Worker:
+  `workers/monitor-tick-cron/src/auth.ts` `bearerMatches` (unset or empty secret → refused; else HMAC-SHA256 under a
+  random per-isolate key via Web Crypto, full-length XOR compare); `/_cron/trigger` uses it. Tests:
+  health/route.auth.test.ts, secret-compare.sweep.test.ts (every route.ts: no safeCompare, no own timingSafeEqual but
+  the Telegram webhook, the 8 NAMES only through configuredSecret into verifyBearerToken, no credential from the query
+  but oracle-coverage's ERC-20 `token`; planted breaches caught; exceptions must stay real), auth.test.ts (safeCompare
+  MACs both sides for shorter/longer values), monitor-tick-cron-worker.test.ts (Worker loaded by a computed path; fetch
+  stubbed). Failing first on `045f0e91`: 9 C5 tests fail (health ×3, sweep ×2, auth ×1, Worker ×3: "Bearer undefined"
+  with the secret unset triggered a tick on main). CHANGED EXPECTATION (1): the health hint pinned in
+  unset-secret.routes.test.ts. Typecheck: root `tsc` clean; the Worker's own `tsc -p` needs
+  `@cloudflare/workers-types`, not installed (not installed by me); `auth.ts` alone checks clean under ES2022 + DOM;
+  `index.ts` (import + one awaited call) runs in the Worker test. Lint: one warning, `import/no-anonymous-default-export`
+  on the Worker's `export default {`, which is on main unchanged. Full suite: 12800 passed, 0 failed.
+  Left: the Telegram webhook keeps its own SHA-256 constant-time compare (TELEGRAM_WEBHOOK_SECRET is not one of the 8; the
+  32-character rule on it could lock out a shorter production value); the Worker's scheduled tick still sends `Bearer
+  ${env.MONITOR_CRON_SECRET}` when the secret is unset (the app refuses it as before; §5 named the comparison only).

@@ -49,6 +49,7 @@ vi.mock('node:crypto', async (importOriginal) => {
 
 import { createHmac, randomUUID } from 'node:crypto'
 import { configuredSecret, isWeakSecret, MIN_SECRET_LENGTH, verifyBearerToken } from './auth'
+import { safeCompare } from './validation'
 
 // ─────────────────────────────────────────────────────────
 // [goal 143 §4 / A110 P-6] A weak configured secret counts as unset
@@ -219,6 +220,22 @@ describe('verifyBearerToken — HMAC-SHA256 keyed per process [CodeQL #1]', () =
   it('length mismatch never short-circuits: both sides are MAC’d and timingSafeEqual still sees 32 vs 32 bytes', () => {
     expect(verifyBearerToken('Bearer short', 'much-longer-secret-padded-to-32-characters')).toBe(false)
     expect(recorder.hmacKeys).toHaveLength(2)
+    expect(recorder.timingSafeEqualLengths).toEqual([[32, 32]])
+  })
+
+  // [goal 143 §5 / A85 SEC-16] safeCompare (validation.ts) used to return early on a length mismatch, which told a
+  // caller the secret's length. It now goes through the same comparison as verifyBearerToken.
+  it('safeCompare is the same comparison: a shorter or longer value is MAC’d on both sides, 32 vs 32 bytes compared', () => {
+    const secret = 'much-longer-secret-padded-to-32-characters'
+    for (const presented of ['short', `${secret}-and-more`, secret.slice(0, -1)]) {
+      resetRecorder()
+      expect(safeCompare(presented, secret), presented).toBe(false)
+      expect(recorder.hmacKeys, presented).toHaveLength(2)
+      expect(recorder.hmacKeys.every((k) => k.equals(recorder.randomKeys[0])), presented).toBe(true)
+      expect(recorder.timingSafeEqualLengths, presented).toEqual([[32, 32]])
+    }
+    resetRecorder()
+    expect(safeCompare(secret, secret)).toBe(true)
     expect(recorder.timingSafeEqualLengths).toEqual([[32, 32]])
   })
 

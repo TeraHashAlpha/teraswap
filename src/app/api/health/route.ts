@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabase, isSupabaseEnabled } from '@/lib/supabase'
-import { safeCompare } from '@/lib/validation'
-import { configuredSecret } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 
@@ -9,7 +8,7 @@ import { errorDetailForLog } from '@/lib/sanitize-error'
 const TABLE_READ_FAILED = 'read failed: detail in the server log'
 
 /**
- * GET /api/health?token=<HEALTH_TOKEN>
+ * GET /api/health   (diagnostics with `Authorization: Bearer <HEALTH_TOKEN>`)
  *
  * Diagnostics endpoint — checks if analytics pipeline is working.
  * Tests: env vars → Supabase connection → tables exist → row count.
@@ -18,12 +17,11 @@ const TABLE_READ_FAILED = 'read failed: detail in the server log'
  * Without a valid token, only returns basic status (no sample data).
  */
 export async function GET(request: NextRequest) {
-  // ── Auth check (Q10: moved from query params to Authorization header) ──
-  // [goal 143 §4] Unset or weak HEALTH_TOKEN: '' → the public answer only, logged once by NAME (configuredSecret).
-  const healthToken = configuredSecret('HEALTH_TOKEN')
-  const authHeader = request.headers.get('authorization')
-  const providedToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : request.nextUrl.searchParams.get('token')
-  const isAuthed = !!(healthToken && providedToken && safeCompare(providedToken, healthToken))
+  // ── Auth check ──
+  // [goal 143 §5 / A85 SEC-16, A110 P-7] Bearer header only, through the shared constant-time check: the `?token=`
+  // form is gone (a token in a URL lands in access logs and browser history), and so is safeCompare's length
+  // short-circuit. [goal 143 §4] An unset or weak HEALTH_TOKEN: the public answer only, logged once by NAME.
+  const isAuthed = verifyBearerToken(request.headers.get('authorization'), configuredSecret('HEALTH_TOKEN'))
 
   // Public check: return minimal health status without data
   if (!isAuthed) {
@@ -31,7 +29,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       status: supabaseOk ? 'OK' : 'DEGRADED',
       timestamp: new Date().toISOString(),
-      hint: 'Provide ?token=HEALTH_TOKEN for detailed diagnostics.',
+      hint: 'Send Authorization: Bearer <HEALTH_TOKEN> for detailed diagnostics.',
     }, { status: supabaseOk ? 200 : 503 })
   }
 

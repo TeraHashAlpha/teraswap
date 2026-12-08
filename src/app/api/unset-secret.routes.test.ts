@@ -109,9 +109,10 @@ const WEAK_CASES: GuardedRoute[] = [
     load: async () => (await import('./quote/route')).GET,
     wrong: { status: 401, body: { error: 'unauthorized' }, cacheControl: null } },
   // Not a 401: the public health answer (no diagnostics). Supabase is not configured in this test, hence DEGRADED.
+  // CHANGED EXPECTATION (goal 143 §5, owner answer 1): THE HINT NAMES THE BEARER HEADER, NOT `?token=`.
   { name: 'GET /api/health', secret: 'HEALTH_TOKEN', path: '/api/health', method: 'GET',
     load: async () => (await import('./health/route')).GET,
-    wrong: { status: 503, body: { status: 'DEGRADED', hint: 'Provide ?token=HEALTH_TOKEN for detailed diagnostics.' }, cacheControl: null } },
+    wrong: { status: 503, body: { status: 'DEGRADED', hint: 'Send Authorization: Bearer <HEALTH_TOKEN> for detailed diagnostics.' }, cacheControl: null } },
   { name: 'GET /api/monitor', secret: 'MONITOR_SECRET', path: '/api/monitor', method: 'GET',
     load: async () => (await import('./monitor/route')).GET as Handler,
     wrong: { status: 401, body: { error: 'Unauthorized' }, cacheControl: null } },

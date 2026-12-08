@@ -3,8 +3,7 @@
  * Centralizes address/amount/txHash validation to avoid inconsistencies.
  */
 
-import { timingSafeEqual } from 'crypto'
-import { isWeakSecret } from './auth'
+import { secretMatches } from './auth'
 
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/
 const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/
@@ -48,14 +47,10 @@ export function isAllowedOrigin(origin: string | null): boolean {
  * secret. Prevents timing side-channel attacks on bearer tokens.
  * [goal 143 §4 / A110 P-6] A weak secret `b` (under 32 characters, or "undefined"/"null": isWeakSecret in auth.ts)
  * counts as unset: false, whatever `a` is.
+ * [goal 143 §5 / A85 SEC-16] No length short-circuit any more (it told a caller the secret's length): the one
+ * comparison, secretMatches in auth.ts, MACs both sides first. No route calls this now; they use verifyBearerToken.
  */
 export function safeCompare(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false
-  if (isWeakSecret(b)) return false
-  if (a.length !== b.length) return false
-  try {
-    return timingSafeEqual(Buffer.from(a), Buffer.from(b))
-  } catch {
-    return false
-  }
+  return secretMatches(a, b)
 }

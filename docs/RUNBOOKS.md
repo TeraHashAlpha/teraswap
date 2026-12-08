@@ -104,8 +104,8 @@ Se é um problema de credenciais:
 
 **Verificação pós-resolução:**
 ```bash
-# Health check com autenticação
-curl "https://teraswap.app/api/health?token=YOUR_HEALTH_TOKEN"
+# Health check com autenticação (só o header Bearer: `?token=` deixou de ser aceite, goal 143 §5)
+curl -H "Authorization: Bearer $HEALTH_TOKEN" "https://teraswap.app/api/health"
 # Deve retornar status de Supabase como "ok"
 ```
 
@@ -314,8 +314,8 @@ curl -s "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage" \
 **Checklist diária (ou pós-deploy):**
 
 ```bash
-# 1. Health endpoint
-curl "https://teraswap.app/api/health?token=YOUR_TOKEN"
+# 1. Health endpoint (só o header Bearer; `?token=` já não é aceite)
+curl -H "Authorization: Bearer $HEALTH_TOKEN" "https://teraswap.app/api/health"
 # Esperar: todos os subsistemas "ok"
 
 # 2. Quote funcional
