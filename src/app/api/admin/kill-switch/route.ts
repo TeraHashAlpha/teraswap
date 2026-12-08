@@ -25,7 +25,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { kv } from '@/lib/kv'
 import { forceDisable, getStatus } from '@/lib/source-state-machine'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { clientIpKey } from '@/lib/client-ip-key'
 
 export const dynamic = 'force-dynamic'
@@ -131,17 +131,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // ② Check KILL_SWITCH_SECRET is configured
-  const secret = process.env.KILL_SWITCH_SECRET
-  if (!secret) {
-    return NextResponse.json(
-      { error: 'kill-switch not configured' },
-      { status: 503 },
-    )
-  }
-
-  // ③ Authenticate — constant-time SHA-256 comparison via shared helper
-  if (!verifyBearerToken(req.headers.get('authorization'), secret)) {
+  // ② + ③ Authenticate — constant-time comparison via the shared helper. [goal 143 §3 / A110 P-4] An unset
+  // KILL_SWITCH_SECRET answers exactly as a wrong token (it was a 503 "kill-switch not configured", which told any
+  // caller the route was unarmed); configuredSecret logs it once per process.
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('KILL_SWITCH_SECRET'))) {
     return NextResponse.json(
       { error: 'unauthorized' },
       { status: 401 },

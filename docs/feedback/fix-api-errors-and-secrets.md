@@ -7,7 +7,7 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
 - [ ] 0. This file (first commit)
 - [x] 1. Malformed input is a 400 or 413, never a 500 (P-3) + the req.json() sweep
 - [x] 2. No internal error text in a response (SEC-7, P-11) + the error-message sweep
-- [ ] 3. An unset secret answers like a wrong one (P-4)
+- [x] 3. An unset secret answers like a wrong one (P-4)
 - [ ] 4. A weak secret counts as unset (P-6)
 - [ ] 5. One constant-time comparison, header only (SEC-16, P-7)
 - [ ] Mutants: one route's raw message restored; 503 "not configured" restored; a 16-character secret accepted
@@ -51,3 +51,17 @@ Base: origin/main `045f0e91` (PR #760). Node 22 first on PATH.
   v2 hook ignores it; `fetchUserOrders` still sees a truthy `error` (no "Sign to view" drop); createOrder shows the fixed
   text; useQuote shows the fixed text; `No valid quotes.` still starts both no-quote texts (check-route); the keeper
   fails open on any non-ok /api/quote and reads no text.
+- **C2 mutant** (on `dd9f6dae`): spender's raw `err.message` restored → killed by the §2 sweep and by
+  `error-text.routes.test.ts` (2 failed); file restored from git.
+- **C3** `configuredSecret(NAME)` (lib/auth.ts): '' when unset, which verifyBearerToken refuses, so unset = the route's
+  own wrong-token answer; one `console.error` per NAME per process. kill-switch, dca-freeze (POST, GET), ui-version,
+  monitor/tick, monitor/heartbeat/admin: 401 `{"error":"unauthorized"}`; monitor/keepers: its own wrong-token answer,
+  401 `{"error":"Unauthorized"}` + `no-store` (kept, not lowercased: same-as-wrong is the property). Proof of no work:
+  unset-secret.routes.test.ts, no body read (`bodyUsed`), no KV call (recording proxy), none of dca-freeze / tick /
+  heartbeat / keepers work functions, no cookie. Failing first on `045f0e91`: 15 of 73 fail, plus the v2 flow test (1
+  of 6). CHANGED EXPECTATIONS (9, 503 → the wrong-token 401): kill-switch, dca-freeze ×2, ui-version, tick,
+  heartbeat/admin, keepers route tests, body-limit.routes (tick), `src/app/v2/_enable/flow.test.ts` (found by the full
+  suite after the first C3 commit, folded into C3 before any push; full suite on C3: 12755 passed, 0 failed).
+  Client: the v2 `_enable` page now shows "Wrong secret." when UI_V2_ADMIN_SECRET is unset
+  (its 503 text still covers the cookie secret's post-auth 503). The cron Worker and the daily report read no 503.
+  Doc: `docs/TERASWAP-TECHNICAL-OVERVIEW.md` Layer 15 said "503 if secret not configured": updated.

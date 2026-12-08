@@ -76,21 +76,23 @@ describe('/api/admin/dca-freeze', () => {
   // ── Auth ──────────────────────────────────────────────
 
   describe('authentication', () => {
-    it('POST returns 503 when DCA_FREEZE_SECRET is not configured', async () => {
+    // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): UNSET ANSWERS THE SAME 401 AS A WRONG TOKEN, NOT A 503
+    // "dca-freeze not configured".
+    it('POST returns the wrong-token 401 when DCA_FREEZE_SECRET is not configured', async () => {
       delete process.env.DCA_FREEZE_SECRET
       const res = await POST(makePost({ frozen: true }, SECRET))
-      expect(res.status).toBe(503)
+      expect(res.status).toBe(401)
       const body = await res.json()
-      expect(body.error).toBe('dca-freeze not configured')
+      expect(body).toEqual({ error: 'unauthorized' })
       expect(mockSetDcaFreezeState).not.toHaveBeenCalled()
     })
 
-    it('GET returns 503 when DCA_FREEZE_SECRET is not configured', async () => {
+    it('GET returns the wrong-token 401 when DCA_FREEZE_SECRET is not configured', async () => {
       delete process.env.DCA_FREEZE_SECRET
       const res = await GET(makeGet(SECRET))
-      expect(res.status).toBe(503)
+      expect(res.status).toBe(401)
       const body = await res.json()
-      expect(body.error).toBe('dca-freeze not configured')
+      expect(body).toEqual({ error: 'unauthorized' })
       expect(mockGetDcaFreezeState).not.toHaveBeenCalled()
     })
 

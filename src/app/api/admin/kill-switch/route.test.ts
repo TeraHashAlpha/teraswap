@@ -102,13 +102,15 @@ describe('POST /api/admin/kill-switch', () => {
   // ── Auth ──────────────────────────────────────────────
 
   describe('authentication', () => {
-    it('returns 503 when KILL_SWITCH_SECRET is not configured', async () => {
+    // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): UNSET ANSWERS THE SAME 401 AS A WRONG TOKEN, NOT A 503
+    // "kill-switch not configured" (which told any caller the route was unarmed).
+    it('returns the wrong-token 401 when KILL_SWITCH_SECRET is not configured', async () => {
       delete process.env.KILL_SWITCH_SECRET
       const req = makeRequest({ sourceId: 'cowswap' }, 'some-token')
       const res = await POST(req)
-      expect(res.status).toBe(503)
+      expect(res.status).toBe(401)
       const body = await res.json()
-      expect(body.error).toBe('kill-switch not configured')
+      expect(body).toEqual({ error: 'unauthorized' })
     })
 
     it('returns 401 when no Authorization header', async () => {

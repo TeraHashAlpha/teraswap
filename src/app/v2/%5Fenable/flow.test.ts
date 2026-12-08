@@ -64,7 +64,9 @@ describe('preview opt-in flow', () => {
     expect(isV1(visit('/'))).toBe(true)
   })
 
-  it('no secret / no Authorization header → 401, no cookie; an unset admin secret → 503, no cookie', async () => {
+  // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): AN UNSET ADMIN SECRET IS THE SAME 401 AS A WRONG SECRET, NOT A 503
+  // (the _enable page then reads "Wrong secret.", not "not configured").
+  it('no secret / no Authorization header → 401, no cookie; an unset admin secret → the same 401, no cookie', async () => {
     const bare = new NextRequest('https://preview.teraswap.app/api/admin/ui-version', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -75,7 +77,8 @@ describe('preview opt-in flow', () => {
     expect(res.headers.get('set-cookie')).toBeNull()
     delete process.env.UI_V2_ADMIN_SECRET
     const unconfigured = await POST(formPost(ADMIN))
-    expect(unconfigured.status).toBe(503)
+    expect(unconfigured.status).toBe(401)
+    expect(await unconfigured.json()).toEqual({ error: 'unauthorized' }) // the route's wrong-secret body
     expect(unconfigured.headers.get('set-cookie')).toBeNull()
   })
 

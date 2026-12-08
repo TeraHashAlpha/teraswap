@@ -143,14 +143,16 @@ describe('GET /api/monitor/heartbeat/admin', () => {
     expect(res.status).toBe(401)
   })
 
-  it('returns 503 when secret not configured', async () => {
+  // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): UNSET ANSWERS THE SAME 401 AS A WRONG TOKEN, NOT A 503.
+  it('returns the wrong-token 401 when secret not configured', async () => {
     delete process.env.MONITOR_CRON_SECRET
     const { GET } = await import('./admin/route')
     const req = new Request('http://localhost/api/monitor/heartbeat/admin', {
       headers: { Authorization: 'Bearer anything' },
     })
     const res = await GET(req as any)
-    expect(res.status).toBe(503)
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'unauthorized' })
   })
 
   it('has no-store cache header', async () => {

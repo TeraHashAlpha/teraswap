@@ -378,7 +378,7 @@ All authenticated endpoints use a shared `verifyBearerToken()` utility:
 ```
 SHA-256(provided_token) timingSafeEqual SHA-256(expected_secret)
 ```
-SHA-256 pre-hash eliminates length leak. Returns 503 if secret not configured (fail-closed), 401 if invalid.
+SHA-256 pre-hash eliminates length leak. A secret that is not configured answers the same 401 as an invalid token (fail-closed, goal 143 §3: a caller cannot tell an unarmed route from a wrong token); the misconfiguration is logged once per process by variable name (`configuredSecret`, `src/lib/auth.ts`).
 
 ### Layer 16 — Infrastructure Hardening
 

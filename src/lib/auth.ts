@@ -50,3 +50,24 @@ export function verifyBearerToken(authHeader: string | null, expectedSecret: str
     return false
   }
 }
+
+/** [goal 143 §3] The secret NAMES already reported as unset in this process: one log line per name, not per request. */
+const reportedSecrets = new Set<string>()
+
+/**
+ * [goal 143 §3 / A110 P-4] The secret a route compares a request against, read from the environment by NAME; '' when
+ * it is not configured. Pass it to {@link verifyBearerToken}, which refuses an empty secret: an unset secret then
+ * answers exactly as a wrong token does (the route's own 401), so no caller can tell a misconfigured route from a
+ * wrong token, and the route does no work. (Those routes used to answer a 503 "not configured".)
+ *
+ * The misconfiguration is logged once per process, naming the variable, never a value.
+ */
+export function configuredSecret(name: string): string {
+  const value = process.env[name] ?? ''
+  if (value) return value
+  if (!reportedSecrets.has(name)) {
+    reportedSecrets.add(name)
+    console.error(`[auth] ${name} is not configured: every request to its routes is refused as unauthorized`)
+  }
+  return ''
+}

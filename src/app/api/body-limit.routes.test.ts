@@ -215,7 +215,8 @@ describe('routes that never read a body: nothing is taken from it', () => {
   it.each([
     ['POST /api/log-event', { route: 'log-event', handler: logEvent.POST as Handler }, 204],
     ['POST /api/monitor/alerts (no secret configured)', { route: 'monitor/alerts', handler: monitorAlerts.POST as Handler, headers: BEARER }, 401],
-    ['POST /api/monitor/tick (no secret configured)', { route: 'monitor/tick', handler: monitorTick.POST as Handler, headers: BEARER }, 503],
+    // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): AN UNSET SECRET IS THE WRONG-TOKEN 401, NOT A 503.
+    ['POST /api/monitor/tick (no secret configured)', { route: 'monitor/tick', handler: monitorTick.POST as Handler, headers: BEARER }, 401],
   ] as const)('%s', async (_label, c, status) => {
     const { req, taken } = chunkedRequest(c)
     const res = await c.handler(req)
