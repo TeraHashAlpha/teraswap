@@ -184,3 +184,119 @@ mirrors it or carries a parity pin, update it with `node scripts/check-agents-pa
   CLAUDE.md: `check-agents-parity.mjs` exit 1 before, `--write` moved the pin `17c0795acff0c2b5` → `d1fdc01206392308` (first 16 hex), recheck exit 0.
   `gen-claude-state.mjs --check`: "state block is current".
 - `scripts/e2e-third-party-hosts-ci.test.mjs` (reads e2e.yml's marker env): 17 passed under vitest.
+
+## Commit 6 — minimatch GHSA-g3hv-75wg-m249
+
+The allowlist entry had already expired (2026-12-06); the gate did not block on it only because the advisory is moderate.
+After commits 1-2, one `minimatch@10.2.5` path remained:
+`eslint-config-next@16.4.6 → typescript-eslint@8.59.1 → @typescript-eslint/typescript-estree@8.59.1 → minimatch@10.2.5`.
+
+typescript-eslint is not a direct dependency: eslint-config-next 16.4.6 requires `typescript-eslint ^8.56.0`. Per
+`npm view`: typescript-estree 8.72.2 still takes `minimatch ^10.2.2`; **8.73.0 (2026-11-16) and 8.74.0 (2026-11-23)
+take `^11.0.1`**; 8.75.0 (2026-12-07) is 1 day old and was excluded. 8.74.0 is a minor inside the parent's range: no
+major bump, no override, no package.json change.
+
+How: `npm update typescript-eslint --package-lock-only --before=2026-12-01T00:00:00Z`. `--before` stands in for
+min-release-age, which npm 10 ignores. npm also moved `brace-expansion` 5.0.12 → 5.1.2 and the nested `ignore` 7.0.5 →
+7.0.17, and dropped the 4 `libc` fields again. All six entries were grafted back from the pre-commit lockfile: 5.0.12
+satisfies minimatch 11's `^5.0.12`, 7.0.5 satisfies eslint-plugin's `^7.0.5`. `npm ci` on the result: exit 0, 897
+packages; installed `typescript-eslint` 8.74.0, nested `minimatch` 11.0.10, `brace-expansion` 5.0.12, `ignore` 7.0.5.
+
+Lockfile diff of this commit: 1 added, 14 changed, 0 removed. Publish dates (`npm view NAME time`), all at least 7 days
+before 2026-12-08T18:03Z:
+
+| Package@version | Change | Published |
+|---|---|---|
+| `@isaacs/nonrecursive-glob-match@1.1.0` | added (new dep of minimatch 11) | 2026-11-05T21:38Z |
+| `typescript-eslint@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/eslint-plugin@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/parser@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:10Z |
+| `@typescript-eslint/project-service@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/scope-manager@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/tsconfig-utils@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:07Z |
+| `@typescript-eslint/type-utils@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:07Z |
+| `@typescript-eslint/types@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/typescript-estree@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/utils@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `@typescript-eslint/visitor-keys@8.74.0` | 8.59.1 → 8.74.0 | 2026-11-23T17:06Z |
+| `minimatch@11.0.10` | 10.2.5 → 11.0.10 (nested under typescript-estree) | 2026-11-30T19:39Z |
+| `eslint-visitor-keys@5.0.1` | same version; `resolved` + `integrity` filled in (were absent) | 2026-02-20T14:40Z |
+| `ts-api-utils@2.5.0` | same version; `resolved` + `integrity` filled in (were absent) | 2026-03-19T02:50Z |
+
+Lint (`npm run lint`), before (HEAD `b6850a63`) and after this lockfile: **0 errors / 87 warnings both**, and the two
+outputs are identical line by line (`diff` exit 0). So +0/+0. The verify's lint-delta re-measures this against the merge-base.
+
+Evidence 4, minimatch:
+
+- **Before (origin/main):** two paths to `minimatch@10.2.5`: `@sentry/nextjs@10.78.0 → @sentry/bundler-plugins → glob@13.0.7`
+  and `typescript-eslint@8.59.1 → typescript-estree@8.59.1`. Audit gate: PASSED, minimatch "NOT BLOCKING minimatch (GHSA-g3hv-75wg-m249) is still in npm
+  audit as moderate — the gate blocks only high/critical, so it does not use this entry. Not resolved."
+- **After commits 1-2:** only the typescript-estree path is left (raw `npm ls minimatch --all` below). Gate: same "NOT BLOCKING".
+- **After commit 6:** `npm ls minimatch --all` has `minimatch@3.1.5` (eslint, @eslint/eslintrc, eslint-plugin-import,
+  jsx-a11y, react; overridden as before) and `minimatch@11.0.10` under typescript-estree 8.74.0. No 10.x left. `npm audit`
+  no longer lists minimatch (it also dropped GHSA-c859-jr93-m5j4, range <=11.0.7). Gate first said
+  `ⓘ RESOLVED minimatch (GHSA-g3hv-75wg-m249) no longer appears in npm audit of the root lockfile — delete this allowlist entry`; entry deleted, with a dated line in the
+  `$comment` like the earlier removals. Gate after: PASSED, 1 high (zod, allowlisted to 2026-12-22), 0 blocking.
+  `scripts/audit-gate.test.mjs`: 39 passed.
+- **What remains** (not touched, goal scope): the gate still says `ⓘ RESOLVED elliptic (GHSA-848j-6mx2-7j84) no longer appears in npm audit of the root lockfile — delete
+  this allowlist entry` (also on origin/main). `uuid` moderate is still allowlisted. `package.json` `overrides`
+  `"minimatch@10.2.5": {"brace-expansion": "5.0.12"}` and `"glob": "13.0.7"` now match nothing in the tree (dormant).
+  CLAUDE.md's "audit-allowlist.json holds 6 entries" line is stale (3 now; it was 4 on origin/main).
+
+
+Raw output after commits 1-2 (HEAD `bb6f0794`), `npm ls minimatch --all`:
+
+```
+teraswap@0.1.0 /Users/tiagocruz/ts-worktrees/remove-sentry-package
+├─┬ @eslint/eslintrc@3.3.7
+│ └── minimatch@3.1.5 overridden
+├─┬ eslint-config-next@16.4.6
+│ ├─┬ eslint-plugin-import@2.32.0
+│ │ └── minimatch@3.1.5 deduped
+│ ├─┬ eslint-plugin-jsx-a11y@6.10.2
+│ │ └── minimatch@3.1.5 deduped
+│ ├─┬ eslint-plugin-react@7.37.5
+│ │ └── minimatch@3.1.5 deduped
+│ └─┬ typescript-eslint@8.59.1
+│   └─┬ @typescript-eslint/typescript-estree@8.59.1
+│     └── minimatch@10.2.5 overridden
+└─┬ eslint@9.39.5
+  ├─┬ @eslint/config-array@0.21.2
+  │ └── minimatch@3.1.5 deduped
+  └── minimatch@3.1.5 deduped
+
+```
+
+and `node scripts/audit-gate.mjs` (exit 0):
+
+```
+audit-gate: 1 high/critical advisory present, 1 allowlisted, 0 blocking.
+  ALLOWLISTED  HIGH     zod (GHSA-mrhx-c7xc-m3w5) — fix none for 3.x (4.6.6 only), expires 2026-12-22
+  ⓘ NOT BLOCKING  minimatch (GHSA-g3hv-75wg-m249) is still in npm audit as moderate — the gate blocks only high/critical, so it does not use this entry. Not resolved.
+  ⓘ NOT BLOCKING  uuid (GHSA-w5hq-g745-h8pq) is still in npm audit as moderate — the gate blocks only high/critical, so it does not use this entry. Not resolved.
+  ⓘ RESOLVED  elliptic (GHSA-848j-6mx2-7j84) no longer appears in npm audit of the root lockfile — delete this allowlist entry. The gate audits no other lockfile: if the entry names one, check it first.
+audit-gate PASSED — no un-allowlisted high/critical advisories.
+```
+
+After commit 6, `npm ls minimatch --all`:
+
+```
+teraswap@0.1.0 /Users/tiagocruz/ts-worktrees/remove-sentry-package
+├─┬ @eslint/eslintrc@3.3.7
+│ └── minimatch@3.1.5 overridden
+├─┬ eslint-config-next@16.4.6
+│ ├─┬ eslint-plugin-import@2.32.0
+│ │ └── minimatch@3.1.5 deduped
+│ ├─┬ eslint-plugin-jsx-a11y@6.10.2
+│ │ └── minimatch@3.1.5 deduped
+│ ├─┬ eslint-plugin-react@7.37.5
+│ │ └── minimatch@3.1.5 deduped
+│ └─┬ typescript-eslint@8.74.0
+│   └─┬ @typescript-eslint/typescript-estree@8.74.0
+│     └── minimatch@11.0.10
+└─┬ eslint@9.39.5
+  ├─┬ @eslint/config-array@0.21.2
+  │ └── minimatch@3.1.5 deduped
+  └── minimatch@3.1.5 deduped
+
+```
