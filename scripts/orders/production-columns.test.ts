@@ -14,7 +14,7 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ORDER_READ_COLUMNS } from '../../src/app/api/orders/order-read-columns'
-import { collectOrdersColumns, creationFunctionInsert, repoSources, type Site, type SourceFile } from './orders-columns'
+import { collectKeeperTableColumns, collectOrdersColumns, creationFunctionInsert, migrationTableColumns, repoSources, type Site, type SourceFile } from './orders-columns'
 
 const ROOT = path.resolve(__dirname, '../..')
 const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, 'supabase/production-columns/orders.json'), 'utf8')) as {
@@ -82,6 +82,84 @@ describe('orders: the code names only columns production has', () => {
     const stats = collected.sites.filter((s) => s.file === 'src/app/api/orders/stats/route.ts')
     expect(columnsOf(stats)).toContain('status')
     expect(columnsOf(keeper.filter((s) => s.op === 'select'))).toContain('order_hash')
+  })
+})
+
+// ── [goal 158 details C.4] The Split DCA tables ──────────────────────────────────────────────────────────────────
+// Every column the keeper reads or writes on `baskets` and `basket_ticks` is named where the collector reads it, and
+// must be in that table's snapshot. Production has neither table yet (migration 20261116120000 not applied), so their
+// snapshots are marked as such and carry the migration's columns; the guard accepts that state for these two tables
+// ONLY. `orders` stays a dated read of production, and the keeper never names `orders.basket_id` (owner answer 3,
+// 2026-12-08: it is read from `select=*` rows only, so the strict orders guard stays green).
+const BASKET_TABLES = ['baskets', 'basket_ticks']
+const NOT_IN_PRODUCTION = 'NOT in production yet (migration 20261116120000 not applied)'
+const BASKETS_MIGRATION = 'supabase/migrations/20261116120000_baskets_split_dca.sql'
+type TableSnapshot = { table: string; inProduction?: boolean; status?: string; readOn: string | null; sql: string; columns: string[] }
+const readSnapshot = (file: string) => JSON.parse(fs.readFileSync(path.join(ROOT, 'supabase/production-columns', file), 'utf8')) as TableSnapshot
+
+describe.each(BASKET_TABLES)('%s: the keeper names only columns its snapshot has', (table) => {
+  const snap = readSnapshot(`${table}.json`)
+  const collected = collectKeeperTableColumns(repoSources(ROOT), table)
+
+  it('the snapshot is a dated read of production, or marked not in production with the migration\'s own columns', () => {
+    expect(snap.table).toBe(table)
+    expect(snap.sql).toMatch(new RegExp(`^select .*information_schema\\.columns.*table_name = '${table}'.*;$`))
+    expect(new Set(snap.columns).size).toBe(snap.columns.length)
+    if (snap.inProduction === false) {
+      expect(snap.status).toBe(NOT_IN_PRODUCTION)
+      expect(snap.readOn).toBeNull()
+      expect(snap.columns).toEqual(migrationTableColumns(ROOT, BASKETS_MIGRATION, table))
+    } else {
+      expect(snap.inProduction).toBe(true)
+      expect(snap.readOn).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    }
+  })
+
+  it('every column the keeper names on it is in the snapshot', () => {
+    expect(notInProduction(collected.sites, snap.columns)).toEqual([])
+  })
+
+  it('every request on it could be read from the code (an unreadable one is a failure, never skipped)', () => {
+    expect(collected.unresolved).toEqual([])
+  })
+
+  it('not vacuous: the keeper\'s reads and writes on it were reached', () => {
+    const columnsOf = (op: string) => new Set(collected.sites.filter((s) => s.op === op).flatMap((s) => s.columns))
+    if (table === 'baskets') {
+      for (const c of ['id', 'created_at', 'chain_id', 'status', 't0', 'cadence_s', 'stable_leg', 'leg0_order_hash', 'leg2_n']) expect(columnsOf('select'), c).toContain(c)
+      expect([...columnsOf('update')].sort()).toEqual(['chain_id', 'id', 'status'])
+    } else {
+      for (const c of ['basket_id', 'tick', 'picks', 'next_state', 'leg1_price']) expect(columnsOf('select'), c).toContain(c)
+      expect([...columnsOf('insert')].sort()).toEqual(
+        ['band_add', 'basket_id', 'decided_at', 'idle_reason', 'leg0_price', 'leg0_price_source', 'leg1_price', 'leg1_price_source',
+          'leg2_price', 'leg2_price_source', 'next_state', 'per_leg', 'picks', 'tick'].sort(),
+      )
+    }
+  })
+})
+
+describe('the not-in-production state is for the two Split DCA tables only', () => {
+  it('orders.json is a read of production (no inProduction marker), and only baskets and basket_ticks carry one', () => {
+    expect(Object.hasOwn(snapshot, 'inProduction')).toBe(false)
+    for (const file of fs.readdirSync(path.join(ROOT, 'supabase/production-columns'))) {
+      const s = readSnapshot(file)
+      if (Object.hasOwn(s, 'inProduction') && s.inProduction !== true) expect(BASKET_TABLES).toContain(s.table)
+    }
+  })
+
+  it('the keeper never names orders.basket_id (owner answer 3: it reads it from select=* rows only)', () => {
+    const keeper = collectOrdersColumns(repoSources(ROOT)).sites.filter((s) => s.file.startsWith('contracts/order-engine/executor/'))
+    expect(keeper.flatMap((s) => s.columns)).not.toContain('basket_id')
+  })
+
+  it('the basket collector refuses what it cannot read, as the orders one does', () => {
+    const keeperFile = (text: string): SourceFile => ({ file: 'contracts/order-engine/executor/x.js', text })
+    expect(collectKeeperTableColumns([keeperFile('supabaseFetch(`baskets?${filter}`)')], 'baskets').unresolved).toHaveLength(1)
+    expect(collectKeeperTableColumns([keeperFile('send(`baskets?select=id`)')], 'baskets').unresolved).toHaveLength(1)
+    expect(collectKeeperTableColumns([keeperFile('supabaseFetch("basket_ticks", { method: "POST", body: JSON.stringify(row) })')], 'basket_ticks').unresolved).toHaveLength(1)
+    expect(collectKeeperTableColumns([{ file: 'src/lib/x.ts', text: "db.from('baskets').select('id')" }], 'baskets').unresolved).toHaveLength(1)
+    const got = collectKeeperTableColumns([keeperFile('supabaseFetch(`baskets?aa=eq.1&and=(or(bb.eq.2,cc.gte.3))&select=dd,ee&order=ff.asc`)')], 'baskets')
+    expect([...new Set(got.sites.flatMap((s) => s.columns))].sort()).toEqual(['aa', 'bb', 'cc', 'dd', 'ee', 'ff'])
   })
 })
 

@@ -1,0 +1,27 @@
+{
+  "table": "basket_ticks",
+  "inProduction": false,
+  "status": "NOT in production yet (migration 20261116120000 not applied)",
+  "readOn": null,
+  "readBy": null,
+  "columnsFrom": "supabase/migrations/20261116120000_baskets_split_dca.sql (CREATE TABLE basket_ticks), the migration that creates the table; production-columns.test.ts holds them equal. Once the migration is applied, replace this file with a read of production (docs/Runbooks/EXECUTOR-OPERATIONS.md § 10).",
+  "sql": "select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'basket_ticks';",
+  "columns": [
+    "id",
+    "created_at",
+    "basket_id",
+    "tick",
+    "decided_at",
+    "leg0_price",
+    "leg0_price_source",
+    "leg1_price",
+    "leg1_price_source",
+    "leg2_price",
+    "leg2_price_source",
+    "band_add",
+    "per_leg",
+    "picks",
+    "next_state",
+    "idle_reason"
+  ]
+}

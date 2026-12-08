@@ -246,6 +246,9 @@ import { createCycleQuoteContext } from "./price-sources.js"
 // [ADR-024 scope addition 2026-10-11] Boot-time publish of the effective (ceiling-clamped) no-price
 // fill cap to keeper_runtime_config — logged, never fatal, tolerates the table not existing yet.
 import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publishPausedState } from "./runtime-config.js"
+// [goal 158] Split DCA: the basket tables' adapter (details C) and the keeper's side of the coordinator (B, C.3, D).
+import { probeBasketTables } from "./basket-db.js"
+import { createBasketTables } from "./basket-wiring.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -438,6 +441,11 @@ const scanState = {
   // [goal 150b R3.5] The rows the previous process left `executing`, reconciled from the chain before any unlock.
   boot: createBootReconcile({ chainId: CHAIN_ID }),
 }
+
+// ── [goal 158] Split DCA ("basket"): the tables' state and their adapter ─────────────────────────
+// basketTables  off (no probe ran) | missing (production today: one line at boot and once an hour, no basket code) |
+//               present | unknown (the boot probe failed; the cycle's basket read decides). Details C.3.
+const basketTables = createBasketTables({ log, nowMs: () => Date.now(), chainId: CHAIN_ID })
 
 // [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
 // (the handlers are at the end of this file; main() attaches the cycle loop).
@@ -1635,6 +1643,14 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
  * `executing` (it returns true without a write), and the rows it still holds are left out, as the reconcile list's.
  * @returns {Promise<boolean>} false when the write failed
  */
+/**
+ * [goal 158 details C.3] Ask once, at boot, whether the basket tables are there (one row of each). Missing: the one
+ * line, and nothing else of the basket code runs. Never throws.
+ */
+async function bootBaskets() {
+  basketTables.boot(await probeBasketTables({ supabaseFetch }))
+}
+
 async function unlockStaleOrders() {
   const bootHeld = scanState.boot.heldIds()
   if (bootHeld === null) return true
@@ -2217,6 +2233,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // [ADR-028 §4.8] This cycle's numbers start at zero; the `scan …` line is logged where the cycle ends.
   scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
+  // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
+  basketTables.hourly()
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
 
@@ -3484,6 +3502,8 @@ async function main() {
   } catch (err) {
     log(`  WARNING: keeper_runtime_config publish error (non-fatal): ${redactError(err, { max: 120 })}`)
   }
+  // [goal 158 details C.3] The basket tables: present, missing (production today) or not confirmed. Never throws.
+  await bootBaskets()
 
   // [fix/executor-alert-masking-rpc-auth] ONE monitor for every RPC outcome this process observes
   // (event watcher, cycle-start balance read, a thrown cycle). Its state is mirrored to stats

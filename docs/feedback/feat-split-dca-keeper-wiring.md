@@ -6,7 +6,7 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 
 ## Checklist
 - [x] 1. The duty list (details A): evidence §1, written before any code.
-- [ ] 2. The database adapter and the missing-tables state (C).
+- [x] 2. The database adapter and the missing-tables state (C). Evidence §2, commit 2.
 - [ ] 3. The basket step of the cycle: read, in flight, clock, time limits, prices, order of work (B.3 to B.8).
 - [ ] 4. Legs kept out of the scan and the pre-lock check (B.1, B.2).
 - [ ] 5. Capability, scan line, /health, alerts (D); the audit carry-over R2-1 to R2-4 (E).
@@ -27,6 +27,23 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
    The one orders column the guard cannot see is `basket_id`; a test pins that.
 4. Leg hashes come from baskets with `status = active` OR `created_at` within the last 91 days (orders expire
    within 90): every basket whose legs can still be live. Only active baskets are decided. Still one read.
+
+## Decisions and findings, as they came
+- Commit 2. The repo's supabase-migration skill says a shipped migration is never edited. 20261116120000 has NOT
+  shipped (production has no basket tables; the snapshots say so), and the owner chose editing it (answer 1): a
+  deviation decided by the owner, recorded here. CHANGED EXPECTATION in `basket-coordinator.test.mjs` (the
+  migration test, in CAPITALS there too): the existing tables now gain TWO nullable columns with no default
+  (`orders.basket_id`, `keeper_runtime_config.basket_capable`), not one.
+- Commit 2. The journal read counts its rows (`Prefer: count=exact`) and rejects when the rows read do not add up.
+  A row stored after the count BEHIND the keyset cursor is not seen: the read is the journal as counted. Only the
+  current tick is ever written, so that row is another keeper's current tick, and this keeper's insert of it meets
+  the unique key and reads the stored row back (C.1). Both cases are tests (`basket-db.test.mjs`).
+- Commit 2. Before the boot probe the tables' state is `off` (the cycle fixture never runs `main()`): no basket code
+  and no line, so every existing cycle test and the differential see no new request. A row with `basket_id` is
+  refused in every state but `present`.
+- Commit 2. C.2: no Postgres client is installed and none may be added. `basket-doubles.pg.test.mjs` runs the
+  database's half through `psql` when `BASKET_DOUBLES_DSN` is set (a DSN with no psql FAILS); here it is skipped:
+  the database's half is NOT verified.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.

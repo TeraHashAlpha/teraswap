@@ -2199,14 +2199,19 @@ describe("migration 20261116120000_baskets_split_dca.sql (text only: it is never
     assert.match(ddl, /^ALTER TABLE orders ADD COLUMN IF NOT EXISTS basket_id UUID REFERENCES baskets\(id\) ON DELETE RESTRICT;$/m)
   })
 
-  test("additive, nullable, forward-only: the only change to an existing table is one nullable column with no default", () => {
+  // [goal 158 / owner answer 1, 2026-12-08] CHANGED EXPECTATION: TWO CHANGES TO EXISTING TABLES, NOT ONE. THE MIGRATION ALSO
+  // ADDS keeper_runtime_config.basket_capable (SPEC §6), NULLABLE WITH NO DEFAULT, SO THE COLUMN EXISTS EXACTLY WHEN THE
+  // BASKET TABLES DO. Still additive, nullable and forward-only.
+  test("additive, nullable, forward-only: the only changes to existing tables are two nullable columns with no default", () => {
     const alters = ddl.split("\n").filter((line) => /^ALTER TABLE/.test(line))
     assert.deepEqual(alters, [
       "ALTER TABLE orders ADD COLUMN IF NOT EXISTS basket_id UUID REFERENCES baskets(id) ON DELETE RESTRICT;",
+      "ALTER TABLE keeper_runtime_config ADD COLUMN IF NOT EXISTS basket_capable BOOLEAN;",
       "ALTER TABLE baskets ENABLE ROW LEVEL SECURITY;",
       "ALTER TABLE basket_ticks ENABLE ROW LEVEL SECURITY;",
     ])
     assert.ok(!/NOT NULL|DEFAULT/.test(alters[0]), "orders.basket_id is NULL for every existing order")
+    assert.ok(!/NOT NULL|DEFAULT/.test(alters[1]), "keeper_runtime_config.basket_capable is NULL (not capable) for every existing row")
     for (const forbidden of [/\bDROP TABLE\b/, /\bDROP COLUMN\b/, /\bALTER COLUMN\b/, /\bDELETE FROM\b/, /\bTRUNCATE\b/, /^UPDATE /m, /\bRENAME\b/, /^INSERT /m]) {
       assert.ok(!forbidden.test(ddl), `the migration has ${forbidden}`)
     }

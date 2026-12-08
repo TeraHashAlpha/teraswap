@@ -239,7 +239,8 @@ export const transportError = () => new HttpRequestError({ url: FAKE_RPC_URL, st
 
 // ── fake PostgREST ───────────────────────────────────────────────────────────────────────────────
 
-const NUMERIC_COLUMNS = new Set(["chain_id", "expiry", "dca_executed", "dca_total", "consecutive_failures", "execution_number"])
+// [goal 158] and the Split DCA tables' integer columns (a keyset on basket_ticks.tick compares numbers).
+const NUMERIC_COLUMNS = new Set(["chain_id", "expiry", "dca_executed", "dca_total", "consecutive_failures", "execution_number", "tick", "t0", "cycles", "cadence_s", "threshold_bps", "band_bps", "stable_leg", "leg0_n", "leg1_n", "leg2_n"])
 const TIME_COLUMNS = new Set(["created_at", "updated_at", "last_attempt_at", "dca_last_exec", "executed_at"])
 
 function compareValues(column, a, b) {
@@ -345,18 +346,27 @@ const json = (status, body, headers = {}) => new Response(body === null ? null :
  * The fake database. `tables.orders` is the live array (tests read and edit it directly).
  * `fail(req)` may return null (answer normally), `{ status, body? }`, "throw" (a network error) or a
  * number of milliseconds to wait before answering normally (the caller's AbortSignal can fire first).
+ *
+ * [goal 158] `baskets` (also `db.baskets`, changeable during a test): the Split DCA tables `baskets` and `basket_ticks`.
+ *   "absent"   (default) they are unknown tables, as before: a request on them is unexpected
+ *   "missing"  production today (migration 20261116120000 not applied): 404 with code PGRST205
+ *   "present"  both tables, with basket_ticks' UNIQUE (basket_id, tick) (409 / 23505) and its foreign key (409 / 23503)
+ * `Prefer: return=representation` on a POST or a PATCH answers with the rows written, as PostgREST does.
  */
-export function createFakeDb(rows = []) {
+export function createFakeDb(rows = [], { baskets = "absent" } = {}) {
   const tables = {
     orders: rows.map((r) => structuredClone(r)),
     order_executions: [],
     circuit_breaker: [{ id: "dca", frozen: false, reason: null }],
     keeper_runtime_config: [],
+    baskets: [],
+    basket_ticks: [],
   }
+  const BASKET_TABLES = new Set(["baskets", "basket_ticks"])
   // `cacheRows`: keep each order row's JSON text between reads (dropped when a PATCH writes the row). Opt-in:
   // only for a test that changes rows through requests or by adding rows, never by editing a row object.
   // `keepRequests: false` stops the request log from growing over a long run.
-  const db = { tables, requests: [], unexpected: [], fail: () => null, cacheRows: false, keepRequests: true }
+  const db = { tables, requests: [], unexpected: [], fail: () => null, cacheRows: false, keepRequests: true, baskets }
   const rowText = new WeakMap()
   const textOf = (row) => {
     let t = rowText.get(row)
@@ -385,7 +395,10 @@ export function createFakeDb(rows = []) {
       return new Response(verdict.body ?? '{"message":"fixture failure"}', { status: verdict.status, headers: { "content-type": "application/json" } })
     }
     if (init.signal?.aborted) throw init.signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
-    const data = tables[table]
+    if (BASKET_TABLES.has(table) && db.baskets === "missing") {
+      return json(404, { code: "PGRST205", details: null, hint: null, message: `Could not find the table 'public.${table}' in the schema cache` })
+    }
+    const data = BASKET_TABLES.has(table) && db.baskets !== "present" ? undefined : tables[table]
     if (!data) {
       db.unexpected.push(req)
       return json(404, { message: `fake PostgREST: no table ${table}` })
@@ -418,13 +431,22 @@ export function createFakeDb(rows = []) {
       }
       // As PostgREST answers without a count preference: "0-N/*" when rows changed, "*/*" when none did.
       const range = hit.length ? `0-${hit.length - 1}/*` : "*/*"
+      if (req.prefer.includes("return=representation")) return json(200, hit.map((r) => structuredClone(r)), { "content-range": range })
       return new Response(null, { status: 204, headers: { "content-range": range } })
     }
     if (method === "POST") {
       if (table === "order_executions" && data.some((r) => r.tx_hash === req.body.tx_hash)) {
         return json(409, { code: "23505", message: "duplicate key value violates unique constraint" })
       }
-      data.push({ id: `exec-${data.length + 1}`, ...structuredClone(req.body) })
+      if (table === "basket_ticks") {
+        if (!tables.baskets.some((b) => b.id === req.body.basket_id)) return json(409, { code: "23503", message: "insert or update on table violates foreign key constraint" })
+        if (data.some((r) => r.basket_id === req.body.basket_id && r.tick === req.body.tick)) {
+          return json(409, { code: "23505", message: "duplicate key value violates unique constraint \"basket_ticks_basket_tick_unique\"" })
+        }
+      }
+      const stored = { id: `${BASKET_TABLES.has(table) ? table : "exec"}-${data.length + 1}`, ...(BASKET_TABLES.has(table) ? { created_at: new Date().toISOString() } : {}), ...structuredClone(req.body) }
+      data.push(stored)
+      if (req.prefer.includes("return=representation")) return json(201, [structuredClone(stored)])
       return new Response(null, { status: 201 })
     }
     db.unexpected.push(req)
@@ -689,10 +711,10 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
  * Wire a fake database and a fake chain to one loaded executor and replace global fetch while it is in use.
  * `world.cycle()` runs ONE shipped executeCycle and then moves the clock 30 s forward.
  */
-export function createWorld({ loaded, rows = [], registry, abis, from = null }) {
+export function createWorld({ loaded, rows = [], registry, abis, from = null, baskets = "absent" }) {
   // [goal 150b R3.5] `from`: a world whose keeper process "died": this new loaded keeper (a restart) works on the SAME
   // database, chain, swap API and Telegram (its clock and logs are its own).
-  const db = from ? from.db : createFakeDb(rows)
+  const db = from ? from.db : createFakeDb(rows, { baskets })
   const chain = from ? from.chain : createFakeChain({ registry, abis })
   const telegram = from ? from.telegram : []
   const other = from ? from.other : []
@@ -775,6 +797,15 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null }) 
     uninstall() {
       globalThis.fetch = realFetch
       process.memoryUsage.rss = realRss
+    },
+    /** [goal 158] Run `fn(mod)` inside this world (its fetch installed), e.g. an exported boot step. */
+    async run(fn) {
+      world.install()
+      try {
+        return await fn(loaded.mod)
+      } finally {
+        world.uninstall()
+      }
     },
     /** One shipped cycle; returns what executeCycle returned. */
     async cycle({ advanceMs = 30_000 } = {}) {

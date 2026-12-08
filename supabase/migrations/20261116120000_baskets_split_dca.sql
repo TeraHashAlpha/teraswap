@@ -14,6 +14,7 @@
 --                      reference row: prices only, no decision). UNIQUE (basket_id, tick) is what
 --                      makes "decide once" hold between two keeper processes.
 --    orders.basket_id  NULL for every existing order and for every order that is not a leg.
+--    keeper_runtime_config.basket_capable  [goal 158] the keeper's capability flag (SPEC §6); NULL = not capable.
 --
 --  Decision prices and band_add are DOUBLE PRECISION, never NUMERIC: they are the doubles the
 --  selection module decided with, and the next tick's variation divides by them. float8 returns
@@ -192,6 +193,18 @@ COMMENT ON COLUMN orders.basket_id IS
   'The basket this order is a leg of (Split DCA, ADR-027). NULL = an ordinary order. A leg order executes only when the journal row of the current tick picked it (SPEC-BASKET-DCA §6).';
 RESET lock_timeout;
 
+-- ── keeper_runtime_config.basket_capable ──────────────────────────────────────────────────────
+-- [goal 158 / owner answer 1, 2026-12-08] SPEC §6: the keeper of a chain publishes that it understands baskets
+-- (ADR-027 §5: an older keeper would run the three legs as three plain DCAs). The keeper writes it at boot, and
+-- only after both tables above answered a read, so the column exists exactly when the tables do. NULL (never
+-- written) and false both mean "not capable": the API refuses to create a basket on that chain (SPEC §7, §11).
+-- keeper_runtime_config is the keeper's one-row-per-chain table (20261011120000); the column is nullable with
+-- no default, so no row changes and nothing is rewritten.
+ALTER TABLE keeper_runtime_config ADD COLUMN IF NOT EXISTS basket_capable BOOLEAN;
+
+COMMENT ON COLUMN keeper_runtime_config.basket_capable IS
+  'true = this chain''s keeper decides Split DCA baskets (it published so at boot: V3 executor configured, baskets and basket_ticks readable, coordinator self-check passed). NULL or false = not capable: no basket may be created on this chain. ADR-027 §5, SPEC-BASKET-DCA §6.';
+
 -- ── basket_ticks (the decision journal) ─────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS basket_ticks (
   id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -291,5 +304,6 @@ CREATE POLICY "Users can view ticks of own baskets"
 --   DROP TABLE IF EXISTS basket_ticks;
 --   DROP INDEX IF EXISTS idx_orders_basket_id;   (if the owner step built it)
 --   ALTER TABLE orders DROP COLUMN IF EXISTS basket_id;
+--   ALTER TABLE keeper_runtime_config DROP COLUMN IF EXISTS basket_capable;
 --   DROP TABLE IF EXISTS baskets;
 --   (Nothing reads these objects until the keeper wiring and the API ship.)
