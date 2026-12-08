@@ -124,3 +124,20 @@ never installed on macOS); `node_modules/@sentry` absent.
 Note for the Architect: `package.json` `overrides.glob: "13.0.7"` now pins a package nothing in the tree uses (glob was
 only pulled by `@sentry/bundler-plugins`). Left as is: the goal forbids touching any other dependency.
 
+
+## Commit 3 — the guard
+
+`src/lib/sentry-not-initialised.test.ts` → `src/lib/sentry-not-installed.test.ts` (`git mv`; describe "Sentry is not
+installed"). Renamed because its name would otherwise state the old fact. It checks: no `@sentry/*` in any dependency
+field or `overrides` of package.json; no `node_modules/@sentry/` path and no `@sentry/*` root dependency in the root
+package-lock.json (the keeper's `contracts/order-engine/package-lock.json` holds `@sentry/core` 9.47.1, a transitive
+dep of the keeper, and is not read); no import / require / dynamic import / re-export of `@sentry/` in any code file under
+`src/` or at the repo root (pattern pinned by 6 table rows); no `instrumentation(-client).*` at the root or in `src/`;
+no `sentry.*.config.*` at the root or under `src/`; no `tunnelRoute` in next.config.js. Unchanged as the goal says: the
+Sentry row of `security-headers.test.ts` (:99) and the marker DSN in `e2e.yml` (:129).
+
+- On the branch: 13 passed.
+- Fail-first, origin/main's `package.json`, `package-lock.json`, `next.config.js`, `global-error.tsx` and the three root
+  configs put back in place: 4 failed (package.json, lockfile, imports, config files), 9 passed. Restored after.
+- Mutant `src/instrumentation-client.ts`: 1 failed (the instrumentation check). Removed after.
+- The two still-red-between-commits facts of commit 1 are gone: this guard no longer asks for the three config files.
