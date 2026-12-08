@@ -3,10 +3,11 @@
 // the order in which the database and the chain were asked.
 
 import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor } from "./executor-cycle.fixture.mjs"
-import { BASE, BASE_FEEDS } from "./basket.fixture.mjs"
+import { BASE, BASE_FEEDS, BASE_REFERENCE_USD } from "./basket.fixture.mjs"
 
 export const BASKET_EXPORTS = [...DEFAULT_EXPORTS, ...ABI_EXPORTS, "bootBaskets"]
-export const BASKET_PRICES = Object.freeze({ [BASE.WETH]: 3000, [BASE.CBBTC]: 90_000, [BASE.USDT]: 1.0002, [BASE.DAI]: 0.9998, [BASE.VIRTUAL]: 1.5 })
+// The legs' minAmountOut is signed at the same prices (basket.fixture.mjs BASE_REFERENCE_USD).
+export const BASKET_PRICES = Object.freeze(Object.fromEntries(Object.entries(BASE_REFERENCE_USD).filter(([token]) => token !== BASE.USDC)))
 
 /**
  * A world with the basket tables present (or `tables`), the boot probe run (unless `boot: false`), the given baskets

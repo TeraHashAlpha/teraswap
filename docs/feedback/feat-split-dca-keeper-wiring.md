@@ -116,6 +116,23 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
 - Commit 6. The property test and the restart sweep pay CoinGecko's 250 ms pacing in real time (7 min in one file); they
   are a fixture plus four test files that node --test runs side by side (about 2.5 min). No case, seed or call was cut.
 - Commit 6. The spec puts Arbitrum out of phase 1 (SPEC §1, line 29): the runbook's deploy order says Base only.
+- Commit 7 (F.5, a commit of its own after commit 6). `basket-fork.test.mjs`: the shipped cycle against the REAL V3
+  executor on a local anvil fork of Base (public RPC reads only), one basket, ticks 0, 1 and 3, tick 2 missed. Real:
+  executor, signature, whitelist, fee, DCA interval, tokens, feeds, Multicall3, the chain's clock. Not real: Supabase,
+  the swap API, the off-chain prices (the fixture's), the whitelisted Velora router's code (replaced on the fork by a
+  623-byte router that pays the quote, source in the test), the keeper's address impersonated (no key). CI skips it (no
+  `BASE_FORK_RPC_URL`).
+- Commit 7. FIXTURE DEFECT FOUND BY THE FORK TEST AND FIXED: my basket fixture signed every leg with `minAmountOut: "1"`
+  and `maxSlippageBps: 50`, not production's shape. On the real executor every leg with `dcaTotal > 1` reverts
+  `InvalidMinOutput` (`TeraSwapOrderExecutorV3.sol:530`, the scaled minimum rounds to 0). A leg is now signed as
+  SPEC §2 item 6 says: as a single-token DCA order (`v3-min-derivation.ts` via `use-dca-form.ts:366`), fair value of the
+  leg's total less `maxSlippageBps`, at the production default 300 (`types.ts:63`). Every keeper test re-run: 0 fail.
+- Commit 7. The property test's DAI out-of-band price moved from 1.03 to 0.97 (below its band, as USDT). A stable 3%
+  dearer than the price its leg was signed at is under that leg's own signed minimum after the fee: unfillable, as any
+  DCA order (ADR-013). Not a basket rule; for the Architect: a basket keeps picking such a leg, and what the keeper's
+  floor and miss ladder then do to the basket is NOT tested here.
+- Commit 7. anvil answers `eth_gasPrice` as base fee + 1 gwei (a fixed tip; `--gas-price` does not change it, measured),
+  which the keeper's Base gas tier rightly SKIPs. The fork test's transport answers base fee + 0.001 gwei, as Base does.
 
 ## Evidence (filled at the end; at most 25 lines, tables in the evidence file)
 1. Duty table: evidence §1.

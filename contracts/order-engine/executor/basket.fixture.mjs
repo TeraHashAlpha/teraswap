@@ -6,6 +6,7 @@
 
 import { hashStruct, getAddress } from "viem"
 import { buildOrderStruct } from "./order-scan.js"
+import { computeReferenceExpectedOut } from "./order-floor.js"
 
 /** TeraSwapOrderExecutorV3.sol ORDER_TYPEHASH, field by field (the test below each use pins it to the ABI). */
 export const V3_ORDER_TYPE =
@@ -43,6 +44,10 @@ export const BASE_FEEDS = Object.freeze({
 })
 /** Each token's symbol (the orders rows' token_in_symbol / token_out_symbol columns). */
 export const BASE_SYMBOLS = Object.freeze({ [BASE.USDC]: "USDC", [BASE.WETH]: "WETH", [BASE.CBBTC]: "cbBTC", [BASE.VIRTUAL]: "VIRTUAL", [BASE.USDT]: "USDT", [BASE.DAI]: "DAI" })
+/** The USD prices a leg's minAmountOut is signed at by default (the shipped-cycle tests price the tokens the same). */
+export const BASE_REFERENCE_USD = Object.freeze({ [BASE.USDC]: 1, [BASE.WETH]: 3000, [BASE.CBBTC]: 90_000, [BASE.USDT]: 1.0002, [BASE.DAI]: 0.9998, [BASE.VIRTUAL]: 1.5 })
+/** src/lib/order-engine/types.ts DEFAULT_MAX_SLIPPAGE_BPS: what a DCA order signs unless its owner changes it. */
+export const DEFAULT_MAX_SLIPPAGE_BPS = 300
 /** Each token's ERC-20 decimals (Base). */
 export const BASE_DECIMALS = Object.freeze({ [BASE.USDC]: 6, [BASE.WETH]: 18, [BASE.CBBTC]: 8, [BASE.VIRTUAL]: 18, [BASE.USDT]: 6, [BASE.DAI]: 18 })
 // 1inch v6, as in executor-cycle.fixture.mjs: a router the keeper builds a DCA route for.
@@ -66,6 +71,27 @@ export function hamilton(cycles, weights) {
   const order = exact.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])
   for (let k = 0; left > 0; k = (k + 1) % order.length, left--) n[order[k][1]] += 1
   return n
+}
+
+/**
+ * A leg's signed minAmountOut, as SPEC §2 item 6 has it ("derived exactly as a single-token DCA order is today":
+ * src/lib/order-engine/v3-min-derivation.ts, called by src/ui/v2/dca/use-dca-form.ts): the fair value of the leg's
+ * TOTAL amountIn (the executor scales it to each chunk) less maxSlippageBps, through the keeper's mirror of that formula
+ * (order-floor.js computeReferenceExpectedOut). Never 1: the V3 executor reverts InvalidMinOutput on a scaled 0
+ * (TeraSwapOrderExecutorV3.sol:530), which the fork test met with the old "1".
+ */
+function signedMin(amountIn, tokenIn, tokenOut, referenceUsd, maxSlippageBps) {
+  const fair = computeReferenceExpectedOut({
+    netAmountIn: amountIn,
+    srcDecimals: BASE_DECIMALS[tokenIn] ?? 18,
+    dstDecimals: BASE_DECIMALS[tokenOut] ?? 18,
+    priceInUsd: referenceUsd[tokenIn],
+    priceOutUsd: referenceUsd[tokenOut],
+  })
+  if (fair === null) throw new Error(`no reference price for ${tokenIn} -> ${tokenOut}: a leg is never signed with minAmountOut 1`)
+  const min = (fair * BigInt(10_000 - maxSlippageBps)) / 10_000n
+  if (min <= 0n) throw new Error("the signed minimum rounds to 0")
+  return min
 }
 
 /**
@@ -93,10 +119,13 @@ export function makeBasket(
     status = "active",
     createdAt = new Date(t0 * 1000).toISOString().slice(0, 19) + "+00:00",
     margin = 3_600,
+    router = LEG_ROUTER, // the fork test signs with a router the real V3 executor whitelists
+    wallet = walletOf(seq), // the fork test's owner is a real key (its legs are signed for the real executor)
+    referenceUsd = BASE_REFERENCE_USD, // the prices minAmountOut is signed at (the fork test: the fork's Chainlink answers)
+    maxSlippageBps = DEFAULT_MAX_SLIPPAGE_BPS,
   } = {},
 ) {
   const id = basketIdOf(seq)
-  const wallet = walletOf(seq)
   const n = hamilton(cycles, weights)
   const wsum = weights.reduce((a, b) => a + b, 0)
   const amounts = weights.map((w) => (capital * BigInt(w)) / BigInt(wsum))
@@ -108,15 +137,15 @@ export function makeBasket(
       tokenIn: getAddress(tokenIn),
       tokenOut: getAddress(tokenOut),
       amountIn: amounts[i].toString(),
-      minAmountOut: "1",
-      maxSlippageBps: 50,
+      minAmountOut: signedMin(amounts[i], tokenIn, tokenOut, referenceUsd, maxSlippageBps).toString(),
+      maxSlippageBps,
       orderType: 2,
       condition: 0,
       targetPrice: "0",
       priceFeed: ZERO_ADDRESS,
       expiry: String(expiry),
       nonce: String(7_000_000 + seq * 3 + i),
-      router: LEG_ROUTER,
+      router: getAddress(router),
       routerDataHash: ZERO_HASH,
       dcaInterval: String(cadence / 2),
       dcaTotal: String(n[i]),

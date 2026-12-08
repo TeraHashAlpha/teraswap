@@ -320,7 +320,9 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
     if (plan.cancel && plan.cancel.tick === tick) db.tables.orders.find((o) => o.id === made.at(-1).legs[plan.cancel.leg].id).status = "cancelled"
     const outOfBand = market() < 0.35
     if (outOfBand) stats.outOfBandTicks++
-    for (const [token, inBand, out] of [[BASE.USDT, 1.0002, 0.97], [BASE.DAI, 0.9998, 1.03]]) {
+    // out of band BELOW the band: a leg's minAmountOut is signed at the reference price less 3%, so a stable 3% dearer
+    // would make that leg unfillable by its own signed floor (as any DCA order), which is not what this test is about
+    for (const [token, inBand, out] of [[BASE.USDT, 1.0002, 0.97], [BASE.DAI, 0.9998, 0.97]]) {
       api.prices.set(token, outOfBand ? out : inBand)
       chain.feedPrices.set(BASE_FEEDS[token], outOfBand ? out : inBand)
     }

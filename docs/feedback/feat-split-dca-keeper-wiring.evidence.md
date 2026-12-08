@@ -193,3 +193,29 @@ pick of the current tick with fewer fills in that tick than picks; every other l
 Picks share the 5 executions per cycle with ordinary orders (`MAX_BATCH`): the ordinary rows ready first go first (the
 ready list is in order), so 300 picks need at least 60 cycles. Picks not run by the end of their tick are not replayed;
 the coordinator's next decision catches the leg up (tick 1: 133 picks for 100 baskets).
+
+## §5 The fork test (F.5), commit 7
+
+`basket-fork.test.mjs`, run with `BASE_FORK_RPC_URL=https://mainnet.base.org` (public), anvil 1.5.1 from
+`~/.foundry/bin`, Node 22: 1 pass, 24.6 s. Fork block 67,853,673 (latest on 2026-12-08). The fork as found (read in
+the test): chain 8453; `whitelistedExecutors(0x71f5…A2E5)` true (the Base keeper, DEPLOYMENTS.md); `whitelistedRouters`
+(Velora `0x6A00…1068`) true. One basket (WETH 3 parts, cbBTC 2, USDT 1; 3,000 USDC; cadence 1 day, slots at 0 and 12 h),
+legs signed by a throwaway key for the real executor's EIP-712 domain, `minAmountOut` derived from the fork's own
+Chainlink answers less 3%. Each slot: three shipped cycles 30 s apart, keeper clock = chain clock.
+
+| Tick | Journal row | Picks (legs) | Fills on the chain (leg: amountIn USDC raw, amountOut raw) |
+|---|---|---|---|
+| 0 | stored | 0 | 0: 400000000, 278303133240906529 WETH |
+| 1 | stored | 1 | 1: 600000000, 1257157 cbBTC |
+| 2 | none (keeper stopped; never written later) | - | none |
+| 3 | stored | 2, 0 | 2: 600000000, 600846670 USDT; 0: 400000000, 278303133240906529 WETH |
+
+| Leg | executor `dcaExecutions` | row `dca_executed` | picks in the journal |
+|---|---|---|---|
+| 0 (WETH) | 2 | 2 | 2 |
+| 1 (cbBTC) | 1 | 1 | 1 |
+| 2 (USDT) | 1 | 1 | 1 |
+
+The owner paid 2,000 USDC and holds 0.556606266481813058 WETH, 0.01257157 cbBTC and 600.846670 USDT. Every fill lies
+in a tick whose stored row picked that leg, never more than its picks there. Before the fixture fix (FEEDBACK, commit 7)
+the WETH and cbBTC legs reverted `InvalidMinOutput` (`0x4cfebf6c`, replayed at the block before each send).
