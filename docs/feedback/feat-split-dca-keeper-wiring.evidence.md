@@ -405,3 +405,156 @@ NOT verified:
 - The idle path through the real 30 s probe and 300 s backoff timers: the tests call the cycle directly.
 - The app and ADR-028 mutants (ids A and M): not rerun this round; the 36 split-DCA ones were.
 - Two keeper processes at once (A118: not reproducible with real timers); production never called.
+
+# Round 3 (goal 158c, after re-check A118b: blocked 0C/1H)
+
+Last code commit `e8eaa9e1`; every file:line below is at it. Round 2 base for every failing-first proof: `40326008`. The
+rig (a detached worktree of the base, `~/ts-worktrees/r3-ff-40326008`) keeps the base's shipped code and copies in only
+the named test and fixture files from the branch. Node 22.23.5 for every run here (`PATH=/opt/homebrew/opt/node@22/bin:$PATH`).
+
+## R3 §1 Per finding: file:line, tests, failing first
+
+| Finding | Fix (file:line at `e8eaa9e1`) | Tests | Failing first |
+|---|---|---|---|
+| R2-1 (H) `basket_capable` refreshed on an idle chain while its basket reads fail; false only after 10 full cycles (49 minutes measured) | `basket-capability.js:55` `CAPABLE_EVIDENCE_MS` 120 s, `:108-116` wanted(): false once the run of failed reads is `BASKET_READ_FAILING_MS` old, `:119-122` evidence(), `:194` no `true` (first or refresh) without it; `basket-wiring.js:158` `BASKET_READ_FAILING_MS` 5 min, `:160` `BASKET_READ_EVERY_MS` 60 s, `:251` noteRead (the last read, the run's start), `:268` alertIfDue (10 cycles or 5 minutes, once per run), `:566` read() (the idle tick's read: one GET, nothing decided); `executor.js:481` the evidence wired in, `:1751-1752` the idle probe tick reads when due (commit 2, `017683bd`; its catch `:1757-1759` made the source guard red, fixed in `e8eaa9e1`) | `basket-capability-clock.test.mjs` (3, the shipped main() tick under the shipped cycle loop: idle, busy, an idle hour), `basket-capability-keeper.test.mjs`, `basket-capability.test.mjs` "[158c §1]", `basket-read-failing-{503,timeout,42703}.test.mjs`, `runbook-basket-section.test.mjs` "[158c §1]" (3) | on `40326008` 3 of 3 fail: idle still readable as capable at minute 12 (refreshed every minute to the end of the run), busy writes `true` four times after its reads began to fail; mutants M1, M1b, M2 |
+| R2-3 (L; H if seconds count) the capability write awaited in the cycle; no overall limit on the basket step (scan at 16.1 s) | `basket-capability.js:190-209` update() sends and returns a boolean, `:192` never two writes out (a due one skipped), `:210` settled(); `executor.js:1761`, `:2504`, `:2558`, `:2603` not awaited; `basket-wiring.js:167` `BASKET_STEP_DEADLINE_MS` 15 s, `:177` startDeadline (one timer per step), `:304` run, `:327` atDeadline (stored decisions stand, the rest wait, `basket_step_deadline`), `:449` no new call past it; `scan-housekeeping.js:102` ` basket_deadline=1`; `executor.js:1113` /health `basketDeadline` (commit 3 `de683645`, its last test `47533fe3`) | `basket-deadline-keeper.test.mjs` (2, the shipped cycle), `basket-step.test.mjs` "[158c §2, A118b R2-3]" (6), `basket-capability.test.mjs` "[158c §2]" (2), `basket-property-deadline-{1,2}.test.mjs` (6 seeds, 2 totals), `basket-visibility.test.mjs`, `runbook-basket-section.test.mjs` "[158c §2]" (2) | on `40326008`: the deadline keeper 2 of 2 fail (scan at 16.6, 16.0 and 26.0 s; 42.6 s with 2 s inserts); the deadline seeds 8 of 8 fail, 23 picks used on a row stored after the deadline (seeds 211-239: 7, 6, 4, 2, 2, 2); mutants M3, M4, M6-M9 |
+| §3 (A118b, not verified by the Auditor) an error out of the basket step counted in `basket_read_errors` only | `basket-wiring.js:697-702` thrown(): counted as a failed read (the run, its start, the alert when due); `executor.js:1724-1731` the catch returns it, its line keeps to the kind (the error's name) (commit 4, `71300dd2`) | `basket-step-throw.test.mjs` (the shipped cycle, a double of `basket-wiring.js` whose step throws a TypeError holding a keyed URL from cycle 2 to 15), `runbook-basket-section.test.mjs` "[158c §3]" | on `40326008` 1 of 1 fails: `true` refreshed every minute while the step throws, never `false`, no alert; mutant M5 |
+
+Changed expectations (CAPITALS in each file, reasons in FEEDBACK): commit 2 `basket-capability.test.mjs`,
+`basket-capability-keeper.test.mjs`, `basket-read-failing.fixture.mjs` (S-2's assertion only); commit 3
+`basket-capability.test.mjs` (the rig waits for the write), `basket-step.test.mjs` (round 1's price-limit test gets a 60 s
+step deadline), `basket-visibility.test.mjs` and `runbook-basket-section.test.mjs` (`basketDeadline` in /health).
+
+## R3 §2 The capability timeline, minute by minute (measured, `basket-capability-clock.test.mjs` at `47533fe3`; `e8eaa9e1` changes one log line of a catch no test world reaches)
+
+The shipped main() tick (runTick and the idle cadence, cut from `executor.js`) under the shipped `createCycleLoop`, its
+timers on the fake clock; basket reads (`GET baskets`) answering 503 from minute 6:00 to 19:59, every order read and the
+capability write working. "Readable": `basket_capable` true AND `basket_capable_at` under 5 minutes old (the readers'
+rule), sampled at the end of each minute. Idle: no active order (probe ticks every 30 s, a full cycle every 300 s). Busy:
+one active order that never becomes executable (a full cycle every 30 s).
+
+| Minute | Idle: reads | Idle: writes | Idle: stamp age, readable | Busy: reads | Busy: writes | Busy: stamp age, readable |
+|---|---|---|---|---|---|---|
+| 0-5 | one a minute, answered | `true` every minute | 0 s, yes | two a minute, answered | `true` every minute | 0 s, yes |
+| 6 | 6:00 FAILED | - | 60 s, yes | 6:00, 6:30 FAILED | 6:00 `true` (on 5:30's good read, before 6:00's read) | 0 s, yes |
+| 7 | 7:00 FAILED | - | 120 s, yes | FAILED x2 | - | 60 s, yes |
+| 8 | 8:00 FAILED | - | 180 s, yes | FAILED x2 | - | 120 s, yes |
+| 9 | 9:00 FAILED | - | 240 s, yes | FAILED x2 | - | 180 s, yes |
+| 10 | 10:00 FAILED | - | 300 s, **no** | FAILED x2 | - | 240 s, yes |
+| 11 | 11:00 FAILED | 11:00 `false` | 0 s, no | FAILED x2 | 11:00 `false` | 0 s, no |
+| 12-19 | FAILED | - | no | FAILED | - | no |
+| 20 | 20:00 answered | 20:00 `true` | 0 s, yes | 20:00, 20:30 answered | 20:00 `true` | 0 s, yes |
+| 21-23 | answered | `true` every minute | yes | answered | `true` every minute | yes |
+
+| | Idle | Busy | Details §1 bound |
+|---|---|---|---|
+| First failed read | 6:00 | 6:00 | |
+| Last second readable as capable | 9:59 (4 min after it) | 10:59 (5 min after it) | 7 min idle, 6 min busy |
+| `false` written | 11:00 (the run 5 minutes old) | 11:00 | at once at 5 minutes |
+| The alert `basket-read-failing` | once, by the clock: "no basket read has answered for 5 minute(s)" | once, at the 10th failed cycle ("has failed in 10 cycle(s) in a row (last: http, HTTP 503)") | 10 cycles or 5 minutes, once per run |
+| `true` again | 20:00, the first good read | 20:00 | within 60 s |
+| `40326008`, same world | readable to the end of the run; refreshed every minute; `false` only after 10 full cycles (A118b: 55:00) | `true` written four times after the first failed read | |
+
+With the step throwing instead of the reads failing (`basket-step-throw.test.mjs`, busy, cycles 2-15): the same shape,
+`false` at the 5th minute (cycle 12), the alert once in cycle 11 (10 failed cycles), `true` at the first good read (cycle 16).
+
+## R3 §3 Requests per hour on an idle chain, before and after
+
+Same fixture on both trees (`basket-tick.fixture.mjs`: the shipped tick and loop), 0 baskets, no active order, nothing
+failing; the hour from minute 5 to 65; requests to the database by method and table, and eth_calls.
+
+| Requests in the hour | `40326008` (before) | `47533fe3` (after; `e8eaa9e1` sends the same) |
+|---|---|---|
+| GET baskets | 12 | 60 (one a minute: the idle tick's read, details §1) |
+| PATCH keeper_runtime_config (basket_capable) | 60 | 60 |
+| GET orders | 120 | 120 |
+| PATCH orders | 120 | 120 |
+| GET circuit_breaker | 12 | 12 |
+| **all** | **324** | **372** (+48) |
+| eth_call (66 minutes from the boot) | 0 | 0 |
+| ticks (full cycles) | 120 (12) | 120 (12) |
+
+## R3 §4 The deadline, measured (`basket-deadline-keeper.test.mjs` at `47533fe3`)
+
+| World | `40326008` | `47533fe3` and `e8eaa9e1` |
+|---|---|---|
+| Hung capability write (600 s), basket reads after 8 s, 20 baskets, 12 cycles | scan at 16.6 s, then 16.0 / 26.0 s alternating | scan at 15.0 s in all 12 cycles; ordinary fills per cycle equal origin/main's in every cycle |
+| Reads after 1 s, each journal insert after 2 s, 20 baskets | cycle 0 scan at 42.6 s (20 inserts, one after another) | cycle 0 scan at 15.0 s with ` basket_deadline=1`; every leg run on a row stored before its cycle's deadline; at most 5 executions a cycle |
+
+Property test, deadline seeds (`basket-property-deadline-{1,2}.test.mjs`, the step with a 2 s deadline, seeds 211-239):
+336 step runs, 41 deadline hits, 11 with picks used, 100 picks checked, 0 violations of (e) (40326008: 23); the round-1
+seeds (12 fault seeds, 2 control) pass unchanged.
+
+## R3 §5 Mutants
+
+Run by `mutants-r3.py` on a detached worktree (each mutant: its edit, its named test files, the tree reset), at `47533fe3`
+and again at `e8eaa9e1` (the last code commit): 10 of 10 KILLED both times, the same counts; M1-M5 are the goal's five.
+
+| Id | Mutant | Killed by (failed / run) |
+|---|---|---|
+| M1 | the refresh without a good read restored (`evidence()` check removed, `basket-capability.js:194`) | 4/17: "idle chain: reads failing from minute 6 to 20 ...", "busy chain: reads failing from minute 6 to 20 ...", "[158c §1] true only on the evidence ...", "[158c §1] false by the clock ..." |
+| M1b | the idle tick's basket read removed (`executor.js:1751`) | 2/3: "idle chain, nothing failing, one hour: a basket read every minute ...", "idle chain: reads failing from minute 6 to 20 ..." |
+| M2 | the clock rule replaced by the count of 10 (`executor.js:481`) | 4/20: "idle chain ...", "busy chain ...", "basket reads failing in every cycle: no refresh from the first failure; false, now, when the run is 5 minutes old ...", "throwing from cycle 2 to 15 ..." |
+| M3 | the write awaited again (the four call sites) | 2/2: "a hung capability write and basket reads answering after 8 s, 20 baskets: the scan starts no later than 15 s ...", "the deadline in the middle of the decisions ..." |
+| M4 | the overall deadline removed (its timer never set) | 11/36: both deadline-keeper tests, 5 of "[158c §2, A118b R2-3] the basket step's ONE deadline", the deadline seeds 1 of 2 |
+| M5 | the throw not counted (round 2's catch restored) | 1/1: "throwing from cycle 2 to 15 (busy chain): no refresh after the first throw; false when the run is 5 minutes old; the alert once ..." |
+| M6 | two capability writes in flight (the skip removed) | 2/14: "[158c §2] update() sends the write and returns at once ...", "[158c §2] a write that never answers holds nothing ..." |
+| M7 | a decision that answers after the deadline used (no race around the coordinator) | 6/34: 3 of "the basket step's ONE deadline", seeds 211, 223, 227 |
+| M8 | new calls after the deadline (the refusal removed) | 1/30: "a price that answers after the deadline (16 s): ... it stores no journal row" |
+| M9 | a deadline hit counted as a failed read | 2/30: "basket reads answering after 8 s each: ... a good read", "no basket read answered before the deadline: not a failed read ..." |
+
+## R3 §6 The verify run
+
+`scripts/agent-verify.sh --codeql --keeper`, `PATH=/opt/homebrew/opt/node@22/bin:$PATH`, `node -v` = v22.23.5. Started
+only after the load gate: the second field of `LC_ALL=C sysctl -n vm.loadavg` under 10 as a number (`LC_ALL=C awk`,
+`$2+0 < 10`), self-tested first on fixed lines: `{ 15.66 1.00 3.00 }` WAIT, `{ 9.5 1.00 3.00 }` GO, `{ 10.00 1.00 3.00 }`
+WAIT, `{ 9.99 20.00 30.00 }` GO.
+
+| Run | Commit | Started (load) | Ended | Result |
+|---|---|---|---|---|
+| 1 | `e8eaa9e1` (the last code commit) | 15:18:40Z `{ 2.46 3.33 4.50 }` | 15:34:03Z | **PASS** |
+
+One run, no red, nothing rerun. Not verify runs, before it: the whole keeper suite on `47533fe3` (3153 tests, 1 failed:
+the source guard, fixed in `e8eaa9e1`, FEEDBACK) and on `e8eaa9e1` (3151 pass, 0 fail, 2 skipped).
+
+Run 1, verbatim:
+
+```
+branch: feat/split-dca-keeper-wiring @ e8eaa9e1 (base origin/main @ 6b48d036)
+suite:       PASS 12836 tests passed, 0 failed, 612 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1302 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3151-pass/0-fail/0-cancelled node22:3151-pass/0-fail/0-cancelled
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-wiring
+RESULT: PASS
+```
+
+CodeQL head 4, base 4 (origin/main with PR #764), none new. The four, quoted and not fixed: each is in a file this branch
+does not touch (`git diff origin/main...HEAD` is empty for all four) and each is on the base too.
+
+| Rule | Where | Message |
+|---|---|---|
+| `js/insufficient-password-hash` | `src/lib/api-auth.ts:94` | Password from [a call to get](1) is hashed insecurely. |
+| `js/disabling-certificate-validation` | `scripts/capture-endpoint-baseline.ts:54` | Disabling certificate validation is strongly discouraged. |
+| `js/disabling-certificate-validation` | `src/lib/fingerprint-validator.ts:319` | Disabling certificate validation is strongly discouraged. |
+| `js/file-access-to-http` | `src/app/api/telegram/webhook/route.ts:163` | Outbound network request depends on [file data](1). |
+
+NOT verified:
+- CI on GitHub (not polled; the owner reads it).
+- The readers' rule (`basket_capable` true AND its stamp under 5 minutes old) in any reader: the API goal applies it.
+- A real database: the PATCH, the stamp and the 15 s deadline against real Supabase latencies; every world here is the
+  fixtures' fake database.
+- Real timers over real minutes: the fake clock drives the shipped tick, loop and step deadline (the deadline seeds use
+  real timers, with a 2 s deadline, not 15 s).
+- Two keeper processes at once with real timers (A118: not reproducible).
+- R2-2 (the stamp from the keeper's clock), database time-outs on the ordinary path, the runbook's 90-day sentence: not
+  this round (details).
+- Round 2's 36 mutants and the app and ADR-028 mutants: not rerun this round (the 10 of round 3 were, twice); the tests
+  that killed them pass in the keeper suite above.
+- Production: never called.
+

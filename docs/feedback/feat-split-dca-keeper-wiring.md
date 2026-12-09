@@ -423,11 +423,11 @@ ordinary path, the runbook's 90-day sentence. Tables in the evidence file under 
       failed reads by the clock; the alert `basket-read-failing` at 10 cycles or 5 minutes, whichever first; runbook.
 - [x] Commit 3 (`de683645`). R2-3: the capability write not awaited in the cycle (tracked, never two in flight, its own 10 s limit,
       logged when it settles; shutdown unchanged); ONE 15 s deadline for the basket step; `basket_deadline=1`; /health.
-- [x] Commit 4. A throw out of the basket step counts as a failed read (the clock rule and the alert); the log line keeps
+- [x] Commit 4 (`71300dd2`). A throw out of the basket step counts as a failed read (the clock rule and the alert); the log line keeps
       to the kind.
-- [ ] The tests of the goal through the shipped keeper (idle and busy timelines; the hung write with 8 s reads and 20
+- [x] The tests of the goal through the shipped keeper (idle and busy timelines; the hung write with 8 s reads and 20
       baskets); the five named mutants; requests per hour on an idle chain before and after.
-- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
+- [x] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
 
 ## Decisions and findings, as they came
 - Commit 2 (R2-1). The evidence is the most recent basket read of this process (`basket-wiring.js` `noteRead`: the cycle's
@@ -508,4 +508,43 @@ ordinary path, the runbook's 90-day sentence. Tables in the evidence file under 
   test (`basket-step-throw.test.mjs`) makes the throw with a double of `basket-wiring.js` (its step's run() throws a
   TypeError whose message holds a keyed URL), the pattern of round 2's short-limit double. On `40326008` it fails:
   `true` refreshed every minute while the step throws, never `false`, no alert.
+- A test after commit 4 (`47533fe3`, test only): "a price that answers after the deadline (16 s): the decision still out makes
+  no call after it, so it stores no journal row". Without it no test failed when the refusal past the deadline (`limited`)
+  was removed: the hanging-price test's decision never answers, so it never reaches a later call. With it, mutant M8 dies.
+- Do NOT list, read against the diff: `basket-coordinator.js`, `shutdown.js`, `supabase/`, `docs/ADR/` and the app (`src/`)
+  are unchanged from `40326008`; the order execution path in `executor.js` is untouched (the changes there: the evidence
+  wiring, the idle tick's read, the four `update()` calls, /health, the step's catch). One S-3 test had to change:
+  `basket-visibility.test.mjs`'s /health `deepEqual` gains `basketDeadline: 0`, because details §2 puts the deadline in
+  /health; every other expectation of that test is as round 2 left it.
+- Mutants (`mutants-r3.py`, a detached worktree of `47533fe3`, each mutant's edit, its named test files, the tree reset):
+  10 of 10 KILLED. The goal's five: M1 the refresh without a good read (the `evidence()` check removed), M2 the clock rule
+  replaced by the count of 10, M3 the write awaited again, M4 the overall deadline removed, M5 the throw not counted. Mine:
+  M1b the idle tick's read removed, M6 two writes in flight, M7 a decision answering after the deadline used, M8 new
+  calls after the deadline, M9 a deadline hit counted as a failed read. Killers per mutant: evidence file R3 §5.
+- Found before the verify, by the whole keeper suite run on `47533fe3` (3153 tests, 1 failed): commit 2's idle-read catch
+  logged `${errorName(err)}`, and the keeper's source guard (`redact.test.mjs` "every executor *.js is clean", which
+  accepts only `redactError`/`redactUrl` around a caught error in a sink) was red. The name only ever reached the log
+  (`errorName` returns a checked identifier or `Error`), but the guard is right to refuse the shape; I did not widen it.
+  Fixed in `e8eaa9e1` (fix attempt 1) the way commit 4's catch already did it: the kind named first, then logged. My
+  targeted runs before commit 2 did not include `redact.test.mjs`; the whole suite did.
 
+## Evidence (round 3; tables in the evidence file under "Round 3")
+1. Per finding (R3 §1, file:line at `e8eaa9e1`): R2-1 `basket-capability.js:55`, `:108-116`, `:119-122`, `:194`;
+   `basket-wiring.js:158`, `:160`, `:251`, `:268`, `:566`; `executor.js:481`, `:1751-1752`. R2-3 `basket-capability.js:190-210`;
+   `executor.js:1761`, `:2504`, `:2558`, `:2603` (not awaited), `:1113` (/health); `basket-wiring.js:167`, `:177`, `:304`,
+   `:327`, `:449`; `scan-housekeeping.js:102`. §3 `basket-wiring.js:697-702`, `executor.js:1724-1731`. Failing first on
+   `40326008`: the clock test 3/3 (idle readable at minute 12, busy `true` four times after its reads failed); the deadline
+   keeper 2/2 (scan at 16.0-26.0 s; 42.6 s); the deadline seeds 8/8 (23 picks on a row stored after the deadline); the
+   thrown step 1/1 (`true` every minute while it throws, never `false`, no alert).
+2. Capability timeline (R3 §2), reads failing from 6:00 to 19:59, the shipped tick and loop: idle last readable 9:59
+   (4 min; bound 7), busy 10:59 (5 min; bound 6); `false` written at 11:00 on both; the alert once (idle by the clock,
+   busy at the 10th cycle); `true` again at 20:00, the first good read. `40326008`: idle readable to the end of the run.
+3. Requests per hour, idle chain, nothing failing (R3 §3): 324 before (`40326008`), 372 after (+48: GET baskets 12 -> 60,
+   one a minute); PATCH basket_capable 60 both; 0 eth_call both.
+4. Mutants (R3 §5): 10/10 KILLED at `47533fe3` and at `e8eaa9e1`, the goal's five M1-M5 among them, each by the tests named
+   there. Changed expectations in CAPITALS (R3 §1 lists the files). Verify (R3 §6): ONE run, on `e8eaa9e1` (the last code commit), started 15:18:40Z at load field 2 = 2.46: **PASS**; suite 12836/0, lint-delta +0/+0, tsc 0, build, v1-css, v1v2-parity 126, rpc-budget 36, codeql head 4 / base 4 / 0 new (the four quoted in R3 §6, all in files this branch does not touch), keeper node20 3151/0 and node22 3151/0. `node -v` v22.23.5.
+   Code SHA `e8eaa9e1`; docs SHA: the commit that adds this line (given in the report). Compare:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-wiring.
+   NOT verified: CI on GitHub (not polled); the readers' rule in any reader (the API goal); a real database (the stamp,
+   the column); real timers over a real hour (the fake clock drives the shipped loop); two keeper processes at once with
+   real timers; R2-2 (the stamp from the keeper's clock: not this round); production never called.
