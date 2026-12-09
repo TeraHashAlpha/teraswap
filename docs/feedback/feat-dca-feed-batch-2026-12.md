@@ -2,12 +2,37 @@
 Goal 160 (owner decision 2026-12-09): register VVV, cbXRP and SOL in the Base OrderExecutorV3 `0x686b…60a0`, each as a named
 exception of the batch tool. Specification: `teraswap-architect-pack/goals/160-details.md` (BINDING). Branch off origin/main `6b48d036`.
 
+## READ FIRST: IN EFFECT AT DEPLOY, BEFORE THE ON-CHAIN EXECUTE (VVV, cbXRP, SOL)
+Runbook §9.c merges (deploys) before the queue, so the mirror is live for at least the delay (172 800 s) and up to the 7-day grace while
+the executor does not know the three tokens. In that window:
+1. **SWAP (v1 + v2): A SWAP TOUCHING ONE OF THE THREE IS HARD-BLOCKED AT ANY SIZE WHILE ITS FEED CANNOT BE READ OR VERIFIED** (read
+   failure, round older than 129 600 s, description or decimals mismatch; `price-gate.ts:62-64`, `useChainlinkPrice.ts:131, 151`). Today it
+   passes with the "No Chainlink oracle" warning below $10 000. The same as batch 2026-11 for its seven.
+2. **A cbXRP SWAP IS CHECKED AGAINST XRP / USD: FROM 2 % APART THE SCREEN SAYS IT "DEVIATES ... FROM MARKET PRICE (CHAINLINK). POSSIBLE PRICE
+   MANIPULATION OR LOW LIQUIDITY", FROM 3 % TO 25 % IT ASKS CONSENT, ABOVE 25 % IT BLOCKS** (`chainlink.ts:105-127`, `price-gate.ts:70-76`,
+   `constants.ts:306, 492-493`). The cause can be cbXRP's own discount or premium to XRP (0.22 % in the recorded fixture, 15:22Z). This one is
+   not cured by the execute: it lasts as long as cbXRP's row prices it on XRP / USD.
+3. **DCA CREATION (v1 + v2): THE SAME FEED FAILURE BLOCKS CREATING A DCA WITH ONE OF THE THREE, AND DEFILLAMA MAY NOT SUBSTITUTE**
+   (`DCAPanel.tsx:533-549`, `ui/v2/dca/use-dca-form.ts:186-190`). From the deploy a cbXRP DCA's SIGNED minimum is priced on XRP / USD
+   (fair value x (1 - 300 bps) by default, `types.ts:63`); before, on DefiLlama's cbXRP price.
+4. **LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP AND SOL BECOME TRIGGER FEEDS, JUDGED BY THE CONTRACT WITH 300 s
+   STALENESS** (`TeraSwapOrderExecutorV3.sol:133, 1121-1125`; no Base feed has an `oracleConfigs` entry, batch 2026-11) **SO ON THESE 24 h FEEDS
+   AN ORDER FILLS ONLY WITHIN 5 MIN OF A ROUND, AND A cbXRP TRIGGER FIRES ON XRP'S PRICE.** VVV never becomes one (owner answer 2: an 18-decimal
+   feed is not a trigger, `price-feed.ts`). Not cured by the execute either (`tokenUsdFeeds` is not `oracleConfigs`).
+
+**Order of operations that removes the window (items 1 and 3):** after the Auditor's 0C/0H, queue the three FROM THIS BRANCH
+(`plan.ts --chain base` on the branch prints the calldata of evidence 2), wait the delay, execute, run `verify.ts --chain base` on the branch,
+and only then merge; redeploy the keeper after the merge. The reverse window (executed, not merged) is harmless and stricter: the DCA tier is
+already `onchain-feed` (it reads the chain), the trust class counts the three as untrusted until the file names them (`trust-class.ts:16-18`),
+and the keeper reads them through `tokenUsdFeeds` with no redeploy. Items 2 and 4 come with the mirror whatever the order: no code fix here.
+For item 2, pricing cbXRP's swaps on its own `CBXRP / USD` feed would be a separate change, and that feed's directory category is `high`.
+
 ## Checklist
 - [x] Commit 1: premise check per token (details §1), this file (`4a011150`)
 - [x] Owner answers to the premise differences (asked once, below)
 - [x] Commit 2: named exceptions in the batch tool (§2) + A79 S-2 and S-3 (§3), tests fail first on origin/main
 - [x] Commit 3: the batch run 2026-12 and the config (§4)
-- [ ] Commit 4: behaviour changes before / after the execute (§5), runbook "Exceptions" paragraph
+- [x] Commit 4: behaviour changes before / after the execute (§5), runbook "Exceptions" paragraph
 - [ ] `scripts/agent-verify.sh --codeql` on the last code commit (Node 22, load gate), result here, docs-only commit, push
 
 ## 1 Premise (2026-12-09, read-only)
@@ -193,6 +218,53 @@ appended last), `schema` and `source` unchanged.
   scripts/dca-feeds/ src/ui/v2/`, rerun after the reword: 238 files passed + 1 skipped file, 3565 passed + 7 skipped (the 7 are
   `create-order-within-ceilings.pg.test.ts`, `describe.skipIf(!RUN)` without Postgres; this branch does not touch it), 0 failed; `tsc --noEmit` 0; eslint 0 errors;
   `node scripts/gen-claude-state.mjs --check` current.
+
+## 4 What changes, and when (commit 4; details §5), besides READ FIRST
+At deploy, read from the code (the deploy itself is the owner's):
+- **Swap tier** (`/api/swap-price-tier`, `api/swap-price-tier/route.ts:87`, advisory): Chainlink joins the three as the first source when its
+  round is <= 600 s old (`price-quorum.ts:40`), rare on 24 h feeds (ages 471 to 1892 s at the plan run). With three sources an agreeing pair
+  decides and an outlier is dropped (`price-quorum.ts:101-136`), so cbXRP's XRP-priced read only matters when one off-chain source is absent
+  and the two left are more than 300 bps apart: `unpriced` instead of `single-source`.
+- **Swap value estimate** (`/api/swap`) and the server's quote reference (`quote-quorum.ts:318-327`): a Chainlink candidate for both legs,
+  as for batch 2026-11.
+- **Copy "N token price feeds on Base"** (`chainlinkFeedCountFor`, `product-claims.ts:282`): 16 then 19 (measured on both configs).
+- **Price age**: 129 600 s (1.5 x 86 400) for the three, screen and server alike.
+- **Limit / TP signable**: the curated Base pin stays 13 (none of the three is curated); through search cbXRP and SOL sign their row feed,
+  VVV nothing (pinned, `price-feed.test.ts` "BASE batch 2026-12").
+- **Trust class** (`trust-class.ts:76-78`): the three are nominated from the file at deploy; an order spending one stays UNTRUSTED until the
+  execute (the chain answers "not registered"), TRUSTED after it with `priceFeed` zero or the registered feed. Three more on-chain reads per
+  server instance per hour.
+
+**DCA floor tier before the execute: unchanged** (it reads `tokenUsdFeeds`, `dca-floor-tier.ts:90-137`, never the mirror). One sample,
+2026-12-09T15:50:20Z, the keyless endpoints the quorum uses: VVV DefiLlama 24.167 (9 s old) and CoinGecko 24.06 (28 s), 45 bps apart:
+`offchain-price`. cbXRP and SOL: DefiLlama's quote 1637 s old (more than 600 s is ABSENT, `price-quorum.ts:40`, `order-floor.js:53`), CoinGecko
+fresh: one source, `unpriced` at that instant (consent, keeper fill-and-flag capped at $250 per fill, `dca-floor-tier.ts:41`).
+**After the execute:** a pair whose two legs are registered is `onchain-feed`: no consent, and the contract enforces
+`max(fairValue x (1 - maxSlippageBps), scaledMin)` on every fill (`TeraSwapOrderExecutorV3.sol:531-553`), no deploy needed. VVV's 18 decimals:
+`_fairValueOut` normalises with `10^(18 - feedDecimals)` (`:1088-1089`); the keeper's registry path divides by `10^feedDecimals`
+(`price-sources.js:348`).
+
+**cbXRP against XRP (the floor treats one cbXRP as one XRP).** The signed minimum (from the deploy) and the on-chain oracle floor (from the
+execute) are both priced on XRP / USD. With maxSlippageBps `s` (300 by default) and price impact `i`:
+- cbXRP **below** XRP by `d`: a SALE of cbXRP fills only while `d + i <= s` (about); beyond, the fill reverts `InsufficientOutput`. A PURCHASE
+  of cbXRP gets more cbXRP than XRP's value and fills: the floor is looser in the buyer's favour.
+- cbXRP **above** XRP by `p`: a PURCHASE fills only while `p + i <= s`; a SALE gets more than XRP's value and fills.
+- Eight consecutive `InsufficientOutput` misses mark the order failed `min_output_unreachable` (`retry-policy.js:31-35`, `MAX_CYCLE_FAILURES`
+  8, `:563-566`): it never cancels and never moves funds; the user re-creates. So a basis wider than the order's slippage stops fills in the
+  disadvantaged direction; it never fills below XRP's value minus `s` on a sale, nor above it plus `s` on a purchase.
+
+**Keeper quorum** (ADR-024, `order-floor.js:101-210`, `resolveFloorPrice` at `:131`): after the owner redeploys it (mirror) or after the execute (`v3-registry`, no redeploy),
+Chainlink is a third source for the three when its round is <= 600 s old. Tolerance 300 bps; an agreeing pair decides, an outlier is
+dropped. For cbXRP, Chainlink is XRP's price and DefiLlama / CoinGecko are cbXRP's.
+
+**Split DCA legs** (ADR-027 §5, `SPEC-BASKET-DCA.md:19, 56, 132`): the leg list is read from the executor, so a registered token appears by
+itself once Split DCA's creation path exists (it is not built: no app code reads basket legs yet). Beyond registration each token needs:
+(1) a usable price at every tick, Chainlink <= 600 s or else the DefiLlama + CoinGecko quorum (spec line 56); at the sample above cbXRP and
+SOL had one fresh source only, so that tick would be "no price" for them: measure DefiLlama's freshness for the two over days before
+offering them; (2) a route from the token sold to the leg on Base at chunk size that meets the floor (liquidity: premise table); (3) none of
+the three can be the stable leg (USDT or DAI only, spec line 19); (4) for cbXRP, its variation (rule 4) is read on XRP when Chainlink is fresh
+and on cbXRP's quorum otherwise; (5) the analyst's runs (v3.2) modelled WETH, cbBTC and a stable; none modelled a "new"-category token
+like VVV.
 
 ## Further reads (beyond the goal's list)
 `contracts/order-engine/TeraSwapOrderExecutorV3.sol` (`_checkPriceCondition`, struct `Order`), `src/lib/chainlink.ts`,

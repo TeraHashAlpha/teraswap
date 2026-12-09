@@ -98,15 +98,36 @@ re-checks everything live, and fills `maxStaleness`, `action: "register"` and `b
 node --no-warnings scripts/dca-feeds/batch.ts --chain base --batch 2026-12 --symbols SYM1,SYM2 > "$TMPDIR/dca-batch.json" \
   && mv "$TMPDIR/dca-batch.json" src/config/dca-feed-registrations.json    # never redirect straight onto the config
 ```
-It creates a missing row from the directory joined to our token catalog (always the plain proxy, never an SVR or secondary one; no address is
-typed) and sets `enabled`, `action: "register"`, `maxStaleness` (§0 rule), `tier` (the directory category) and `batch`. It refuses the WHOLE
-batch (exit 1, nothing on stdout) when any symbol is not low/medium, is already enabled, fails a live check on either RPC (description, feed
-decimals, answer > 0, age ≤ 2× heartbeat and < 86400 s, both RPCs equal, token `decimals()`), or is a stablecoin outside 0.98 to 1.02.
-A token with no `SYMBOL / USD` feed cannot be built (Base wstETH has only `WSTETH / ETH`); do not build a composite.
+It creates a missing row from the directory joined to our token catalog (the plain proxy, never an SVR or secondary one unless an
+`ensSecondaryProxy` exception names it; no address is typed) and sets `enabled`, `action: "register"`, `maxStaleness` (§0 rule), `tier` (the
+directory category) and `batch`. It refuses the WHOLE batch (exit 1, nothing on stdout) when any symbol is not low/medium, has a feed whose
+decimals are not 8 (each without its exception, below), is already enabled, is not the directory feed of its own asset (A79 S-2), fails a
+live check on either RPC (description, feed decimals, answer > 0, age ≤ 2× heartbeat and < 86400 s, both RPCs equal, token `decimals()`),
+or is a stablecoin outside 0.98 to 1.02. A token with no `SYMBOL / USD` feed cannot be built (Base wstETH has only `WSTETH / ETH`); do not
+build a composite.
+
+**Exceptions (owner decision 2026-12-09).** A rule of **a.** is lifted for ONE symbol on ONE chain only by a named entry in the config's
+top-level `exceptions` list, `{ chain, symbol, token, kind, value, reason, decidedBy: "owner", decidedOn }` in that key order. Four kinds:
+`category` (a directory category other than low/medium, e.g. Base VVV `new`); `feedDecimals` (a feed answering with 18 decimals, the only
+other value the executor accepts; such a feed is never a Limit/TP trigger); `underlyingFeed` (the row registers the feed of the asset a
+wrapped token holds, `"ASSET / USD"`, and carries `feedAsset`; the token's own feed must exist and answer within 2 % of it on both RPCs when
+the batch is built, e.g. Base cbXRP on `XRP / USD`); `ensSecondaryProxy` (the pair has no plain proxy on this chain, and the row takes the
+`secondaryProxyAddress` of the one directory entry whose `secondaryProxyEns` is the pair's canonical ENS name, e.g. Base `sol-usd`). Only the
+owner decides an exception and gives its reason; it is added to the config before **a.** runs, its token copied from the catalog. The tool
+refuses an entry whose token is not the row's, a second entry of one kind, and an entry no row uses; without an entry every rule stays as
+strict as it is, and `plan.ts` / `verify.ts` refuse an enabled row whose tier, decimals or `feedAsset` has no matching entry. The Auditor
+reads every entry, its reason and the behaviour changes the PR's FEEDBACK lists for it, before 0C/0H.
+
+**Record the run's inputs (A79 S-3).** `plan.ts` and `verify.ts` accept an enabled batch row only if the replay of exactly ONE recorded fixture
+for its label produces it byte for byte: `scripts/dca-feeds/__fixtures__/batch-<label>/` with `meta.json` (`chainId`, `batch`, `date`,
+`symbols`), `config.before.json` (the config **a.** read) and the directory, catalog and live reads of that chain (`directory.base.json`,
+`catalog.base.json`, `live.base.json`). There is no recorder command yet: 2026-11 and 2026-12 were recorded beside their run by a script
+calling `batch.ts`'s own reads (`fetchDirectory`, `readFeedReading`, `readTokenDecimals`), and the committed rows equal their replay.
 
 **b. Same PR, copied from the config and never typed:** the keeper mirror `contracts/order-engine/executor/price-sources.js` (its drift guard
 fails until it equals the enabled rows), the batch pin in `src/lib/chains/chainlink-feeds.test.ts`, and `BASE_SIGNABLE` in
-`src/lib/order-engine/price-feed.test.ts`. A token with a preferred-direct feed (Base cbETH) is registered like any row but stays out of the
+`src/lib/order-engine/price-feed.test.ts`. A row on a directory `secondaryProxyAddress` also needs its directory entry in the heartbeat slice
+`scripts/chainlink-heartbeats/__fixtures__/directory-2026-12-04.json`. A token with a preferred-direct feed (Base cbETH) is registered like any row but stays out of the
 swap-side terminal map. Run `scripts/agent-verify.sh --codeql --keeper`.
 
 **c. Draft PR + Auditor (0C/0H) before merge.** The §7 mirror takes effect at DEPLOY, before the execute: from then an unreadable or stale
