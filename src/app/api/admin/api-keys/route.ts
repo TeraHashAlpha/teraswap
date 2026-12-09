@@ -26,6 +26,7 @@ import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { randomBytes } from 'node:crypto'
 import { getSupabase } from '@/lib/supabase'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { limitAdminClient } from '@/lib/route-limits'
 import { hashApiKey } from '@/lib/api-auth'
 import { API_KEY_TIERS, isApiKeyTier, type ApiKeyTier } from '@/lib/constants'
 
@@ -77,6 +78,9 @@ function generatePlaintextKey(): string {
 // ── POST: create a new key ─────────────────────────────────
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   // [AUDIT-W6 / W6-L-01] Oversized body -> 413 before any other work.
   const tooLarge = bodySizeGuard(req)
   if (tooLarge) return tooLarge
@@ -204,6 +208,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 // ── GET: list keys (no hash, no plaintext) ─────────────────
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   if (!isAuthed(req)) return unauthorized()
   const supabase = getSupabase()
   if (!supabase) return supabaseUnavailable()
@@ -247,6 +254,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 // ── DELETE: soft-delete a key ──────────────────────────────
 
 export async function DELETE(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   if (!isAuthed(req)) return unauthorized()
   const supabase = getSupabase()
   if (!supabase) return supabaseUnavailable()

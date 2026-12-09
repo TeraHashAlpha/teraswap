@@ -5,7 +5,7 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 ## Checklist
 - [x] §1 every public route has a per-client limit (SEC-6) + sweep test
 - [x] §2 a wallet in the query is not the limiter key (SEC-6)
-- [ ] §3 admin and monitor routes limited before the secret (P-12)
+- [x] §3 admin and monitor routes limited before the secret (P-12)
 - [ ] §4 limits from measured use (browser rig, v1 + v2), budget test
 - [ ] §5 CORS: exact origins (SEC-13, P-8)
 - [ ] §6 /api/swap: bodySizeGuard at the top of POST (A117)
@@ -49,3 +49,15 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
   `checkRateLimitWithin`. No per-wallet limit kept: any per-wallet bucket is one a stranger can spend.
 - CHANGED EXPECTATION: `history/route.test.ts` "is rate-limited PER CLIENT, NOT PER WALLET" now expects `history:<clientIpKey>`, no longer
   `history:<wallet>`. Two orders tests whose limiter mock allowed `checkRateLimit` allow `checkRateLimitWithin` the same way.
+
+## §3 notes
+- `limitAdminClient` (`admin:<clientIpKey>`, 30/min, one bucket for all) first in api-keys POST/GET/DELETE, dca-freeze POST/GET,
+  ui-version POST, monitor GET, monitor/alerts GET/POST, monitor/heartbeat/admin GET. `refuseFailedSecret` after a failed secret in
+  monitor/tick and telegram/webhook (an unset TELEGRAM_WEBHOOK_SECRET counts as failed). The sweep's pending list is gone: every handler
+  is limited or exempt.
+- monitor/tick: caller = Cloudflare cron Worker `workers/monitor-tick-cron` (`* * * * *`, 1/min) plus its manual `/_cron/trigger`.
+  Margin: unbounded; the correct secret is never charged (test: 90 correct calls from a client whose bucket is spent, all 200).
+  heartbeat/admin and monitor: read by `daily-health-report.yml` once a day; monitor/heartbeat (public) by `monitoring-watchdog.yml`
+  every 5 min: 1/5 of a minute against 30/min.
+- The admin limiter adds one pipelined KV call per request to /api/monitor; route.sec3.test.ts bounds the route's own commands and
+  passes the limiter through, like the other tests of what a route answers (3 more files).

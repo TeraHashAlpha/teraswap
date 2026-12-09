@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { getSupabase } from '@/lib/supabase'
 import { isAllowedOrigin } from '@/lib/validation'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { limitAdminClient } from '@/lib/route-limits'
 import { checkSourceHealthAlerts, type SourceHealthFinding } from '@/lib/source-health-monitor'
 import { registrySourceNames } from '@/lib/adapters'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
@@ -42,6 +43,9 @@ interface SwapEvent {
  * Protected by `Authorization: Bearer <MONITOR_SECRET>` (header only, never a URL parameter).
  */
 export async function GET(req: Request) {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req, corsHeaders(req))
+  if (limited) return limited
   // Auth via Authorization header (never URL query params — those leak in logs/history)
   // API-CRITICAL-01 / [goal 143 §5, A85 SEC-16]: the shared constant-time check (no length short-circuit).
   // [goal 143 §4] Unset or weak MONITOR_SECRET: refused, logged once by NAME (configuredSecret).

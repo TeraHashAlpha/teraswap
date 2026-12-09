@@ -141,27 +141,6 @@ const EXEMPT: Array<{ match: (h: Handler) => boolean; reason: string; holds: (h:
   },
 ]
 
-/**
- * Fixed by a later commit of this branch (goal 144 §3: admin and monitor routes, A110 P-12). Each
- * entry must still be unlimited: one whose handler is now limited per client fails below, so this list only shrinks. It is
- * empty at the end of the branch.
- */
-const PENDING = new Set<string>([
-  'POST admin/api-keys/route.ts',
-  'GET admin/api-keys/route.ts',
-  'DELETE admin/api-keys/route.ts',
-  'POST admin/dca-freeze/route.ts',
-  'GET admin/dca-freeze/route.ts',
-  'POST admin/ui-version/route.ts',
-  'GET monitor/alerts/route.ts',
-  'POST monitor/alerts/route.ts',
-  'GET monitor/heartbeat/admin/route.ts',
-  'GET monitor/route.ts',
-  'POST monitor/tick/route.ts',
-  'POST telegram/webhook/route.ts',
-])
-const pending = (h: Handler) => PENDING.has(`${h.method} ${h.file}`)
-
 function sweepRepo(): Handler[] {
   return routeFiles().flatMap((full) => sweepSource(path.relative(API_DIR, full), readFileSync(full, 'utf8')))
 }
@@ -202,15 +181,9 @@ describe('every API route handler is limited per client (A85 SEC-6, A110 P-12)',
 
   it('no handler is without a per-client limit, unless exempt', () => {
     const offenders = handlers
-      .filter((h) => !h.clientLimited && !EXEMPT.some((e) => e.match(h)) && !pending(h))
+      .filter((h) => !h.clientLimited && !EXEMPT.some((e) => e.match(h)))
       .map((h) => `${h.method} /api/${path.dirname(h.file)}  ${h.limiters.join(' ') || '(no limiter)'}`)
     expect(offenders).toEqual([])
-  })
-
-  it('the pending list only names handlers that are still unlimited (it only shrinks)', () => {
-    const named = handlers.filter(pending)
-    expect(named.length, 'every pending entry names a real handler').toBe(PENDING.size)
-    expect(named.filter((h) => h.clientLimited).map((h) => `${h.method} ${h.file}`)).toEqual([])
   })
 
   it('every exemption still holds', () => {
