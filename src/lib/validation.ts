@@ -4,6 +4,7 @@
  */
 
 import { secretMatches } from './auth'
+import { allowedOrigin } from './cors'
 
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/
 const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/
@@ -31,15 +32,12 @@ export function cap(val: unknown, max = 500): string {
   return val.slice(0, max)
 }
 
-/** Validate origin header against allowed domains */
+/**
+ * Validate origin header against allowed domains.
+ * [goal 144 §5 / A110 P-8] The one exact list of cors.ts (it accepted http://localhost:* and http://127.0.0.1:* in production).
+ */
 export function isAllowedOrigin(origin: string | null): boolean {
-  if (!origin) return false
-  return (
-    origin === 'https://teraswap.app' ||
-    origin === 'https://www.teraswap.app' ||
-    origin.startsWith('http://localhost:') ||
-    origin.startsWith('http://127.0.0.1:')
-  )
+  return allowedOrigin(origin) !== null
 }
 
 /**

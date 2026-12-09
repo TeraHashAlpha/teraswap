@@ -5,7 +5,7 @@ import { getAllowedOrigin } from '@/lib/cors'
 import { checkRateLimitWithin, LOG_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { bodySizeGuard, bodyTooLargeResponse, clientIp, isJsonObject, readJsonBody } from '@/lib/body-limit'
 
-// CORS — restricted to teraswap.app, Vercel previews, and localhost (EXT-L-01).
+// CORS — the exact origins of cors.ts (EXT-L-01; goal 144 §5: no longer any *.vercel.app or localhost in production).
 function corsHeaders(request: Request) {
   const origin = getAllowedOrigin(request) || 'https://teraswap.app'
   return {

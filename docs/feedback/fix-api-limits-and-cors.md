@@ -7,7 +7,7 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 - [x] §2 a wallet in the query is not the limiter key (SEC-6)
 - [x] §3 admin and monitor routes limited before the secret (P-12)
 - [ ] §4 limits from measured use (browser rig, v1 + v2), budget test
-- [ ] §5 CORS: exact origins (SEC-13, P-8)
+- [x] §5 CORS: exact origins (SEC-13, P-8)
 - [ ] §6 /api/swap: bodySizeGuard at the top of POST (A117)
 - [ ] mutants: one route's limiter removed; the wallet key restored; a *.vercel.app origin echoed in production
 - [ ] one verify (`agent-verify.sh --codeql`, Node 22, load < 10), push, compare link
@@ -61,3 +61,12 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
   every 5 min: 1/5 of a minute against 30/min.
 - The admin limiter adds one pipelined KV call per request to /api/monitor; route.sec3.test.ts bounds the route's own commands and
   passes the limiter through, like the other tests of what a route answers (3 more files).
+
+## §5 notes
+- One function, `allowedOrigin(origin, env)` (cors.ts), behind `getAllowedOrigin` (log-event, log-activity) and `isAllowedOrigin`
+  (validation.ts, /api/monitor). production (VERCEL_ENV=production, or NODE_ENV=production with no VERCEL_ENV): the two teraswap.app
+  origins only. preview: `https://$VERCEL_URL`, `https://$VERCEL_BRANCH_URL` (read by NAME; a value that is not a bare host allows
+  nothing). development (incl. test): those two plus `http://localhost:<port>`, `http://127.0.0.1:<port>`, parsed, exact.
+- Credentials: none. `grep -rni "Access-Control-Allow-Credentials" src next.config.* vercel.json workers` finds nothing; the new route
+  test asserts the header is absent on all three preflights.
+- Not changed: /api/v1/quote and /api/v1/swap send `Access-Control-Allow-Origin: *` (a public API keyed by header, no cookies).
