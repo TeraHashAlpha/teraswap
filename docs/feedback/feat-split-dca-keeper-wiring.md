@@ -365,3 +365,18 @@ Tables in the evidence file under "Round 2".
 - Details "Not in this round": `basket.fixture.mjs:170`'s constant signature is left as it is, with a comment that no
   production row could hold it (the API stores an order only when its signature recovers to the row's wallet,
   `src/app/api/orders/route.ts:453`; the fork test signs each leg itself, `basket-fork.test.mjs:168`). Its own commit.
+- Verify run 1, on `8bb6d409` (the last code commit then), `scripts/agent-verify.sh --codeql --keeper`, Node v22.23.5
+  first on PATH, started 10:57:56Z at `{ 4.66 12.34 10.85 }` (field 2 = 4.66 < 10), ended 11:13:01Z. RESULT: FAIL (1
+  failed). suite PASS 12654 tests, 0 failed, 603 files; lint-delta PASS errors +0, warnings +0; tsc PASS 0 errors; build
+  PASS; v1-css PASS; v1v2-parity PASS 126; rpc-budget PASS 36; keeper PASS node20 3120/0/0, node22 3120/0/0; codeql FAIL
+  `security-extended: head 13, base 11, new by rule+file+message 2 (pack 2.5.0, CLI 2.27.5)`. The two new alerts (read
+  from that run's SARIFs): `js/incomplete-sanitization` at `contracts/order-engine/executor/basket-read-failing.fixture.mjs:277`
+  and `:282`, "This does not escape backslash characters in the input." Both are mine (round 2's fixture): it built a
+  RegExp from the failure text, escaping only `(` and `)`.
+- Fix attempt 1 for `codeql` (rule: three at most): the two checks compare text, with no pattern built from it. The
+  failure line: `endsWith` one of the two full line ends (`baskets: basket read FAILED (<why>) -- ...` or `baskets: the
+  tables' probe FAILED (<why>) -- ...`); the alert: `includes` its sentence. Not a loosening: the match was unanchored at
+  the start and anchored at the end (`$`), the alert's unanchored, so `endsWith` and `includes` accept exactly the same
+  strings. The 40-cycle suite 9 of 9 pass; mutants C1, C5a, C5b, C5c still KILLED with the same counts. The other
+  `new RegExp` uses in the branch take fixed column or table names, with no escaping step, and CodeQL flagged none.
+  The verify is run again, once, on this commit (the last code commit).

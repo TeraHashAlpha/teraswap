@@ -274,12 +274,15 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
           // the log names the failure by its kind and HTTP status only, and says what is true: ordinary orders go on
           const said = x.logs.filter((l) => / FAILED \(/.test(l) && l.includes("baskets: "))
           assert.equal(said.length, 1, `cycle ${c}: one failure line: ${said.join(" | ")}`)
-          assert.match(said[0], new RegExp(`baskets: (basket read|the tables' probe) FAILED \\(${why.replace(/[()]/g, "\\$&")}\\) -- no basket decision this cycle; ordinary orders go on$`))
+          // compared as text, never as a pattern built from it (CodeQL js/incomplete-sanitization): the same check as the
+          // match it replaces (that line's end, after either source of the read)
+          const failure = `FAILED (${why}) -- no basket decision this cycle; ordinary orders go on`
+          assert.ok([`baskets: basket read ${failure}`, `baskets: the tables' probe ${failure}`].some((t) => said[0].endsWith(t)), `cycle ${c}: the failure line: ${said[0]}`)
           // the alert: once, in its cycle; every other Telegram message is origin/main's
           const alerts = x.telegram.filter((m2) => m2.includes(ALERT))
           assert.equal(alerts.length, c === alertAt ? 1 : 0, `cycle ${c}: basket-read-failing alerts`)
           if (alerts.length) {
-            assert.match(alerts[0], new RegExp(`has failed in ${c + 1} cycle\\(s\\) in a row \\(last: ${why.replace(/[()]/g, "\\$&")}\\)`))
+            assert.ok(alerts[0].includes(`has failed in ${c + 1} cycle(s) in a row (last: ${why})`), `cycle ${c}: the alert's text: ${alerts[0]}`)
             assert.ok(alerts[0].includes("ordinary orders go on"))
           }
           assert.deepEqual(x.telegram.filter((m2) => !m2.includes(ALERT)), m.telegram, `cycle ${c}: the other Telegram messages`)
