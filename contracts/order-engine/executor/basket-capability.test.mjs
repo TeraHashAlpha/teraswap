@@ -35,13 +35,21 @@ describe("basket-capability.js on a hand-driven clock", () => {
     }
     const reads = () => (ev.auto ? { lastRead: { at: clock.ms, ok: true }, failingSince: null } : { lastRead: ev.lastRead, failingSince: ev.failingSince })
     const cap = createBasketCapability({ db, tables, reads, chainId: 8453, log: (l) => lines.push(l), nowMs: () => clock.ms })
+    // [goal 158c §2] update() no longer waits for its write (the cycle must not): the rig's `up()` is update() and then
+    // the write's answer and its line (settled()), so each step below sees what the one before it stored. Every
+    // expectation of rounds 1 and 2 is unchanged; the write not awaited is tested by itself below.
+    const up = async () => {
+      const sent = cap.update()
+      await cap.settled()
+      return sent
+    }
     /** [158c §1] reads failing from `ms` before now (the most recent one just now) */
     const failingFor = (ms) => {
       ev.auto = false
       ev.lastRead = { at: clock.ms, ok: false }
       ev.failingSince = clock.ms - ms
     }
-    return { cap, clock, tables, ev, failingFor, sent, lines, boot: () => cap.boot(unmet) }
+    return { cap, up, clock, tables, ev, failingFor, sent, lines, boot: () => cap.boot(unmet) }
   }
 
   test("the refresh: the same true no sooner than 60 s after the last try; a change at once", async () => {
@@ -49,17 +57,17 @@ describe("basket-capability.js on a hand-driven clock", () => {
     await r.boot()
     for (const step of [0, 30_000, 29_999]) {
       r.clock.ms += step
-      assert.equal(await r.cap.update(), false)
+      assert.equal(await r.up(), false)
     }
     r.clock.ms += 1
-    assert.equal(await r.cap.update(), true)
+    assert.equal(await r.up(), true)
     // [goal 158c §1] CHANGED EXPECTATION: THE CHANGE TO FALSE IS CAUSED BY 5 MINUTES OF FAILED READS (THE CLOCK), NO
     // LONGER BY 10 FAILED CYCLES (the rule under test, a change written at once, is the same)
     r.failingFor(BASKET_READ_FAILING_MS)
     r.clock.ms += 1
-    assert.equal(await r.cap.update(), true, "a change is written at once")
+    assert.equal(await r.up(), true, "a change is written at once")
     r.clock.ms += 120_000
-    assert.equal(await r.cap.update(), false, "false is not refreshed")
+    assert.equal(await r.up(), false, "false is not refreshed")
     assert.deepEqual(r.sent.map((s) => s.capable), [true, true, false])
   })
 
@@ -68,10 +76,10 @@ describe("basket-capability.js on a hand-driven clock", () => {
     const r = rig({ answer: () => (ok ? { ok: true, rows: 1, reason: "published" } : { ok: false, rows: null, reason: "timeout, HTTP -" }) })
     await r.boot()
     r.clock.ms += 59_999
-    assert.equal(await r.cap.update(), false)
+    assert.equal(await r.up(), false)
     r.clock.ms += 1
     ok = true
-    assert.equal(await r.cap.update(), true)
+    assert.equal(await r.up(), true)
     assert.equal(r.cap.stored, true)
     assert.equal(r.lines.filter((l) => l.includes("NOT stored")).length, 1)
   })
@@ -97,19 +105,19 @@ describe("basket-capability.js on a hand-driven clock", () => {
     assert.deepEqual(r.sent.map((s) => [s.capable, s.opts?.timeoutMs]), [[true, undefined], [false, CAPABILITY_STOP_LIMIT_MS]])
     assert.equal(r.cap.stored, false)
     r.clock.ms += 600_000
-    assert.equal(await r.cap.update(), false, "nothing after stop()")
+    assert.equal(await r.up(), false, "nothing after stop()")
   })
 
   test("unknown at boot: nothing; present later: written by the next update; missing: never", async () => {
     const r = rig({ state: "unknown" })
     await r.boot()
-    assert.equal(await r.cap.update(), false)
+    assert.equal(await r.up(), false)
     r.tables.state = "present"
-    assert.equal(await r.cap.update(), true)
+    assert.equal(await r.up(), true)
     const m = rig({ state: "missing" })
     await m.boot()
     m.tables.state = "present"
-    assert.equal(await m.cap.update(), false, "the boot saw the tables missing: this process never writes")
+    assert.equal(await m.up(), false, "the boot saw the tables missing: this process never writes")
     await m.cap.stop()
     assert.deepEqual(m.sent, [])
   })
@@ -121,22 +129,22 @@ describe("basket-capability.js on a hand-driven clock", () => {
     // a good read 120 s ago: still evidence (the refresh is due 60 s after the boot's write)
     r.clock.ms += CAPABILITY_REFRESH_MS
     r.ev.lastRead = { at: r.clock.ms - CAPABLE_EVIDENCE_MS, ok: true }
-    assert.equal(await r.cap.update(), true, "a good read 120 s old is evidence")
+    assert.equal(await r.up(), true, "a good read 120 s old is evidence")
     // one millisecond older: no refresh, ever, until a newer good read
     r.clock.ms += CAPABILITY_REFRESH_MS
     r.ev.lastRead = { at: r.clock.ms - CAPABLE_EVIDENCE_MS - 1, ok: true }
-    assert.equal(await r.cap.update(), false, "a good read older than 120 s is not evidence")
+    assert.equal(await r.up(), false, "a good read older than 120 s is not evidence")
     // the most recent read failed (a good one before it does not count): no refresh, minute after minute
     r.ev.lastRead = { at: r.clock.ms, ok: false }
     r.ev.failingSince = r.clock.ms
     for (let k = 0; k < 4; k++) {
       r.clock.ms += 60_000
-      assert.equal(await r.cap.update(), false, `minute ${k + 1} of failed reads: nothing written`)
+      assert.equal(await r.up(), false, `minute ${k + 1} of failed reads: nothing written`)
     }
     // no read at all (a new process before its first read): nothing
     r.ev.lastRead = null
     r.ev.failingSince = null
-    assert.equal(await r.cap.update(), false)
+    assert.equal(await r.up(), false)
     assert.deepEqual(r.sent.map((s) => s.capable), [true, true])
   })
 
@@ -145,17 +153,17 @@ describe("basket-capability.js on a hand-driven clock", () => {
     await r.boot()
     r.clock.ms += CAPABILITY_REFRESH_MS
     r.failingFor(BASKET_READ_FAILING_MS - 1)
-    assert.equal(await r.cap.update(), false, "4:59.999 of failed reads: not false yet, and no refresh either")
+    assert.equal(await r.up(), false, "4:59.999 of failed reads: not false yet, and no refresh either")
     r.clock.ms += 1
-    assert.equal(await r.cap.update(), true, "5:00: false at once")
+    assert.equal(await r.up(), true, "5:00: false at once")
     assert.equal(r.sent.at(-1).capable, false)
     assert.ok(r.lines.at(-1).endsWith("baskets: basket_capable=false on chain 8453 (no basket read has answered for 5 minute(s))"), r.lines.at(-1))
     r.clock.ms += 600_000
-    assert.equal(await r.cap.update(), false, "false is not refreshed")
+    assert.equal(await r.up(), false, "false is not refreshed")
     // the first good read: true at once (a change), the run over
     r.ev.lastRead = { at: r.clock.ms, ok: true }
     r.ev.failingSince = null
-    assert.equal(await r.cap.update(), true)
+    assert.equal(await r.up(), true)
     assert.deepEqual(r.sent.map((s) => s.capable), [true, false, true])
   })
 
@@ -169,8 +177,63 @@ describe("basket-capability.js on a hand-driven clock", () => {
     assert.equal(r.cap.stored, null)
     assert.ok(r.lines.some((l) => l.endsWith("-- NOT stored: error, HTTP -")))
   })
-})
 
+  // [goal 158c §2, audit A118b R2-3] the cycle never waits for the write
+  test("[158c §2] update() sends the write and returns at once (a boolean, not a promise); while it is out a due write is skipped; stored and the line follow its answer", async () => {
+    let hang = false
+    let release = null
+    const r = rig({
+      answer: () =>
+        hang
+          ? new Promise((resolve) => {
+              release = () => resolve({ ok: true, rows: 1, reason: "published" })
+            })
+          : { ok: true, rows: 1, reason: "published" },
+    })
+    await r.boot()
+    hang = true
+    r.failingFor(BASKET_READ_FAILING_MS)
+    const sent = r.cap.update()
+    assert.equal(sent, true, "sent, and update() did not wait for it")
+    assert.deepEqual(r.sent.map((x) => [x.capable, x.opts]), [[true, undefined], [false, undefined]], "the write's own limit: the adapter's default (10 s)")
+    assert.equal(r.cap.stored, true, "nothing is stored before the write answers")
+    assert.ok(!r.lines.some((l) => l.includes("basket_capable=false")), "no line before the write answers")
+    // never two in flight: a write due while one is out is skipped (the next tick asks again)
+    r.ev.auto = true
+    r.clock.ms += 120_000
+    assert.equal(r.cap.update(), false)
+    assert.equal(r.sent.length, 2)
+    release()
+    await r.cap.settled()
+    assert.equal(r.cap.stored, false)
+    assert.ok(r.lines.at(-1).endsWith("baskets: basket_capable=false on chain 8453 (no basket read has answered for 5 minute(s))"), r.lines.at(-1))
+    // it answered: the next due write goes out
+    hang = false
+    assert.equal(r.cap.update(), true)
+    await r.cap.settled()
+    assert.deepEqual(r.sent.map((x) => x.capable), [true, false, true])
+    assert.equal(r.cap.stored, true)
+  })
+
+  test("[158c §2] a write that never answers holds nothing: update() returns at once every time; the shutdown still sends false after it, bounded by shutdown.js", async () => {
+    let calls = 0
+    const r = rig({ answer: (capable) => (++calls === 2 ? new Promise(() => {}) : { ok: true, rows: 1, reason: "published" }) })
+    await r.boot()
+    r.clock.ms += CAPABILITY_REFRESH_MS
+    assert.equal(r.cap.update(), true, "the refresh is sent (it never answers)")
+    for (let k = 1; k <= 5; k++) {
+      r.clock.ms += CAPABILITY_REFRESH_MS
+      assert.equal(r.cap.update(), false, `tick ${k}: skipped while the write is out`)
+    }
+    assert.equal(r.sent.length, 2)
+    // stop(): unchanged since round 2 (it waits for the write in flight; shutdown.js bounds the whole at 2 s)
+    let stopped = false
+    r.cap.stop().then(() => (stopped = true))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(stopped, false)
+    assert.equal(r.sent.length, 2, "the false waits for the write in flight, as in round 2")
+  })
+})
 
 describe("[158b §4] readBasketChains: BASKET_CHAINS as the keeper reads it", () => {
   test("unset: the default, Base only (SPEC §1: Arbitrum is not in phase 1)", () => {

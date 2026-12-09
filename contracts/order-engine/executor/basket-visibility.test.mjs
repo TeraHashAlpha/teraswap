@@ -132,6 +132,9 @@ describe("D.2: the scan line and /health", () => {
     assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, basketReadErrors: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 basket_read_errors=0`)
     assert.equal(formatScanLine(s, { baskets: 12, fresh: false, decided: 0, picks: 0, blocked: 0, held: 36, basketReadErrors: 1 }), `${before} baskets=12? decided=0 picks=0 blocked=0 held=36 basket_read_errors=1`)
     assert.equal(formatScanLine(s, { baskets: 0, fresh: false, basketReadErrors: 1 }), `${before} baskets=0? decided=0 picks=0 blocked=0 held=0 basket_read_errors=1`)
+    // [goal 158c §2] the step reached its deadline: ` basket_deadline=1` last; absent otherwise (0 or no field)
+    assert.equal(formatScanLine(s, { baskets: 20, fresh: true, decided: 2, picks: 3, blocked: 18, held: 57, basketReadErrors: 0, deadline: 1 }), `${before} baskets=20 decided=2 picks=3 blocked=18 held=57 basket_read_errors=0 basket_deadline=1`)
+    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, basketReadErrors: 0, deadline: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 basket_read_errors=0`)
   })
 
   test("tables present: the cycle's line ends with the basket numbers; /health stats.baskets has them and the capability", async () => {
@@ -147,7 +150,8 @@ describe("D.2: the scan line and /health", () => {
     const b = world.mod.stats.baskets
     // [goal 158b §3] CHANGED EXPECTATION: /health ALSO HAS `capableAt`, the stamp of what this process last stored
     assert.match(b.capableAt, /^2026-12-01T/)
-    assert.deepEqual({ ...b, at: undefined, capableAt: undefined }, { tables: "present", capable: true, capableAt: undefined, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, basketReadErrors: 0, failingCycles: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
+    // [goal 158c §2] CHANGED EXPECTATION: /health ALSO HAS `basketDeadline` (0: the step did not reach its deadline)
+    assert.deepEqual({ ...b, at: undefined, capableAt: undefined }, { tables: "present", capable: true, capableAt: undefined, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, basketReadErrors: 0, failingCycles: 0, basketDeadline: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
   })
 
   test("tables missing: the line is exactly the one before (no basket field); /health says only the tables' state", async () => {

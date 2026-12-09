@@ -10,7 +10,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, BASKET_READ_TIMEOUT_MS, LEG_HASHES_PER_REQUEST } from "./basket-db.js"
-import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
+import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
 import { BASKET_CHAINS_DEFAULT, CAPABLE_EVIDENCE_MS, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
 import { emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
@@ -68,7 +68,8 @@ test("every stats.baskets field of /health is named in § 11", () => {
   const fields = [...block.matchAll(/(?:^\s+|\{ |, )([a-zA-Z]+):/gm)].map((m) => m[1])
   // [goal 158b §2] CHANGED EXPECTATION: `fresh`, `held`, `failingCycles` ADDED; `readErrors` IS NOW `basketReadErrors`
   // [goal 158b §3] CHANGED EXPECTATION: `capableAt` ADDED (the stamp of what this process last stored)
-  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "basketReadErrors", "failingCycles", "blockedTotal", "lastBlocked", "at"])
+  // [goal 158c §2] CHANGED EXPECTATION: `basketDeadline` ADDED (1: the basket step reached its deadline this cycle)
+  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "basketReadErrors", "failingCycles", "basketDeadline", "blockedTotal", "lastBlocked", "at"])
   for (const field of fields) assert.ok(section11().includes(`\`${field}\``), `§ 11 does not name the /health field ${field}`)
   // lastBlocked's entries and its size
   const report = WIRING.slice(WIRING.indexOf("blockedReport() {"), WIRING.indexOf("return { total: blocked.size, list }"))
@@ -251,5 +252,32 @@ describe("[158c §1] the capability by the clock, as § 11 says it", () => {
     const tick = EXECUTOR.slice(EXECUTOR.indexOf("async function runTick() {"), EXECUTOR.indexOf("const pausedCyclesBefore", EXECUTOR.indexOf("async function runTick() {")))
     assert.ok(tick.includes("await basketProbeTick(probe.length === 0)"))
     assert.ok(EXECUTOR.includes("basketStep.readDue(Date.now(), BASKET_READ_DUE_MS)"))
+  })
+})
+
+// [goal 158c §2, audit A118b R2-3] the capability write not awaited and the basket step's deadline, as § 11 says them
+describe("[158c §2] the step's deadline and the write that never holds the cycle, as § 11 says them", () => {
+  test("the third example line is formatScanLine's with the deadline; the field, the /health field and the line are named", () => {
+    const s = section11()
+    assert.equal(BASKET_STEP_DEADLINE_MS, 15_000)
+    const third = s.split("\n").filter((line) => line.startsWith("scan trusted="))[2]
+    assert.ok(third, "no example of a cycle that reached the deadline in § 11")
+    const shape = (line) => line.replace(/\d+/g, "N")
+    assert.equal(shape(third), shape(formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 20, fresh: true, decided: 2, picks: 3, blocked: 18, held: 57, basketReadErrors: 0, deadline: 1 })))
+    assert.ok(third.endsWith(" basket_deadline=1"))
+    assert.ok(s.includes("| `basket_deadline` | `1`: the basket step reached its 15 s deadline this cycle (absent otherwise) |"))
+    assert.ok(s.includes("`basketDeadline` (1: this\ncycle's basket step reached its deadline, else 0)"))
+    assert.ok(s.includes("| `baskets: the basket step reached its 15 s deadline -- N basket(s) wait for the next cycle; the decisions stored stand; the scan starts` |"))
+    assert.ok(WIRING.includes("`  baskets: the basket step reached its ${deadlineMs / 1000} s deadline -- ${waiting === null ? \"no basket read answered before it\" : `${waiting} basket(s) wait for the next cycle`}; the decisions stored stand; the scan starts`"))
+    assert.ok(s.includes("`-- no basket read answered before it; ...`"))
+  })
+
+  test("the write that never holds the cycle: § 11 says it, and no cycle call site awaits it", () => {
+    const s = section11()
+    assert.ok(s.includes("The cycle never waits for that PATCH: the keeper sends it and goes on"))
+    assert.ok(s.includes("One write is out\nat a time"))
+    assert.ok(!/await basketCapability\.update\(/.test(EXECUTOR), "a call site awaits the capability write")
+    assert.equal(EXECUTOR.match(/basketCapability\.update\(\)/g).length, 4, "the four call sites (cycle start, idle path, after the step, probe tick)")
+    assert.ok(CAPABILITY.includes("if (inflight !== null) return false"))
   })
 })

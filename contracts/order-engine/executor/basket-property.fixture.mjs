@@ -30,10 +30,22 @@
 //       pick is executed exactly once
 //   (d) no decision while a leg is in flight: at every journal insert, no leg of the basket is `executing` and every
 //       leg's fills on the chain are recorded in its row
+//   (e) [goal 158c §2, A118b R2-3] the DEADLINE seeds only (`deadline`): no pick is ever used unless its journal row was
+//       stored before the deadline of the basket step that used it. The keeper is a copy of executor.js whose one
+//       basket-wiring.js import names a double: the real module, its basket step with a short `deadlineMs`, every run
+//       recorded (the picks it returned; when its deadline fired, by a twin timer started right after the step's own, so
+//       it fires right after it). Journal rows stored, the twin timers and the runs' ends share one sequence, so the
+//       check reads an order of events, not a wall clock. The faults add `slow`: in a drawn cycle the basket reads, or
+//       the journal inserts, answer late enough for the deadline to come in the middle of the reads or of the decisions.
 //
 // This file is the runner (no test in it): basket-property.test.mjs runs the seeds, basket-restart-sweep-{1,2,3}.test.mjs
 // the restart sweep in three shards (node --test runs files side by side; each run waits on the price sources' real
 // pacing, COINGECKO_REQUEST_DELAY_MS, so one file would take minutes of wall clock and little CPU).
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 
 import { FAKE_API_URL, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { BASE, BASE_FEEDS, makeBasket, v3OrderHash } from "./basket.fixture.mjs"
@@ -47,6 +59,65 @@ const START_AT = Date.parse("2026-12-01T00:00:00.000Z")
 /** Seeds with faults, and two control seeds (no fault: every stored pick must execute). */
 export const FAULT_SEEDS = [11, 23, 37, 41, 59, 61, 73, 89, 97, 101, 131, 149]
 export const CONTROL_SEEDS = [7, 13]
+/** [goal 158c §2] The deadline seeds (invariant (e)), and their basket step's deadline (the shipped one is 15 s). */
+export const DEADLINE_SEEDS = [211, 223, 227, 229, 233, 239]
+// A deciding step here stores its two journal rows about 1 s after it starts (the price sources' real pacing; measured
+// 1012 ms and 1017 ms): 2 s is past an ordinary decision, and a slow insert (0.35 x 2 s) puts the deadline between them.
+export const DEADLINE_TEST_MS = 2_000
+
+/** [goal 158c §2] One sequence for the deadline seeds' events (journal rows stored, deadlines fired, runs returned). */
+const seqBox = (globalThis.__basketPropertySeq ??= { n: 0 })
+const nextSeq = () => ++seqBox.n
+
+/**
+ * [goal 158c §2] A keeper whose basket step has `ms` as its deadline: a copy of executor.js whose one basket-wiring.js
+ * import names a double (the real module; createBasketStep with `deadlineMs: ms`, each run recorded in `__stepRuns`).
+ * Returns the copy (loadExecutor's `source`), the runs, and the clean-up.
+ */
+async function deadlineKeeper(ms) {
+  const dir = mkdtempSync(join(tmpdir(), "basket-step-deadline-"))
+  const real = new URL("./basket-wiring.js", import.meta.url).href
+  const double = join(dir, "basket-wiring-deadline.mjs")
+  writeFileSync(
+    double,
+    [
+      `import * as real from ${JSON.stringify(real)}`,
+      `export * from ${JSON.stringify(real)}`,
+      "export const __stepRuns = []",
+      "const seq = () => ++globalThis.__basketPropertySeq.n",
+      "export function createBasketStep(p) {",
+      `  const step = real.createBasketStep({ ...p, deadlineMs: ${ms} })`,
+      "  const run = step.run",
+      "  step.run = async (c) => {",
+      "    // the step's own deadline timer starts synchronously inside run(); the twin, started right after it with the",
+      "    // same delay, fires right after it",
+      "    const pending = run(c)",
+      "    const rec = { firedSeq: null, endSeq: null, deadline: false, picks: [] }",
+      `    const twin = setTimeout(() => { rec.firedSeq = seq() }, ${ms})`,
+      "    try {",
+      "      const out = await pending",
+      "      rec.endSeq = seq()",
+      "      rec.deadline = out.stats.deadline === 1",
+      "      rec.picks = [...out.picks.values()].map((x) => ({ basketId: x.basketId, tick: x.tick, leg: x.leg }))",
+      "      return out",
+      "    } finally {",
+      "      clearTimeout(twin)",
+      "      __stepRuns.push(rec)",
+      "    }",
+      "  }",
+      "  return step",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const src = readFileSync(new URL("./executor.js", import.meta.url), "utf8")
+  const imports = src.match(/^import \{[^}\n]*\} from "\.\/basket-wiring\.js"$/gm) ?? []
+  if (imports.length !== 1) throw new Error(`executor.js imports basket-wiring.js ${imports.length} time(s), not once: update the fixture`)
+  const copy = join(dir, "executor.js")
+  writeFileSync(copy, src.replace(imports[0], imports[0].replace('"./basket-wiring.js"', JSON.stringify(pathToFileURL(double).href))))
+  const { __stepRuns } = await import(pathToFileURL(double).href)
+  return { source: copy, runs: __stepRuns, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
+}
 
 function mulberry32(seed) {
   let a = seed >>> 0
@@ -75,7 +146,17 @@ const deadError = () => Object.assign(new Error("the process died"), { name: "Pr
  * One run. `faults`: draw the faults from the seed (false: none). `death`: a planned death in the FIRST cycle, at its
  * k-th outbound call ({ k, landed }); `countCalls` makes that first cycle count its calls instead.
  */
-export async function runScenario({ seed = 1, faults = false, baskets = 2, cycles = 6, lastTick = null, death = null, countCalls = false }) {
+export async function runScenario({ seed = 1, faults = false, baskets = 2, cycles = 6, lastTick = null, death = null, countCalls = false, deadline = null }) {
+  // [goal 158c §2] `deadline` ({ ms }): the deadline seeds; the other seeds run exactly as before (no draw added)
+  const dk = deadline ? await deadlineKeeper(deadline.ms) : null
+  try {
+    return await scenario({ seed, faults, baskets, cycles, lastTick, death, countCalls, deadline, dk })
+  } finally {
+    dk?.cleanup()
+  }
+}
+
+async function scenario({ seed, faults, baskets, cycles, lastTick, death, countCalls, deadline, dk }) {
   const r = mulberry32(seed)
   const p = (x) => faults && r() < x
   const t0 = Math.floor(START_AT / 1000) + 60
@@ -97,7 +178,7 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
   for (const m of made) m.legs.forEach((leg, i) => legOf.set(String(leg.order_data.nonce), { basketId: m.basket.id, leg: i }))
 
   const spawn = async (at, from) => {
-    const loaded = await loadExecutor({ exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: at })
+    const loaded = await loadExecutor({ ...(dk ? { source: dk.source } : {}), exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: at })
     return from ? basketWorld({ loaded, from }) : basketWorld({ loaded, rows: [makeRow(1), makeRow(2, { type: "dca" }), makeRow(3, { tokenIn: UNTRUSTED_TOKEN })], baskets: made })
   }
   const first = await spawn(START_AT, null)
@@ -130,6 +211,9 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
 
   // ── the observer of every journal insert (installed once: the database is every process's) ──
   const stats = { cycles: 0, outOfBandTicks: 0, concurrentRounds: 0, refusedSends: 0, cycleErrors: 0, deadCycleErrors: 0, decisions: 0, duplicateInserts: 0, journalFaults: 0, priceFaults: 0, rpcFaults: 0, downTicks: 0, deaths: 0, deathsLanded: 0, inFlightChecks: 0, fillsChecked: 0, calls: 0 }
+  // [goal 158c §2] the deadline seeds' numbers (absent from the other seeds' summary)
+  if (deadline) Object.assign(stats, { slowFaults: 0, slowReads: 0, slowInserts: 0, stepRuns: 0, deadlineHits: 0, deadlineHitsWithPicks: 0, picksChecked: 0 })
+  const storedSeq = new Map() // `${basketId}:${tick}` -> the sequence number of the store (deadline seeds)
   const violations = []
   const inserted = new Map() // `${basketId}:${tick}` -> successful inserts
   const fault = { journal: null }
@@ -153,6 +237,7 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
       const res = await base(url, init)
       const key = `${row.basket_id}:${row.tick}`
       if (res.status === 201 || res.status === 200) {
+        if (dk && !storedSeq.has(key)) storedSeq.set(key, nextSeq())
         inserted.set(key, (inserted.get(key) ?? 0) + 1)
         stats.decisions++
         stats.inFlightChecks++
@@ -169,8 +254,30 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
 
   // ── the faults of one cycle (or one concurrent round). Returns how to undo them, and whether the process died ──
   let planned = death
+  // [goal 158c §2] the `slow` fault: its own stream, so the seed's other draws are what they would be without it
+  const slow = mulberry32(seed ^ 0xdead1)
   function faultsOf({ solo }) {
     const undo = []
+    if (deadline && faults && slow() < 0.5) {
+      const kind = slow() < 1 / 3 ? "reads" : "inserts"
+      stats.slowFaults++
+      stats[kind === "reads" ? "slowReads" : "slowInserts"]++
+      const was = db.fail
+      // reads: each basket read answers at 0.6 x the deadline (the journal read crosses it); inserts: each journal insert
+      // is stored 0.35 x the deadline after it is sent (after the ~1 s of prices: the first row before the deadline, the
+      // second after it)
+      db.fail = (req) =>
+        kind === "reads"
+          ? req.method === "GET" && (req.table === "baskets" || req.table === "basket_ticks")
+            ? Math.round(deadline.ms * 0.6)
+            : null
+          : req.method === "POST" && req.table === "basket_ticks"
+            ? Math.round(deadline.ms * 0.35)
+            : null
+      undo.push(() => {
+        db.fail = was
+      })
+    }
     fault.journal = p(0.15) ? (r() < 0.5 ? "before" : "after") : null
     if (p(0.12)) {
       stats.priceFaults++
@@ -242,6 +349,25 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
     }
   }
 
+  // ── (e) [goal 158c §2] over the basket steps run since the last check (deadline seeds) ──
+  let lastRun = 0
+  function checkRuns() {
+    if (!dk) return
+    for (const run of dk.runs.slice(lastRun)) {
+      stats.stepRuns++
+      if (run.deadline) stats.deadlineHits++
+      if (run.deadline && run.picks.length > 0) stats.deadlineHitsWithPicks++
+      // the deadline fired (twin) before the run returned, or the run returned first: the bound is the earlier
+      const bound = run.firedSeq !== null && run.firedSeq < run.endSeq ? run.firedSeq : run.endSeq
+      for (const pick of run.picks) {
+        stats.picksChecked++
+        const stored = storedSeq.get(`${pick.basketId}:${pick.tick}`)
+        if (stored === undefined || stored > bound) violations.push(`(e) leg ${pick.leg} of ${pick.basketId.slice(0, 8)} tick ${pick.tick}: a pick used whose journal row was stored ${stored === undefined ? "never" : "after the step's deadline"}`)
+      }
+    }
+    lastRun = dk.runs.length
+  }
+
   // ── (a) and (c) over the fills sent since the last check, at the tick of the cycle(s) that sent them ──
   let now = START_AT
   let lastFill = 0
@@ -278,6 +404,7 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
     }
     stats.cycles++
     now = Math.max(now, proc.world.clock.now)
+    checkRuns()
     checkFills(atSec)
     return f.died()
   }
@@ -298,6 +425,7 @@ export async function runScenario({ seed = 1, faults = false, baskets = 2, cycle
     stats.cycles += procs.length
     stats.concurrentRounds++
     now = Math.max(now, ...procs.map((x) => x.world.clock.now))
+    checkRuns()
     checkFills(atSec)
   }
 

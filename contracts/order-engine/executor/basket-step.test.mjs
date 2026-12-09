@@ -5,6 +5,8 @@
 //   B.5 the clock never steps back (a clock that did would decide a tick an earlier poll found missed)
 //   B.6 every injected call under CALL_TIME_LIMITS_MS (the real limits, on mocked timers)
 //   E   R2-1: a pick on a leg the order row says is complete is never executable
+//   [158c §2, A118b R2-3] the step's ONE deadline (the shipped 15 s, on mocked timers): the picks of decisions stored
+//       before it stand, the rest wait, never a failed read by itself, no new call after it
 //
 // Run: node --test contracts/order-engine/executor/basket-step.test.mjs
 
@@ -15,14 +17,14 @@ import { FAKE_SUPABASE_URL, createFakeDb } from "./executor-cycle.fixture.mjs"
 import { BASE, makeBasket, v3OrderHash } from "./basket.fixture.mjs"
 import { createBasketDb } from "./basket-db.js"
 import { CALL_TIME_LIMITS_MS } from "./basket-coordinator.js"
-import { BASKET_READ_FAILING_CYCLES, WIRING_REASONS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
+import { BASKET_READ_FAILING_CYCLES, BASKET_STEP_DEADLINE_MS, WIRING_REASONS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 
 const T = 86_400
 const NOW = 1_800_000_000
 const PRICES = { [BASE.WETH]: 3000, [BASE.CBBTC]: 90_000, [BASE.USDT]: 1.0002 }
 
 /** n baskets in 'now' mode created 100 s ago: tick 0 is current and still to be decided. */
-function setup({ n = 3, makeOpts = {}, tablesState = "present" } = {}) {
+function setup({ n = 3, makeOpts = {}, tablesState = "present", deadlineMs = undefined } = {}) {
   const made = Array.from({ length: n }, (_, i) => makeBasket(i + 1, { firstBuy: "now", t0: NOW - 100, cadence: T, ...makeOpts }))
   const db = createFakeDb(made.flatMap((m) => m.legs), { baskets: "present" })
   db.tables.baskets.push(...made.map((m) => structuredClone(m.basket)))
@@ -37,7 +39,8 @@ function setup({ n = 3, makeOpts = {}, tablesState = "present" } = {}) {
     priceAsks.push(token)
     return stable ? { price: PRICES[token], source: "chainlink-own-feed", bandAdd: 0.003 } : { price: PRICES[token], source: "quorum:chainlink+defillama" }
   }
-  const step = createBasketStep({ db: adapter, tables, chainId: 8453, clock, log: (l) => lines.push(l), orderHashOf: (row) => v3OrderHash(row.order_data) })
+  // [goal 158c §2] `deadlineMs` undefined: the shipped BASKET_STEP_DEADLINE_MS
+  const step = createBasketStep({ db: adapter, tables, chainId: 8453, clock, log: (l) => lines.push(l), orderHashOf: (row) => v3OrderHash(row.order_data), deadlineMs })
   const run = (extra = {}) => step.run({ nowMs: clockRef.ms, executingIds: [], reconcileIds: [], bootHeldIds: new Set(), priceResolverFor, canDecide: true, ...extra })
   return { made, db, lines, tables, clockRef, step, run, priceAsks }
 }
@@ -207,10 +210,13 @@ describe("B.6: every injected call under its limit (the real CALL_TIME_LIMITS_MS
       mock.timers.reset()
     }
   })
+  // [goal 158c §2] CHANGED EXPECTATION: THE STEP'S ONE DEADLINE (15 s) NOW COMES BEFORE THE PRICE LIMIT (30 s), SO THIS
+  // TEST OF THE PRICE LIMIT ITSELF GIVES THE STEP A DEADLINE PAST IT (60 s); THE SHIPPED DEADLINE ON THE SAME HANGING
+  // PRICE IS THE NEXT TEST (the step ends at 15 s, both baskets wait for the next cycle)
   test("a price that never answers: price_error at 30 s for that basket (prices are not the database: the loop goes on)", async () => {
     mock.timers.enable({ apis: ["setTimeout"] })
     try {
-      const w = setup({ n: 2 })
+      const w = setup({ n: 2, deadlineMs: 60_000 })
       let calls = 0
       const hang = () => async () => (++calls <= 3 ? new Promise(() => {}) : { price: 3000, source: "quorum:chainlink+defillama", bandAdd: 0.003 })
       let done = false
@@ -230,6 +236,135 @@ describe("B.6: every injected call under its limit (the real CALL_TIME_LIMITS_MS
       mock.timers.reset()
     }
   })
+})
+
+describe("[158c §2, A118b R2-3] the basket step's ONE deadline (the shipped BASKET_STEP_DEADLINE_MS, mocked timers)", () => {
+  /** Run the step on mocked setTimeout, 100 ms at a time; `stored`: when (virtual ms) each journal row was stored. */
+  async function timed(w, extra = {}, { afterMs = 0 } = {}) {
+    const stored = []
+    const handle = w.db.handle
+    let elapsed = 0
+    w.db.handle = async (url, init = {}) => {
+      const res = await handle(url, init)
+      if ((init.method || "GET").toUpperCase() === "POST" && url.pathname.endsWith("/basket_ticks") && res.status === 201) {
+        const body = JSON.parse(init.body)
+        for (const row of Array.isArray(body) ? body : [body]) stored.push({ basketId: row.basket_id, tick: row.tick, at: elapsed })
+      }
+      return res
+    }
+    let done = false
+    let doneAt = null
+    const p = w.run(extra).finally(() => {
+      done = true
+      doneAt = elapsed
+    })
+    const flush = async () => {
+      for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r))
+    }
+    while (!done && elapsed < 120_000) {
+      await flush()
+      if (done) break
+      mock.timers.tick(100)
+      elapsed += 100
+    }
+    const out = await p
+    // the calls still out at the deadline go on alone: give them `afterMs` more, then see what they did
+    for (let t = 0; t < afterMs; t += 100) {
+      await flush()
+      mock.timers.tick(100)
+      elapsed += 100
+    }
+    await flush()
+    w.db.handle = handle
+    return { out, doneAt, stored }
+  }
+  const withTimers = (fn) => async () => {
+    mock.timers.enable({ apis: ["setTimeout"] })
+    try {
+      await fn()
+    } finally {
+      mock.timers.reset()
+    }
+  }
+  const DEADLINE_LINE = (n) => `  baskets: the basket step reached its 15 s deadline -- ${n} basket(s) wait for the next cycle; the decisions stored stand; the scan starts`
+
+  test("the shipped deadline is 15 s", () => {
+    assert.equal(BASKET_STEP_DEADLINE_MS, 15_000)
+  })
+
+  test("a price that never answers: the step returns at 15 s, both baskets wait (basket_step_deadline), no pick, not a failed read; no call is made after it", withTimers(async () => {
+    const w = setup({ n: 2 })
+    const hang = () => async () => new Promise(() => {})
+    const { out, doneAt } = await timed(w, { priceResolverFor: hang }, { afterMs: 45_000 })
+    assert.equal(doneAt, BASKET_STEP_DEADLINE_MS, `the step returned at ${doneAt} ms`)
+    assert.equal(out.stats.deadline, 1)
+    assert.deepEqual(reasons(out), [WIRING_REASONS.STEP_DEADLINE, WIRING_REASONS.STEP_DEADLINE])
+    assert.ok(out.outcomes.every((o) => o.failClosed && o.picks.length === 0))
+    assert.deepEqual([out.picks.size, out.stats.blocked, out.stats.decided, out.stats.basketReadErrors, out.stats.failingCycles], [0, 2, 0, 0, 0])
+    assert.equal(out.readOk, true, "the basket read answered: a good read")
+    assert.deepEqual(w.step.lastRead, { at: w.clockRef.ms, ok: true })
+    assert.ok(w.lines.includes(DEADLINE_LINE(2)), w.lines.join("\n"))
+    // the decision still out when the deadline came stores nothing: 45 s later (its price limit, 30 s, passed), no insert
+    assert.deepEqual(posts(w.db), [], "a journal row written after the deadline")
+  }))
+
+  test("basket reads answering after 8 s each: the baskets' read answers (their legs held), the journal read is cut at 15 s; all wait, no pick, a good read", withTimers(async () => {
+    const w = setup({ n: 3 })
+    w.db.fail = (req) => (req.method === "GET" && (req.table === "baskets" || req.table === "basket_ticks") ? 8_000 : null)
+    const { out, doneAt } = await timed(w)
+    assert.equal(doneAt, BASKET_STEP_DEADLINE_MS, `the step returned at ${doneAt} ms`)
+    assert.equal(out.stats.deadline, 1)
+    assert.deepEqual(reasons(out), [WIRING_REASONS.STEP_DEADLINE, WIRING_REASONS.STEP_DEADLINE, WIRING_REASONS.STEP_DEADLINE])
+    assert.deepEqual([out.picks.size, out.stats.baskets, out.stats.fresh, out.stats.blocked, out.stats.basketReadErrors], [0, 3, true, 3, 0])
+    assert.equal(out.legHashes.size, 9, "this read's leg hashes: every leg stays out of the scan")
+    assert.equal(out.readOk, true)
+    assert.ok(w.lines.includes(DEADLINE_LINE(3)))
+  }))
+
+  test("no basket read answered before the deadline: not a failed read, and the run of failed reads is as it was (it neither grows nor ends)", withTimers(async () => {
+    const w = setup({ n: 1 })
+    w.db.fail = (req) => (req.method === "GET" && req.table === "baskets" ? { status: 503 } : null)
+    const failedOnce = await w.run()
+    assert.equal(failedOnce.stats.failingCycles, 1)
+    const since = w.step.failingSince
+    const before = w.step.lastRead
+    // the tables unknown (the probe is asked first), and the probe's reads and the basket read each answer after 8 s:
+    // the deadline comes before any basket read answered
+    w.tables.boot({ state: "error", reason: "test" })
+    w.db.fail = (req) => (req.method === "GET" && (req.table === "baskets" || req.table === "basket_ticks") ? 8_000 : null)
+    const { out, doneAt } = await timed(w)
+    assert.equal(doneAt, BASKET_STEP_DEADLINE_MS)
+    assert.equal(out.stats.deadline, 1)
+    assert.deepEqual([out.readOk, out.stats.fresh, out.stats.basketReadErrors, out.stats.failingCycles, out.outcomes.length], [false, false, 0, 1, 0])
+    assert.equal(w.step.failingSince, since, "the run of failed reads keeps its start")
+    assert.equal(w.step.lastRead, before, "no read is recorded")
+    assert.ok(w.lines.includes("  baskets: the basket step reached its 15 s deadline -- no basket read answered before it; the decisions stored stand; the scan starts"))
+  }))
+
+  test("inserts answering after 6 s: the picks of the two decisions stored before 15 s are used; the third (stored at 18 s) waits, and the next cycle uses it as a stored decision", withTimers(async () => {
+    const w = setup({ n: 3 })
+    w.db.fail = (req) => (req.method === "POST" && req.table === "basket_ticks" ? 6_000 : null)
+    const { out, doneAt, stored } = await timed(w, {}, { afterMs: 10_000 })
+    assert.equal(doneAt, BASKET_STEP_DEADLINE_MS)
+    const ids = w.made.map((m) => m.basket.id)
+    assert.deepEqual(stored.map((x) => [x.basketId, x.at]), [[ids[0], 6_000], [ids[1], 12_000], [ids[2], 18_000]], "when each row was stored")
+    assert.deepEqual(reasons(out).slice(2), [WIRING_REASONS.STEP_DEADLINE])
+    assert.ok(out.picks.size >= 2)
+    // every pick used: its basket's journal row was stored before the deadline
+    for (const pick of out.picks.values()) {
+      const row = stored.find((x) => x.basketId === pick.basketId && x.tick === pick.tick)
+      assert.ok(row && row.at < BASKET_STEP_DEADLINE_MS, `a pick of ${pick.basketId.slice(0, 8)} whose row was stored at ${row?.at}`)
+    }
+    assert.ok(![...out.picks.values()].some((pick) => pick.basketId === ids[2]), "the third basket's pick was used")
+    assert.deepEqual([out.stats.decided, out.stats.blocked, out.stats.deadline], [2, 1, 1])
+    assert.ok(w.lines.includes(DEADLINE_LINE(1)))
+    // the next cycle: the three rows are stored; the third's picks now come from its stored row (no insert)
+    w.db.fail = () => null
+    const next = await w.run()
+    assert.ok([...next.picks.values()].some((pick) => pick.basketId === ids[2]), "the third basket's stored decision is used by the next cycle")
+    assert.equal(next.stats.deadline, undefined)
+    assert.equal(posts(w.db).length, 3, "no second insert")
+  }))
 })
 
 describe("E / R2-1: a pick on a complete leg is never executable", () => {

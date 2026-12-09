@@ -1109,7 +1109,8 @@ function reportScan(executed) {
     tables: basketTables.state,
     capable: basketCapability.stored,
     capableAt: basketCapability.storedAt,
-    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles }),
+    // [goal 158c §2] basketDeadline: 1 when the basket step reached its deadline this cycle, else 0
+    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles, basketDeadline: baskets.deadline === 1 ? 1 : 0 }),
     blockedTotal: blocked.total,
     lastBlocked: blocked.list,
     at: new Date().toISOString(),
@@ -1751,7 +1752,7 @@ async function basketProbeTick(stillIdle) {
     // basketStep.read never throws; kept so an idle tick can never end on the basket work
     log(`  baskets: the idle basket read failed (${errorName(err)})`)
   }
-  await basketCapability.update()
+  basketCapability.update() // [goal 158c §2] never awaited
 }
 
 /** [goal 158b §5] The price resolver of the no-active-orders path: it refuses, without any call. */
@@ -2493,7 +2494,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   basketStatsNow = null
   // [goal 158b §3] The capability's refresh, on every tick whatever path the cycle takes (at most once a minute; never
   // throws): a keeper that is alive and capable keeps basket_capable_at under 5 minutes old.
-  await basketCapability.update()
+  // [goal 158c §2, A118b R2-3] Sent, never awaited: a write that does not answer never holds the cycle.
+  basketCapability.update()
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
 
@@ -2547,7 +2549,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     basketCycle = await runBasketStep(publicClient, scanRead.rows, { pricing: false })
     basketStatsNow = basketCycle.stats
     await basketAlerts(basketCycle.events ?? [], obsCtx)
-    await basketCapability.update()
+    basketCapability.update() // [goal 158c §2] never awaited
     reportScan(0)
     // [DCA-OBS] Still close out observability (outflow check) even with no orders.
     // [PERF-KEEPER-IDLE-BACKOFF] …without a second balance read: nothing was sent, so the next
@@ -2590,9 +2592,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   basketCycle = await runBasketStep(publicClient, scanRead.rows)
   basketStatsNow = basketCycle.stats
   await basketAlerts(basketCycle.events ?? [], obsCtx)
-  // [goal 158b §3] What the step just learned (drift, the 10th failed cycle, a good read again, unknown -> present) is
-  // written at once.
-  await basketCapability.update()
+  // [goal 158b §3] What the step just learned (drift, the 5 minutes of failed reads, a good read again, unknown ->
+  // present) is written at once. [goal 158c §2] Sent, never awaited.
+  basketCapability.update()
   // [goal 158 details B.1] The legs leave the scan's input before anything is asked: only this cycle's picks (and
   // legs past their expiry, which the scan marks expired without asking) stay in. With no leg, `scanRows` IS `orders`.
   const scanRows = keepLegsOutOfScan(orders, scanRead.rows, present)

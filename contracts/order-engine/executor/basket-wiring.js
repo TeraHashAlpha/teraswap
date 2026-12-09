@@ -129,6 +129,8 @@ export const WIRING_REASONS = Object.freeze({
   NO_V3_EXECUTOR: "no_v3_executor",
   /** [goal 158b §4] this chain is not in the keeper's BASKET_CHAINS: no basket is decided here (its legs stay held) */
   CHAIN_NOT_LISTED: "chain_not_listed",
+  /** [goal 158c §2] the basket step reached its deadline before this basket was decided: it waits for the next cycle */
+  STEP_DEADLINE: "basket_step_deadline",
 })
 
 const shortId = (id) => String(id).slice(0, 8)
@@ -156,6 +158,48 @@ export const BASKET_READ_FAILING_CYCLES = 10
 export const BASKET_READ_FAILING_MS = 5 * 60_000
 /** [goal 158c §1] While capable or trying to be, a basket read at least this often: on an idle chain the probe tick makes it. */
 export const BASKET_READ_EVERY_MS = 60_000
+/**
+ * [goal 158c §2, audit A118b R2-3] The basket step's ONE overall deadline per cycle, from the step's start. At it the step
+ * returns: the decisions already stored stand and their picks are used, the baskets not decided yet wait for the next
+ * cycle (basket_step_deadline), and the scan starts. Round 2 had a limit per call only: basket reads answering after 8 s
+ * each held the scan for the reads' sum (A118b). Never a failed read by itself.
+ */
+export const BASKET_STEP_DEADLINE_MS = 15_000
+
+/** What an await of the step throws when the step's deadline came first (never seen outside run()). */
+const STEP_DEADLINE = Symbol("basket step deadline")
+const stepDeadlineError = () => Object.assign(new Error("the basket step reached its deadline"), { name: "BasketStepDeadline" })
+
+/**
+ * [goal 158c §2] One deadline, `ms` from now, on a real timer. `race(p)`: p's answer, or STEP_DEADLINE thrown if the
+ * deadline comes first (p then goes on alone; what it answers later is never used). Once it is hit every race throws.
+ */
+function startDeadline(ms) {
+  let hit = false
+  let fire = null
+  const reached = new Promise((_, reject) => {
+    fire = reject
+  })
+  reached.catch(() => {})
+  const timer = setTimeout(() => {
+    hit = true
+    fire(STEP_DEADLINE)
+  }, ms)
+  return {
+    get hit() {
+      return hit
+    },
+    race(p) {
+      if (hit) return Promise.reject(STEP_DEADLINE)
+      const answer = Promise.resolve(p)
+      answer.catch(() => {}) // a late rejection, after the deadline won, is nobody's
+      return Promise.race([answer, reached])
+    },
+    stop() {
+      clearTimeout(timer)
+    },
+  }
+}
 
 /**
  * The basket step. One instance per process; `run` once per cycle, AFTER the reconcile and BEFORE the scan (B.8).
@@ -167,8 +211,9 @@ export const BASKET_READ_EVERY_MS = 60_000
  * @param {(line: string) => void} p.log
  * @param {(row: object) => string|null} p.orderHashOf  the struct hash the executor computes for a row (lowercase)
  * @param {object} [p.limits]     CALL_TIME_LIMITS_MS (a test may shorten them; the bounds stay the coordinator's)
+ * @param {number} [p.deadlineMs] [goal 158c §2] BASKET_STEP_DEADLINE_MS (a test may shorten it)
  */
-export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf, limits = CALL_TIME_LIMITS_MS }) {
+export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf, limits = CALL_TIME_LIMITS_MS, deadlineMs = BASKET_STEP_DEADLINE_MS }) {
   let legHashes = null // every leg hash of this chain's active and recent baskets, from the last GOOD read
   let cycle = 0
   // [goal 158b §2] A failed read is never silent: the active baskets of the last good read (the line prints them with a
@@ -256,10 +301,54 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
    * @param {boolean} [c.chainListed] [goal 158b §4] false when this chain is not in BASKET_CHAINS: the same, with
    *   chain_not_listed
    */
-  async function run({ nowMs, executingIds, reconcileIds, bootHeldIds, batchIds = [], priceResolverFor, canDecide, chainListed = true }) {
+  async function run(c) {
     cycle++
     if (!tables.active()) return answer()
     const out = answer()
+    // [goal 158c §2, A118b R2-3] ONE deadline for the whole step, from here: every await below races it
+    const step = startDeadline(deadlineMs)
+    const seen = { active: null }
+    try {
+      return await decide(c, out, step, seen)
+    } catch (err) {
+      if (err !== STEP_DEADLINE) throw err
+      return atDeadline(out, seen, c.nowMs)
+    } finally {
+      step.stop()
+    }
+  }
+
+  /**
+   * [goal 158c §2] The step reached its deadline. The picks already in `out` are those of decisions stored before it (a
+   * pick is set only after the coordinator answered, and it answers with picks only for a stored journal row); the
+   * baskets without an outcome wait for the next cycle (basket_step_deadline, fail closed). Never a failed read by
+   * itself: a basket read that answered before the deadline is a good read; none answered, the run of reads is as it was.
+   */
+  function atDeadline(out, seen, nowMs) {
+    out.stats.deadline = 1
+    let waiting = null
+    if (seen.active !== null) {
+      const done = new Set(out.outcomes.map((o) => o.basketId))
+      const rest = seen.active.filter((b) => !done.has(b.id))
+      waiting = rest.length
+      const detail = `the basket step reached its ${deadlineMs / 1000} s deadline`
+      for (const b of rest) out.outcomes.push({ basketId: b.id, tick: null, reason: WIRING_REASONS.STEP_DEADLINE, detail, failClosed: true, picks: [], wrote: [] })
+      out.stats.blocked += waiting
+      track(seen.active, out, nowMs)
+    }
+    log(
+      `  baskets: the basket step reached its ${deadlineMs / 1000} s deadline -- ${waiting === null ? "no basket read answered before it" : `${waiting} basket(s) wait for the next cycle`}; the decisions stored stand; the scan starts`,
+    )
+    if (out.stats.fresh) {
+      out.readOk = true
+      return settle(out, null, nowMs)
+    }
+    out.stats.failingCycles = failingCycles
+    return out
+  }
+
+  /** The step's work (run() holds its deadline): `seen.active` is set once the baskets are read. */
+  async function decide({ nowMs, executingIds, reconcileIds, bootHeldIds, batchIds = [], priceResolverFor, canDecide, chainListed = true }, out, step, seen) {
     // [goal 158b §2] Every failed basket or journal read of this cycle: counted (basket_read_errors), logged with its
     // kind and HTTP status only; a column error moves the tables to `drift`; the cycle's run of failures is settled.
     const failed = (what, err) => {
@@ -278,7 +367,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     // [goal 158b §2] Not `present` (the boot probe failed, or a column is gone): the probe is asked again, with the
     // cycle's own column lists for both tables; only its `present` lets this cycle read and decide.
     if (tables.state === "unknown" || tables.state === "drift") {
-      const probe = await db.probe()
+      const probe = await step.race(db.probe())
       if (probe.state === "missing") {
         tables.readAnswered(false, probe.reason)
         return answer()
@@ -297,8 +386,9 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     // time limit (basket-db.js). Any page failing ends the basket work of this cycle; the last good leg hashes stay.
     let baskets
     try {
-      baskets = await db.readBaskets({ nowMs })
+      baskets = await step.race(db.readBaskets({ nowMs }))
     } catch (err) {
+      if (err === STEP_DEADLINE) throw err
       return failed("basket read", err)
     }
     tables.readAnswered(true)
@@ -307,6 +397,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     legHashes = hashes
     out.legHashes = hashes
     const active = baskets.filter((b) => b.status === "active")
+    seen.active = active
     lastGoodCount = active.length
     out.stats.baskets = active.length
     out.stats.fresh = true
@@ -329,9 +420,10 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     let journals
     let legRows
     try {
-      journals = await db.readJournals(active.map((b) => b.id))
-      legRows = await db.readLegRows(active.flatMap((b) => LEGS.map((i) => legHashOf(b, i))))
+      journals = await step.race(db.readJournals(active.map((b) => b.id)))
+      legRows = await step.race(db.readLegRows(active.flatMap((b) => LEGS.map((i) => legHashOf(b, i)))))
     } catch (err) {
+      if (err === STEP_DEADLINE) throw err
       return failed("journal or leg read", err)
     }
     out.readOk = true
@@ -352,14 +444,18 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     // decisions of this cycle (the rest wait for the next one, so one cycle never waits 10 s per basket); the reason
     // is logged and the keeper loop goes on to the scan.
     let dbTrouble = null
+    // [goal 158c §2] past the deadline no new call is made (a decision still out ends at its next call, unused)
     const limited = (name, call) =>
-      withTimeLimit(limits[name], call).catch((err) => {
-        if (name !== "resolvePrice" && isTransportOrTimeout(err)) dbTrouble ??= `${name}: ${describe(err)}`
-        throw err
-      })
+      step.hit
+        ? Promise.reject(stepDeadlineError())
+        : withTimeLimit(limits[name], call).catch((err) => {
+            if (name !== "resolvePrice" && isTransportOrTimeout(err)) dbTrouble ??= `${name}: ${describe(err)}`
+            throw err
+          })
 
     for (let k = 0; k < active.length; k++) {
       const basket = active[k]
+      if (step.hit) throw STEP_DEADLINE
       if (dbTrouble !== null) {
         log(`  baskets: a database call failed (${dbTrouble}) -- ${active.length - k} basket(s) wait for the next cycle`)
         for (const rest of active.slice(k)) out.outcomes.push({ basketId: rest.id, tick: null, reason: WIRING_REASONS.DB_TROUBLE, detail: dbTrouble, failClosed: true, picks: [], wrote: [] })
@@ -384,7 +480,9 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
         result = { basketId: basket.id, tick: null, picks: [], wrote: [], reason: WIRING_REASONS.LEG_HASH_MISMATCH, detail: "a leg row's order_hash is not the hash of its signed fields", failClosed: true }
       } else {
         const legIds = new Set(rows.map((r) => r.id))
-        result = await coordinateBasket(
+        // [goal 158c §2] a decision that answers after the deadline is not used this cycle (its row, if stored, is read
+        // as a stored decision by the next one)
+        result = await step.race(coordinateBasket(
           { basket, orders: rows, inFlight: inFlight === null ? null : [...inFlight].filter((id) => legIds.has(id)).map((orderId) => ({ orderId })) },
           {
             chainId,
@@ -396,12 +494,20 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
               setBasketStatus: (id, status) => limited("setBasketStatus", (signal) => db.setBasketStatus(id, status, { signal })),
             },
           },
-        )
+        ))
       }
       if (result.wrote.some((w) => w.table === "basket_ticks")) out.stats.decided++
+      // [goal 158c §2] the deadline during the leg check: this basket's decision is stored, so its picks stand (set
+      // below); the step then ends at the deadline
+      let late = false
       if (!mismatch && rows.length === 3) {
         newBasket(basket, rows, out)
-        await legsWithoutPick(basket, own, rows, journals.get(basket.id) ?? [], result.wrote, out)
+        try {
+          await step.race(legsWithoutPick(basket, own, rows, journals.get(basket.id) ?? [], result.wrote, out, () => step.hit))
+        } catch (err) {
+          if (err !== STEP_DEADLINE) throw err
+          late = true
+        }
       }
 
       // E / R2-1: a pick on a leg the order row says is complete is never executable (only a forged or corrupted
@@ -438,6 +544,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
         log(`  baskets: ${shortId(basket.id)} tick ${result.tick ?? "-"} ${result.failClosed ? "BLOCKED " : ""}${what}`)
       }
       out.outcomes.push({ basketId: basket.id, tick: result.tick, reason: result.reason, detail: result.detail, failClosed: result.failClosed, picks: kept, wrote: result.wrote })
+      if (late) throw STEP_DEADLINE
     }
     track(active, out, nowMs)
     return settle(out, null, nowMs)
@@ -545,7 +652,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
    * journal was read BEFORE the leg rows, so a pick stored and executed by another process in between looks missing:
    * the basket's journal is read again, and only a count still short is an event (once per leg and fill count).
    */
-  async function legsWithoutPick(basket, own, rows, journalRows, wrote, out) {
+  async function legsWithoutPick(basket, own, rows, journalRows, wrote, out, late = () => false) {
     const fillsOf = own.map((h) => rows.find((r) => String(r.order_hash).toLowerCase() === h)?.dca_executed ?? 0)
     const picksOf = (ticks) => {
       const byTick = new Map()
@@ -559,8 +666,10 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     if (!LEGS.some((i) => fillsOf[i] > picks[i])) return
     try {
       const again = await db.readJournals([basket.id])
+      if (late()) return // [goal 158c §2] answered after the step's deadline: the step has returned; checked next cycle
       picks = picksOf(again.get(basket.id) ?? [])
     } catch (err) {
+      if (late()) return
       out.stats.basketReadErrors++ // [goal 158b §2] a failed journal read: counted on the line (the cycle's read answered)
       const why = describe(err)
       log(`  baskets: ${shortId(basket.id)} counts more fills than picks; the journal could not be read again (${why}) -- checked next cycle`)

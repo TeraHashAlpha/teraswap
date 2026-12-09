@@ -86,6 +86,7 @@ export function emptyScanStats(poolMax) {
  *     decided                journal rows this keeper stored this cycle (one per basket and tick, at most)
  *     picks                  leg picks offered to the scan this cycle
  *     blocked                baskets refused this cycle (fail closed: nothing of them executes)
+ *     basket_deadline=1      [goal 158c §2] the basket step reached its deadline (only then)
  * With the tables missing the line is exactly the one above.
  */
 export function formatScanLine(s, baskets = null) {
@@ -96,7 +97,9 @@ export function formatScanLine(s, baskets = null) {
     baskets === null || baskets === undefined
       ? ""
       : ` baskets=${n(baskets.baskets)}${baskets.fresh === false ? "?" : ""} decided=${n(baskets.decided)} picks=${n(baskets.picks)} blocked=${n(baskets.blocked)}` +
-        ` held=${n(baskets.held)} basket_read_errors=${n(baskets.basketReadErrors)}`
+        ` held=${n(baskets.held)} basket_read_errors=${n(baskets.basketReadErrors)}` +
+        // [goal 158c §2, A118b R2-3] the basket step reached its deadline this cycle (absent otherwise)
+        (baskets.deadline === 1 ? " basket_deadline=1" : "")
   return (
     `scan trusted=${n(s.trusted)} asked=${n(s.trustedAsked)} untrusted=${n(s.untrusted)} asked=${n(s.untrustedAsked)} ` +
     `pool=${n(s.pool)}/${n(s.poolMax)} ready=${n(s.ready)} executed=${n(s.executed)} ` +

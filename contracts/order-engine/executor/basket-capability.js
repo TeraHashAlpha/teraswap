@@ -32,6 +32,11 @@
 // idle probe tick makes a basket read at least once a minute (executor.js), `true` needs a recent good one, and a run of
 // failed reads ends the capability at 5 minutes. The 10 cycles stay for the alert only (basket-wiring.js).
 //
+// [goal 158c §2, audit A118b R2-3] The cycle never waits for a write: update() sends it and returns. One write at a time
+// (a write that falls due while one is out is skipped; the next tick asks again), each under its own 10 s limit, its
+// line logged when it settles. The boot's write and the shutdown's false are still awaited (neither is in a cycle; the
+// shutdown's is bounded by shutdown.js at 2 s).
+//
 // The conditions (a V3 executor, the coordinator's self-check, the chain list) are the keeper's, given at boot. Pure:
 // the writer, the tables, the basket reads' evidence, the log and the clock are injected.
 //
@@ -93,6 +98,8 @@ export function createBasketCapability({ db, tables, reads, chainId, log, nowMs 
   let stopping = false
   /** The write in flight, if any: the shutdown's false is sent after it, so the false is the one that lands last. */
   let inflight = null
+  /** [goal 158c §2] update()'s write and its line, until both are done (settled()). */
+  let pending = null
 
   /** The columns exist only with the tables: present or drift (a column of `baskets` or `basket_ticks` is gone). */
   const writable = () => unmet !== null && (tables.state === "present" || tables.state === "drift")
@@ -173,11 +180,16 @@ export function createBasketCapability({ db, tables, reads, chainId, log, nowMs 
      * Every tick (the cycle's start, right after the basket step, the idle probe): a change is written at once, the
      * same value again (true only) at most once per CAPABILITY_REFRESH_MS. A failed write waits that long too.
      * [goal 158c §1] `true` (a change or a refresh) only on the evidence of a recent good basket read: without it nothing
-     * is written, and a stored `true` ages out by its stamp. Never throws. @returns {Promise<boolean>} whether it wrote
-     * (tried to)
+     * is written, and a stored `true` ages out by its stamp.
+     * [goal 158c §2, audit A118b R2-3] The write is NOT awaited: update() returns as soon as it is sent, so a write that
+     * does not answer never holds the cycle (round 2 awaited it twice a cycle: up to 2 x 10 s before the scan). It keeps
+     * its own time limit (basket-db.js publishBasketCapable: BASKET_READ_TIMEOUT_MS, 10 s); its line is logged when it
+     * settles, and `stored` follows it then. Never two in flight: while one is out, a write that falls due is skipped
+     * (the next tick asks again). Never throws. @returns {boolean} whether it sent a write
      */
-    async update() {
+    update() {
       if (stopping || !writable()) return false
+      if (inflight !== null) return false
       const { capable, because } = wanted()
       if (capable && !evidence()) return false
       const since = lastAttemptMs === null ? Infinity : nowMs() - lastAttemptMs
@@ -185,10 +197,18 @@ export function createBasketCapability({ db, tables, reads, chainId, log, nowMs 
       const due = change ? !lastFailed || since >= CAPABILITY_REFRESH_MS : capable === true && since >= CAPABILITY_REFRESH_MS
       if (!due) return false
       const before = stored
-      const res = await write(capable)
-      if (!res.ok) log(`  baskets: basket_capable=${capable} NOT stored on chain ${chainId} (${res.reason}) -- the stamp expires by itself`)
-      else if (before !== capable) log(`  baskets: basket_capable=${capable} on chain ${chainId} (${because})`)
+      pending = write(capable)
+        .then((res) => {
+          if (!res.ok) log(`  baskets: basket_capable=${capable} NOT stored on chain ${chainId} (${res.reason}) -- the stamp expires by itself`)
+          else if (before !== capable) log(`  baskets: basket_capable=${capable} on chain ${chainId} (${because})`)
+        })
+        .catch(() => {})
       return true
+    },
+
+    /** [goal 158c §2] Resolves once update()'s last write has answered (or hit its limit) and its line is logged. */
+    settled() {
+      return pending ?? Promise.resolve()
     },
 
     /**

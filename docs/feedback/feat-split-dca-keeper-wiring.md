@@ -418,10 +418,10 @@ ordinary path, the runbook's 90-day sentence. Tables in the evidence file under 
 
 ## Checklist
 - [x] Commit 1. The ordinary signed merge of origin/main (PR #764), `a250b6b5`.
-- [ ] Commit 2. R2-1: `true` only on a basket read that answered and is at most 120 s old; a basket read at least once a
+- [x] Commit 2 (`017683bd`). R2-1: `true` only on a basket read that answered and is at most 120 s old; a basket read at least once a
       minute (the idle probe tick makes it when the last one is older than that); `false` at once after 5 minutes of
       failed reads by the clock; the alert `basket-read-failing` at 10 cycles or 5 minutes, whichever first; runbook.
-- [ ] Commit 3. R2-3: the capability write not awaited in the cycle (tracked, never two in flight, its own 10 s limit,
+- [x] Commit 3. R2-3: the capability write not awaited in the cycle (tracked, never two in flight, its own 10 s limit,
       logged when it settles; shutdown unchanged); ONE 15 s deadline for the basket step; `basket_deadline=1`; /health.
 - [ ] Commit 4. A throw out of the basket step counts as a failed read (the clock rule and the alert); the log line keeps
       to the kind.
@@ -459,3 +459,41 @@ ordinary path, the runbook's 90-day sentence. Tables in the evidence file under 
 - Requests per hour, idle chain, 0 baskets, nothing failing (minute 5 to 65, same fixture on both trees): `40326008`
   324 (GET baskets 12, PATCH basket_capable 60, GET orders 120, PATCH orders 120, GET circuit_breaker 12); this round
   372 (GET baskets 60, the rest the same). No eth_call on either.
+- Commit 3 (R2-3), the write. `basket-capability.js` `update()` is no longer async: it sends `write()` and returns a
+  boolean; `pending` (the write and its line) is what `settled()` returns, for tests. `inflight !== null` skips a write
+  that falls due (never two out). Its limit is the adapter's default (`publishBasketCapable`, `BASKET_READ_TIMEOUT_MS`,
+  10 s). `stored` and the line follow the answer. The four call sites in `executor.js` drop their `await`. Boot and
+  `stop()` unchanged (awaited; stop() still waits for the write in flight, bounded by shutdown.js's 2 s).
+- Commit 3, the deadline. `basket-wiring.js` `BASKET_STEP_DEADLINE_MS` = 15 000, one real timer per `run()`
+  (`startDeadline`): every await of the step races it (probe, basket read, journal and leg reads, each coordinator call,
+  the leg check), and past it `limited` refuses any new call, so a decision still out ends at its next call and stores
+  nothing new. At the deadline (`atDeadline`): the picks already in `out` stand (set only after the coordinator answered,
+  which it does with picks only for a stored row); the baskets without an outcome get `basket_step_deadline` (fail closed,
+  `blocked`, the `lastBlocked` list and its alert after 3 ticks as any blocked basket); `stats.deadline` = 1. Not a failed
+  read: a basket read that answered before it is a good read (`settle` with readOk); none answered, nothing is recorded
+  (the run of failed reads neither grows nor ends). A deadline during the leg check keeps that basket's picks (its
+  decision is stored) and then ends the step.
+- Edge case (measured, (b) holds): an insert still out at the deadline can land after it; if the next cycle starts before
+  it lands, that cycle decides the same tick again and one insert meets the unique key (the journal's read-back settles
+  it: one stored row, one successful insert). The deadline seeds count these (`duplicateInserts`, single-process seeds
+  included). In production the window is small: the insert's own limit is 10 s and a busy chain's next cycle starts 30 s
+  after the previous start.
+- The line: ` basket_deadline=1` after `basket_read_errors` only when the deadline hit (`formatScanLine`); /health
+  `stats.baskets.basketDeadline` 1 or 0. Runbook § 11: the write paragraph, two log lines, the third example line, the
+  field row, the /health field, `basket_step_deadline` in the wiring codes.
+- CHANGED EXPECTATIONS (capitals in the files): `basket-capability.test.mjs` (the rig's `up()`: update() and then
+  settled(); every expectation unchanged), `basket-step.test.mjs` (round 1's price-limit test gives the step a 60 s
+  deadline, the shipped 15 s on the same hanging price is a new test), `basket-visibility.test.mjs` (/health has
+  `basketDeadline`), `runbook-basket-section.test.mjs` (the /health field list).
+- Not as first written: in `basket-deadline-keeper.test.mjs` world 2 (decisions cut by the deadline) I first also compared
+  ordinary fills with origin/main's. That cannot hold where legs run: a leg takes one of the cycle's `MAX_BATCH` (5)
+  executions (`executor.js:366`, round 1 design). The comparison stays in world 1 (no leg runs), as the goal asks; world 2
+  checks at most 5 executions a cycle instead.
+- The deadline seeds (`basket-property-deadline-{1,2}.test.mjs`, seeds 211-239): a copy of executor.js whose one
+  `basket-wiring.js` import names a double (the step with `deadlineMs` 2000; each run recorded; a twin timer started right
+  after the step's own marks when the deadline fired). Journal stores, deadlines and run ends share one sequence, so (e)
+  reads an order of events, not a wall clock. 2 s because a deciding step there stores its rows about 1 s in (the price
+  sources' real pacing: measured 1012 and 1017 ms). The `slow` fault has its own random stream (the round-1 seeds draw
+  exactly as before). Measured: 41 deadline hits in 336 step runs, 11 with picks used, 100 picks checked, 0 violations;
+  the round-1 suite (12 fault seeds, 2 control) passes unchanged.
+
