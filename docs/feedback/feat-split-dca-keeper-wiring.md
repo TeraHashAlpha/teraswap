@@ -187,9 +187,10 @@ Tables in the evidence file under "Round 2".
 - [x] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
 - [x] Details §6 (MISSED at first, added): the red `CI / full-suite` test `production-columns.test.ts:150`; the cause
       measured; the sources read once per file run; that test given the keeper folder only. Its own commit.
-- [ ] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
+- [x] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
       against origin/main; the capability table measured; the five named mutants.
-- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
+- [x] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
+      Run 2 on `d2b90430`, PASS; run 0 (stopped, not counted) and run 1 (FAIL codeql, fixed) in the evidence file R2 §5.
 
 ## Decisions and findings, as they came
 - Commit 1 (S-1). `basket-legs.js` isLeg: the line `if (legHashes === null) return key.v3Dca === true` is gone; null (no good
@@ -380,3 +381,30 @@ Tables in the evidence file under "Round 2".
   strings. The 40-cycle suite 9 of 9 pass; mutants C1, C5a, C5b, C5c still KILLED with the same counts. The other
   `new RegExp` uses in the branch take fixed column or table names, with no escaping step, and CodeQL flagged none.
   The verify is run again, once, on this commit (the last code commit).
+
+## Evidence (round 2; tables in the evidence file under "Round 2")
+1. Per finding (R2 §1): S-1 `basket-legs.js:79`, `:129-134`; S-1/S-3 `basket-wiring.js:149`, `:192-201`, `:227`, `:242`,
+   `basket-db.js:41-51`, `executor.js:1102-1108`, `:1832`; S-2 `basket-capability.js:70`, `:136`, `:155`, `:173`,
+   `shutdown.js:23`, `:31`, migration and `schema.sql:457-475`, runbook § 11 `:535`, `:565`, `basket-capability.js:50`;
+   S-4 `executor.js:2505-2514`, `:1703`, `:1727`; S-5 `basket-capability.js:139`. Failing first: the 40-cycle suite 9/9 on
+   `e3b7a76b` (fills, cycle 0) and 9/9 on `95514b4a` (the line, cycle 0); capability 14/16 on `e3b7a76b`; runbook rules 4/11
+   with the old runbook; the idle path 6/6 on `e3b7a76b` and on `f88c0239`. Details §6 (`203014bf`): the `:150` test
+   parses 49 files, not 576; 337-388 ms, was 1518-1641 ms; on the efficiency cores `e3b7a76b`'s file times out at
+   5000 ms as CI did, the new one passes (1743 ms).
+2. Differential under failed reads (R2 §2): 503, timeout, 400/42703; 40 cycles; 0 and 100 baskets: ordinary fills per cycle
+   equal origin/main's in every cycle of all nine worlds (DCA `2 3 2 4 2 4 1 3 1 3 ...`, 49 in 40 cycles; 66 fills of every kind), 0 legs, the
+   alert once (cycle 9; cycle 0 for 42703). Idle chain, 0 baskets: main's requests plus one basket read (and the refresh).
+3. Capability table (R2 §3): every row of details §3 measured through the shipped keeper; refresh 10 PATCHes in 10 minutes,
+   the stamp at most 60 s old before a cycle; shutdown false within 2 s, never delaying the exit beyond it.
+4. Changed expectations in CAPITALS (R2 §4 lists the files, the reasons are above). Mutants: 36 of 36 split-DCA mutants KILLED at `810881a7` (B1-B24, C1-C6c; control 152 pass), each round-2 one by the tests
+   named in R2 §4: C1 (the hold on v3Dca restored) by the 40-cycle suite and `basket-legs*`; C2 (the refresh removed) by
+   "every cycle while capable, at most once per 60 s"; C3a/C3b (shutdown not publishing false) by the four shutdown
+   tests and one more each (5 each); C4a/C4b (the chain list ignored) by "this chain not in the list"; C5a-C5c (a failed read not counted) by the
+   40-cycle suite and `basket-step`; C6a-C6c by `basket-idle-path`. C1 and C5a-C5c again after `d2b90430`: killed.
+5. Verify: run 2 on `d2b90430` (the last code commit) **PASS**: suite 12654/0, lint-delta +0/+0, tsc 0, build, v1-css,
+   v1v2-parity 126, rpc-budget 36, codeql head 11 / base 11 / 0 new, keeper node20 3120/0 and node22 3120/0; `node -v`
+   v22.23.5; started at load field 2 = 1.73. Run 1 on `8bb6d409` FAILED on codeql (2 alerts in my fixture, fixed in
+   `d2b90430`); run 0 on `810881a7` stopped, not counted (R2 §5). Code SHA `d2b90430`; docs SHA: the commit that adds
+   this line (given in the report). Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-wiring.
+   NOT verified: CI on GitHub; the new column on any database; the readers' rule; shutdown under a real process
+   manager's signal; the real idle timers; the A and M mutants; two processes at once (list in R2 §5).

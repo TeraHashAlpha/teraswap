@@ -219,3 +219,189 @@ Chainlink answers less 3%. Each slot: three shipped cycles 30 s apart, keeper cl
 The owner paid 2,000 USDC and holds 0.556606266481813058 WETH, 0.01257157 cbBTC and 600.846670 USDT. Every fill lies
 in a tick whose stored row picked that leg, never more than its picks there. Before the fixture fix (FEEDBACK, commit 7)
 the WETH and cbBTC legs reverted `InvalidMinOutput` (`0x4cfebf6c`, replayed at the block before each send).
+
+---
+
+# Round 2 (goal 158b, after audit A118: blocked 0C/2H)
+
+Last code commit `d2b90430`. The file:line anchors below are at `810881a7` and unchanged by the three commits after it
+(`203014bf`, details §6: `scripts/orders/production-columns.test.ts` only; `8bb6d409`: a comment in `basket.fixture.mjs`;
+`d2b90430`: two checks of `basket-read-failing.fixture.mjs` compared as text, after verify run 1's CodeQL alerts). Round 1 base for every failing-first proof: `e3b7a76b`. The rig takes the
+base's shipped code (`git archive` of `contracts/order-engine`, `supabase/migrations`, `docs/Runbooks`, `docs/Prompts`)
+and only the named test and fixture files from the branch; the fixtures the tests load are unchanged since `e3b7a76b`.
+Node 22.23.5 for every run here.
+
+## R2 §1 Per finding: file:line, tests, failing first
+
+| Finding | Fix (file:line at `810881a7`) | Tests | Failing first |
+|---|---|---|---|
+| S-1 (H) ordinary V3 DCA held until a basket read answers | `basket-legs.js:79` isLeg: no good read yet = the empty set, only a row with `basket_id` is a leg; `:129-134` the gate's no-answer case the same (commit 1, `95514b4a`) | `basket-read-failing-{503,timeout,42703}.test.mjs` (fills equal main's in every cycle), `basket-legs-cycle.test.mjs`, `basket-legs.test.mjs` | on `e3b7a76b` 9 of 9 fail at cycle 0: `the fills differ from origin/main's (DCA: 0 here, 2 on main)`; mutant C1 |
+| S-1 / S-3 (H) a failed basket read is invisible | `basket-wiring.js:149` `BASKET_READ_FAILING_CYCLES = 10`, `:192-201` the run of failed cycles and the one alert event, `:227` the failure line (kind and HTTP status only), `:242` the probe asked each cycle while `unknown` or `drift`; `basket-db.js:41-51` one column list for the probe and the cycle read, `:113` / `:125` failureOf / failureText, `:166` the probe; `executor.js:1102-1108` the line's tail and /health, `:1832` the alert (commit 2, `50c09e71`) | the same three files (the line, /health, one failure line, the alert once, every other Telegram message equal to main's), `basket-step`, `basket-db`, `basket-visibility`, `basket-scale`, `basket-tables-missing` | on `95514b4a` (commit 1: fills already equal) 9 of 9 fail at cycle 0 on `the scan line`; mutants C5a, C5b, C5c |
+| S-2 (M) `basket_capable` is a boot mark | `basket-capability.js:70` the one writer, `:136` boot, `:155` update (refresh at most once per 60 s, change at once, a failed write retried after 60 s), `:173` stop (false, 2 s limit, after a write in flight); `shutdown.js:23` / `:31` the hook starts at the first signal, exit waits at most 2 s; `executor.js:478`, `:486`, update at `:2460`, `:2514`, `:2559`, `:3813`; migration `:18`, `:197-`; `schema.sql:457-475` (commit 3, `0245e7ce`) | `basket-capability-keeper.test.mjs` (every row of details §3, shutdown through the exported handler), `basket-capability.test.mjs`, `shutdown.test.mjs`, `scripts/orders/production-columns.test.ts` (21 pass) | on `e3b7a76b` 14 of 16 fail; the 2 that pass pin what round 1 did right (nothing with the tables missing; the boot upsert's four columns); mutants C2, C3a, C3b |
+| S-2 (M) rules for a stop or a rollback; phase-1 chains only | runbook § 11 `EXECUTOR-OPERATIONS.md:535` (rules 1-3, the read-only count), `:565` the chain list; `basket-capability.js:50` readBasketChains; `executor.js:476`, `:1713` `chainListed`; `basket-wiring.js` reason `chain_not_listed` (commit 4, `f88c0239`) | `runbook-basket-section.test.mjs` "[158b §4]" (4), `basket-capability-keeper.test.mjs` "158b §4" (3) | the 4 runbook pins fail on `f88c0239`'s code with `0245e7ce`'s runbook (the other 7 pass); the 3 keeper tests fail on `e3b7a76b` (in the 14 above); mutants C4a, C4b |
+| S-4 (L) no basket step on a chain with no active order | `executor.js:2505-2514` the `No active orders` path runs the step, its alerts and the capability update; `:1703` `pricing`, `:1727` refuseBasketPrice (no price, no decision, no RPC) (commit 5, `810881a7`) | `basket-idle-path.test.mjs` (5), `runbook-basket-section.test.mjs` "[158b §5]" | on `e3b7a76b` 5 of 5 fail (no status write; no `BLOCKED price_error` line; `cycle 0: one basket read 0 !== 1` with every other request equal to main's; no `basket_read_errors=1`); the same 5 on `f88c0239`; the runbook pins fail on `f88c0239`; mutants C6a, C6b |
+| Details §6: the red `CI / full-suite` test `production-columns.test.ts:150` (timed out at 5000 ms on `e3b7a76b`) | `scripts/orders/production-columns.test.ts` (commit `203014bf`): `SOURCES` read once at module level and shared, `ALL_SITES` once, the `:150` test parses `KEEPER_SOURCES` only | the `:150` test; new "[158b §6] that test reads the keeper folder only and loses nothing by it" (keeper-only sites EQUAL the full collection's keeper sites, nothing unreadable, one `repoSources(` call) | on the efficiency cores only (`taskpolicy -c background`), `e3b7a76b`'s file fails `Error: Test timed out in 5000ms.` (6843 ms; 7726 ms in a second run), as CI did; the new file passes (1743 ms) |
+| S-5 (L) two boot lines with the tables missing | `basket-capability.js:139` no line for missing or off (commit 5) | `basket-idle-path.test.mjs` "S-5", `basket-visibility.test.mjs` "tables missing" | fails on `e3b7a76b` and on `f88c0239` (two `baskets:` lines); mutant C6c |
+
+### Details §6 measured (Node 22.23.5, the file alone, `CI=true npx vitest run`, JSON reporter durations)
+
+| | files the `:150` test parses | `:150` test, 3 runs | load (1 min) |
+|---|---|---|---|
+| before (`e3b7a76b`'s file) | 576 (527 `src` + 49 keeper), 4,957,021 characters, read for the 4th time in the file | 1556, 1641, 1518 ms | 18-19 (Spotlight indexing) |
+| after (`203014bf`) | 49 (the keeper folder), 815,169 characters, read once with the rest | 337, 355, 388 ms | 16-18 |
+| before, efficiency cores only | the same 576 | 6843 ms FAIL `Test timed out in 5000ms.` (7726 ms in a second run) | 15-16 |
+| after, efficiency cores only | the same 49 | 1743 ms, pass | 15-16 |
+
+## R2 §2 The differential against origin/main under failed basket reads
+
+`basket-read-failing-{503,timeout,42703}.test.mjs`: a restarted keeper, every basket read failing, 40 cycles, the same 30
+seeded ordinary rows (12 V3 DCA) as origin/main's `executor.js` (`fixtures/executor.main-e3a45a74.js.txt`); three worlds per
+kind (0 baskets failing from the boot probe, 100 failing from the boot probe, 100 failing from the first cycle after a good
+boot). Each test asserts per cycle that the fills, the eth_calls and the orders requests are origin/main's and that no
+leg is asked or sent; 9 of 9 pass at `810881a7`. Fills per cycle, the same in
+all nine worlds and on main:
+
+| cycles 0-39 | fills per cycle |
+|---|---|
+| ordinary DCA | 2 3 2 4 2 4 1 3 1 3 1 2 5 0 0 1 3 2 1 1 3 0 0 0 1 0 1 0 0 1 0 0 0 1 0 0 0 0 1 0 |
+| every ordinary order | 3 5 5 5 4 5 2 3 2 4 1 2 5 0 1 1 3 2 1 2 5 0 0 0 1 0 1 0 0 1 0 0 0 1 0 0 0 0 1 0 |
+| legs | 0 in every cycle, every world |
+
+| Kind | The alert `basket-read-failing` | /health and the line |
+|---|---|---|
+| 503 | once, in cycle 9 (the 10th failed cycle) | every cycle: main's line plus ` baskets=0? decided=0 picks=0 blocked=0 held=3N basket_read_errors=1` (N = 0 or 100; `0?`: no read has answered in this process); /health `baskets` 0, `fresh` false, `held` 3N, `basketReadErrors` 1, `failingCycles` = cycle + 1 |
+| timeout (each request ended by the keeper's 10 s limit) | once, in cycle 9 | the same |
+| 400 / 42703 (`baskets.stable_leg` gone) | once, in cycle 0 (column drift alerts at once) | the same, /health `tables` `drift` |
+
+On the no-active-orders path (`basket-idle-path.test.mjs`, 0 baskets, 6 idle cycles): every request of origin/main in
+every cycle plus ONE `GET baskets?...` and the capability's refresh (one PATCH a minute, cycles 2 and 4); the same RPC, lines
+(up to the scan line's basket tail) and alerts. Tables missing: every request, RPC, line and alert equal to main's.
+
+## R2 §3 The capability table (details §3), measured through the shipped keeper
+
+`basket-capability-keeper.test.mjs`, 16 pass at `810881a7`; each write is the body `{ basket_capable, basket_capable_at }`
+of `PATCH keeper_runtime_config?chain_id=eq.8453`.
+
+| Moment (details §3) | Measured |
+|---|---|
+| Boot, tables present, V3, self-check passed, chain listed | one PATCH `true` with the boot's clock; the line `basket_capable=true on chain 8453 (...)` |
+| Boot, any of those false | one PATCH `false` (no V3 executor; chain not in `BASKET_CHAINS`); never refreshed in the cycles after |
+| Boot, tables missing | no write at boot, in 10 cycles or at shutdown; ONE boot line (S-5) |
+| Boot `unknown`, a later read answers | nothing at boot; one write in the cycle whose read answers |
+| Every cycle while capable, at most once per 60 s | 20 cycles 30 s apart = 10 PATCHes (the boot's and one per 60 s), the only `keeper_runtime_config` requests; the stamp before every cycle at most 60 s old |
+| Drift, or 10 failed cycles in a row | `false` in the cycle that found the drift / in the 10th failed cycle; nothing while it lasts; `true` after the next good read |
+| Shutdown (SIGTERM, SIGINT) | `false` then `Shut down cleanly` then exit 0; with a cycle running, `false` is written while it runs and the exit still waits for it; a write that never answers: exit at the 2 s limit, `NOT stored (timeout, HTTP -)`; nothing writes `true` after it |
+| The write fails | the line names the kind and HTTP status only; the keeper goes on; the next try 60 s later |
+| The boot upsert of `no_price_fill_cap_usd` | its body is exactly its four columns (never the two above) |
+
+## R2 §4 Changed expectations and mutants
+
+Changed expectations (CAPITALS in each test, listed with the reason in FEEDBACK): commit 1 `basket-legs-cycle.test.mjs`,
+`basket-legs.test.mjs`; commit 2 `basket-db.test.mjs`, `basket-tables-missing.test.mjs`, `basket-step.test.mjs`,
+`basket-visibility.test.mjs`, `basket-scale.test.mjs`, `runbook-basket-section.test.mjs`; commit 3 `basket-scale.test.mjs`
+F.2; commit 4 `basket-visibility.test.mjs`, `basket-capability-keeper.test.mjs`; commit 5 `basket-visibility.test.mjs`,
+`runbook-basket-section.test.mjs`.
+
+Mutants: `node contracts/order-engine/executor/adr028-mutants.mjs` with every split-DCA id (round 1's B1-B24, round 2's
+C1-C6c), at `810881a7`, Node v22.23.5: **36 of 36 killed**, control 152 pass, 0 fail. The three commits after it plant
+nowhere a mutant plants; the one that changes a keeper test (`d2b90430`, the 40-cycle fixture) was followed by C1, C5a, C5b
+and C5c again: 4 of 4 KILLED, the same counts.
+
+| id | fault planted | file | tests run | result |
+|---|---|---|---|---|
+| control | none | - | 13 keeper test file(s) | 152 pass, 0 fail |
+| B1 | 158 F.6 pre-ask filter removed: the scan gets every row, legs that are not picks included | executor.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (9 failing) |
+| B2 | 158 F.6 pre-lock check removed | executor.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (4 failing) |
+| B3 | 158 F.6 unique-violation read-back removed: a second process's insert of a decided tick is a failure | basket-db.js | basket-db.test.mjs | KILLED (2 failing) |
+| B4 | 158 F.6 clock clamp removed: the basket clock may step back | basket-wiring.js | basket-step.test.mjs | KILLED (2 failing) |
+| B5 | 158 F.6 in-flight list defaulting to empty before the boot reconcile has read its rows | basket-wiring.js | basket-step.test.mjs | KILLED (1 failing) |
+| B6 | 158 F.6 a missing table treated as an error (not 'missing': the keeper reads and probes for nothing, the line never comes) | basket-db.js | basket-db.test.mjs, basket-tables-missing.test.mjs | KILLED (5 failing) |
+| B7 | 158 commit 2 the journal's counted read not checked (a short read taken as the whole journal) | basket-db.js | basket-db.test.mjs | KILLED (1 failing) |
+| B8 | 158 commit 2 tables missing: a row with basket_id allowed at the gate | basket-legs.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs, basket-tables-missing.test.mjs | KILLED (1 failing) |
+| B9 | 158 commit 3 R2-1 a pick on a complete leg is offered | basket-wiring.js | basket-step.test.mjs | KILLED (1 failing) |
+| B10 | 158 commit 3 a database transport error does not stop the cycle's remaining decisions | basket-wiring.js | basket-step.test.mjs | KILLED (1 failing) |
+| B11 | 158 commit 3 a leg whose stored order_hash is not the hash of its signed fields is decided | basket-wiring.js | basket-step.test.mjs | KILLED (1 failing) |
+| B12 | 158 commit 4 the pre-lock check without the clock read again (an ended tick's pick runs) | basket-legs.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (2 failing) |
+| B13 | 158 commit 4 a leg known by basket_id only (a copy of a signed leg runs on the ordinary path) | basket-legs.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (8 failing) |
+| B14 | 158 commit 4 legs that are not picks stay on the ready list | executor.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (1 failing) |
+| B15 | 158 commit 4 another basket's row taken as this basket's leg | basket-wiring.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs, basket-step.test.mjs, basket-cycle.test.mjs | KILLED (2 failing) |
+| B16 | 158 commit 5 basket_capable published true when the self-check failed | executor.js | basket-visibility.test.mjs | KILLED (1 failing) |
+| B17 | 158 commit 5 basket numbers on the scan line with the tables missing | executor.js | basket-visibility.test.mjs | KILLED (1 failing) |
+| B18 | 158 commit 5 no journal read again before the no-pick alert (a pick stored and filled by another process alerts) | basket-wiring.js | basket-visibility.test.mjs | KILLED (1 failing) |
+| B19 | 158 commit 5 basket-leg-without-pick held back by the ops-alert cooldown | alert.js | basket-visibility.test.mjs | KILLED (1 failing) |
+| B20 | 158 commit 5 the legs of a new basket announced as DCA positions (three alerts, not one) | executor.js | basket-visibility.test.mjs | KILLED (1 failing) |
+| B21 | 158 commit 6 a pick's row is not read again before the lock (another process ran the pick) | executor.js | basket-legs-cycle.test.mjs | KILLED (3 failing) |
+| B22 | 158 commit 6 the executed count is not compared with the pick's | basket-legs.js | basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (2 failing) |
+| B23 | 158 commit 6 a pick's row that cannot be read again lets the pick through | executor.js | basket-legs-cycle.test.mjs | KILLED (2 failing) |
+| B24 | 158 commit 6 the pick records a wrong executed count (every pick of a later tick refused) | basket-wiring.js | basket-property-control.test.mjs | KILLED (2 failing) |
+| C1 | 158b S-1 the hold on v3Dca restored: before the first good read every signed V3 DCA row is held | basket-legs.js | basket-read-failing-503.test.mjs, basket-legs.test.mjs, basket-legs-cycle.test.mjs | KILLED (5 failing) |
+| C2 | 158b S-2 the refresh removed: while capable the stamp is never written again (it expires on a live keeper) | basket-capability.js | basket-capability-keeper.test.mjs, basket-capability.test.mjs | KILLED (3 failing) |
+| C3a | 158b S-2 shutdown not publishing false: the shutdown is not given the capability's stop() | executor.js | basket-capability-keeper.test.mjs, shutdown.test.mjs | KILLED (5 failing) |
+| C3b | 158b S-2 shutdown not publishing false: stop() writes nothing | basket-capability.js | basket-capability-keeper.test.mjs, basket-capability.test.mjs | KILLED (5 failing) |
+| C4a | 158b S-2 the chain list ignored: the keeper is capable on any chain | executor.js | basket-capability-keeper.test.mjs | KILLED (1 failing) |
+| C4b | 158b S-2 the chain list ignored by the step: an unlisted chain decides baskets while it says false | executor.js | basket-capability-keeper.test.mjs | KILLED (1 failing) |
+| C5a | 158b S-3 a failed read not counted: the run of failed cycles never grows (no alert, /health 0) | basket-wiring.js | basket-read-failing-503.test.mjs, basket-step.test.mjs | KILLED (7 failing) |
+| C5b | 158b S-3 a failed read not counted: basket_read_errors stays 0 on the line | basket-wiring.js | basket-read-failing-503.test.mjs, basket-step.test.mjs | KILLED (3 failing) |
+| C5c | 158b S-3 a failed read not counted: a failed probe (tables unknown or drift) is not on the line | basket-wiring.js | basket-read-failing-503.test.mjs, basket-step.test.mjs | KILLED (4 failing) |
+| C6a | 158b S-4 the basket step not run on the no-active-orders path (a finished basket stays active) | executor.js | basket-idle-path.test.mjs | KILLED (5 failing) |
+| C6b | 158b S-4 prices asked on the no-active-orders path | executor.js | basket-idle-path.test.mjs | KILLED (1 failing) |
+| C6c | 158b S-5 tables missing at boot: the capability's second line restored | basket-capability.js | basket-idle-path.test.mjs, basket-visibility.test.mjs | KILLED (2 failing) |
+
+The failing tests by name (a scratch run of the same faults and test files, outside the repo; the counts equal the
+tool's):
+
+| Mutant | The goal's name | Killed by (every failing test, by name) |
+|---|---|---|
+| C1 | the hold on v3Dca restored | 5: "an ordinary V3 DCA row is asked and executed; the legs (basket_id set) are held, never asked"; "tables there, no good read yet (null): ONLY a row with basket_id is a leg; a signed V3 DCA row without one is ordinary"; "0 baskets, failing from the boot probe: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "100 baskets, failing from the boot probe: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "100 baskets, failing from the first cycle (the boot probe answered): ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once" |
+| C2 | the refresh removed | 3: "every cycle while capable, at most once per 60 s: true, now; the stamp is never 5 minutes old (measured: one PATCH a minute)"; "10 cycles in a row with a failed basket read: false, now, in the 10th; true again after the next good read"; "the refresh: the same true no sooner than 60 s after the last try; a change at once" |
+| C3a | shutdown not publishing false | 5: "no cycle running: false, now, then `Shut down cleanly`, then exit 0"; "a cycle running: the false is written while it runs (not after it), the exit waits for the cycle as before"; "a write that does not answer: the exit comes at its limit (2 s), the line says NOT stored (timeout)"; "after the shutdown's false, nothing writes true again (a cycle that still runs refreshes nothing)"; "executor.js gives the shutdown the capability's stop() as its hook" |
+| C3b | shutdown not publishing false | 5: "no cycle running: false, now, then `Shut down cleanly`, then exit 0"; "a cycle running: the false is written while it runs (not after it), the exit waits for the cycle as before"; "a write that does not answer: the exit comes at its limit (2 s), the line says NOT stored (timeout)"; "after the shutdown's false, nothing writes true again (a cycle that still runs refreshes nothing)"; "a write in flight at the signal lands first; the false is sent after it, with the 2 s limit; nothing after stop()" |
+| C4a | the chain list ignored | 1: "this chain not in the list: false at boot with the reason; the basket is read and blocked chain_not_listed, nothing decided, no leg runs; the ordinary order runs; false is not refreshed" |
+| C4b | the chain list ignored | 1: "this chain not in the list: false at boot with the reason; the basket is read and blocked chain_not_listed, nothing decided, no leg runs; the ordinary order runs; false is not refreshed" |
+| C5a | a failed read not counted | 7: "0 baskets, failing from the boot probe: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "100 baskets, failing from the boot probe: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "100 baskets, failing from the first cycle (the boot probe answered): ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "10 cycles in a row with a failed read: ONE event, at the 10th; none after in the same run"; "a good read ends the run (a log line, no event); the next run of 10 is one event again"; "a cycle's read answering 42703: the tables are `drift` at once, ONE event at once; the probe is asked until it answers"; "unknown at boot: the probe is asked each cycle; a 503 counts as a failed read and the run alerts at 10" |
+| C5b | a failed read not counted | 3: "100 baskets, failing from the first cycle (the boot probe answered): ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "a failed basket page: nothing decided, basket_read_errors 1, the last good leg hashes stay; never read: null"; "a failed journal or leg read: nothing decided, basket_read_errors 1, the fresh leg hashes kept" |
+| C5c | a failed read not counted | 4: "0 baskets, failing from the boot probe: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "100 baskets, failing from the boot probe: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once"; "a cycle's read answering 42703: the tables are `drift` at once, ONE event at once; the probe is asked until it answers"; "unknown at boot: the probe is asked each cycle; a 503 counts as a failed read and the run alerts at 10" |
+| C6a | (commit 5) S-4 | 5: "every leg finished, no active order on the chain: the basket is completed in that cycle; no price, no decision, no RPC of its own"; "past its end with legs that did not finish (expired rows): the basket is expired in that cycle"; "no price is ever asked on this path: three legs locked before t0 (the coordinator would ask) are refused, nothing written, no RPC of the basket's"; "0 baskets, against origin/main: the same requests plus the one basket read (and the capability's refresh once a minute), the same RPC, lines and alerts"; "a failed basket read on this path is counted and alerted as on the full path" |
+| C6b | (commit 5) S-4 | 1: "no price is ever asked on this path: three legs locked before t0 (the coordinator would ask) are refused, nothing written, no RPC of the basket's" |
+| C6c | (commit 5) S-5 | 2: "one basket line at boot, nothing else of the basket code; the hourly line is one line too"; "tables missing: nothing is published (the column is the same migration's); the boot says ONE basket line" |
+
+## R2 §5 The verify run
+
+`scripts/agent-verify.sh --codeql --keeper`, `PATH=/opt/homebrew/opt/node@22/bin:$PATH`, `node -v` = v22.23.5. Each run
+started only after `LC_ALL=C sysctl -n vm.loadavg | LC_ALL=C awk '$2+0 < 10'` (self-test: `{ 15.66 1.00 3.00 }` WAIT,
+`{ 9.5 1.00 3.00 }` GO, `{ 10.00 1.00 3.00 }` WAIT; my first self-test put the value in field 3 and proved nothing, FEEDBACK).
+
+| Run | Commit | Started (load) | Ended | Result |
+|---|---|---|---|---|
+| 0 | `810881a7` | 10:47:12Z | stopped by me | NOT COUNTED: details §6 was still undone (not the last code commit), and a second session's measuring overlapped its start (load 28, then 44). It had printed nothing |
+| 1 | `8bb6d409` | 10:57:56Z `{ 4.66 12.34 10.85 }` | 11:13:01Z | FAIL (1 failed): codeql `head 13, base 11, new 2`, both `js/incomplete-sanitization` in round 2's `basket-read-failing.fixture.mjs` (:277, :282); every other step PASS. Fixed in `d2b90430` (fix attempt 1) |
+| 2 | `d2b90430` (the last code commit) | 11:17:14Z `{ 1.73 3.10 5.91 }` | 11:31:51Z | **PASS** |
+
+Run 2, verbatim:
+
+```
+branch: feat/split-dca-keeper-wiring @ d2b90430 (base origin/main @ f146e639)
+suite:       PASS 12654 tests passed, 0 failed, 603 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1291 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 11, base 11, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3120-pass/0-fail/0-cancelled node22:3120-pass/0-fail/0-cancelled
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-wiring
+RESULT: PASS
+```
+
+NOT verified:
+- CI on GitHub (not polled; the owner reads it), including `CI / full-suite` on the runner itself: its slowness was stood in
+  for by the efficiency cores (`taskpolicy -c background`).
+- The migration's new column `basket_capable_at` on any database (never applied, by rule); only `schema.sql`, the
+  migration text and the column snapshot test.
+- The readers' rule (true AND under 5 minutes old) in any reader: the API goal applies it.
+- Shutdown under a real process manager's signal: tested through the exported handler with `process.exit` replaced (the
+  process manager is owner-terminal only).
+- The idle path through the real 30 s probe and 300 s backoff timers: the tests call the cycle directly.
+- The app and ADR-028 mutants (ids A and M): not rerun this round; the 36 split-DCA ones were.
+- Two keeper processes at once (A118: not reproducible with real timers); production never called.
