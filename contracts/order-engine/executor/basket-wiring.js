@@ -686,9 +686,25 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     }
   }
 
+  /**
+   * [goal 158c §3, audit A118b] executor.js: the basket step threw (an error none of its own paths answered). It counts
+   * as a failed basket read, for the clock rule (basket_capable) and for the alert, exactly as any failed read: the run
+   * of failed cycles grows, its start is kept or set, `basket-read-failing` may be due. Nothing is picked; the legs stay
+   * held by the last good read. `why`: what the alert names as the last failure (never an error's message). With the
+   * tables not active there is nothing to read: an empty answer, nothing counted. Never throws.
+   * @param {{ nowMs: number, why: string }} p
+   */
+  function thrown({ nowMs, why }) {
+    const out = answer()
+    if (!tables.active()) return out
+    out.stats.basketReadErrors = 1
+    return settle(out, why, nowMs)
+  }
+
   return {
     run,
     read,
+    thrown,
     /** [goal 158c §1] The most recent basket read of this process, { at (ms, when asked), ok }, or null (none yet). */
     get lastRead() {
       return lastRead

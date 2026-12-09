@@ -281,3 +281,14 @@ describe("[158c §2] the step's deadline and the write that never holds the cycl
     assert.ok(CAPABILITY.includes("if (inflight !== null) return false"))
   })
 })
+
+// [goal 158c §3, audit A118b] an error out of the basket step is a failed read: the line § 11 names is the keeper's
+test("[158c §3] the thrown step's line and its alert reason are the keeper's, and § 11 says it counts as a failed read", () => {
+  const s = section11()
+  assert.ok(s.includes("| `baskets: the basket step failed (<kind>) -- nothing picked this cycle; counted as a failed basket read` |"))
+  assert.ok(EXECUTOR.includes("log(`  baskets: the basket step failed (${kind}) -- nothing picked this cycle; counted as a failed basket read`)"))
+  assert.ok(EXECUTOR.includes("return basketStep.thrown({ nowMs: Date.now(), why: `the basket step threw ${kind}` })"))
+  assert.ok(s.includes("its `last:` says `the basket step threw <kind>`"))
+  assert.ok(!/the basket step failed \(\$\{redactError/.test(EXECUTOR), "the message is logged again")
+})
+

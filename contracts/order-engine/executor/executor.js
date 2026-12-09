@@ -1722,8 +1722,12 @@ async function runBasketStep(publicClient, rows, { pricing = true } = {}) {
         : () => refuseBasketPrice,
     })
   } catch (err) {
-    log(`  baskets: the basket step failed (${redactError(err, { max: 80 })}) -- nothing picked this cycle`)
-    return { cycle: null, picks: new Map(), legHashes: basketStep.legHashes, readOk: false, stats: { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, basketReadErrors: 1, failingCycles: basketStep.failingCycles }, outcomes: [] }
+    // [goal 158c §3, audit A118b] An error out of the basket step (none of its own paths answered it) is a failed basket
+    // read: counted for the clock rule (basket_capable false after 5 minutes of them) and for the alert, as any failed
+    // read (round 2 logged it and counted nothing). The log keeps to its kind, the error's name: never its message.
+    const kind = errorName(err)
+    log(`  baskets: the basket step failed (${kind}) -- nothing picked this cycle; counted as a failed basket read`)
+    return basketStep.thrown({ nowMs: Date.now(), why: `the basket step threw ${kind}` })
   }
 }
 

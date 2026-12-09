@@ -421,9 +421,9 @@ ordinary path, the runbook's 90-day sentence. Tables in the evidence file under 
 - [x] Commit 2 (`017683bd`). R2-1: `true` only on a basket read that answered and is at most 120 s old; a basket read at least once a
       minute (the idle probe tick makes it when the last one is older than that); `false` at once after 5 minutes of
       failed reads by the clock; the alert `basket-read-failing` at 10 cycles or 5 minutes, whichever first; runbook.
-- [x] Commit 3. R2-3: the capability write not awaited in the cycle (tracked, never two in flight, its own 10 s limit,
+- [x] Commit 3 (`de683645`). R2-3: the capability write not awaited in the cycle (tracked, never two in flight, its own 10 s limit,
       logged when it settles; shutdown unchanged); ONE 15 s deadline for the basket step; `basket_deadline=1`; /health.
-- [ ] Commit 4. A throw out of the basket step counts as a failed read (the clock rule and the alert); the log line keeps
+- [x] Commit 4. A throw out of the basket step counts as a failed read (the clock rule and the alert); the log line keeps
       to the kind.
 - [ ] The tests of the goal through the shipped keeper (idle and busy timelines; the hung write with 8 s reads and 20
       baskets); the five named mutants; requests per hour on an idle chain before and after.
@@ -496,4 +496,16 @@ ordinary path, the runbook's 90-day sentence. Tables in the evidence file under 
   sources' real pacing: measured 1012 and 1017 ms). The `slow` fault has its own random stream (the round-1 seeds draw
   exactly as before). Measured: 41 deadline hits in 336 step runs, 11 with picks used, 100 picks checked, 0 violations;
   the round-1 suite (12 fault seeds, 2 control) passes unchanged.
+- Commit 4 (§3). `basket-wiring.js` `thrown({ nowMs, why })`: an empty answer counted exactly as a failed read
+  (`settle` with readOk false: the run of failed cycles, its start for the clock rule, the alert when due);
+  `basket_read_errors` 1; nothing counted with the tables not active. `executor.js` runBasketStep's catch returns it and
+  logs `the basket step failed (<kind>) -- nothing picked this cycle; counted as a failed basket read`.
+- Decision: the kind is the error's name (`errorName`, the idle tick's line uses it too), not `failureOf`'s kind:
+  failureOf calls any TypeError `transport` (a fetch's network error), and an error that reaches this catch is not a
+  database call's (each has its own path inside the step), so `transport` would point the operator at the network for a
+  bug. The alert's `last:` is `the basket step threw <kind>` (no HTTP status: there is none). No message, ever.
+- No fixture row reaches that catch (the adapter answers a malformed row as a failed read, `basket-db.js:225`), so the
+  test (`basket-step-throw.test.mjs`) makes the throw with a double of `basket-wiring.js` (its step's run() throws a
+  TypeError whose message holds a keyed URL), the pattern of round 2's short-limit double. On `40326008` it fails:
+  `true` refreshed every minute while the step throws, never `false`, no alert.
 
