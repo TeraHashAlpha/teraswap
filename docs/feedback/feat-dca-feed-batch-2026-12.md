@@ -383,7 +383,8 @@ Specification: `teraswap-architect-pack/goals/160b-details.md` (BINDING), re-rea
       checker back to main's code; `plan.ts --chain base` at 19:12:10Z = 2 register, 0 BLOCKED, 14 unchanged
 - [x] Commit 4: S-2 (runbook §9.c), S-3 (test), S-4 (runbook paragraph + test), a runbook test; READ FIRST, item 4 and §1's
       "same answer" sentence corrected in place (round 1's words struck, not deleted)
-- [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate), result here, docs-only commit, push
+- [x] `scripts/agent-verify.sh --codeql --keeper` on the last code commit `d923c25e` (Node 22, load gate): PASS, one run (R2.8),
+      result here, docs-only commit, push
 
 ## R2.1 How the tool reads the aggregator's SVR proxy (details item 2)
 The DualAggregator keeps its SVR proxy as `address internal immutable i_secondaryProxy` (`DualAggregator.sol:476`, set in the constructor
@@ -517,3 +518,44 @@ and no 2026-12 row, the tool stops first, exit 2: `REFUSING (base): SENTINEL: ba
   `0x50015f8b17fb2C290Dde41fDc246ed0dcEE93a8b`), computed. The aggregator `0x05c8…7bB0` holds it once as its SVR proxy (probe, both RPCs).
   The same 30 s rule applies to it (A119 S-1). The goal names it as on its SVR proxy since phase 1; the config row says phase 0. Nothing
   here proposes or makes a change to it. The every-symbol SVR rule applies only to rows the batch tool builds, and WETH is not one.
+
+## R2.8 Evidence 5: verify (round 2)
+**Runs: one.** It ran on the last code commit `d923c25e`, with `/opt/homebrew/opt/node@22/bin` first on PATH: **`node -v` v22.23.5**,
+npm 10.9.9. Before it, `git fetch origin main` showed origin/main at `79ed6657`, already merged, and my scratch worktree was removed
+(worktree listing 3 254 B). Load gate: `LC_ALL=C sysctl -n vm.loadavg`, commas to dots, `($2+0) < 10`. Self-test first:
+`{ 15.66 3 3 }` gave `WAIT field2=15.66`, `{ 9.5 3 3 }` gave `GO field2=9.5`, and `{ 10,0 3 3 }` gave `WAIT field2=10.0`. Live: 11.51
+at 19:24:23Z (WAIT); a 15 s loop then said `GO field2=9.98` at 19:25:52Z, and a recheck at the start read 9.42. The run went from
+19:26:00Z to 19:42:25Z, exit 0.
+```
+=== EVIDENCE ===
+branch: feat/dca-feed-batch-2026-12 @ d923c25e (base origin/main @ 79ed6657)
+suite:       PASS 12911 tests passed, 0 failed, 615 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1305 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3151-pass/0-fail/0-cancelled node22:3151-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD: 25 files changed, 3287 insertions(+), 65 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+RESULT: PASS
+=== END EVIDENCE ===
+```
+(The diff --stat is condensed to its total line; the 25 files are the ones R2.4 and the commits name.)
+
+**SHAs:** last code commit `d923c25e`. The docs-only commit holding this section is the branch head after the push; a commit cannot
+name its own hash, so the report gives it.
+**Compare:** https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+
+## R2.9 NOT verified (round 2)
+- No transaction was sent, no key was touched, and production was never called. The queue, execute and `verify.ts --chain base` after
+  the execute are owner steps (runbook §9.c, in the new order).
+- The SVR proxy was not observed catching up 30 s after round 4100 (the sampler stopped at 19:00:46Z). The 30 s rule rests on the
+  verified source and on A119's measurement.
+- The live trigger window (0 s to 300 s on the Standard proxy) was read from code (`TeraSwapOrderExecutorV3.sol:1121-1125`), not run
+  through a fork in round 2. A119 ran the forge fork in round 1.
+- The deploy behaviour (READ FIRST) was read from code and pinned by tests, never observed on a deployed site, as in round 1.
+- `docs/Reports/CHAINLINK-FEED-HEARTBEATS.md` was not regenerated (owner step, round 1 finding). It still lacks VVV and cbXRP.
+- CI was not polled. The PR is the owner's to open, as a Draft, **Auditor required**.
