@@ -9,7 +9,7 @@ vi.mock('@/lib/monitoring-loop', () => ({
   runMonitoringTick: vi.fn().mockResolvedValue({ ok: true, sources: [] }),
 }))
 
-const TEST_SECRET = 'test-monitor-cron-secret-abc123'
+const TEST_SECRET = 'test-monitor-cron-secret-abc123-padded-to-32-characters'
 let originalEnv: string | undefined
 
 describe('POST /api/monitor/tick', () => {
@@ -60,7 +60,9 @@ describe('POST /api/monitor/tick', () => {
     expect(res.status).toBe(401)
   })
 
-  it('returns 503 when MONITOR_CRON_SECRET is not set', async () => {
+  // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): UNSET ANSWERS THE SAME 401 AS A WRONG TOKEN, NOT A 503 "not
+  // configured".
+  it('returns the wrong-token 401 when MONITOR_CRON_SECRET is not set', async () => {
     delete process.env.MONITOR_CRON_SECRET
     const { POST } = await import('./route')
     const req = new Request('http://localhost/api/monitor/tick', {
@@ -68,9 +70,9 @@ describe('POST /api/monitor/tick', () => {
       headers: { Authorization: 'Bearer anything' },
     })
     const res = await POST(req as any)
-    expect(res.status).toBe(503)
+    expect(res.status).toBe(401)
     const body = await res.json()
-    expect(body.error).toBe('not configured')
+    expect(body).toEqual({ error: 'unauthorized' })
   })
 
   it('no GET export exists (Next.js returns 405)', async () => {

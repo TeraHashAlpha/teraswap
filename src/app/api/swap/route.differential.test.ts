@@ -261,11 +261,24 @@ describe('/api/swap differential vs origin/main f34f8632 [SEC-11]', () => {
     }
   })
 
+  // CHANGED EXPECTATION (goal 143 §1, A110 P-3: malformed input is a 400 or 413, never a 5xx): THE SEEDED CASES WHOSE BODY IS
+  // NOT JSON ('{"source": not json', 2% of the seeds) ANSWERED MAIN'S 502 CARRYING THE PARSER'S TEXT ("Unexpected token 'o'...").
+  // THEY NOW ANSWER 400 { error: 'Invalid JSON body' }; THEIR HEADERS AND PRICE-CHECK INPUTS ARE STILL MAIN'S. EVERY OTHER CASE
+  // IS STILL COMPARED WITH MAIN'S RECORD, UNCHANGED. The golden file is untouched (it stays main's, as its header asks).
   it('every seeded case answers exactly as origin/main did (status, body, headers, price-check inputs)', () => {
     const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as { cases: number; records: Record_[] }
     expect(golden.cases).toBe(CASES)
-    const diffs = records.filter((rec, i) => !sameAnswer(rec, golden.records[i])).map((rec) => rec.i)
+    const notJson = new Set(records.filter((rec) => generate(rec.i).body === '{"source": not json').map((rec) => rec.i))
+    const expected = (i: number): Record_ => {
+      const main = golden.records[i]
+      if (!notJson.has(i) || main.status !== 502) return main
+      return { ...main, status: 400, body: { error: 'Invalid JSON body' } }
+    }
+    const diffs = records.filter((rec, i) => !sameAnswer(rec, expected(i))).map((rec) => rec.i)
     expect(diffs, `cases that differ from main: ${diffs.slice(0, 20).join(', ')}`).toEqual([])
+    // The 16 not-JSON seeds main answered with the parser's 502; the halted ones answered 503 before any read, as now.
+    expect(golden.records.filter((rec) => notJson.has(rec.i) && rec.status === 502).length).toBe(16)
+    expect(golden.records.filter((rec) => notJson.has(rec.i) && rec.status === 502).every((rec) => /Unexpected token/.test(String((rec.body as { error?: unknown }).error)))).toBe(true)
   })
 
   it('the seeds reach every outcome of the route', () => {

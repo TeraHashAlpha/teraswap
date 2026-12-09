@@ -13,6 +13,7 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
 import { withOrdersReadCacheControl } from '../read-cache'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 
 function getSupabase() {
   const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -111,7 +112,8 @@ async function readStats(req: NextRequest) {
       ...(includeRecent ? { recentExecutions24h: recentExecutions ?? 0 } : {}),
     })
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Internal error'
-    return NextResponse.json({ error: msg }, { status: 500 })
+    // [goal 143 §2 / A110 P-11] A fixed text; the throw's detail goes to the server log.
+    console.error('[orders/stats] failed:', errorDetailForLog(err))
+    return NextResponse.json({ error: 'Internal error' }, { status: 500 })
   }
 }

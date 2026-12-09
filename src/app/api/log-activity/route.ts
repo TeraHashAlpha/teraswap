@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { getSupabaseLogger } from '@/lib/supabase'
 import { getAllowedOrigin } from '@/lib/cors'
 import { checkRateLimitWithin, LOG_RATE_LIMIT } from '@/lib/kv-rate-limiter'
-import { bodySizeGuard, bodyTooLargeFrom, clientIp } from '@/lib/body-limit'
+import { bodySizeGuard, bodyTooLargeResponse, clientIp, isJsonObject, readJsonBody } from '@/lib/body-limit'
 
 // CORS — restricted to teraswap.app, Vercel previews, and localhost (EXT-L-01).
 function corsHeaders(request: Request) {
@@ -61,8 +61,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true }, { headers }) // silently succeed
   }
 
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body. [goal 143 §1] Not JSON
+  // or not an object: the same silent 200 as before (it used to get there through a thrown error).
+  const read = await readJsonBody(req)
+  if (!read.ok && read.reason === 'too_large') return bodyTooLargeResponse(headers)
+  if (!read.ok || !isJsonObject(read.body)) return NextResponse.json({ ok: true }, { headers })
+
   try {
-    const body = await req.json()
+    const body = read.body
     const events: unknown[] = Array.isArray(body.events) ? body.events : (body.wallet ? [body] : [])
 
     if (events.length === 0) {
@@ -107,8 +113,7 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ ok: true, count: rows.length }, { headers })
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    return bodyTooLargeFrom(err, headers) ?? NextResponse.json({ ok: true }, { headers })
+  } catch {
+    return NextResponse.json({ ok: true }, { headers })
   }
 }

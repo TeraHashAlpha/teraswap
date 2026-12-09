@@ -23,6 +23,7 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
 import { withOrdersReadCacheControl } from '../../read-cache'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
 
@@ -113,6 +114,11 @@ async function readExecutions(
     executed_price: order.executed_price,
   }
 
-  if (error) return NextResponse.json({ executions: [], order: orderMeta, error: error.message })
+  if (error) {
+    // [goal 143 §2 / A110 P-11] Still a 200 with the order and no rows, but a fixed text (v1's timeline hides itself on
+    // any `error`); the database's message goes to the server log.
+    console.error('[orders/id/executions] read failed:', errorDetailForLog(error))
+    return NextResponse.json({ executions: [], order: orderMeta, error: 'Could not read the fills.' })
+  }
   return NextResponse.json({ executions: data ?? [], order: orderMeta })
 }

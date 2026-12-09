@@ -5,7 +5,7 @@ import { getSupabaseLogger } from '@/lib/supabase'
 import { trackQuoteFailure } from '@/lib/security-tracker'
 import { trackWalletAction } from '@/lib/wallet-activity-server'
 import { checkRateLimitWithin, LOG_RATE_LIMIT } from '@/lib/kv-rate-limiter'
-import { bodySizeGuard, bodyTooLargeFrom, clientIp } from '@/lib/body-limit'
+import { bodySizeGuard, bodyTooLargeResponse, clientIp, isJsonObject, readJsonBody } from '@/lib/body-limit'
 import { boundLogQuoteBody } from '@/lib/log-quote-input'
 
 /**
@@ -33,7 +33,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, skipped: true })
     }
 
-    const body = await req.json()
+    // [SEC-8] Past the cap bodySizeGuard put on the request: 413. [goal 143 §1] Not JSON: the same 200 as before, now
+    // without a SyntaxError stack in the log for each one. Any non-object reads as an empty body, so `null` (a TypeError
+    // below, logged with its stack, before) answers the 400 an array or a number already got.
+    const read = await readJsonBody(req)
+    if (!read.ok) return read.reason === 'too_large' ? bodyTooLargeResponse() : NextResponse.json({ ok: true })
+    const body = isJsonObject(read.body) ? read.body : {}
 
     // [SEC-3] Registry source names only (de-duplicated, at most one per registry source) and a size bound on every
     // other field; a value past its bound is dropped like an absent one (lib/log-quote-input.ts).
@@ -104,9 +109,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true })
   } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
     console.error('[log-quote] Error:', err)
     return NextResponse.json({ ok: true }) // Never fail
   }

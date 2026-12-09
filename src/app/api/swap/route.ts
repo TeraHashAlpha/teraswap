@@ -13,6 +13,7 @@ import { sanitizeUpstreamError } from '@/lib/sanitize-error'
 import { isNoRouteError } from '@/lib/adapters/shared'
 import { clientIpKey } from '@/lib/client-ip-key'
 import { forLog } from '@/lib/log-sanitize'
+import { readJsonObject } from '@/lib/body-limit'
 
 // [SPRINT-9J J2] Give the function enough headroom that a slow swap-build never
 // hits the platform's default ceiling (which serves an HTML 504 the route never
@@ -59,7 +60,11 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const body = await req.json()
+    // [goal 143 §1 / A110 P-3] Not JSON or not an object: 400. Both used to reach the catch below as a 502 carrying the
+    // parser's text ("Unexpected token…", "Cannot destructure property 'source' of 'body' as it is null.").
+    const read = await readJsonObject(req)
+    if (!read.ok) return read.response
+    const body = read.body
     const {
       source,
       src,

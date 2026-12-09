@@ -9,20 +9,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { kv } from '@/lib/kv'
 import { getAllStatuses } from '@/lib/source-state-machine'
 import { isInGracePeriodAsync } from '@/lib/grace-period'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 
 const HEARTBEAT_STALE_SECONDS = 180
 
 export async function GET(req: NextRequest) {
-  const secret = process.env.MONITOR_CRON_SECRET
-  if (!secret) {
-    console.error('[HEARTBEAT-ADMIN] MONITOR_CRON_SECRET not configured')
-    return NextResponse.json({ error: 'not configured' }, { status: 503 })
-  }
-
-  if (!verifyBearerToken(req.headers.get('authorization'), secret)) {
+  // [goal 143 §3 / A110 P-4] An unset MONITOR_CRON_SECRET answers exactly as a wrong token (it was a 503 "not
+  // configured", logged on every request); configuredSecret logs it once per process.
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_CRON_SECRET'))) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
 

@@ -21,7 +21,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { readAllKeeperPausedStates } from '@/lib/keeper-health-monitor'
 import { checkRateLimit } from '@/lib/kv-rate-limiter'
 import { clientIpKey } from '@/lib/client-ip-key'
@@ -40,9 +40,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429, headers: { ...NO_STORE, 'Retry-After': String(retryAfter) } })
   }
 
-  const secret = process.env.MONITOR_SECRET
-  if (!secret) return NextResponse.json({ error: 'not configured' }, { status: 503, headers: NO_STORE })
-  if (!verifyBearerToken(req.headers.get('authorization'), secret)) {
+  // [goal 143 §3 / A110 P-4] An unset MONITOR_SECRET answers exactly as a wrong token, this route's own 401 (it was a
+  // 503 "not configured"); configuredSecret logs it once per process.
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_SECRET'))) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
   }
 

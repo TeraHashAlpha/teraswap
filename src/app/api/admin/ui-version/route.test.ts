@@ -8,7 +8,7 @@ import { NextRequest } from 'next/server'
 import { POST } from './route'
 import { isValidUiCookie } from '@/ui/v2/ui-cookie'
 
-const ADMIN = 'test-ui-admin-secret'
+const ADMIN = 'test-ui-admin-secret-padded-to-32-characters'
 const COOKIE_SECRET = 'test-cookie-secret-abc123'
 const originalEnv = { ...process.env }
 
@@ -41,9 +41,14 @@ describe('POST /api/admin/ui-version', () => {
     expect(res.headers.get('set-cookie')).toBeNull()
   })
 
-  it('503 when the admin secret is not configured', async () => {
+  // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): UNSET ANSWERS THE SAME 401 AS A WRONG TOKEN, NOT A 503 "ui-version not
+  // configured". (The cookie secret's 503, next, comes after auth and stays.)
+  it('the wrong-token 401 when the admin secret is not configured', async () => {
     delete process.env.UI_V2_ADMIN_SECRET
-    expect((await POST(post({ version: 'v2' }, ADMIN))).status).toBe(503)
+    const res = await POST(post({ version: 'v2' }, ADMIN))
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expect(res.headers.get('set-cookie')).toBeNull()
   })
 
   it('503 on v2 when the cookie secret is not configured (never mints an unsigned cookie)', async () => {

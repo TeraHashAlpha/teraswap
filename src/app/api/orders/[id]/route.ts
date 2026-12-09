@@ -13,7 +13,8 @@ import {
   ORDERS_READ_HEADER_ISSUED,
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
-import { bodySizeGuard } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 import { withOrderReadColumns, type OrderReadRow } from '../order-read-columns'
 import { withOrdersReadCacheControl } from '../read-cache'
 
@@ -99,7 +100,11 @@ export async function PATCH(
   const supabase = getSupabase()
   if (!supabase) return NextResponse.json({ error: 'Not configured' }, { status: 503 })
 
-  const body = await req.json()
+  // [goal 143 §1 / A110 P-3] Not JSON: 400; `null` or any non-object: 400; past the cap while streaming: 413. A bare
+  // `req.json()` here threw out of the handler (Next's 500, a stack in the log) and `null.wallet` did the same.
+  const read = await readJsonObject(req)
+  if (!read.ok) return read.response
+  const body = read.body
   const wallet = body.wallet
   const signature = body.signature
   const chainId = body.chainId
@@ -163,7 +168,11 @@ export async function PATCH(
     .eq('chain_id', chainId)
     .select('id')
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    // [goal 143 §2 / A110 P-11] A fixed text: the database's message goes to the server log.
+    console.error('[orders/id] cancel update failed:', errorDetailForLog(error))
+    return NextResponse.json({ error: 'Could not cancel the order. Try again.' }, { status: 500 })
+  }
 
   if (!updated || updated.length === 0) {
     // Determine why it failed: order not found, wrong wallet, wrong chain, or wrong status

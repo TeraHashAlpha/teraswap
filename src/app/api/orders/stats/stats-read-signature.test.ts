@@ -114,11 +114,21 @@ describe('GET /api/orders/stats: a database client that cannot be created (A102 
     ['no wallet', ''],
     ['a wallet', `?wallet=${WALLET}`],
   ])('%s: the route\'s own 500, with the orders read cache header, and nothing is read', async (_label, query) => {
-    clientError = new Error('Invalid supabaseUrl: Must be a valid HTTP or HTTPS URL.')
-    const res = await get(query)
-    expect(res.status).toBe(500)
-    expect(res.headers.get('Cache-Control')).toBe('private, no-store')
-    expect(await res.json()).toEqual({ error: 'Invalid supabaseUrl: Must be a valid HTTP or HTTPS URL.' })
-    expect(db.selects).toEqual([])
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      clientError = new Error('Invalid supabaseUrl: Must be a valid HTTP or HTTPS URL.')
+      const res = await get(query)
+      expect(res.status).toBe(500)
+      expect(res.headers.get('Cache-Control')).toBe('private, no-store')
+      // CHANGED EXPECTATION (goal 143 §2 / A110 P-11): A FIXED TEXT, NOT THE CLIENT LIBRARY'S MESSAGE (this test used to
+      // pin "Invalid supabaseUrl: …" in the body). The message goes to the server log only.
+      expect(await res.json()).toEqual({ error: 'Internal error' })
+      expect(logged.mock.calls.map((c) => c.map(String).join(' '))).toEqual([
+        '[orders/stats] failed: Invalid supabaseUrl: Must be a valid HTTP or HTTPS URL.',
+      ])
+      expect(db.selects).toEqual([])
+    } finally {
+      logged.mockRestore()
+    }
   })
 })

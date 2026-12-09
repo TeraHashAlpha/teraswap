@@ -24,7 +24,7 @@
  */
 
 import { NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, bodyTooLargeResponse, isJsonObject, readJsonBody } from '@/lib/body-limit'
 import { kv } from '@/lib/kv'
 import { timingSafeEqual, createHash } from 'node:crypto'
 import {
@@ -763,13 +763,12 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   // Parse the update
-  let update: TelegramUpdate
-  try {
-    update = await req.json()
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    return bodyTooLargeFrom(err) ?? NextResponse.json({ ok: true }, { status: 200 })
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body. Not JSON: the 200 that
+  // stops Telegram retrying. [goal 143 §1] Not an object (`null` threw on `.callback_query` below): the same 200.
+  const read = await readJsonBody(req)
+  if (!read.ok && read.reason === 'too_large') return bodyTooLargeResponse()
+  if (!read.ok || !isJsonObject(read.body)) return NextResponse.json({ ok: true }, { status: 200 })
+  const update = read.body as unknown as TelegramUpdate
 
   // ── Handle callback queries (inline keyboard button presses) ──
   if (update.callback_query) {

@@ -3,6 +3,7 @@ import { getSupabase } from '@/lib/supabase'
 import { NATIVE_ETH } from '@/lib/constants'
 import { PUBLIC_ORDER_STATUSES } from '@/lib/order-engine/read-auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 
 /**
  * GET /api/analytics
@@ -48,8 +49,10 @@ export async function GET() {
     ])
 
     if (error) {
-      console.error('[analytics] Failed to query swaps:', error.message)
-      return NextResponse.json({ enabled: true, dashboard: emptyDashboard(), error: error.message })
+      // [goal 143 §2 / A85 SEC-7] Still a 200 with an empty dashboard, but a fixed text: the database's message goes to
+      // the server log only (the clients read `dashboard`, never `error`).
+      console.error('[analytics] Failed to query swaps:', errorDetailForLog(error))
+      return NextResponse.json({ enabled: true, dashboard: emptyDashboard(), error: 'Could not read swaps.' })
     }
 
     if ((!swaps || swaps.length === 0) && executions.length === 0) {
@@ -66,7 +69,7 @@ export async function GET() {
       },
     )
   } catch (err) {
-    console.error('[analytics] Error:', err)
+    console.error('[analytics] Error:', errorDetailForLog(err))
     return NextResponse.json({ enabled: false, dashboard: emptyDashboard() })
   }
 }
@@ -95,12 +98,13 @@ async function fetchConfirmedExecutions(
       .limit(5000)
 
     if (error) {
-      console.error('[analytics] order_executions query failed:', error.message)
+      // [goal 143 §2] The detail goes to the log through the redaction, like the route's other lines.
+      console.error('[analytics] order_executions query failed:', errorDetailForLog(error))
       return []
     }
     return (data as unknown as Record<string, unknown>[]) ?? []
   } catch (err) {
-    console.error('[analytics] order_executions query error:', err)
+    console.error('[analytics] order_executions query error:', errorDetailForLog(err))
     return []
   }
 }

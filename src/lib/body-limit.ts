@@ -58,6 +58,66 @@ export function bodyTooLargeFrom(err: unknown, headers?: Record<string, string>)
   return err instanceof BodyTooLargeError ? tooLargeResponse(headers) : null
 }
 
+/** The 413 a route answers when {@link readJsonBody} says `too_large`: the same answer as bodySizeGuard's. */
+export function bodyTooLargeResponse(headers?: Record<string, string>): NextResponse {
+  return tooLargeResponse(headers)
+}
+
+/** Outcome of {@link readJsonBody}. */
+export type JsonBodyRead = { ok: true; body: unknown } | { ok: false; reason: 'too_large' | 'invalid_json' }
+
+/**
+ * [goal 143 / A110 P-3] The one way an API route reads a JSON request body: `src/app/api/body-read.sweep.test.ts` fails
+ * on any other read of a request body in a route file. It never throws. A read past the cap bodySizeGuard put on the
+ * request is `too_large`; anything else that fails (not JSON, an empty body, a stream that breaks) is `invalid_json`.
+ * A body that parses is returned whatever it is: `null`, an array, a number or a string parse too, so a route that
+ * reads properties checks the shape with {@link isJsonObject}, or uses {@link readJsonObject}.
+ */
+export async function readJsonBody(req: Request): Promise<JsonBodyRead> {
+  try {
+    return { ok: true, body: (await req.json()) as unknown }
+  } catch (err) {
+    return { ok: false, reason: err instanceof BodyTooLargeError ? 'too_large' : 'invalid_json' }
+  }
+}
+
+/** A JSON object: not null, not an array. The only parsed body a route may read properties of. */
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The 400 text for a body that is not JSON, unless a route keeps its own. */
+export const INVALID_JSON_BODY = 'Invalid JSON body'
+/** The 400 text for a body that parses to something other than an object (`null`, an array, a number...). */
+export const JSON_BODY_NOT_AN_OBJECT = 'Request body must be a JSON object'
+
+/**
+ * {@link readJsonBody} for a route that needs an object, with its refusal ready: 413 `Request body too large` past the
+ * cap, 400 `invalidMessage` for a body that is not JSON, 400 `notObjectMessage` for one that parses to anything but an
+ * object. The body is typed as loosely as `req.json()` typed it, so the route's own field checks read as before.
+ */
+export async function readJsonObject(
+  req: Request,
+  opts: { invalidMessage?: string; notObjectMessage?: string; headers?: Record<string, string> } = {},
+): Promise<{ ok: true; body: Record<string, any> } | { ok: false; response: NextResponse }> {
+  const read = await readJsonBody(req)
+  if (!read.ok) {
+    return {
+      ok: false,
+      response: read.reason === 'too_large'
+        ? tooLargeResponse(opts.headers)
+        : NextResponse.json({ error: opts.invalidMessage ?? INVALID_JSON_BODY }, { status: 400, headers: opts.headers }),
+    }
+  }
+  if (!isJsonObject(read.body)) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: opts.notObjectMessage ?? JSON_BODY_NOT_AN_OBJECT }, { status: 400, headers: opts.headers }),
+    }
+  }
+  return { ok: true, body: read.body }
+}
+
 const BODY_CAP = Symbol.for('teraswap.body-limit.cap')
 
 /** `source`, ending in BodyTooLargeError once more than `maxBytes` have arrived. Reads nothing ahead (high-water mark

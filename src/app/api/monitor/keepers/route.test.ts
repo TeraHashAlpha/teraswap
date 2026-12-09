@@ -15,7 +15,7 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
   checkRateLimit: async () => ({ allowed: true, remaining: 29, resetAt: Date.now() + 60_000 }),
 }))
 
-const TEST_SECRET = 'test-monitor-secret-keepers-123'
+const TEST_SECRET = 'test-monitor-secret-keepers-123-padded-to-32-characters'
 const SINCE = '2026-10-30T15:00:00.000Z'
 let originalSecret: string | undefined
 
@@ -37,10 +37,14 @@ describe('GET /api/monitor/keepers', () => {
     else delete process.env.MONITOR_SECRET
   })
 
-  it('503 when MONITOR_SECRET is not configured; nothing is read', async () => {
+  // CHANGED EXPECTATION (goal 143 §3 / A110 P-4): UNSET ANSWERS THE SAME 401 AS A WRONG TOKEN (THIS ROUTE'S OWN
+  // "Unauthorized", no-store), NOT A 503 "not configured".
+  it('the wrong-token 401 when MONITOR_SECRET is not configured; nothing is read', async () => {
     delete process.env.MONITOR_SECRET
     const res = await callGET({ Authorization: `Bearer ${TEST_SECRET}` })
-    expect(res.status).toBe(503)
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'Unauthorized' })
+    expect(res.headers.get('cache-control')).toBe('no-store')
     expect(mockReadAll).not.toHaveBeenCalled()
   })
 

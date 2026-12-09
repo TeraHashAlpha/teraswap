@@ -19,8 +19,8 @@ import { join } from 'node:path'
 
 const state = vi.hoisted(() => {
   process.env.TZ = 'UTC'
-  process.env.MONITOR_SECRET = 'differential-monitor-secret'
-  process.env.HEALTH_TOKEN = 'differential-health-token'
+  process.env.MONITOR_SECRET = 'differential-monitor-secret-padded-to-32-characters'
+  process.env.HEALTH_TOKEN = 'differential-health-token-padded-to-32-characters'
   process.env.SUPABASE_URL = 'https://differential.invalid'
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'differential-not-a-key'
   process.env.RATE_LIMIT_SALT = 'test-only-salt-0123456789-abcdefghijklmnop'
@@ -212,9 +212,9 @@ const READERS: Record<string, { public: boolean; run: () => Promise<Response | u
   'GET /api/analytics': { public: true, run: () => analyticsGet() },
   'GET /api/analytics/export?wallet': { public: true, run: () => exportGet(new NextRequest(`http://localhost/api/analytics/export?wallet=${WALLET}`)) },
   'GET /api/analytics/personal?wallet': { public: true, run: () => personalGet(new NextRequest(`http://localhost/api/analytics/personal?wallet=${WALLET}`)) },
-  'GET /api/monitor': { public: true, run: () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer differential-monitor-secret' } })) },
-  'GET /api/monitor?wallet': { public: true, run: () => monitorGet(new Request(`http://localhost/api/monitor?wallet=${WALLET}`, { headers: { authorization: 'Bearer differential-monitor-secret' } })) },
-  'GET /api/health': { public: true, run: () => healthGet(new NextRequest('http://localhost/api/health', { headers: { authorization: 'Bearer differential-health-token' } })) },
+  'GET /api/monitor': { public: true, run: () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer differential-monitor-secret-padded-to-32-characters' } })) },
+  'GET /api/monitor?wallet': { public: true, run: () => monitorGet(new Request(`http://localhost/api/monitor?wallet=${WALLET}`, { headers: { authorization: 'Bearer differential-monitor-secret-padded-to-32-characters' } })) },
+  'GET /api/health': { public: true, run: () => healthGet(new NextRequest('http://localhost/api/health', { headers: { authorization: 'Bearer differential-health-token-padded-to-32-characters' } })) },
   'surplus-report generateSurplusReport()': { public: true, run: () => generateSurplusReport() },
   // The wallet's own history: not on the flag.
   'GET /api/history?wallet': { public: false, run: () => historyGet(new NextRequest(`http://localhost/api/history?wallet=${WALLET}&limit=100`)) },

@@ -13,8 +13,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard } from '@/lib/body-limit'
 import { runMonitoringTick } from '@/lib/monitoring-loop'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { runWithAlertsSettled } from '@/lib/alert-inflight'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30 // Allow up to 30s for all health checks
@@ -31,14 +32,9 @@ export async function POST(req: NextRequest) {
   // [AUDIT-W6 / W6-L-01] Oversized body -> 413 before any other work.
   const tooLarge = bodySizeGuard(req)
   if (tooLarge) return tooLarge
-  // [API-C-01] Auth is mandatory — 503 if secret not configured
-  const secret = process.env.MONITOR_CRON_SECRET
-  if (!secret) {
-    console.error('[TICK] MONITOR_CRON_SECRET not configured')
-    return NextResponse.json({ error: 'not configured' }, { status: 503 })
-  }
-
-  if (!verifyBearerToken(req.headers.get('authorization'), secret)) {
+  // [API-C-01] Auth is mandatory. [goal 143 §3 / A110 P-4] An unset MONITOR_CRON_SECRET answers exactly as a wrong
+  // token (it was a 503 "not configured", logged on every request); configuredSecret logs it once per process.
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_CRON_SECRET'))) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
 
@@ -59,10 +55,9 @@ export async function POST(req: NextRequest) {
       headers: { 'Cache-Control': 'no-store' },
     })
   } catch (err) {
-    console.error('[MONITOR-TICK] Error:', err)
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unknown error' },
-      { status: 500 },
-    )
+    // [goal 143 §2, owner 2026-12-08 "HTTP fixed"] A fixed text, also behind MONITOR_CRON_SECRET; the detail is in the
+    // server log, redacted (it used to log the whole error object).
+    console.error('[MONITOR-TICK] Error:', errorDetailForLog(err))
+    return NextResponse.json({ error: 'tick failed' }, { status: 500 })
   }
 }

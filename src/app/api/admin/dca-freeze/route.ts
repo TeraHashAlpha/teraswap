@@ -17,14 +17,14 @@
  *   POST { frozen: boolean, reason?: string }  → set state, return new state
  *   GET                                        → return current state
  *
- * Both verbs are auth-gated and return 503 when the secret is unconfigured.
+ * Both verbs are auth-gated: a bad token and an unset secret both answer 401 (goal 143 §3).
  *
  * @internal — server-only route.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
-import { verifyBearerToken } from '@/lib/auth'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { getDcaFreezeState, setDcaFreezeState } from '@/lib/dca-freeze'
 
 export const dynamic = 'force-dynamic'
@@ -36,15 +36,9 @@ const UPDATED_BY = 'admin'
  * Returns a NextResponse to short-circuit on failure, or null when authorised.
  */
 function authorize(req: NextRequest): NextResponse | null {
-  const secret = process.env.DCA_FREEZE_SECRET
-  if (!secret) {
-    return NextResponse.json(
-      { error: 'dca-freeze not configured' },
-      { status: 503 },
-    )
-  }
-
-  if (!verifyBearerToken(req.headers.get('authorization'), secret)) {
+  // [goal 143 §3 / A110 P-4] An unset DCA_FREEZE_SECRET answers exactly as a wrong token (it was a 503 "dca-freeze not
+  // configured"); configuredSecret logs it once per process.
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('DCA_FREEZE_SECRET'))) {
     return NextResponse.json(
       { error: 'unauthorized' },
       { status: 401 },
@@ -60,23 +54,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // [AUDIT-W6 / W6-L-01] Oversized body -> 413 before any other work.
   const tooLarge = bodySizeGuard(req)
   if (tooLarge) return tooLarge
-  // ① Auth (503 if unconfigured, 401 if bad token)
+  // ① Auth (401 for a bad token or an unset secret)
   const denied = authorize(req)
   if (denied) return denied
 
   // ② Parse & validate body
-  let body: { frozen?: unknown; reason?: unknown }
-  try {
-    body = await req.json()
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
-    return NextResponse.json(
-      { error: 'invalid JSON body' },
-      { status: 400 },
-    )
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413. [goal 143 §1] `null` or any non-object: 400 (a
+  // TypeError on `null.frozen`, Next's 500, before).
+  const read = await readJsonObject(req, { invalidMessage: 'invalid JSON body' })
+  if (!read.ok) return read.response
+  const body: { frozen?: unknown; reason?: unknown } = read.body
 
   if (typeof body.frozen !== 'boolean') {
     return NextResponse.json(
