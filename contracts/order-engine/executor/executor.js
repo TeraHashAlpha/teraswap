@@ -1753,8 +1753,10 @@ async function basketProbeTick(stillIdle) {
       await basketAlerts(got.events, null)
     }
   } catch (err) {
-    // basketStep.read never throws; kept so an idle tick can never end on the basket work
-    log(`  baskets: the idle basket read failed (${errorName(err)})`)
+    // basketStep.read never throws; kept so an idle tick can never end on the basket work. The kind only (the error's
+    // name), never its message (redact.test.mjs source guard).
+    const kind = errorName(err)
+    log(`  baskets: the idle basket read failed (${kind})`)
   }
   basketCapability.update() // [goal 158c §2] never awaited
 }
