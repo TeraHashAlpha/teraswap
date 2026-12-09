@@ -47,7 +47,10 @@ describe("one alert of a kind per cooldown", () => {
     // [goal 150c R2-1(c)] CHANGED EXPECTATION: "failed-exec" IS NO LONGER IN THE LIST (THE LADDER'S CAP ALERT, ONE PER
     // ORDER, FOLLOWS THE COOLDOWN); THE DCA FREEZE HAS ITS OWN KIND, "dca-frozen", WHICH IS.
     // [goal 150c R2-3] CHANGED EXPECTATION: "dca-deviation" (ABOUT A FILL THE KEEPER SENDS) JOINS THE LIST.
-    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["boot-reconcile-unresolved", "dca-deviation", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
+    // [goal 158 details D.3] CHANGED EXPECTATION: ONE MORE KIND IS NEVER HELD BACK, `basket-leg-without-pick` (A SPLIT DCA
+    // LEG FOUND EXECUTED WITH NO STORED PICK: A LEG THAT TOOK THE ORDINARY PATH). The keeper sends it once per leg and fill
+    // count (basket-wiring.js), so the cooldown has nothing to hold back.
+    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["basket-leg-without-pick", "boot-reconcile-unresolved", "dca-deviation", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
     const { g, sent } = gate()
     for (const kind of OPS_ALERT_NEVER_SUPPRESSED) for (let i = 0; i < 3; i++) await g.alert({ kind, detail: `${kind} ${i}` }, 1)
     assert.equal(sent.length, OPS_ALERT_NEVER_SUPPRESSED.length * 3)

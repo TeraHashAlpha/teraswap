@@ -138,8 +138,10 @@ export const FAIL_CLOSED_REASONS = Object.freeze([
  *   readTicks → journal_unreadable, insertTick → journal_write_failed, setBasketStatus → status_write_failed,
  *   resolvePrice → price_error (one leg; the three run together).
  * One poll therefore waits at most readTicks + resolvePrice + insertTick = 50 s, against a decision window of T / 2
- * (12 hours for a daily basket); a poll that overruns its deadline anyway ends as a missed tick (S-1). An insert that
- * timed out may still have been stored: the next poll reads that row and never decides the tick again.
+ * (12 hours for a daily basket). A poll that passes the decision deadline before it writes ends as a missed tick
+ * (S-1). An insert that lands late keeps its row (the database stored it): the poll returns its picks while the tick
+ * is current, and tick_ended once the tick is over. An insert that timed out may still have been stored: the next poll
+ * reads that row and never decides the tick again.
  * resolvePrice gets 30 s because one ADR-024 price may wait on several sources (5 s each, CoinGecko up to 20 s,
  * price-sources.js).
  */

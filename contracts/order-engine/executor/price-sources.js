@@ -86,11 +86,13 @@ export const CHAINLINK_USD_FEED_BY_CHAIN = Object.freeze({
   }),
   8453: Object.freeze({
     "0x4200000000000000000000000000000000000006": { feed: "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70", decimals: 8, pair: "ETH / USD" },
-    "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": { feed: "0x591e79239a7d679378eC8c847e5038150364C78F", decimals: 8, pair: "DAI / USD" },
+    // [goal 158 owner answer 2] deviationBps: the feed's deviation threshold, the stable leg's bandAdd (SPEC §4a: 0.3% on
+    // Base USDT/USD and DAI/USD). Read only by basket-prices.js; maxStaleness is read on-chain (tokenUsdFeeds).
+    "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": { feed: "0x591e79239a7d679378eC8c847e5038150364C78F", decimals: 8, pair: "DAI / USD", deviationBps: 30 },
     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": { feed: "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B", decimals: 8, pair: "USDC / USD" },
     "0x9e1028f5f1d5ede59748ffcee5532509976840e0": { feed: "0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428", decimals: 8, pair: "COMP / USD" },
     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42": { feed: "0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250", decimals: 8, pair: "EURC / USD" },
-    "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2": { feed: "0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9", decimals: 8, pair: "USDT / USD" },
+    "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2": { feed: "0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9", decimals: 8, pair: "USDT / USD", deviationBps: 30 },
     "0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b": { feed: "0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7", decimals: 8, pair: "VIRTUAL / USD" },
     "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": { feed: "0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D", decimals: 8, pair: "cbBTC / USD" },
     // [feat/dca-feed-batch] Batch 2026-11: copied from src/config/dca-feed-registrations.json (the drift test proves equality).
