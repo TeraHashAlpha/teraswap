@@ -35,6 +35,7 @@ const FEED_ABI = parseAbi([
   'function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)',
 ])
 const ERC20_ABI = parseAbi(['function decimals() view returns (uint8)'])
+const PROXY_ABI = parseAbi(['function aggregator() view returns (address)'])
 
 export const CHAINS: Record<string, { id: number; name: string; rpc: string[]; deploymentsLabel: string }> = {
   base: { id: 8453, name: 'Base', rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'], deploymentsLabel: 'Base (8453)' },
@@ -152,6 +153,23 @@ export async function readFeedReading(client: any, feed: string): Promise<{ desc
       client.readContract({ address: feed, abi: FEED_ABI, functionName: 'latestRoundData' }),
     ])
     return { description: String(description), decimals: Number(decimals), answer: (round[1] as bigint).toString(), updatedAt: Number(round[3]) }
+  } catch (e) {
+    return { error: (e as Error).message.split('\n')[0] }
+  }
+}
+
+/**
+ * [feat/dca-feed-batch-2026-12, goal 160b] standardProxyOfSvrEntry: what ONE RPC answers for the aggregator behind a Standard proxy,
+ * uninterpreted (batch-lib.ts applies the rules): `aggregator()` of the proxy and of the directory entry's SVR proxy, then
+ * `eth_getCode` of the proxy's aggregator and its keccak256. Never throws.
+ */
+export async function readSvrAggregator(client: any, feed: string, svrProxy: string): Promise<{ aggregator: string; secondaryAggregator: string; codeHash: string; code: string } | { error: string }> {
+  try {
+    const [aggregator, secondaryAggregator] = await Promise.all([feed, svrProxy].map(address =>
+      client.readContract({ address, abi: PROXY_ABI, functionName: 'aggregator' })))
+    const code = await client.getCode({ address: aggregator })
+    if (!code || code === '0x') return { error: `no contract code at the aggregator ${String(aggregator)}` }
+    return { aggregator: String(aggregator), secondaryAggregator: String(secondaryAggregator), codeHash: keccak256(code), code }
   } catch (e) {
     return { error: (e as Error).message.split('\n')[0] }
   }

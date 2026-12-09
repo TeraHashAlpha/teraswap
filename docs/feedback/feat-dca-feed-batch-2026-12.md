@@ -336,3 +336,24 @@ No PR was opened. The owner opens it as **Draft, Auditor required**: it sets the
 `OrderReviewModal.tsx`, `OrderDashboard.tsx`, `ui/v2/orders/orders-model.ts`, keeper `executor.js` (targetPrice uses), the Base docs page
 above, DexScreener's API; one read-only recon subagent for the decimals sweep (its claims spot-checked at `chainlink.ts:385`,
 `useChainlinkPrice.ts:418`, `price-sources.js:298-344`, `price-feed.ts:41-44`).
+
+---
+
+# Round 2 (goal 160b, after audit A119 0C/0H conditional on S-1)
+Specification: `teraswap-architect-pack/goals/160b-details.md` (BINDING), re-read from disk at 18:57Z after the owner's mid-session message.
+
+## Owner decisions 2026-12-09 (they supersede owner answer 1 of round 1)
+- **(a) SOL LEAVES this batch:** its row, its exception and its keeper mirror entry are removed; the config has no SOL row, as on
+  origin/main. It may come back in a later batch. (Given mid-session at 18:57Z; the first reading of the goal still had SOL.)
+- **(b) cbXRP is registered on Chainlink's STANDARD proxy**, not on the SVR read path (A119 S-1: through the round-1 address, the
+  ENS-named SECONDARY proxy of the "Shared SVR" entry, a public round shows 30 s after it lands).
+- The owner confirmed the token addresses of VVV and cbXRP against the issuers' pages (round 1 could not read them: HTTP 403 / 404).
+
+## Checklist (round 2)
+- [x] Commit 1: signed merge of origin/main 79ed6657 (PR #766), its own commit (`06a6a6c6`); no conflict (one file in common,
+      `price-sources.js`, merged cleanly); `npm ci` at the root and in the executor on Node 22.23.5, both exit 0
+- [ ] Commit 2: SOL out (row, exception, mirror entry); `ensSecondaryProxy` removed; `standardProxyOfSvrEntry` for cbXRP only; tests first
+- [ ] Commit 3: batch re-run (VVV byte-identical, cbXRP on the Standard proxy), fixture, keeper mirror, heartbeat expectation;
+      `plan.ts --chain base` = 2 register, 0 BLOCKED, 14 unchanged
+- [ ] Commit 4: S-2, S-3, S-4; READ FIRST item 4 and the false "same answer" sentence corrected
+- [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate), result here, docs-only commit, push

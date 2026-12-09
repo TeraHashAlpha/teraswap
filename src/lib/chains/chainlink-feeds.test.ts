@@ -456,22 +456,25 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
       // The batch label belongs to phase 2 only: phase-0 and phase-1 rows never carry one.
       for (const r of rows.filter(x => x.phase !== 2)) expect(r.batch, `${chainId} ${r.symbol}`).toBeUndefined()
     }
-    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): BATCH 2026-12 ADDS SOL, VVV AND cbXRP ON BASE.
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): BATCH 2026-12 ADDS VVV AND cbXRP ON BASE.
+    // CHANGED EXPECTATION (goal 160b, owner decision 2026-12-09): WAS SOL, VVV AND cbXRP; SOL LEFT THE BATCH (NO ROW, AS ON MAIN).
     expect(batchRows).toEqual({
       '8453:2026-11': ['AAVE', 'AERO', 'LINK', 'MORPHO', 'USDS', 'YFI', 'ZRO', 'cbETH'],
-      '8453:2026-12': ['SOL', 'VVV', 'cbXRP'],
+      '8453:2026-12': ['VVV', 'cbXRP'],
     })
+    expect(Object.values(registrations.chains).flatMap(c => c.rows).filter(r => r.symbol === 'SOL')).toEqual([])
   })
 
   // [feat/dca-feed-batch-2026-12] An exception exists only as a named owner entry: the whole list, pinned. Every entry is used by
   // exactly the row it names (same chain, symbol and token), and only a row of batch 2026-12 carries a non-default shape.
-  it('the exceptions list is exactly the five owner entries of 2026-12-09, each used by the row it names', () => {
+  // CHANGED EXPECTATION (goal 160b, owner decisions 2026-12-09): WAS FIVE ENTRIES; NOW FOUR. cbXRP's ensSecondaryProxy (the SVR read
+  // path) IS REPLACED BY standardProxyOfSvrEntry (the Standard proxy of the Shared SVR entry), AND SOL's ENTRY IS GONE WITH ITS ROW.
+  it('the exceptions list is exactly the four owner entries of 2026-12-09, each used by the row it names', () => {
     expect(exceptions.map(e => [e.chain, e.symbol, e.kind, e.value, e.decidedBy, e.decidedOn])).toEqual([
       [8453, 'VVV', 'category', 'new', 'owner', '2026-12-09'],
       [8453, 'VVV', 'feedDecimals', 18, 'owner', '2026-12-09'],
       [8453, 'cbXRP', 'underlyingFeed', 'XRP / USD', 'owner', '2026-12-09'],
-      [8453, 'cbXRP', 'ensSecondaryProxy', 'xrp-usd', 'owner', '2026-12-09'],
-      [8453, 'SOL', 'ensSecondaryProxy', 'sol-usd', 'owner', '2026-12-09'],
+      [8453, 'cbXRP', 'standardProxyOfSvrEntry', 'xrp-usd-shared-svr-2', 'owner', '2026-12-09'],
     ])
     for (const e of exceptions) {
       const row = registrations.chains[String(e.chain) as '8453'].rows.find(r => r.symbol === e.symbol)!
@@ -496,8 +499,9 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
         counts[key] = (counts[key] ?? 0) + 1
       }
     }
-    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): '8453:batch' WAS 8, NOW 11 (VVV, cbXRP, SOL).
-    expect(counts).toEqual({ '8453:phase1': 6, '8453:batch': 11, '42161:phase1': 13 })
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): '8453:batch' WAS 8, NOW 10 (VVV, cbXRP).
+    // CHANGED EXPECTATION (goal 160b): WAS 11 IN ROUND 1 (8e4fa86d, WITH SOL), NOW 10: SOL LEFT THE BATCH.
+    expect(counts).toEqual({ '8453:phase1': 6, '8453:batch': 10, '42161:phase1': 13 })
   })
 
   it('batch 2026-11 on Base: seven tokens gain a terminal direct feed, cbETH keeps direct-first with its composition', () => {
@@ -515,12 +519,14 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
     expect(getComposedFeed(cbeth.token, 8453)).not.toBeNull()
   })
 
-  // [feat/dca-feed-batch-2026-12] Each of the three gains a terminal single feed: its row's feed, read by the swap path with the
+  // [feat/dca-feed-batch-2026-12] Each of the two gains a terminal single feed: its row's feed, read by the swap path with the
   // row's declared identity. cbXRP's feed prices XRP (the row's feedAsset, an underlyingFeed exception); VVV's answers with 18
-  // decimals (a feedDecimals exception). SOL and cbXRP read the pair's ENS-named secondary proxy (ensSecondaryProxy).
-  it('batch 2026-12 on Base: VVV, cbXRP and SOL gain a terminal direct feed with the row\'s identity', () => {
+  // decimals (a feedDecimals exception). [goal 160b] cbXRP reads the Standard proxy of the Shared SVR XRP / USD entry
+  // (standardProxyOfSvrEntry), never its SVR proxy; SOL left the batch.
+  // CHANGED EXPECTATION (goal 160b): WAS VVV, cbXRP AND SOL; NOW VVV AND cbXRP.
+  it('batch 2026-12 on Base: VVV and cbXRP gain a terminal direct feed with the row\'s identity', () => {
     const rows = registrations.chains['8453'].rows.filter(r => (r as { batch?: string }).batch === '2026-12')
-    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP', 'SOL'])
+    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP'])
     for (const r of rows) {
       expect(resolveFeed(r.token, 8453)?.kind, r.symbol).toBe('single')
       expect(getChainlinkFeed(r.token, 8453), r.symbol).toBe(r.feed)
@@ -531,7 +537,6 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
     expect(rows.map(r => [r.symbol, r.description, r.decimals, (r as { feedAsset?: string }).feedAsset ?? null])).toEqual([
       ['VVV', 'VVV / USD', 18, null],
       ['cbXRP', 'XRP / USD', 8, 'XRP'],
-      ['SOL', 'SOL / USD', 8, null],
     ])
   })
 

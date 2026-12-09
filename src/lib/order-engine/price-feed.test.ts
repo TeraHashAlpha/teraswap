@@ -179,14 +179,15 @@ describe('resolveOrderPriceFeed — the signable feed set is PINNED per chain', 
   // [feat/dca-feed-batch-2026-12] Owner decision 2026-12-09 ("register, no 18-dp triggers"): a trigger's targetPrice is built
   // and shown with 8 decimals (LimitOrderPanel.tsx:443, ConditionalOrderPanel.tsx:346, OrderDashboard.tsx:247,
   // the v2 orders-model.ts:77) and `_checkPriceCondition` compares it with the feed's RAW answer, so a feed answering with
-  // 18 decimals would trigger at a price 10^10 times off. cbXRP and SOL sign their row feed (8 dp); VVV (18 dp) resolves NOTHING.
-  // All three are in the full search catalog only, so the curated BASE pin above does not list them.
-  it('BASE batch 2026-12: cbXRP and SOL sign their own row feed; VVV (an 18-decimal feed) is not a trigger feed', () => {
+  // 18 decimals would trigger at a price 10^10 times off. cbXRP signs its row feed (8 dp); VVV (18 dp) resolves NOTHING.
+  // Both are in the full search catalog only, so the curated BASE pin above does not list them.
+  // CHANGED EXPECTATION (goal 160b, owner decision 2026-12-09): WAS cbXRP AND SOL SIGNABLE; SOL LEFT THE BATCH, SO cbXRP ONLY.
+  it('BASE batch 2026-12: cbXRP signs its own row feed; VVV (an 18-decimal feed) is not a trigger feed', () => {
     const rows = registrations.chains['8453'].rows.filter(r => (r as { batch?: string }).batch === '2026-12')
-    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP', 'SOL'])
+    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP'])
     const feedOf = (r: { token: string; symbol: string }) => resolveOrderPriceFeed({ address: r.token as `0x${string}`, symbol: r.symbol }, 8453)
     const signable = rows.filter(r => feedOf(r) !== '')
-    expect(signable.map(r => r.symbol)).toEqual(['cbXRP', 'SOL'])
+    expect(signable.map(r => r.symbol)).toEqual(['cbXRP'])
     for (const r of signable) expect([feedOf(r), r.decimals], r.symbol).toEqual([r.feed, 8])
     const vvv = rows.find(r => r.symbol === 'VVV')!
     expect(vvv.decimals).toBe(18)

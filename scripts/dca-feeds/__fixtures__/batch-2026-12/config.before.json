@@ -1001,19 +1001,9 @@
       "chain": 8453,
       "symbol": "cbXRP",
       "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
-      "kind": "ensSecondaryProxy",
-      "value": "xrp-usd",
-      "reason": "Base lists XRP / USD only as SVR entries. The canonical ENS proxy xrp-usd is the secondary proxy of the Shared SVR entry, the same shape as WETH's registered eth-usd (owner answer 2026-12-09).",
-      "decidedBy": "owner",
-      "decidedOn": "2026-12-09"
-    },
-    {
-      "chain": 8453,
-      "symbol": "SOL",
-      "token": "0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82",
-      "kind": "ensSecondaryProxy",
-      "value": "sol-usd",
-      "reason": "Base lists SOL / USD only as SVR entries. The canonical ENS proxy sol-usd is the secondary proxy of the Shared SVR entry, the same shape as WETH's registered eth-usd (owner answer 2026-12-09).",
+      "kind": "standardProxyOfSvrEntry",
+      "value": "xrp-usd-shared-svr-2",
+      "reason": "Owner decision 2026-12-09 (goal 160b, A119 S-1; supersedes round 1's ENS-named secondary proxy): Base lists XRP / USD only as SVR entries. The row takes the Standard proxy (proxyAddress) of the Shared SVR entry, never its SVR proxy, through which a public round shows only 30 s after it lands.",
       "decidedBy": "owner",
       "decidedOn": "2026-12-09"
     }

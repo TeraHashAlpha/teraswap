@@ -15,13 +15,17 @@
  *   underlyingFeed     the row's feed is the feed of another asset, `value` = "ASSET / USD"; the row carries `feedAsset`, and the
  *                      wrapped token's OWN feed must exist and answer within 2 % of it at run time (read for that, never registered)
  *   feedDecimals       a feed answering with `value` (18) decimals; the usual shape is 8
- *   ensSecondaryProxy  the pair has no plain proxy; take the `secondaryProxyAddress` of the ONE directory entry whose
- *                      `secondaryProxyEns` is `value` ("asset-usd", the pair's canonical ENS name)
+ *   standardProxyOfSvrEntry  [goal 160b, owner decision 2026-12-09] the pair has no plain proxy; take the PRIMARY `proxyAddress`
+ *                      (Chainlink's "Standard" proxy) of the ONE directory entry whose `path` is `value`, an entry that also lists an
+ *                      SVR secondary proxy. Refused unless, read live on two RPCs, the aggregator behind that proxy is also the one
+ *                      behind the entry's SVR proxy, holds the SVR proxy exactly once as an immutable address and the row's proxy
+ *                      never (`svrAggregatorProblems`). It replaces round 1's `ensSecondaryProxy` (the SVR read path), which is gone.
  * An exception must name the row's token and must be used by a row (no dead exceptions). Without one, every rule is as strict as
- * before. A79 S-2: every row the tool touches must be the directory feed of its own asset (or of its `feedAsset`). A79 S-3:
+ * before. For EVERY symbol, exception or not, the feed is never an address the directory lists as an entry's `secondaryProxyAddress`
+ * (an SVR proxy). A79 S-2: every row the tool touches must be the directory feed of its own asset (or of its `feedAsset`). A79 S-3:
  * `provenanceProblems` replays every recorded batch fixture; lib.ts accepts an enabled phase-2 row only if a replay produces it.
  */
-import { getAddress } from 'viem'
+import { getAddress, keccak256 } from 'viem'
 
 export interface RegistrationRow {
   symbol: string; token: string; feed: string; description: string; decimals: number; tokenDecimals: number
@@ -30,8 +34,8 @@ export interface RegistrationRow {
   /** [feat/dca-feed-batch-2026-12] The asset the feed prices, when it is not the row's symbol (underlyingFeed exception). */
   feedAsset?: string
 }
-export type ExceptionKind = 'category' | 'underlyingFeed' | 'feedDecimals' | 'ensSecondaryProxy'
-export const EXCEPTION_KINDS: readonly ExceptionKind[] = ['category', 'underlyingFeed', 'feedDecimals', 'ensSecondaryProxy']
+export type ExceptionKind = 'category' | 'underlyingFeed' | 'feedDecimals' | 'standardProxyOfSvrEntry'
+export const EXCEPTION_KINDS: readonly ExceptionKind[] = ['category', 'underlyingFeed', 'feedDecimals', 'standardProxyOfSvrEntry']
 /** One owner decision that lifts one rule for one symbol on one chain. */
 export interface FeedException {
   chain: number; symbol: string; token: string; kind: ExceptionKind; value: string | number
@@ -45,9 +49,11 @@ export interface RegistrationConfig {
 /** One entry of Chainlink's reference-data directory (only the fields the batch reads). */
 export interface DirectoryEntry {
   name?: string; path?: string; ens?: string | null
-  proxyAddress?: string | null; secondaryProxyAddress?: string | null
-  /** The ENS name of the secondary proxy (on Base, the pair's canonical proxy of a "Shared SVR" entry). */
-  secondaryProxyEns?: string; svrDisplayLabel?: string
+  /** The entry's primary proxy: Chainlink's "Standard" proxy. */
+  proxyAddress?: string | null
+  /** The entry's SVR proxy, over the same aggregator: through it a public round shows only after the aggregator's cutoff (A119 S-1). */
+  secondaryProxyAddress?: string | null
+  svrDisplayLabel?: string
   heartbeat?: number; decimals?: number; feedCategory?: string
   docs?: { baseAsset?: string; quoteAsset?: string; hidden?: boolean; shutdownDate?: string }
 }
@@ -64,6 +70,19 @@ export interface LiveReadings {
   feeds: Record<string, Array<FeedReading | ReadFailure>>
   /** Keyed by lowercased token address: the token's own decimals(). */
   tokenDecimals: Record<string, number | ReadFailure>
+  /** [goal 160b] standardProxyOfSvrEntry: keyed by the lowercased row feed, one reading per RPC, in RPC order. */
+  aggregators?: Record<string, Array<AggregatorReading | ReadFailure>>
+  /** [goal 160b] The runtime code (eth_getCode) of each aggregator read, keyed by its keccak256; each reading names the hash it got. */
+  codes?: Record<string, string>
+}
+/** What ONE RPC answered for the aggregator behind a Standard proxy (standardProxyOfSvrEntry). */
+export interface AggregatorReading {
+  /** `aggregator()` of the row's proxy. */
+  aggregator: string
+  /** `aggregator()` of the directory entry's SVR (secondary) proxy. */
+  secondaryAggregator: string
+  /** keccak256 of the aggregator's runtime code, as this RPC returned it. */
+  codeHash: string
 }
 
 /** `maxStaleness` per chain, as already registered on-chain (runbook section 0). */
@@ -90,7 +109,8 @@ const ROW_KEYS = ['symbol', 'token', 'feed', 'description', 'decimals', 'tokenDe
   'tier', 'phase', 'enabled', 'action', 'source', 'batch', 'feedAsset'] as const
 const EXCEPTION_KEYS = ['chain', 'symbol', 'token', 'kind', 'value', 'reason', 'decidedBy', 'decidedOn'] as const
 const UNDERLYING_RE = /^([A-Z0-9]+) \/ USD$/
-const ENS_USD_RE = /^[a-z0-9]+-usd$/
+/** A directory `path`: lowercase words joined by single hyphens (e.g. "xrp-usd-shared-svr-2"). */
+const ENTRY_PATH_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 export const serializeConfig = (config: RegistrationConfig): string => `${JSON.stringify(config, null, 2)}\n`
 
@@ -163,8 +183,8 @@ export function exceptionListProblems(config: RegistrationConfig): string[] {
       case 'feedDecimals':
         if (v !== EXCEPTION_FEED_DECIMALS) problems.push(`${at}: value must be ${EXCEPTION_FEED_DECIMALS} (the executor accepts ${USUAL_FEED_DECIMALS} or ${EXCEPTION_FEED_DECIMALS}, and ${USUAL_FEED_DECIMALS} needs no exception)`)
         break
-      case 'ensSecondaryProxy':
-        if (typeof v !== 'string' || !ENS_USD_RE.test(v)) problems.push(`${at}: value must be a lowercase "asset-usd" ENS name`)
+      case 'standardProxyOfSvrEntry':
+        if (typeof v !== 'string' || !ENTRY_PATH_RE.test(v)) problems.push(`${at}: value must be a directory entry path (lowercase words joined by hyphens)`)
         break
       default:
         problems.push(`${at}: kind must be one of ${EXCEPTION_KINDS.join(', ')}`)
@@ -205,7 +225,9 @@ export function rowExceptionProblems(row: RegistrationRow, chainId: number, conf
 
 /**
  * No dead exceptions: every entry must be used by a row of `config` (the config a run would write): the row exists, names the
- * exception's token and shows its effect. An ensSecondaryProxy entry is checked against the directory of `chainId` only.
+ * exception's token and shows its effect. A standardProxyOfSvrEntry entry is checked against the directory of `chainId` only: its
+ * entry must still be there under that path, list an SVR proxy and have the row's feed as its Standard proxy (runbook §9, when the
+ * directory drops or renames a field an exception names).
  */
 export function deadExceptionProblems(config: RegistrationConfig, chainId: number, directory: readonly DirectoryEntry[]): string[] {
   const problems: string[] = []
@@ -218,7 +240,7 @@ export function deadExceptionProblems(config: RegistrationConfig, chainId: numbe
       e.kind === 'category' ? row.tier === e.value
         : e.kind === 'feedDecimals' ? row.decimals === e.value
           : e.kind === 'underlyingFeed' ? row.description === e.value && row.feedAsset === underlyingAsset(e)
-            : e.kind === 'ensSecondaryProxy' ? (e.chain !== chainId || directory.some(d => d.secondaryProxyEns === e.value && d.secondaryProxyAddress === row.feed))
+            : e.kind === 'standardProxyOfSvrEntry' ? (e.chain !== chainId || directory.some(d => d.path === e.value && d.proxyAddress === row.feed && !!d.secondaryProxyAddress))
               : false
     if (!used) problems.push(`${at}: the row does not use it (dead)`)
   }
@@ -239,6 +261,8 @@ export interface Candidate {
   feedAsset?: string
   /** underlyingFeed: the wrapped token's own feed, read live only to compare (never registered). */
   ownFeed?: FeedTarget
+  /** standardProxyOfSvrEntry: the entry's SVR (secondary) proxy, read live only for the aggregator check (never registered). */
+  svrProxy?: string
   /** The exceptions this candidate uses, as `kind=value` (absent outside the batch, e.g. candidates-lib). */
   exceptions?: string[]
 }
@@ -287,9 +311,6 @@ export function selectBatch(input: SelectInput): Selection[] {
     const description = row ? row.description : `${asset} / USD`
     if (!description.endsWith(' / USD')) return refuse(`description "${description}" is not a "… / USD" feed`)
     if (under && description !== under.value) return refuse(`description "${description}" is not the underlyingFeed "${String(under.value)}"`)
-    const ens = ex.ensSecondaryProxy
-    const canonicalEns = `${lc(description.slice(0, -' / USD'.length))}-usd`
-    if (ens && ens.value !== canonicalEns) return refuse(`ensSecondaryProxy "${String(ens.value)}" is not the canonical ENS name "${canonicalEns}" of "${description}"`)
     const named = directory.filter(e => e.name === description && e.docs?.quoteAsset === 'USD'
       && (row ? true : e.docs?.baseAsset === asset))
     if (named.length === 0) return refuse(`the directory has no "${description}" feed on this chain`)
@@ -300,16 +321,24 @@ export function selectBatch(input: SelectInput): Selection[] {
       if (foreign) return refuse(`directory base asset "${String(foreign.docs?.baseAsset)}" of "${description}" is not the row's asset "${asset}"`)
     }
     const plain = named.filter(isPlainProxy)
+    const svrEntry = ex.standardProxyOfSvrEntry
     let entry: DirectoryEntry
     let feed: string
-    if (ens) {
-      if (plain.length) return refuse(`"${description}" has ${plural(plain.length, 'plain proxy', 'plain proxies')}: the ensSecondaryProxy exception is not needed`)
-      const carrying = named.filter(e => e.secondaryProxyEns === ens.value && e.docs?.hidden !== true && !e.docs?.shutdownDate)
-      if (carrying.length !== 1) return refuse(`"${description}": ${carrying.length} directory entries carry secondaryProxyEns "${String(ens.value)}" (need exactly 1)`)
-      entry = carrying[0]
-      if (!isChecksummed(entry.secondaryProxyAddress)) return refuse(`directory secondary proxy is not EIP-55: ${String(entry.secondaryProxyAddress)}`)
-      feed = entry.secondaryProxyAddress
-      if (row && row.feed !== feed) return refuse(`row feed ${row.feed} is not the directory's "${String(ens.value)}" proxy ${feed}`)
+    let svrProxy: string | undefined
+    if (svrEntry) {
+      // [goal 160b] The Standard (primary) proxy of ONE named SVR entry; its SVR proxy is read only for the live aggregator check.
+      const path = String(svrEntry.value)
+      if (plain.length) return refuse(`"${description}" has ${plural(plain.length, 'plain proxy', 'plain proxies')}: the standardProxyOfSvrEntry exception is not needed`)
+      const atPath = directory.filter(e => e.path === path)
+      if (atPath.length !== 1) return refuse(`${atPath.length} directory entries have the path "${path}" (need exactly 1)`)
+      entry = atPath[0]
+      if (!named.includes(entry)) return refuse(`directory entry "${path}" is "${String(entry.name)}" of base asset "${String(entry.docs?.baseAsset)}", not the "${description}" feed of ${asset}`)
+      if (entry.docs?.hidden === true || entry.docs?.shutdownDate) return refuse(`directory entry "${path}" is hidden or has a shutdown date`)
+      if (!isChecksummed(entry.secondaryProxyAddress)) return refuse(`directory entry "${path}" lists no SVR (secondary) proxy in EIP-55 form (${String(entry.secondaryProxyAddress)}): it is not an SVR entry`)
+      svrProxy = entry.secondaryProxyAddress
+      if (!isChecksummed(entry.proxyAddress)) return refuse(`directory proxy is not EIP-55: ${String(entry.proxyAddress)}`)
+      feed = entry.proxyAddress
+      if (row && row.feed !== feed) return refuse(`row feed ${row.feed} is not the Standard proxy ${feed} of directory entry "${path}"`)
     } else {
       if (plain.length !== 1) return refuse(`"${description}": ${plain.length} plain proxies among ${named.length} directory entries (need exactly 1; SVR and secondary proxies never qualify)`)
       entry = plain[0]
@@ -317,6 +346,9 @@ export function selectBatch(input: SelectInput): Selection[] {
       feed = entry.proxyAddress
       if (row && row.feed !== feed) return refuse(`row feed ${row.feed} is not the directory's plain proxy ${feed}`)
     }
+    // [goal 160b] EVERY symbol, with or without an exception: never an address the directory lists as an SVR (secondary) proxy.
+    const svrOf = directory.filter(e => typeof e.secondaryProxyAddress === 'string' && lc(e.secondaryProxyAddress) === lc(feed))
+    if (svrOf.length) return refuse(`the feed ${feed} is the SVR (secondary) proxy of directory ${svrOf.length === 1 ? 'entry' : 'entries'} ${svrOf.map(e => `"${String(e.path)}"`).join(', ')}: an SVR proxy is never registered`)
 
     const reasons: string[] = []
     const category = entry.feedCategory ?? ''
@@ -353,7 +385,7 @@ export function selectBatch(input: SelectInput): Selection[] {
         symbol, token: token.address, feed, description, decimals: entry.decimals as number, tokenDecimals: token.decimals,
         heartbeat: heartbeat as number, maxStaleness: rule(heartbeat as number), tier: category,
         stable: token.category === STABLE_CATEGORY, existing: !!row,
-        ...(feedAsset ? { feedAsset } : {}), ...(ownFeed ? { ownFeed } : {}),
+        ...(feedAsset ? { feedAsset } : {}), ...(ownFeed ? { ownFeed } : {}), ...(svrProxy ? { svrProxy } : {}),
         exceptions: EXCEPTION_KINDS.filter(k => ex[k]).map(k => describeException(ex[k] as FeedException)),
       },
     }
@@ -385,6 +417,60 @@ function readingProblems(target: FeedTarget, live: LiveReadings, prefix: string)
   return { reasons, first, answer }
 }
 
+/**
+ * [goal 160b] How many PUSH32 instructions of `code` (hex runtime bytecode) push `address` as a 32-byte word (12 zero bytes, then
+ * the 20 address bytes): the form in which solc embeds an `address immutable` at each place the code reads it. The walk steps over
+ * every PUSH's data, so data bytes are never read as an instruction. 0 when `code` is not hex.
+ */
+export function pushWordCount(code: string, address: string): number {
+  const hex = (code.startsWith('0x') ? code.slice(2) : code).toLowerCase()
+  if (!/^([0-9a-f]{2})*$/.test(hex)) return 0
+  const word = '00'.repeat(12) + address.slice(2).toLowerCase()
+  let n = 0
+  for (let pc = 0; pc * 2 < hex.length;) {
+    const op = parseInt(hex.slice(pc * 2, pc * 2 + 2), 16)
+    const size = op >= 0x60 && op <= 0x7f ? op - 0x5f : 0 // PUSH1 (0x60) .. PUSH32 (0x7f)
+    if (op === 0x7f && hex.slice(pc * 2 + 2, pc * 2 + 66) === word) n += 1
+    pc += 1 + size
+  }
+  return n
+}
+
+/**
+ * [goal 160b] standardProxyOfSvrEntry, read live on two RPCs that must agree: the aggregator behind the row's proxy must be the one
+ * behind the entry's SVR proxy, its recorded code must hash to what each RPC returned, and in that code the SVR proxy must appear
+ * exactly once as an immutable address (POSITIVE control: Chainlink's DualAggregator keeps its SVR proxy in `i_secondaryProxy`, an
+ * immutable compared with msg.sender in `_getLatestRound`, with no getter) while the row's proxy must never appear (the check
+ * itself: the aggregator does not hold the row's proxy as its SVR proxy).
+ */
+function svrAggregatorProblems(feed: string, svrProxy: string, live: LiveReadings): string[] {
+  const p = 'SVR entry aggregator: '
+  const reasons: string[] = []
+  const readings = live.aggregators?.[lc(feed)] ?? []
+  if (readings.length < MIN_RPC_READINGS) reasons.push(`${p}${readings.length} RPC reading(s) (need ${MIN_RPC_READINGS})`)
+  const good: AggregatorReading[] = []
+  readings.forEach((r, i) => { if (isFailure(r)) reasons.push(`${p}RPC ${i + 1} read failed: ${r.error}`); else good.push(r) })
+  const first = good[0]
+  if (!first) return reasons
+  if (good.some(r => r.aggregator !== first.aggregator || r.secondaryAggregator !== first.secondaryAggregator || r.codeHash !== first.codeHash)) {
+    reasons.push(`${p}RPCs disagree on the aggregator, the SVR proxy's aggregator or the code hash`)
+  }
+  if (!isChecksummed(first.aggregator)) reasons.push(`${p}aggregator() of ${feed} is not an EIP-55 address: ${String(first.aggregator)}`)
+  if (first.secondaryAggregator !== first.aggregator) reasons.push(`${p}${feed} reads aggregator ${first.aggregator}, the SVR proxy ${svrProxy} reads ${first.secondaryAggregator}: not one aggregator`)
+  const code = live.codes?.[first.codeHash]
+  if (typeof code !== 'string' || !/^0x([0-9a-fA-F]{2})+$/.test(code)) {
+    reasons.push(`${p}no recorded code for hash ${first.codeHash}`)
+  } else if (keccak256(code as `0x${string}`) !== first.codeHash) {
+    reasons.push(`${p}the recorded code does not hash to ${first.codeHash}`)
+  } else {
+    const own = pushWordCount(code, feed)
+    const svr = pushWordCount(code, svrProxy)
+    if (own !== 0) reasons.push(`${p}${first.aggregator} holds the row's proxy ${feed} as an immutable address (${own} PUSH32): it may be its SVR proxy`)
+    if (svr !== 1) reasons.push(`${p}positive control failed: ${first.aggregator} holds the SVR proxy ${svrProxy} ${svr} time(s) as an immutable address (need exactly 1), so its SVR proxy cannot be read this way`)
+  }
+  return reasons
+}
+
 /** Step 2: the live checks plan.ts applies, on TWO RPCs that must agree, plus the stablecoin band and the underlyingFeed comparison. */
 export function liveProblems(c: Candidate, live: LiveReadings): string[] {
   const { reasons, first, answer } = readingProblems(c, live, '')
@@ -409,6 +495,7 @@ export function liveProblems(c: Candidate, live: LiveReadings): string[] {
       }
     }
   }
+  if (c.svrProxy) reasons.push(...svrAggregatorProblems(c.feed, c.svrProxy, live))
   const dec = live.tokenDecimals[lc(c.token)]
   if (dec === undefined) reasons.push('token decimals() was not read')
   else if (isFailure(dec)) reasons.push(`token decimals() read failed: ${dec.error}`)

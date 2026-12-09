@@ -2,29 +2,34 @@
  * [feat/dca-feed-batch-2026-12] Named exceptions of the monthly batch (goal 160, owner decision 2026-12-09), on RECORDED fixtures:
  * no network, no clock.
  *
- * __fixtures__/batch-2026-12/ was recorded 2026-12-09 (block 68196919 on both RPCs) from the sources batch.ts reads:
- *   config.before.json   src/config/dca-feed-registrations.json at origin/main 6b48d036 plus the owner's five exceptions
- *   directory.base.json  12 entries of Chainlink's Base directory (VVV, CBXRP, XRP, SOL, ETH, AAVE, LINK, JITOSOL)
- *   catalog.base.json    7 tokens of src/config/generated/token-catalog.8453.json
- *   live.base.json       description() / decimals() / latestRoundData() of the four feeds on two RPCs + token decimals()
+ * [goal 160b, round 2] __fixtures__/batch-2026-12/ was RE-RECORDED 2026-12-09T19:02:53Z (blocks 68262985 on mainnet.base.org and
+ * 68262987 on base-rpc.publicnode.com) from the sources batch.ts reads:
+ *   config.before.json   src/config/dca-feed-registrations.json at origin/main plus the owner's FOUR exceptions (SOL left the batch)
+ *   directory.base.json  12 entries of Chainlink's Base directory (VVV, CBXRP, XRP, SOL, ETH, AAVE, LINK, JITOSOL), as in round 1
+ *   catalog.base.json    7 tokens of src/config/generated/token-catalog.8453.json, as in round 1
+ *   live.base.json       description() / decimals() / latestRoundData() of VVV / USD, XRP / USD (Standard proxy) and CBXRP / USD on
+ *                        two RPCs, the tokens' decimals(), and for cbXRP the aggregator behind its proxy and that aggregator's code
  * Every address in a test comes from a fixture; a refusal is provoked by mutating a copy of one.
  *
  * The rule under test: an exception exists only as a named entry of the config's `exceptions` list, applies to ONE symbol on ONE
- * chain, must name the row's token, must be used by a row, and without it every rule is exactly as strict as before.
+ * chain, must name the row's token, must be used by a row, and without it every rule is exactly as strict as before. No symbol's
+ * feed is ever an SVR (secondary) proxy the directory lists.
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { keccak256 } from 'viem'
 import {
-  applyBatch, exceptionListProblems, rowExceptionProblems,
+  applyBatch, exceptionListProblems, rowExceptionProblems, pushWordCount,
   type ApplyInput, type RegistrationConfig, type RegistrationRow, type DirectoryEntry, type CatalogToken,
-  type LiveReadings, type FeedReading, type FeedException,
+  type LiveReadings, type FeedReading, type FeedException, type AggregatorReading,
 } from './batch-lib'
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 const fx = <T>(name: string): T => JSON.parse(read(`./__fixtures__/batch-2026-12/${name}`)) as T
 const BEFORE_TEXT = read('./__fixtures__/batch-2026-12/config.before.json')
-const BATCH = ['VVV', 'cbXRP', 'SOL']
+const BATCH = ['VVV', 'cbXRP']
 const BASE = '8453'
+const SVR_PATH = 'xrp-usd-shared-svr-2'
 
 function input(mutate?: (i: ApplyInput) => void, symbols: string[] = BATCH): ApplyInput {
   const i: ApplyInput = {
@@ -53,22 +58,43 @@ function refusal(i: ApplyInput, symbol: string): string {
   if (r?.status === 'refused') expect(next, 'a refusal must produce no config').toBeNull()
   return r?.status === 'refused' ? r.reasons.join(' | ') : ''
 }
-const XRP_ENS = (i: ApplyInput) => entry(i, 'xrp-usd-shared-svr-2').secondaryProxyAddress as string
-const SOL_ENS = (i: ApplyInput) => entry(i, 'sol-usd-shared-svr-2').secondaryProxyAddress as string
+const XRP_STD = (i: ApplyInput) => entry(i, SVR_PATH).proxyAddress as string
+const XRP_SVR = (i: ApplyInput) => entry(i, SVR_PATH).secondaryProxyAddress as string
 const CBXRP_OWN = (i: ApplyInput) => entry(i, 'cbxrp-usd').proxyAddress as string
+const aggReadings = (i: ApplyInput) => (i.live.aggregators as Record<string, AggregatorReading[]>)[XRP_STD(i).toLowerCase()]
+const theCode = (i: ApplyInput) => (i.live.codes as Record<string, string>)[aggReadings(i)[0].codeHash]
+/** Replace the recorded aggregator code of both readings with `code` (re-hashed, as an RPC would have returned it). */
+function withCode(i: ApplyInput, code: string) {
+  const hash = keccak256(code as `0x${string}`)
+  i.live.codes = { [hash]: code }
+  for (const r of aggReadings(i)) r.codeHash = hash
+}
+/** The 32-byte word solc pushes for an address immutable. */
+const word = (a: string) => '00'.repeat(12) + a.slice(2).toLowerCase()
 
-describe('the owner\'s five exceptions, as recorded', () => {
-  it('are well formed, one symbol on one chain each, decided by the owner, each with its reason', () => {
+describe('the owner\'s four exceptions, as recorded (SOL left the batch, owner decision 2026-12-09)', () => {
+  it('are well formed, one symbol on one chain each, decided by the owner, each with its reason; none for SOL, none of the old kind', () => {
     const i = input()
     expect(exceptionListProblems(i.config)).toEqual([])
     expect(exceptions(i).map(e => `${e.chain} ${e.symbol} ${e.kind}=${e.value}`)).toEqual([
       '8453 VVV category=new', '8453 VVV feedDecimals=18', '8453 cbXRP underlyingFeed=XRP / USD',
-      '8453 cbXRP ensSecondaryProxy=xrp-usd', '8453 SOL ensSecondaryProxy=sol-usd'])
+      `8453 cbXRP standardProxyOfSvrEntry=${SVR_PATH}`])
     for (const e of exceptions(i)) {
       expect(e.token, e.symbol).toBe(token(i, e.symbol).address)
       expect(e).toMatchObject({ decidedBy: 'owner', decidedOn: '2026-12-09' })
       expect(e.reason.length, `${e.symbol} ${e.kind}`).toBeGreaterThan(40)
     }
+    expect(BEFORE_TEXT).not.toContain('ensSecondaryProxy')
+    expect(baseRows(i.config).some(r => r.symbol === 'SOL')).toBe(false)
+  })
+
+  it('the named entry is the directory\'s "Shared SVR" XRP / USD entry, which lists an SVR proxy beside its Standard proxy', () => {
+    const i = input()
+    const e = entry(i, SVR_PATH)
+    expect(e).toMatchObject({ name: 'XRP / USD', svrDisplayLabel: 'Shared SVR', feedCategory: 'low', decimals: 8, heartbeat: 86400 })
+    expect(XRP_STD(i)).toMatch(/^0x[0-9a-fA-F]{40}$/)
+    expect(XRP_SVR(i)).toMatch(/^0x[0-9a-fA-F]{40}$/)
+    expect(XRP_STD(i).toLowerCase()).not.toBe(XRP_SVR(i).toLowerCase())
   })
 })
 
@@ -77,13 +103,12 @@ describe('applyBatch: batch 2026-12 with the exceptions', () => {
   const { next, report } = applyBatch(input())
   const after = next as RegistrationConfig
 
-  it('creates exactly the three rows and reports the exceptions each one used', () => {
+  it('creates exactly the two rows and reports the exceptions each one used', () => {
     expect(next).not.toBeNull()
     expect(report.map(r => `${r.symbol}:${r.status}:${(r.exceptions ?? []).join(',')}`)).toEqual([
-      'VVV:create:category=new,feedDecimals=18', 'cbXRP:create:underlyingFeed=XRP / USD,ensSecondaryProxy=xrp-usd',
-      'SOL:create:ensSecondaryProxy=sol-usd'])
-    expect(baseRows(after)).toHaveLength(baseRows(before).length + 3)
-    expect(baseRows(after).slice(-3).map(r => r.symbol)).toEqual(BATCH)
+      'VVV:create:category=new,feedDecimals=18', `cbXRP:create:underlyingFeed=XRP / USD,standardProxyOfSvrEntry=${SVR_PATH}`])
+    expect(baseRows(after)).toHaveLength(baseRows(before).length + 2)
+    expect(baseRows(after).slice(-2).map(r => r.symbol)).toEqual(BATCH)
   })
 
   it('VVV: the plain vvv-usd proxy, category "new", 18-decimal feed stored as such', () => {
@@ -95,31 +120,22 @@ describe('applyBatch: batch 2026-12 with the exceptions', () => {
     })
   })
 
-  it('cbXRP: the XRP / USD feed at the ENS proxy xrp-usd, carrying feedAsset "XRP" as its last key', () => {
+  it('cbXRP: the XRP / USD feed at the STANDARD proxy of the Shared SVR entry, carrying feedAsset "XRP" as its last key', () => {
     const i = input()
     const r = rowOf(after, 'cbXRP')
     expect(r).toEqual({
-      symbol: 'cbXRP', token: token(i, 'cbXRP').address, feed: XRP_ENS(i), description: 'XRP / USD', decimals: 8,
+      symbol: 'cbXRP', token: token(i, 'cbXRP').address, feed: XRP_STD(i), description: 'XRP / USD', decimals: 8,
       tokenDecimals: 6, heartbeat: 86400, maxStaleness: 90000, tier: 'low', phase: 2, enabled: true, action: 'register',
       source: 'chainlink-directory 2026-12-09', batch: '2026-12', feedAsset: 'XRP',
     })
     expect(Object.keys(r).at(-1)).toBe('feedAsset')
-    expect(entry(i, 'xrp-usd-shared-svr-2').secondaryProxyEns).toBe('xrp-usd')
   })
 
-  it('SOL: the SOL / USD feed at the ENS proxy sol-usd', () => {
+  it('never takes an SVR proxy of any directory entry, the Compound SVR entry\'s proxy, or the wrapped token\'s own feed', () => {
     const i = input()
-    expect(rowOf(after, 'SOL')).toEqual({
-      symbol: 'SOL', token: token(i, 'SOL').address, feed: SOL_ENS(i), description: 'SOL / USD', decimals: 8,
-      tokenDecimals: 9, heartbeat: 86400, maxStaleness: 90000, tier: 'low', phase: 2, enabled: true, action: 'register',
-      source: 'chainlink-directory 2026-12-09', batch: '2026-12',
-    })
-  })
-
-  it('never takes a Compound SVR proxy, an SVR proxy of the Shared SVR entry, or the wrapped token\'s own feed', () => {
-    const i = input()
-    const never = ['xrp-usd-shared-svr', 'sol-usd-shared-svr', 'xrp-usd-shared-svr-2', 'sol-usd-shared-svr-2'].map(p => entry(i, p).proxyAddress)
-    never.push(entry(i, 'xrp-usd-shared-svr').secondaryProxyAddress, entry(i, 'sol-usd-shared-svr').secondaryProxyAddress, CBXRP_OWN(i))
+    const svr = i.directory.map(e => e.secondaryProxyAddress).filter((a): a is string => typeof a === 'string')
+    expect(svr.length).toBeGreaterThanOrEqual(5)
+    const never = [...svr, entry(i, 'xrp-usd-shared-svr').proxyAddress, CBXRP_OWN(i)]
     expect(entry(i, 'xrp-usd-shared-svr').svrDisplayLabel).toBe('Compound SVR')
     for (const s of BATCH) expect(never, s).not.toContain(rowOf(after, s).feed)
   })
@@ -131,52 +147,52 @@ describe('applyBatch: batch 2026-12 with the exceptions', () => {
     expect(Object.keys(after)).toEqual(Object.keys(before))
   })
 
-  it('a second run refuses all three as already enabled', () => {
+  it('a second run refuses both as already enabled', () => {
     const again = applyBatch(input(i => { i.config = after }))
     expect(again.next).toBeNull()
-    expect(again.report.map(r => r.reasons.join())).toEqual(['already enabled', 'already enabled', 'already enabled'])
+    expect(again.report.map(r => r.reasons.join())).toEqual(['already enabled', 'already enabled'])
   })
 })
 
 describe('WITHOUT an exception every rule is exactly as strict as before', () => {
-  it('the list empty: three refusals, each naming its rule', () => {
+  it('the list empty: two refusals, each naming its rule', () => {
     const i = input(x => { x.config.exceptions = [] })
     const { next, report } = applyBatch(i)
     expect(next).toBeNull()
     expect(Object.fromEntries(report.map(r => [r.symbol, r.reasons]))).toEqual({
       VVV: ['directory category "new" is not low or medium', 'directory feed decimals 18 is not 8 (a feedDecimals exception is needed)'],
       cbXRP: ['the directory has no "cbXRP / USD" feed on this chain'],
-      SOL: ['"SOL / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)'],
     })
   })
 
   it('the list absent (as in every config before this batch) is the same as empty', () => {
     const i = input(x => { delete x.config.exceptions })
-    expect(applyBatch(i).report.map(r => r.status)).toEqual(['refused', 'refused', 'refused'])
+    expect(applyBatch(i).report.map(r => r.status)).toEqual(['refused', 'refused'])
     expect(exceptionListProblems(i.config)).toEqual([])
   })
 
   it('each exception lifts only its own rule', () => {
     expect(refusal(input(dropException('VVV', 'category')), 'VVV')).toBe('directory category "new" is not low or medium')
     expect(refusal(input(dropException('VVV', 'feedDecimals')), 'VVV')).toBe('directory feed decimals 18 is not 8 (a feedDecimals exception is needed)')
-    expect(refusal(input(dropException('cbXRP', 'ensSecondaryProxy')), 'cbXRP')).toBe('"XRP / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)')
-    expect(refusal(input(dropException('cbXRP', 'underlyingFeed')), 'cbXRP')).toContain('ensSecondaryProxy "xrp-usd" is not the canonical ENS name "cbxrp-usd" of "cbXRP / USD"')
+    expect(refusal(input(dropException('cbXRP', 'standardProxyOfSvrEntry')), 'cbXRP')).toBe('"XRP / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)')
+    expect(refusal(input(dropException('cbXRP', 'underlyingFeed')), 'cbXRP')).toBe('the directory has no "cbXRP / USD" feed on this chain')
   })
 
-  it('an exception applies to its chain only: moved to Arbitrum, SOL on Base is refused as before', () => {
-    expect(refusal(input(i => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').chain = 42161 }), 'SOL'))
-      .toBe('"SOL / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)')
+  it('an exception applies to its chain only: moved to Arbitrum, cbXRP on Base is refused as before', () => {
+    expect(refusal(input(i => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').chain = 42161 }), 'cbXRP'))
+      .toBe('"XRP / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)')
   })
 
-  it('an exception applies to its symbol only: uSOL (a different token) gains nothing from SOL\'s', () => {
-    expect(refusal(input(undefined, ['uSOL']), 'uSOL')).toBe('the directory has no "uSOL / USD" feed on this chain')
+  it('an exception applies to its symbol only: SOL (out of the batch) gains nothing from cbXRP\'s, nor uSOL', () => {
+    expect(refusal(input(undefined, [...BATCH, 'SOL']), 'SOL')).toBe('"SOL / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)')
+    expect(refusal(input(undefined, ['uSOL']), 'uSOL')).toContain('the directory has no "uSOL / USD" feed on this chain')
   })
 })
 
 describe('an exception is refused when it does not fit the row', () => {
   it('its token is not the row\'s token', () => {
-    const i = input(x => { exceptionOf(x, 'SOL', 'ensSecondaryProxy').token = token(x, 'uSOL').address })
-    expect(refusal(i, 'SOL')).toBe(`exception ensSecondaryProxy names token ${token(i, 'uSOL').address}, the row's token is ${token(i, 'SOL').address}`)
+    const i = input(x => { exceptionOf(x, 'cbXRP', 'standardProxyOfSvrEntry').token = token(x, 'uSOL').address })
+    expect(refusal(i, 'cbXRP')).toContain(`exception standardProxyOfSvrEntry names token ${token(i, 'uSOL').address}, the row's token is ${token(i, 'cbXRP').address}`)
   })
 
   it('category: the directory category is not the one the exception names', () => {
@@ -189,49 +205,123 @@ describe('an exception is refused when it does not fit the row', () => {
     expect(refusal(input(i => { setBoth(i, entry(i, 'vvv-usd').proxyAddress as string, { decimals: 8 }) }), 'VVV')).toBe('feed decimals 8 != 18')
   })
 
-  it('ensSecondaryProxy: not the canonical ENS name, two entries carrying it, or a pair that HAS a plain proxy', () => {
-    expect(refusal(input(i => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').value = 'eth-usd' }), 'SOL')).toBe('ensSecondaryProxy "eth-usd" is not the canonical ENS name "sol-usd" of "SOL / USD"')
-    expect(refusal(input(i => { i.directory = [...i.directory, { ...entry(i, 'sol-usd-shared-svr-2'), path: 'sol-usd-shared-svr-3' }] }), 'SOL'))
-      .toBe('"SOL / USD": 2 directory entries carry secondaryProxyEns "sol-usd" (need exactly 1)')
-    expect(refusal(input(i => { entry(i, 'sol-usd-shared-svr-2').docs = { ...entry(i, 'sol-usd-shared-svr-2').docs, hidden: true } }), 'SOL'))
-      .toBe('"SOL / USD": 0 directory entries carry secondaryProxyEns "sol-usd" (need exactly 1)')
-    // AAVE / USD has a plain proxy: an ensSecondaryProxy exception for it is not needed and is refused.
-    const aave = (i: ApplyInput) => {
-      baseRows(i.config).splice(baseRows(i.config).findIndex(r => r.symbol === 'AAVE'), 1)
-      exceptions(i).push({ ...exceptionOf(i, 'SOL', 'ensSecondaryProxy'), symbol: 'AAVE', token: token(i, 'AAVE').address, value: 'aave-usd' })
-    }
-    expect(refusal(input(aave, [...BATCH, 'AAVE']), 'AAVE')).toBe('"AAVE / USD" has 1 plain proxy: the ensSecondaryProxy exception is not needed')
+  it('standardProxyOfSvrEntry: the path names no entry, two entries, another pair\'s entry, or a hidden one', () => {
+    const set = (value: string) => (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').value = value }
+    expect(refusal(input(set('xrp-usd-shared-svr-9')), 'cbXRP')).toBe('0 directory entries have the path "xrp-usd-shared-svr-9" (need exactly 1)')
+    expect(refusal(input(i => { i.directory = [...i.directory, { ...entry(i, SVR_PATH) }] }), 'cbXRP')).toBe(`2 directory entries have the path "${SVR_PATH}" (need exactly 1)`)
+    expect(refusal(input(set('sol-usd-shared-svr-2')), 'cbXRP')).toBe('directory entry "sol-usd-shared-svr-2" is "SOL / USD" of base asset "SOL", not the "XRP / USD" feed of XRP')
+    expect(refusal(input(i => { entry(i, SVR_PATH).docs = { ...entry(i, SVR_PATH).docs, hidden: true } }), 'cbXRP')).toBe(`directory entry "${SVR_PATH}" is hidden or has a shutdown date`)
+    expect(refusal(input(i => { entry(i, SVR_PATH).docs = { ...entry(i, SVR_PATH).docs, shutdownDate: '2027-01-01' } }), 'cbXRP')).toBe(`directory entry "${SVR_PATH}" is hidden or has a shutdown date`)
   })
 
-  it('underlyingFeed: naming another asset than the ENS exception of the same symbol', () => {
-    expect(refusal(input(i => { exceptionOf(i, 'cbXRP', 'underlyingFeed').value = 'SOL / USD' }), 'cbXRP')).toContain('ensSecondaryProxy "xrp-usd" is not the canonical ENS name "sol-usd" of "SOL / USD"')
+  it('standardProxyOfSvrEntry: an entry that lists no SVR proxy is not an SVR entry, and a pair that HAS a plain proxy needs no exception', () => {
+    expect(refusal(input(i => { delete entry(i, SVR_PATH).secondaryProxyAddress }), 'cbXRP'))
+      .toBe(`directory entry "${SVR_PATH}" lists no SVR (secondary) proxy in EIP-55 form (undefined): it is not an SVR entry`)
+    // AAVE / USD has a plain proxy: a standardProxyOfSvrEntry exception for it (on its "Aave SVR" entry) is not needed and is refused.
+    const aave = (i: ApplyInput) => {
+      baseRows(i.config).splice(baseRows(i.config).findIndex(r => r.symbol === 'AAVE'), 1)
+      exceptions(i).push({ ...exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry'), symbol: 'AAVE', token: token(i, 'AAVE').address, value: 'aave-usd-svr' })
+    }
+    expect(refusal(input(aave, [...BATCH, 'AAVE']), 'AAVE')).toBe('"AAVE / USD" has 1 plain proxy: the standardProxyOfSvrEntry exception is not needed')
+  })
+
+  it('standardProxyOfSvrEntry names ONE entry: the Compound SVR entry of the same pair is another entry, read and checked on its own', () => {
+    // The tool takes the named entry's Standard proxy only; this fixture holds no live reads for the Compound entry's proxy.
+    const r = refusal(input(i => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').value = 'xrp-usd-shared-svr' }), 'cbXRP')
+    expect(r).toContain('0 RPC reading(s) of the feed (need 2)')
+    expect(r).toContain('SVR entry aggregator: 0 RPC reading(s) (need 2)')
+  })
+
+  it('underlyingFeed: naming another asset than the entry the standardProxyOfSvrEntry exception names', () => {
+    expect(refusal(input(i => { exceptionOf(i, 'cbXRP', 'underlyingFeed').value = 'SOL / USD' }), 'cbXRP'))
+      .toBe(`directory entry "${SVR_PATH}" is "XRP / USD" of base asset "XRP", not the "SOL / USD" feed of SOL`)
   })
 })
 
-describe('underlyingFeed: the wrapped token\'s own feed must exist and agree within 2 % at run time', () => {
-  const at = (xrp: string, own: string) => refusal(input(i => { setBoth(i, XRP_ENS(i), { answer: xrp }); setBoth(i, CBXRP_OWN(i), { answer: own }) }), 'cbXRP')
+describe('EVERY symbol: the feed is never an address the directory lists as an SVR (secondary) proxy', () => {
+  it('cbXRP: the Standard proxy listed as another entry\'s SVR proxy, or as its own entry\'s, is refused', () => {
+    expect(refusal(input(i => { entry(i, 'xrp-usd-shared-svr').secondaryProxyAddress = XRP_STD(i) }), 'cbXRP'))
+      .toBe(`the feed ${XRP_STD(input())} is the SVR (secondary) proxy of directory entry "xrp-usd-shared-svr": an SVR proxy is never registered`)
+    expect(refusal(input(i => { entry(i, SVR_PATH).secondaryProxyAddress = XRP_STD(i) }), 'cbXRP'))
+      .toBe(`the feed ${XRP_STD(input())} is the SVR (secondary) proxy of directory entry "${SVR_PATH}": an SVR proxy is never registered`)
+  })
 
-  it('the recorded answers agree (0.22 %) and the own feed is read only for the comparison', () => {
+  it('VVV, with no proxy exception at all: its plain proxy listed as an SVR proxy of any entry is refused', () => {
+    const vvv = entry(input(), 'vvv-usd').proxyAddress as string
+    expect(refusal(input(i => { entry(i, 'aave-usd-svr').secondaryProxyAddress = vvv }), 'VVV'))
+      .toBe(`the feed ${vvv} is the SVR (secondary) proxy of directory entry "aave-usd-svr": an SVR proxy is never registered`)
+  })
+})
+
+describe('standardProxyOfSvrEntry: the aggregator behind the Standard proxy, read live on two RPCs', () => {
+  it('as recorded: both RPCs, both proxies, one aggregator; its code holds the SVR proxy once and the Standard proxy never', () => {
     const i = input()
-    const xrp = Number(feedReadings(i, XRP_ENS(i))[0].answer), own = Number(feedReadings(i, CBXRP_OWN(i))[0].answer)
-    expect(Math.abs(xrp - own) / xrp).toBeLessThan(0.0025)
+    const readings = aggReadings(i)
+    expect(readings).toHaveLength(2)
+    expect(new Set(readings.map(r => JSON.stringify(r))).size).toBe(1)
+    expect(readings[0].aggregator).toBe(readings[0].secondaryAggregator)
+    expect(keccak256(theCode(i) as `0x${string}`)).toBe(readings[0].codeHash)
+    // POSITIVE control (the read works on this aggregator) and the check itself (the row's proxy is not its SVR proxy).
+    expect(pushWordCount(theCode(i), XRP_SVR(i))).toBe(1)
+    expect(pushWordCount(theCode(i), XRP_STD(i))).toBe(0)
     expect(refusal(i, 'cbXRP')).toBe('')
-    expect(entry(i, 'cbxrp-usd').feedCategory).toBe('high')
   })
 
-  it('2 % apart passes, a unit more is refused, either side', () => {
-    expect(at('100000000', '102000000')).toBe('')
-    expect(at('100000000', '98000000')).toBe('')
-    expect(at('100000000', '102000001')).toBe('underlyingFeed: XRP / USD 1.00000000 and CBXRP / USD 1.02000001 are more than 2 % apart')
-    expect(at('100000000', '97999999')).toBe('underlyingFeed: XRP / USD 1.00000000 and CBXRP / USD 0.97999999 are more than 2 % apart')
+  it('an aggregator that holds the row\'s proxy as its SVR proxy is refused (and the positive control then fails too)', () => {
+    const i = input()
+    const swapped = theCode(i).toLowerCase().replace(word(XRP_SVR(i)), word(XRP_STD(i)))
+    expect(refusal(input(x => withCode(x, swapped)), 'cbXRP')).toBe([
+      `SVR entry aggregator: ${aggReadings(i)[0].aggregator} holds the row's proxy ${XRP_STD(i)} as an immutable address (1 PUSH32): it may be its SVR proxy`,
+      `SVR entry aggregator: positive control failed: ${aggReadings(i)[0].aggregator} holds the SVR proxy ${XRP_SVR(i)} 0 time(s) as an immutable address (need exactly 1), so its SVR proxy cannot be read this way`,
+    ].join(' | '))
   })
 
-  it('no own feed in the directory, or an own feed that fails its live checks', () => {
-    expect(refusal(input(i => { i.directory = i.directory.filter(e => e.path !== 'cbxrp-usd') }), 'cbXRP'))
-      .toBe('underlyingFeed: 0 plain directory feeds price the wrapped token cbXRP itself (need exactly 1 to compare)')
-    expect(refusal(input(i => { feedReadings(i, CBXRP_OWN(i))[1].answer = '1' }), 'cbXRP')).toBe('own feed CBXRP / USD: RPCs disagree on the feed (description, decimals, answer or updatedAt)')
-    expect(refusal(input(i => { delete i.live.feeds[CBXRP_OWN(i).toLowerCase()] }), 'cbXRP')).toBe('own feed CBXRP / USD: 0 RPC reading(s) of the feed (need 2)')
-    expect(refusal(input(i => { setBoth(i, CBXRP_OWN(i), { updatedAt: i.live.now - 172801 }) }), 'cbXRP')).toBe('own feed CBXRP / USD: age 172801s > 2x heartbeat 86400s')
+  it('positive control: code that holds the SVR proxy twice, or not at all, cannot be read and is refused', () => {
+    const i = input()
+    const agg = aggReadings(i)[0].aggregator
+    const twice = `${theCode(i)}7f${word(XRP_SVR(i))}`
+    expect(refusal(input(x => withCode(x, twice)), 'cbXRP')).toBe(`SVR entry aggregator: positive control failed: ${agg} holds the SVR proxy ${XRP_SVR(i)} 2 time(s) as an immutable address (need exactly 1), so its SVR proxy cannot be read this way`)
+    const none = theCode(i).toLowerCase().replace(word(XRP_SVR(i)), '00'.repeat(32))
+    expect(refusal(input(x => withCode(x, none)), 'cbXRP')).toBe(`SVR entry aggregator: positive control failed: ${agg} holds the SVR proxy ${XRP_SVR(i)} 0 time(s) as an immutable address (need exactly 1), so its SVR proxy cannot be read this way`)
+  })
+
+  it('the two proxies over two aggregators, two RPCs that disagree, one reading, or a failed read: refused', () => {
+    const vvv = (i: ApplyInput) => entry(i, 'vvv-usd').proxyAddress as string
+    const i = input()
+    const agg = aggReadings(i)[0].aggregator
+    expect(refusal(input(x => { for (const r of aggReadings(x)) r.secondaryAggregator = vvv(x) }), 'cbXRP'))
+      .toBe(`SVR entry aggregator: ${XRP_STD(i)} reads aggregator ${agg}, the SVR proxy ${XRP_SVR(i)} reads ${vvv(i)}: not one aggregator`)
+    expect(refusal(input(x => { aggReadings(x)[1].aggregator = vvv(x) }), 'cbXRP'))
+      .toBe('SVR entry aggregator: RPCs disagree on the aggregator, the SVR proxy\'s aggregator or the code hash')
+    expect(refusal(input(x => { aggReadings(x).pop() }), 'cbXRP')).toBe('SVR entry aggregator: 1 RPC reading(s) (need 2)')
+    expect(refusal(input(x => { (x.live.aggregators as Record<string, unknown[]>)[XRP_STD(x).toLowerCase()][1] = { error: 'timeout' } }), 'cbXRP'))
+      .toBe('SVR entry aggregator: RPC 2 read failed: timeout')
+    expect(refusal(input(x => { delete x.live.aggregators }), 'cbXRP')).toBe('SVR entry aggregator: 0 RPC reading(s) (need 2)')
+  })
+
+  it('code that was not recorded, or that does not hash to what the RPCs returned, is refused', () => {
+    const i = input()
+    const hash = aggReadings(i)[0].codeHash
+    expect(refusal(input(x => { x.live.codes = {} }), 'cbXRP')).toBe(`SVR entry aggregator: no recorded code for hash ${hash}`)
+    expect(refusal(input(x => { (x.live.codes as Record<string, string>)[hash] = `${theCode(x)}00` }), 'cbXRP')).toBe(`SVR entry aggregator: the recorded code does not hash to ${hash}`)
+  })
+})
+
+describe('pushWordCount: PUSH32 instructions that push an address as a word, found by walking the opcodes', () => {
+  const a = XRP_STD(input()) // any address does; this one comes from the fixture (no hand-typed hex)
+  it('counts a PUSH32 of the word, case and 0x ignored', () => {
+    expect(pushWordCount(`0x7f${word(a)}`, a)).toBe(1)
+    expect(pushWordCount(`7f${word(a).toUpperCase()}7f${word(a)}`, a)).toBe(2)
+    expect(pushWordCount(`0x7f${'00'.repeat(32)}7f${word(a)}`, a)).toBe(1)
+  })
+  it('never reads PUSH data or an odd nibble as an instruction (a substring search would count these)', () => {
+    expect(pushWordCount(`0x60${'7f'}${word(a)}`, a)).toBe(0) // PUSH1 takes the 0x7f byte as its data
+    expect(pushWordCount(`0x0${'7f'}${word(a)}0`, a)).toBe(0) // the word starts at an odd nibble
+    expect(pushWordCount(`0x7e${word(a)}00`, a)).toBe(0) // PUSH31, not PUSH32
+  })
+  it('code that is not hex counts nothing', () => {
+    expect(pushWordCount('0x7g', a)).toBe(0)
+    expect(pushWordCount('0x7', a)).toBe(0)
   })
 })
 
@@ -250,8 +340,7 @@ describe('the exceptions list itself', () => {
     expect(next).toBeNull()
     expect(report[0].reasons).toEqual([
       'exception underlyingFeed for cbXRP on chain 8453: no row uses it (dead)',
-      'exception ensSecondaryProxy for cbXRP on chain 8453: no row uses it (dead)',
-      'exception ensSecondaryProxy for SOL on chain 8453: no row uses it (dead)',
+      'exception standardProxyOfSvrEntry for cbXRP on chain 8453: no row uses it (dead)',
     ])
   })
 
@@ -260,19 +349,25 @@ describe('the exceptions list itself', () => {
     expect(applyBatch(i).report[0].reasons).toEqual(['exception category for MORPHO on chain 8453: the row does not use it (dead)'])
   })
 
+  it('THE OLD KIND ensSecondaryProxy IS REFUSED AS UNKNOWN: in round 1\'s own form, and as any entry', () => {
+    expect(problems(i => { Object.assign(exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry'), { kind: 'ensSecondaryProxy', value: 'xrp-usd' }) }))
+      .toEqual(['exception 4 (cbXRP ensSecondaryProxy): kind must be one of category, underlyingFeed, feedDecimals, standardProxyOfSvrEntry'])
+  })
+
   it.each([
-    ['decidedBy is not the owner', (i: ApplyInput) => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').decidedBy = 'architect' }, 'exception 5 (SOL ensSecondaryProxy): decidedBy must be "owner"'],
-    ['no reason', (i: ApplyInput) => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').reason = ' ' }, 'exception 5 (SOL ensSecondaryProxy): reason is empty'],
-    ['a bad date', (i: ApplyInput) => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').decidedOn = '09/12/2026' }, 'exception 5 (SOL ensSecondaryProxy): decidedOn is not YYYY-MM-DD'],
-    ['an unknown kind', (i: ApplyInput) => { (exceptionOf(i, 'SOL', 'ensSecondaryProxy') as { kind: string }).kind = 'svrProxy' }, 'exception 5 (SOL svrProxy): kind must be one of category, underlyingFeed, feedDecimals, ensSecondaryProxy'],
-    ['an extra key', (i: ApplyInput) => { Object.assign(exceptionOf(i, 'SOL', 'ensSecondaryProxy'), { feed: '0x' }) }, 'exception 5 (SOL ensSecondaryProxy): keys must be exactly chain, symbol, token, kind, value, reason, decidedBy, decidedOn, in that order'],
-    ['a token not in EIP-55', (i: ApplyInput) => { const e = exceptionOf(i, 'SOL', 'ensSecondaryProxy'); e.token = e.token.toLowerCase() }, 'exception 5 (SOL ensSecondaryProxy): token is not an EIP-55 address'],
-    ['a chain the config does not have', (i: ApplyInput) => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').chain = 1 }, 'exception 5 (SOL ensSecondaryProxy): chain 1 has no rows in the config'],
+    ['decidedBy is not the owner', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').decidedBy = 'architect' }, 'exception 4 (cbXRP standardProxyOfSvrEntry): decidedBy must be "owner"'],
+    ['no reason', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').reason = ' ' }, 'exception 4 (cbXRP standardProxyOfSvrEntry): reason is empty'],
+    ['a bad date', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').decidedOn = '09/12/2026' }, 'exception 4 (cbXRP standardProxyOfSvrEntry): decidedOn is not YYYY-MM-DD'],
+    ['an unknown kind', (i: ApplyInput) => { (exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry') as { kind: string }).kind = 'svrProxy' }, 'exception 4 (cbXRP svrProxy): kind must be one of category, underlyingFeed, feedDecimals, standardProxyOfSvrEntry'],
+    ['an extra key', (i: ApplyInput) => { Object.assign(exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry'), { feed: '0x' }) }, 'exception 4 (cbXRP standardProxyOfSvrEntry): keys must be exactly chain, symbol, token, kind, value, reason, decidedBy, decidedOn, in that order'],
+    ['a token not in EIP-55', (i: ApplyInput) => { const e = exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry'); e.token = e.token.toLowerCase() }, 'exception 4 (cbXRP standardProxyOfSvrEntry): token is not an EIP-55 address'],
+    ['a chain the config does not have', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').chain = 1 }, 'exception 4 (cbXRP standardProxyOfSvrEntry): chain 1 has no rows in the config'],
     ['a category that needs no exception', (i: ApplyInput) => { exceptionOf(i, 'VVV', 'category').value = 'low' }, 'exception 1 (VVV category): value must be a category other than low or medium'],
     ['feedDecimals other than 18', (i: ApplyInput) => { exceptionOf(i, 'VVV', 'feedDecimals').value = 6 }, 'exception 2 (VVV feedDecimals): value must be 18 (the executor accepts 8 or 18, and 8 needs no exception)'],
     ['an underlyingFeed that is not "ASSET / USD"', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'underlyingFeed').value = 'XRP/USD' }, 'exception 3 (cbXRP underlyingFeed): value must be "ASSET / USD" with ASSET other than the symbol'],
-    ['an ENS name that is not "asset-usd"', (i: ApplyInput) => { exceptionOf(i, 'SOL', 'ensSecondaryProxy').value = 'SOL-USD' }, 'exception 5 (SOL ensSecondaryProxy): value must be a lowercase "asset-usd" ENS name'],
-    ['the same kind twice for one symbol', (i: ApplyInput) => { exceptions(i).push({ ...exceptionOf(i, 'SOL', 'ensSecondaryProxy') }) }, 'exception 6 (SOL ensSecondaryProxy): a second entry of this kind for SOL on chain 8453'],
+    ['a value that is not a directory path', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').value = 'XRP / USD' }, 'exception 4 (cbXRP standardProxyOfSvrEntry): value must be a directory entry path (lowercase words joined by hyphens)'],
+    ['a path with an empty word', (i: ApplyInput) => { exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry').value = 'xrp--usd' }, 'exception 4 (cbXRP standardProxyOfSvrEntry): value must be a directory entry path (lowercase words joined by hyphens)'],
+    ['the same kind twice for one symbol', (i: ApplyInput) => { exceptions(i).push({ ...exceptionOf(i, 'cbXRP', 'standardProxyOfSvrEntry') }) }, 'exception 5 (cbXRP standardProxyOfSvrEntry): a second entry of this kind for cbXRP on chain 8453'],
     ['two tokens for one symbol', (i: ApplyInput) => { exceptionOf(i, 'VVV', 'feedDecimals').token = token(i, 'SOL').address }, 'exception 2 (VVV feedDecimals): names another token than exception 1 for VVV on chain 8453'],
   ])('%s', (_label, mutate, expected) => {
     expect(problems(mutate)).toContain(expected)
@@ -287,7 +382,7 @@ describe('rowExceptionProblems: what lib.ts / plan.ts require of an enabled batc
   const after = applyBatch(input()).next as RegistrationConfig
   const noExceptions = { ...after, exceptions: [] }
 
-  it('the three rows need their exceptions; every other enabled row needs none', () => {
+  it('the two rows need their exceptions; every other enabled row needs none', () => {
     for (const s of BATCH) expect(rowExceptionProblems(rowOf(after, s), 8453, after), s).toEqual([])
     expect(rowExceptionProblems(rowOf(after, 'VVV'), 8453, noExceptions)).toEqual(['tier "new" is not low or medium and no category exception names it', 'feed decimals 18 is not 8 and no feedDecimals exception names it'])
     expect(rowExceptionProblems(rowOf(after, 'cbXRP'), 8453, noExceptions)).toEqual(['feedAsset "XRP" without an underlyingFeed exception "XRP / USD"'])
@@ -296,6 +391,6 @@ describe('rowExceptionProblems: what lib.ts / plan.ts require of an enabled batc
 
   it('an exception counts only for its chain and token', () => {
     expect(rowExceptionProblems(rowOf(after, 'VVV'), 42161, after)).toHaveLength(2)
-    expect(rowExceptionProblems({ ...rowOf(after, 'VVV'), token: rowOf(after, 'SOL').token }, 8453, after)).toHaveLength(2)
+    expect(rowExceptionProblems({ ...rowOf(after, 'VVV'), token: rowOf(after, 'cbXRP').token }, 8453, after)).toHaveLength(2)
   })
 })

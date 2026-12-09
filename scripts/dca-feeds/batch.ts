@@ -11,6 +11,8 @@
  *
  * [feat/dca-feed-batch-2026-12] Named exceptions (the config's `exceptions` list, owner decisions) lift one rule for one symbol on one
  * chain; each used exception is printed on its row. Without one every rule is as strict as before (batch-lib.ts).
+ * [goal 160b] A standardProxyOfSvrEntry row also reads, on both RPCs, `aggregator()` of its Standard proxy and of the entry's SVR
+ * proxy and `eth_getCode` of that aggregator (still read-only).
  *
  * Why stdout and not a file write: the values come from the network, and a redirect makes writing them an explicit,
  * reviewable act (the same choice as scripts/fiat/build-eur-usd-feed.mjs). NEVER redirect straight onto the config:
@@ -46,7 +48,7 @@ if (configText.trim() === '') {
 }
 // Loaded only after the guard above: lib.ts imports the config JSON statically.
 // @ts-expect-error TS5097 - Node's native type stripping requires the .ts extension; tsc is noEmit here
-const { CHAINS, SentinelError, buildContext, readFeedReading, readTokenDecimals } = await import('./lib.ts')
+const { CHAINS, SentinelError, buildContext, readFeedReading, readSvrAggregator, readTokenDecimals } = await import('./lib.ts')
 // @ts-expect-error TS5097 - same
 const { applyBatch, selectBatch, serializeConfig } = await import('./batch-lib.ts')
 // Host and paths live in directory.ts (shared with candidates.ts); nothing from argv reaches the URL.
@@ -74,10 +76,18 @@ const base = { config, chainId: chain.id, symbols, directory, catalog }
 const live: LiveReadings = { now: Math.floor(Date.now() / 1000), feeds: {}, tokenDecimals: {} }
 for (const s of selectBatch(base)) {
   if (!s.candidate) continue
-  const { feed, token, ownFeed } = s.candidate
+  const { feed, token, ownFeed, svrProxy } = s.candidate
   live.feeds[feed.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) => readFeedReading(c, feed)))
   // [feat/dca-feed-batch-2026-12] underlyingFeed: the wrapped token's own feed, read on both RPCs only to compare (never registered).
   if (ownFeed) live.feeds[ownFeed.feed.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) => readFeedReading(c, ownFeed.feed)))
+  // [goal 160b] standardProxyOfSvrEntry: the aggregator behind the Standard proxy and the SVR proxy, and its code, on both RPCs.
+  if (svrProxy) {
+    const reads = await Promise.all(ctx.clients.map((c: unknown) => readSvrAggregator(c, feed, svrProxy)))
+    live.aggregators ??= {}
+    live.codes ??= {}
+    live.aggregators[feed.toLowerCase()] = reads.map((r: any) => ('error' in r ? r : { aggregator: r.aggregator, secondaryAggregator: r.secondaryAggregator, codeHash: r.codeHash }))
+    for (const r of reads) if (!('error' in r)) live.codes[r.codeHash] = r.code
+  }
   live.tokenDecimals[token.toLowerCase()] = await readTokenDecimals(ctx.clients[0], token).catch((e: Error) => ({ error: e.message.split('\n')[0] }))
 }
 

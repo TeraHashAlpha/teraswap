@@ -98,8 +98,9 @@ re-checks everything live, and fills `maxStaleness`, `action: "register"` and `b
 node --no-warnings scripts/dca-feeds/batch.ts --chain base --batch 2026-12 --symbols SYM1,SYM2 > "$TMPDIR/dca-batch.json" \
   && mv "$TMPDIR/dca-batch.json" src/config/dca-feed-registrations.json    # never redirect straight onto the config
 ```
-It creates a missing row from the directory joined to our token catalog (the plain proxy, never an SVR or secondary one unless an
-`ensSecondaryProxy` exception names it; no address is typed) and sets `enabled`, `action: "register"`, `maxStaleness` (§0 rule), `tier` (the
+It creates a missing row from the directory joined to our token catalog (the plain proxy, or under a `standardProxyOfSvrEntry` exception
+the Standard proxy of one named SVR entry; NEVER an address the directory lists as any entry's SVR (secondary) proxy, for every symbol; no
+address is typed) and sets `enabled`, `action: "register"`, `maxStaleness` (§0 rule), `tier` (the
 directory category) and `batch`. It refuses the WHOLE batch (exit 1, nothing on stdout) when any symbol is not low/medium, has a feed whose
 decimals are not 8 (each without its exception, below), is already enabled, is not the directory feed of its own asset (A79 S-2), fails a
 live check on either RPC (description, feed decimals, answer > 0, age ≤ 2× heartbeat and < 86400 s, both RPCs equal, token `decimals()`),
@@ -111,8 +112,14 @@ top-level `exceptions` list, `{ chain, symbol, token, kind, value, reason, decid
 `category` (a directory category other than low/medium, e.g. Base VVV `new`); `feedDecimals` (a feed answering with 18 decimals, the only
 other value the executor accepts; such a feed is never a Limit/TP trigger); `underlyingFeed` (the row registers the feed of the asset a
 wrapped token holds, `"ASSET / USD"`, and carries `feedAsset`; the token's own feed must exist and answer within 2 % of it on both RPCs when
-the batch is built, e.g. Base cbXRP on `XRP / USD`); `ensSecondaryProxy` (the pair has no plain proxy on this chain, and the row takes the
-`secondaryProxyAddress` of the one directory entry whose `secondaryProxyEns` is the pair's canonical ENS name, e.g. Base `sol-usd`). Only the
+the batch is built, e.g. Base cbXRP on `XRP / USD`); `standardProxyOfSvrEntry` (owner decision 2026-12-09, goal 160b: the pair has no
+plain proxy on this chain, and the row takes the PRIMARY `proxyAddress`, Chainlink's "Standard" proxy, of the one directory entry whose
+`path` is the exception's value, an entry that also lists an SVR proxy, e.g. Base cbXRP on `xrp-usd-shared-svr-2`). Through the SVR proxy
+a public round shows only after the aggregator's cutoff (30 s on Base, A119 S-1); through the Standard proxy it shows at once. The tool
+refuses unless, on BOTH RPCs, `aggregator()` of the row's proxy and of the entry's SVR proxy is the same contract and that contract's
+runtime code (`eth_getCode`) pushes the SVR proxy exactly once as an immutable address (the positive control: Chainlink's DualAggregator
+keeps it in `i_secondaryProxy`, which has no getter) and the row's proxy never. Round 1's `ensSecondaryProxy` (the SVR proxy itself) is
+gone: the tool refuses it as an unknown kind. Only the
 owner decides an exception and gives its reason; it is added to the config before **a.** runs, its token copied from the catalog. The tool
 refuses an entry whose token is not the row's, a second entry of one kind, and an entry no row uses; without an entry every rule stays as
 strict as it is, and `plan.ts` / `verify.ts` refuse an enabled row whose tier, decimals or `feedAsset` has no matching entry. The Auditor
@@ -122,7 +129,8 @@ reads every entry, its reason and the behaviour changes the PR's FEEDBACK lists 
 for its label produces it byte for byte: `scripts/dca-feeds/__fixtures__/batch-<label>/` with `meta.json` (`chainId`, `batch`, `date`,
 `symbols`), `config.before.json` (the config **a.** read) and the directory, catalog and live reads of that chain (`directory.base.json`,
 `catalog.base.json`, `live.base.json`). There is no recorder command yet: 2026-11 and 2026-12 were recorded beside their run by a script
-calling `batch.ts`'s own reads (`fetchDirectory`, `readFeedReading`, `readTokenDecimals`), and the committed rows equal their replay.
+calling `batch.ts`'s own reads (`fetchDirectory`, `readFeedReading`, `readTokenDecimals`, and for a `standardProxyOfSvrEntry` row
+`readSvrAggregator`, whose aggregator code goes into `live.base.json` under `codes`), and the committed rows equal their replay.
 
 **b. Same PR, copied from the config and never typed:** the keeper mirror `contracts/order-engine/executor/price-sources.js` (its drift guard
 fails until it equals the enabled rows), the batch pin in `src/lib/chains/chainlink-feeds.test.ts`, and `BASE_SIGNABLE` in
