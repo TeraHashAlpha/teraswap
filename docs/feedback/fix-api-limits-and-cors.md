@@ -1,6 +1,7 @@
 # fix/api-limits-and-cors (goal 144: A85 SEC-6, SEC-13; A110 P-8, P-12; A117 swap body) **Auditor required** (rate limits, CORS, an auth gate on /api/v1)
 
-Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one section per commit.
+Base: origin/main `6b48d036` (PR #764); origin/main `79ed6657` (PR #766, no overlapping files) merged before the verify.
+Spec: `goals/144-details.md`, one section per commit (§6 committed before §4, which waited on the measurement).
 
 ## Checklist
 - [x] §1 every public route has a per-client limit (SEC-6) + sweep test
@@ -9,8 +10,8 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 - [x] §4 limits from measured use (browser rig, v1 + v2), budget test
 - [x] §5 CORS: exact origins (SEC-13, P-8)
 - [x] §6 /api/swap: bodySizeGuard at the top of POST (A117)
-- [ ] mutants: one route's limiter removed; the wallet key restored; a *.vercel.app origin echoed in production
-- [ ] one verify (`agent-verify.sh --codeql`, Node 22, load < 10), push, compare link
+- [x] mutants: one route's limiter removed; the wallet key restored; a *.vercel.app origin echoed in production
+- [x] one verify (`agent-verify.sh --codeql`, Node 22, load < 10), push, compare link
 
 ## Findings confirmed on origin/main 6b48d036 (before any change)
 - SEC-6, never limited: orders/stats, stats, analytics, orders GET, orders/[id] GET and PATCH, orders/[id]/executions, monitor/status,
@@ -92,6 +93,31 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
   with 50 live DCA positions on screen the client asks it 50 times a minute per tab (rig `v1-positions-live108`, 100 for two tabs).
   The rig answered that route in the browser, so the 429s were not observed; a wallet with more than 5 positions on screen
   is refused today. Not changed here (existing limit); for the owner.
+
+## Further reads (beyond the goal's list)
+useOrderEngine.ts, order-engine/{supabase,order-ceilings,read-auth,config,executions-client}.ts, useOrderExecutions.ts, DCAPanel/DCADashboard,
+v2 dca/orders lists, status/page.tsx, body-limit.ts, auth.ts, kill-switch, monitor/keepers, workers/monitor-tick-cron, monitoring-watchdog.yml,
+daily-health-report.yml, the e2e rigs reused (live-order-fills, third-party-hosts), Cloudflare's HTTP-headers page (Worker subrequest IP).
+
+## Evidence (goal 144)
+1. Each new test fails on origin/main (its files put back, run, restored); mutants all killed.
+   - SEC-6 unlimited: `stats/route.ts:14`, `orders/route.ts:1042`, `orders/[id]/route.ts:38,100`, `v1/quote/route.ts:103`, 8 more (table).
+     `route-limits.routes.test.ts` 14 of 14 fail on main; `route-limits.sweep.test.ts` fails on main. Mutant (stats limiter removed): 2 fail.
+   - SEC-6 wallet key: `history/route.ts:68`, `analytics/personal/route.ts:64`, `analytics/export/route.ts:183`. `wallet-bucket.routes.test.ts`
+     6 of 6 fail on main (the victim's own request is a 429). Mutant (history keyed by the wallet again): 4 fail.
+   - P-12: `admin/api-keys/route.ts:82` and 9 more handlers; `monitor/tick/route.ts:42`, `telegram/webhook/route.ts:757` (secret first).
+     `admin-limits.routes.test.ts` 16 of 16 fail on main.
+   - SEC-13 / P-8: `cors.ts:53`, `validation.ts:40`. `cors.test.ts` 7 of 7 fail on main (production echoes `https://evil-project.vercel.app`
+     and `http://localhost:3000`). Mutant (`*.vercel.app` echoed in production): 4 fail.
+   - A117: `swap/route.ts:45`. `swap/route.test.ts`: a 1 MB chunked body with no Content-Length is a 502 on main, a 413 here.
+2. Route table below; peaks and bounds in §4 notes, pinned by `route-limits.budget.test.ts` (6 fail on commit 1's provisional numbers).
+3. monitor/tick: the Cloudflare cron Worker, 1 a minute (plus its manual trigger); a correct secret is never charged (margin unbounded);
+   failed secrets 30 a minute per client on `admin:`.
+4. One verify: `scripts/agent-verify.sh --codeql` on `bdf19773`, `node -v` v22.23.5, load field 2.81: RESULT PASS (suite 12919/0, lint-delta
+   +0/+0, tsc 0, build, v1-css, v1v2-parity 126/0, rpc-budget 36/0, codeql new 0, head 4 = base 4). Compare:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...fix/api-limits-and-cors
+   NOT verified: the platform's VERCEL_ENV / VERCEL_URL / VERCEL_BRANCH_URL values (read by name); the real Worker and Telegram callers
+   against the deployed limits; the rig on a real wallet (its stub signs at once); the portfolio/prices refusal against the server.
 
 ## Route table (generated: `ROUTE_LIMITS_TABLE=<file> npx vitest run src/app/api/route-limits.sweep.test.ts`)
 | route | method | limiter (key) | limit |
