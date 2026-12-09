@@ -6,7 +6,7 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 - [x] §1 every public route has a per-client limit (SEC-6) + sweep test
 - [x] §2 a wallet in the query is not the limiter key (SEC-6)
 - [x] §3 admin and monitor routes limited before the secret (P-12)
-- [ ] §4 limits from measured use (browser rig, v1 + v2), budget test
+- [x] §4 limits from measured use (browser rig, v1 + v2), budget test
 - [x] §5 CORS: exact origins (SEC-13, P-8)
 - [x] §6 /api/swap: bodySizeGuard at the top of POST (A117)
 - [ ] mutants: one route's limiter removed; the wallet key restored; a *.vercel.app origin echoed in production
@@ -74,3 +74,91 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 ## §6 notes
 - `bodySizeGuard(req, MAX_BODY_SIZE)` is the first statement of POST /api/swap (before the halt check and `readJsonObject`), replacing
   the header-only check: same cap (10,000 bytes), same 413 text. Committed before §4, which waits on the orders measurement.
+
+## §4 notes
+- Rig `e2e/api-budget/` (local only): real Chromium, production build of origin/main 79ed6657, wallet stub, real orders/history
+  handlers on the PostgREST shim. 10 scenarios for each of v1 and v2, two tabs, one minute; dca, orders and positions also
+  with 108 live orders.
+  No run saw a 429 from a route that reached the server.
+- Two-tab peaks a minute (new limits): stats 2, analytics 4, spender 2, monitor/status 2, orders GET 19, executions 200 (50
+  DCA positions on screen, the list's 50-row cap), orders/stats, orders/[id] GET and PATCH, health, heartbeat 0 (no caller in
+  the app). Code bounds the rig cannot reach: Cancel All, one PATCH and one list read per live order (36 per chain, 108 on three
+  chains); executions 432 (108 positions created in the same session). Pinned in `route-limits.budget.test.ts`.
+- The measurement moved three provisional numbers of commit 1: orders-read 120 -> 240, order-cancel 30 -> 120, executions
+  120 -> 600 (the budget test fails 6 cases on the provisional numbers).
+- Existing routes (not changed, Do NOT): history 30 vs peak 2, analytics/personal 10 vs 2, analytics/export 5/h (a click).
+  quote 30 vs a two-tab swap peak of 12: 2.5 times.
+- **Finding, pre-existing, outside the diff:** `/api/portfolio/prices` allows 10 a minute per client (`portfolio/prices/route.ts:25`);
+  with 50 live DCA positions on screen the client asks it 50 times a minute per tab (rig `v1-positions-live108`, 100 for two tabs).
+  The rig answered that route in the browser, so the 429s were not observed; a wallet with more than 5 positions on screen
+  is refused today. Not changed here (existing limit); for the owner.
+
+## Route table (generated: `ROUTE_LIMITS_TABLE=<file> npx vitest run src/app/api/route-limits.sweep.test.ts`)
+| route | method | limiter (key) | limit |
+|---|---|---|---|
+| /api/admin/api-keys | DELETE | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/admin/api-keys | GET | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/admin/api-keys | POST | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/admin/dca-freeze | GET | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/admin/dca-freeze | POST | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/admin/kill-switch | POST | exempt: own per-client limit (isRateLimited, 10 a minute per instance) before the secret, pre-existing | |
+| /api/admin/ui-version | POST | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/analytics | GET | limitClient(req, 'analytics') | 60 / 60000 ms (analytics) |
+| /api/analytics/export | GET | checkRateLimitWithin(`analytics-export:${clientIpKey(req)}`, …) | 5 / 60 * 60 * 1000 ms |
+| /api/analytics/personal | GET | checkRateLimitWithin(`analytics-personal:${clientIpKey(req)}`, …) | 10 / 60_000 ms |
+| /api/cow/order-status | GET | cowRateLimitGate(req, 'order-status') | cow-proxy.ts, per path |
+| /api/cow/orders | DELETE | cowRateLimitGate(req, 'orders') | cow-proxy.ts, per path |
+| /api/cow/orders | POST | cowRateLimitGate(req, 'orders') | cow-proxy.ts, per path |
+| /api/cow/quote | POST | cowRateLimitGate(req, 'quote') | cow-proxy.ts, per path |
+| /api/cow/trades | GET | cowRateLimitGate(req, 'trades') | cow-proxy.ts, per path |
+| /api/dca-floor-cap | GET | checkRateLimit(`dca-floor-cap:${clientIp(req)}`, …) | 30 / 60_000 ms |
+| /api/fiat/eur-usd | GET | checkRateLimitWithin(`fiat-eur-usd:${clientIpKey(req)}`, …) | 30 / 60_000 ms |
+| /api/health | GET | limitClient(request, 'health') | 30 / 60000 ms (health) |
+| /api/history | GET | checkRateLimitWithin(`history:${clientIpKey(req)}`, …) | 30 / 60_000 ms |
+| /api/log-activity | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
+| /api/log-activity | POST | checkRateLimitWithin(`log:${clientIp(req)}`, …) | 120 / 60_000 ms |
+| /api/log-event | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
+| /api/log-event | POST | checkRateLimitWithin(`log:${clientIp(req)}`, …) | 120 / 60_000 ms |
+| /api/log-quote | POST | checkRateLimitWithin(`log:${clientIp(req)}`, …) | 120 / 60_000 ms |
+| /api/log-swap | PATCH | checkRateLimitWithin(`log:${clientIp(req)}`, …); checkRateLimitWithin(`log-chainless:${clientIp(req)}`, …); checkRateLimitWithin(key, …) | 120 / 60_000 ms; 6 / 60_000 ms; 60 / 60_000 ms |
+| /api/log-swap | POST | checkRateLimitWithin(`log:${clientIp(req)}`, …); checkRateLimitWithin(key, …) | 120 / 60_000 ms; 60 / 60_000 ms |
+| /api/monitor | GET | limitAdminClient(req, corsHeaders(req)) | 30 / 60000 ms (admin) |
+| /api/monitor | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
+| /api/monitor/alerts | GET | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/monitor/alerts | POST | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/monitor/heartbeat | GET | limitClient(req, 'heartbeat') | 30 / 60000 ms (heartbeat) |
+| /api/monitor/heartbeat/admin | GET | limitAdminClient(req) | 30 / 60000 ms (admin) |
+| /api/monitor/keepers | GET | checkRateLimit(`monitor:${clientIpKey(req)}`, …) | 30 / 60_000 ms |
+| /api/monitor/status | GET | limitClient(req, 'monitor-status') | 30 / 60000 ms (monitor-status) |
+| /api/monitor/tick | POST | refuseFailedSecret(req) | 30 / 60000 ms (admin) |
+| /api/monitor/validate-execution | DELETE | exempt: closed (goal 139): every method a static 404 that takes no argument | |
+| /api/monitor/validate-execution | GET | exempt: closed (goal 139): every method a static 404 that takes no argument | |
+| /api/monitor/validate-execution | HEAD | exempt: closed (goal 139): every method a static 404 that takes no argument | |
+| /api/monitor/validate-execution | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
+| /api/monitor/validate-execution | PATCH | exempt: closed (goal 139): every method a static 404 that takes no argument | |
+| /api/monitor/validate-execution | POST | exempt: closed (goal 139): every method a static 404 that takes no argument | |
+| /api/monitor/validate-execution | PUT | exempt: closed (goal 139): every method a static 404 that takes no argument | |
+| /api/oracle-coverage | GET | checkRateLimit(`oracle:${ip}`, …) | 30 / 60_000 ms |
+| /api/orders | GET | limitClient(req, 'orders-read') | 240 / 60000 ms (orders-read) |
+| /api/orders | POST | checkRateLimitWithin(`orders:${clientIp(req)}`, …) | 10 / 60_000 ms |
+| /api/orders/[id] | GET | limitClient(req, 'order-read') | 60 / 60000 ms (order-read) |
+| /api/orders/[id] | PATCH | limitClient(req, 'order-cancel') | 120 / 60000 ms (order-cancel) |
+| /api/orders/[id]/executions | GET | limitClient(req, 'order-executions') | 600 / 60000 ms (order-executions) |
+| /api/orders/stats | GET | limitClient(req, 'orders-stats') | 60 / 60000 ms (orders-stats) |
+| /api/portfolio/prices | GET | checkRateLimit(`portfolio-prices:${ip}`, …) | 10 / 60_000 ms |
+| /api/portfolio/tokens | GET | checkRateLimit(`portfolio-tokens:${ip}`, …) | 5 / 60_000 ms |
+| /api/price/defillama | GET | checkRateLimit(`defillama-price:${clientIpKey(req)}`, …) | 30 / 60_000 ms |
+| /api/proxy/logo | GET | checkRateLimit(`logo:${clientIpKey(req)}`, …) | 30 / 60_000 ms |
+| /api/quote | GET | checkRateLimitWithin(`quote:${ip}`, …); checkRateLimitWithin(`quote-split:${ip}`, …) | 30 / 60_000 ms; 66 / 60_000 ms |
+| /api/quote | POST | checkRateLimitWithin(`quote:${postIp}`, …) | 30 / 60_000 ms |
+| /api/rpc | POST | checkRateLimitWithin(`rpc:${ip}`, …) | 300 / 60_000 ms |
+| /api/spender | GET | limitClient(req, 'spender') | 60 / 60000 ms (spender) |
+| /api/stats | GET | limitClient(req, 'stats') | 60 / 60000 ms (stats) |
+| /api/swap | POST | checkRateLimit(`swap:${ip}`, …) | 20 / 60_000 ms |
+| /api/swap-price-tier | GET | checkRateLimit(`swap-price-tier:${clientIpKey(req)}`, …) | 30 / 60_000 ms |
+| /api/telegram/webhook | POST | refuseFailedSecret(req); refuseFailedSecret(req) | 30 / 60000 ms (admin) |
+| /api/token-logo | GET | checkRateLimit(`token-logo:${clientIpKey(req)}`, …) | 300 / 60_000 ms |
+| /api/v1/quote | GET | verifyApiKeyLimited(req) | 30 / 60000 ms (v1-failed-key) |
+| /api/v1/quote | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
+| /api/v1/swap | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
+| /api/v1/swap | POST | verifyApiKeyLimited(req) | 30 / 60000 ms (v1-failed-key) |

@@ -8,7 +8,8 @@
  *
  * The numbers. Each limit is at least 3 times the official client's peak for that route, measured with two tabs of one
  * browser (one bucket) in e2e/api-budget (v1 and v2: landing, swap at 10,000 USD, portfolio, DCA, orders, history, analytics,
- * the status page, and a tour through every tab). The owner's rule after the incident of 27 Nov: normal use never sees a
+ * the status page, the DCA positions with 1 and 108 live orders, and a tour through every tab), and at least the legitimate
+ * burst the code allows where the one-minute rig cannot reach it (a Cancel All; positions created in the same session). The owner's rule after the incident of 27 Nov: normal use never sees a
  * 429. src/app/api/route-limits.budget.test.ts pins every number against those peaks (MEASURED_PEAKS_PER_MINUTE there).
  *
  * Secret-gated routes (P-12): one shared `admin:` bucket, 30 a minute, checked BEFORE the secret. Two callers are platforms
@@ -39,14 +40,14 @@ export const ROUTE_LIMITS = {
   analytics: perMinute(60),
   /** GET /api/orders/stats */
   'orders-stats': perMinute(60),
-  /** GET /api/orders (the wallet's list, and the by-hash poll every 10 s per tab) */
-  'orders-read': perMinute(120),
+  /** GET /api/orders (the wallet's list, the by-hash poll every 10 s per tab, and one list read per order a Cancel All cancels) */
+  'orders-read': perMinute(240),
   /** GET /api/orders/:id */
   'order-read': perMinute(60),
-  /** PATCH /api/orders/:id (a cancel: one wallet signature each) */
-  'order-cancel': perMinute(30),
-  /** GET /api/orders/:id/executions */
-  'order-executions': perMinute(120),
+  /** PATCH /api/orders/:id (a cancel: one wallet signature each; Cancel All sends one per live order of the chain, up to 36) */
+  'order-cancel': perMinute(120),
+  /** GET /api/orders/:id/executions (every DCA position on screen asks for its fills on mount and every 30 s) */
+  'order-executions': perMinute(600),
   /** GET /api/monitor/status (the public status page polls it every 60 s) */
   'monitor-status': perMinute(30),
   /** GET /api/monitor/heartbeat (the GitHub watchdog reads it every 5 minutes) */

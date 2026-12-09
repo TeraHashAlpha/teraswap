@@ -14,9 +14,9 @@
  * limit, isRateLimited, before the secret; pre-existing).
  *
  * The sweep first proves it can see what it looks for, on planted sources, so an empty result is not a blind one.
- * ROUTE_LIMITS_TABLE=1 prints the route table (route, method, limiter call) for the branch's FEEDBACK.
+ * ROUTE_LIMITS_TABLE=<file> writes the route table (route, method, limiter call) there, for the branch's FEEDBACK.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
@@ -56,6 +56,10 @@ export interface Handler {
   method: string
   /** Every limiter call reached, as written (`limitClient(req, 'stats')`, `checkRateLimit(\`history:${wallet}\`, …)`). */
   limiters: string[]
+  /** A raw limiter's limit and window arguments, as written (`HISTORY_RATE_LIMIT.limit, HISTORY_RATE_LIMIT.windowMs`), for the table. */
+  rawLimits: string[]
+  /** The source file's text (the table resolves a constant named in `rawLimits` there). */
+  source: ts.SourceFile
   /** At least one of them keys by client. */
   clientLimited: boolean
   /** Names of every function called in the reached code. */
@@ -109,6 +113,7 @@ export function sweepSource(file: string, src: string): Handler[] {
     }
     walk(node)
     const limiters: string[] = []
+    const rawLimits: string[] = []
     let clientLimited = false
     for (const c of calls) {
       const name = calleeName(c)
@@ -118,11 +123,12 @@ export function sweepSource(file: string, src: string): Handler[] {
       } else if (RAW_LIMITERS.has(name)) {
         const key = c.arguments[0]?.getText(sf) ?? ''
         limiters.push(`${name}(${key}, …)`)
+        rawLimits.push(c.arguments.slice(1, 3).map((a) => a.getText(sf)).join(', '))
         if (perClient(key)) clientLimited = true
       }
     }
     const params = ts.isFunctionLike(node) ? node.parameters.length : -1
-    return { file, method, limiters, clientLimited, calls: new Set(calls.map(calleeName)), awaits, params }
+    return { file, method, limiters, rawLimits, source: sf, clientLimited, calls: new Set(calls.map(calleeName)), awaits, params }
   })
 }
 
@@ -191,10 +197,51 @@ describe('every API route handler is limited per client (A85 SEC-6, A110 P-12)',
     expect(broken).toEqual([])
   })
 
-  it.runIf(process.env.ROUTE_LIMITS_TABLE === '1')('prints the route table', () => {
-    for (const h of handlers) {
-      const exempt = EXEMPT.find((e) => e.match(h) && !h.clientLimited)
-      console.log(`| /api/${path.dirname(h.file)} | ${h.method} | ${exempt ? `exempt: ${exempt.reason}` : h.limiters.join('; ')} |`)
+  it.runIf(!!process.env.ROUTE_LIMITS_TABLE)('writes the route table', async () => {
+    const { ROUTE_LIMITS } = await import('@/lib/route-limits')
+    const kvLimiter = ts.createSourceFile('kv-rate-limiter.ts', readFileSync(path.join(process.cwd(), 'src/lib/kv-rate-limiter.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
+    /** `{ limit: 30, windowMs: 60_000 }` property `prop` of the constant `name` in `sf`, as written. */
+    const constProp = (sf: ts.SourceFile, name: string, prop: string): string | undefined => {
+      let found: string | undefined
+      const visit = (n: ts.Node): void => {
+        if (ts.isVariableDeclaration(n) && n.name.getText(sf) === name && n.initializer) {
+          let init: ts.Expression = n.initializer
+          while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init)) init = init.expression
+          if (ts.isObjectLiteralExpression(init)) {
+            for (const p of init.properties) if (ts.isPropertyAssignment(p) && p.name.getText(sf) === prop) found = p.initializer.getText(sf)
+          }
+        } else ts.forEachChild(n, visit)
+      }
+      visit(sf)
+      return found
     }
+    const resolve = (text: string, sf: ts.SourceFile) => {
+      const m = /^([A-Za-z_$][\w$]*)\.(limit|windowMs)$/.exec(text.trim())
+      return m ? constProp(sf, m[1], m[2]) ?? constProp(kvLimiter, m[1], m[2]) ?? text : text
+    }
+    const HELPER_BUCKET: Record<string, string> = { limitAdminClient: 'admin', refuseFailedSecret: 'admin', verifyApiKeyLimited: 'v1-failed-key' }
+    const limitOf = (h: Handler): string => {
+      const out = new Set<string>()
+      for (const l of h.limiters) {
+        const helper = /^(\w+)\(/.exec(l)?.[1] ?? ''
+        const bucket = helper === 'limitClient' ? /'([\w-]+)'/.exec(l)?.[1] : HELPER_BUCKET[helper]
+        if (bucket && bucket in ROUTE_LIMITS) {
+          const cfg = ROUTE_LIMITS[bucket as keyof typeof ROUTE_LIMITS]
+          out.add(`${cfg.limit} / ${cfg.windowMs} ms (${bucket})`)
+        } else if (helper === 'cowRateLimitGate') out.add('cow-proxy.ts, per path')
+      }
+      for (const raw of h.rawLimits) {
+        const [limit, windowMs] = raw.split(',').map((t) => resolve(t, h.source))
+        out.add(`${limit} / ${windowMs} ms`)
+      }
+      return [...out].join('; ')
+    }
+    const rows = handlers.map((h) => {
+      const exempt = EXEMPT.find((e) => e.match(h) && !h.clientLimited)
+      return exempt
+        ? `| /api/${path.dirname(h.file)} | ${h.method} | exempt: ${exempt.reason} | |`
+        : `| /api/${path.dirname(h.file)} | ${h.method} | ${h.limiters.join('; ')} | ${limitOf(h)} |`
+    })
+    writeFileSync(process.env.ROUTE_LIMITS_TABLE!, `| route | method | limiter (key) | limit |\n|---|---|---|---|\n${rows.sort().join('\n')}\n`)
   })
 })

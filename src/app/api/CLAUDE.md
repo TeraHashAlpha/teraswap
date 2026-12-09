@@ -17,6 +17,10 @@ everything below is `src/app/api/rpc/route.ts`; its header (`:13-56`) says why e
 - Every KV/Redis wait in a request path has a deadline: `checkRateLimitWithin`, or `withTimeout` (`src/lib/adapters/shared`) as the quote
   route's kill-switch read does. Pinned for quote by `src/app/api/quote/route.hung-kv.test.ts` and `route.limiter.test.ts`.
 - Cost per JSON-RPC call, not per HTTP request: `rpcRateLimitUnits` (`rpc/route.ts:103-108`, `rpc/route.rate-units.test.ts`).
+- Every route handler has a per-client limit (goal 144): `limitClient(req, name)` (`src/lib/route-limits.ts`, numbers in `ROUTE_LIMITS`), first
+  in the handler and keyed by `clientIpKey(req)`, never by a wallet or other value the caller names; admin and monitor routes `limitAdminClient`
+  before the secret. `route-limits.sweep.test.ts` fails on a handler without one; a new limit needs its measured peak in
+  `route-limits.budget.test.ts` (limit at least 3 times the official client's two-tab peak, rig `e2e/api-budget/`).
 
 ## Keys and logs
 - A per-client bucket name comes from `clientIpKey(req)` (`src/lib/client-ip-key.ts:115-117`) or `clientIp(req)`, which returns the same hash
