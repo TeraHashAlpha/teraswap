@@ -167,6 +167,10 @@ export function makeBasket(
       price_feed: ZERO_ADDRESS,
       amount_in: amounts[i].toString(),
       expiry,
+      // A placeholder no production row could hold (A118; goal 158b: left as it is): the API stores an order only when
+      // its signature recovers to the row's wallet over the signed fields (src/app/api/orders/route.ts,
+      // recoverTypedDataAddress), and a fixed 0x22... does not. The fake chain never checks it (it answers by nonce);
+      // the fork test, whose V3 executor does, signs each leg itself (basket-fork.test.mjs).
       signature: `0x${"22".repeat(64)}1c`,
       order_hash: v3OrderHash(orderData),
       consecutive_failures: 0,
