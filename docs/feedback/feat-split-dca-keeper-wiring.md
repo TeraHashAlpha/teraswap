@@ -183,7 +183,7 @@ Tables in the evidence file under "Round 2".
       `baskets=N decided=N picks=N blocked=N held=N basket_read_errors=N` (`baskets=N?` after a failed read); /health;
       alert `basket-read-failing` after 10 cycles in a row; the log names the failure's kind and HTTP status; runbook.
 - [x] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
-- [ ] Commit 4. S-2: runbook rules (stop, roll back, stale stamp); `BASKET_CHAINS` (default 8453).
+- [x] Commit 4. S-2: runbook rules (stop, roll back, stale stamp); `BASKET_CHAINS` (default 8453).
 - [ ] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
 - [ ] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
       against origin/main; the capability table measured; the five named mutants.
@@ -279,3 +279,29 @@ Tables in the evidence file under "Round 2".
   that pass pin what round 1 already did right: nothing with the tables missing, the upsert's columns.
 - Commit 3. Mutants C2 (the refresh removed), C3a (the shutdown not given `stop()`), C3b (`stop()` writes nothing): 3 of 3
   KILLED.
+- Commit 4 (S-2). Runbook § 11 "Stopping or rolling back a keeper while baskets are alive": three rules. (1) The API's
+  flag `BASKET_DCA_ENABLED` (SPEC §6's name) off first, before a stop over 5 minutes or a rollback, when the API ships.
+  (2) NEVER a keeper built before PR #766 on a chain with an `active` basket or a leg whose signed expiry is in the
+  future, with the read-only count written out (one SELECT: `active_baskets`, `legs_not_expired`; both must be 0). The
+  count is literal to the rule: a leg counts by its signed `expiry` whatever its row status, so after a completed basket
+  the count stays above 0 until the legs expire (at most 90 days); that is the rule as written, the conservative side.
+  (3) A stamp 5 minutes old or more: what it means, what to look at, never set by hand. Each pinned by
+  `runbook-basket-section.test.mjs` to the spec's text, the migration's and schema.sql's columns (and that `expiry` is
+  unix seconds), the 90 days of `basket-db.js`, and the keeper's own log lines.
+- Commit 4. `BASKET_CHAINS` (keeper env, comma-separated chain ids, default `8453`): `basket-capability.js`
+  readBasketChains. Unset: the default, silently. Set to anything that is not such a list (empty, a word, 0, a
+  negative, an empty item, more than 10 digits): the default, and one boot line `baskets: WARNING BASKET_CHAINS is not
+  a comma-separated list of chain ids: the default (8453) applies`; the value itself is never logged. Only said when
+  the basket code runs (tables not missing), so S-5's one line stays one.
+- Commit 4. Off the list with the tables present: `basket_capable=false (chain N is not in BASKET_CHAINS (...))`, and the
+  step reads the baskets (their legs stay held) but decides none: each is blocked with the new wiring reason
+  `chain_not_listed` (`basket-wiring.js` WIRING_REASONS; the step's `chainListed`, default true, so every other caller
+  is unchanged), exactly as `no_v3_executor` is handled: no per-basket line, /health `lastBlocked`, the `basket-blocked`
+  alert after 3 ticks. The coordinator, the selection module and the execution path are untouched.
+- Commit 4. CHANGED EXPECTATION (`basket-visibility.test.mjs`, `basket-capability-keeper.test.mjs`): THE `true` LINE ALSO
+  SAYS `the chain is in BASKET_CHAINS` (now one of the conditions).
+- Commit 4. Tests: the keeper on Base with `BASKET_CHAINS=1, 42161` (false at boot with the reason; the basket read and
+  blocked `chain_not_listed`; nothing decided; no leg fill while every leg is ready on the chain; the ordinary order
+  fills; false not refreshed); unset, `8453`, ` 42161 , 8453 ` (true); seven unparseable values (true by the default,
+  one warning, the value not echoed); the parser's own table. Mutants C4a (the list ignored: capable everywhere) and C4b
+  (the step not told: an unlisted chain decides while it says false): 2 of 2 KILLED.

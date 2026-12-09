@@ -69,7 +69,8 @@ describe("D.1: basket_capable at boot", () => {
     const { world } = await worldWith()
     assert.deepEqual(capabilityWrites(world).map((w) => [w.search.replace(/^\?/, "").split("&")[0], w.body.basket_capable]), [["chain_id=eq.8453", true]])
     assert.equal(world.db.tables.keeper_runtime_config[0].basket_capable, true)
-    assert.ok(world.logs.some((l) => l.includes("baskets: basket_capable=true on chain 8453 (a V3 executor is configured, both basket tables answered, the coordinator's self-check passed)")))
+    // [goal 158b §4] CHANGED EXPECTATION: THE REASON ALSO SAYS `the chain is in BASKET_CHAINS` (a condition since round 2)
+    assert.ok(world.logs.some((l) => l.includes("baskets: basket_capable=true on chain 8453 (a V3 executor is configured, both basket tables answered, the coordinator's self-check passed, the chain is in BASKET_CHAINS)")))
   })
 
   test("the self-check fails (executor.js loaded with a double of its one self-check import): basket_capable=false is published, with the reason", async () => {

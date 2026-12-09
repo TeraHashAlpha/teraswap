@@ -106,7 +106,8 @@ describe("158b §3: the capability table, row by row, through the shipped keeper
       if (k === 3) world.db.fail = () => null
     })
     assert.deepEqual(capWrites(world), [[true, iso(at[3])]])
-    assert.ok(world.logs.some((l) => l.endsWith("baskets: basket_capable=true on chain 8453 (a V3 executor is configured, both basket tables answered, the coordinator's self-check passed)")))
+    // [goal 158b §4] CHANGED EXPECTATION: THE REASON ALSO SAYS `the chain is in BASKET_CHAINS`
+    assert.ok(world.logs.some((l) => l.endsWith("baskets: basket_capable=true on chain 8453 (a V3 executor is configured, both basket tables answered, the coordinator's self-check passed, the chain is in BASKET_CHAINS)")))
     assert.deepEqual([world.mod.stats.baskets.capable, world.mod.stats.baskets.capableAt], [true, iso(at[3])])
   })
 
@@ -271,5 +272,44 @@ describe("158b §3: the boot's no_price_fill_cap_usd upsert never touches the tw
     assert.equal(sent[0].path, "keeper_runtime_config?on_conflict=chain_id")
     assert.match(sent[0].init.headers.Prefer, /resolution=merge-duplicates/)
     assert.deepEqual(Object.keys(JSON.parse(sent[0].init.body)).sort(), ["chain_id", "keeper_version", "no_price_fill_cap_usd", "updated_at"])
+  })
+})
+
+// [goal 158b §4, audit A118 S-2] The chain list: capable only on a chain in BASKET_CHAINS (default 8453). Elsewhere, with
+// the tables present: false, no basket decided, the legs held; ordinary orders as always.
+describe("158b §4: BASKET_CHAINS, through the shipped keeper on Base (8453)", () => {
+  test("this chain not in the list: false at boot with the reason; the basket is read and blocked chain_not_listed, nothing decided, no leg runs; the ordinary order runs; false is not refreshed", async () => {
+    const { world, t0, basket } = await worldWith({ extraVars: { BASKET_CHAINS: "1, 42161" } })
+    assert.deepEqual(capWrites(world), [[false, iso(t0)]])
+    assert.ok(world.logs.some((l) => l.endsWith("baskets: basket_capable=false on chain 8453 (chain 8453 is not in BASKET_CHAINS (1,42161))")), world.logs.join("\n"))
+    for (const row of world.db.tables.orders) world.chain.set(row, { ready: true })
+    await cycles(world, 6)
+    const legNonces = new Set(basket.legs.map((l) => String(l.order_data.nonce)))
+    const filled = world.chain.fills.map((f) => String(f.nonce))
+    assert.deepEqual(filled.filter((n) => legNonces.has(n)), [], "no leg ran")
+    assert.ok(filled.length >= 1, "the ordinary order ran")
+    assert.deepEqual(world.db.tables.basket_ticks, [], "nothing decided")
+    const b = world.mod.stats.baskets
+    assert.deepEqual([b.tables, b.capable, b.baskets, b.decided, b.blocked], ["present", false, 1, 0, 1])
+    assert.deepEqual(b.lastBlocked.map((e) => e.reason), ["chain_not_listed"])
+    assert.deepEqual(capWrites(world), [[false, iso(t0)]])
+  })
+
+  test("the default (unset) and a list that names it: true", async () => {
+    for (const extraVars of [{}, { BASKET_CHAINS: "8453" }, { BASKET_CHAINS: " 42161 , 8453 " }]) {
+      const { world, t0 } = await worldWith({ extraVars })
+      assert.deepEqual(capWrites(world), [[true, iso(t0)]], JSON.stringify(extraVars))
+      assert.ok(!world.logs.some((l) => l.includes("WARNING BASKET_CHAINS")))
+    }
+  })
+
+  test("a value that is not a list of chain ids: the default applies (Base: true), and the boot says so without echoing it", async () => {
+    for (const raw of ["", "base", "8453,", "8453;1", "0", "-8453", "8453,abc"]) {
+      const { world, t0 } = await worldWith({ extraVars: { BASKET_CHAINS: raw } })
+      assert.deepEqual(capWrites(world), [[true, iso(t0)]], JSON.stringify(raw))
+      const warn = world.logs.filter((l) => l.includes("baskets: WARNING BASKET_CHAINS is not a comma-separated list of chain ids: the default (8453) applies"))
+      assert.equal(warn.length, 1, JSON.stringify(raw))
+      if (raw.length > 1) assert.ok(!warn[0].includes(raw), "the value is not echoed")
+    }
   })
 })

@@ -23,6 +23,11 @@
 //
 // The conditions (a V3 executor, the coordinator's self-check, the chain list) are the keeper's, given at boot. Pure:
 // the writer, the tables, the failing-cycle count, the log and the clock are injected.
+//
+// [goal 158b §4] The chain list: the keeper is capable only on a chain in BASKET_CHAINS (comma-separated chain ids;
+// default 8453: SPEC §1 puts phase 1 on Base, Arbitrum out). Anything unparseable means the default, and the boot says
+// so. On another chain with the tables present it writes false and decides no basket (chain_not_listed); the legs there
+// are held as everywhere (basket-legs.js rule 1).
 
 import { BASKET_READ_FAILING_CYCLES } from "./basket-wiring.js"
 
@@ -32,6 +37,25 @@ export const CAPABLE_FRESH_MS = 5 * 60_000
 export const CAPABILITY_REFRESH_MS = 60_000
 /** The shutdown's write has this long; the process exits then whatever the write did. */
 export const CAPABILITY_STOP_LIMIT_MS = 2_000
+/** [goal 158b §4] Phase 1 (SPEC §1): Base only. */
+export const BASKET_CHAINS_DEFAULT = Object.freeze([8453])
+
+/**
+ * [goal 158b §4] BASKET_CHAINS: comma-separated chain ids (spaces around a comma allowed). Unset: the default. Set to
+ * anything else that is not such a list (empty, a word, 0, a negative, an empty item): the default, and `problem` says
+ * so (the keeper logs it at boot). The value itself is never echoed.
+ * @param {string|undefined|null} raw
+ * @returns {{ chains: number[], problem: string|null }}
+ */
+export function readBasketChains(raw) {
+  const fallback = { chains: [...BASKET_CHAINS_DEFAULT], problem: null }
+  if (raw === undefined || raw === null) return fallback
+  const parts = String(raw).split(",").map((part) => part.trim())
+  if (!parts.every((part) => /^[1-9][0-9]{0,9}$/.test(part))) {
+    return { ...fallback, problem: `BASKET_CHAINS is not a comma-separated list of chain ids: the default (${BASKET_CHAINS_DEFAULT.join(",")}) applies` }
+  }
+  return { chains: [...new Set(parts.map(Number))], problem: null }
+}
 
 /**
  * @param {{
@@ -66,7 +90,7 @@ export function createBasketCapability({ db, tables, failingCycles, chainId, log
     if (unmet.length > 0) return { capable: false, because: unmet.join("; ") }
     const failing = failingCycles()
     if (failing >= BASKET_READ_FAILING_CYCLES) return { capable: false, because: `the basket read failed in ${failing} cycles in a row` }
-    return { capable: true, because: "a V3 executor is configured, both basket tables answered, the coordinator's self-check passed" }
+    return { capable: true, because: "a V3 executor is configured, both basket tables answered, the coordinator's self-check passed, the chain is in BASKET_CHAINS" }
   }
 
   /** THE write (one function: both columns). Never throws. */

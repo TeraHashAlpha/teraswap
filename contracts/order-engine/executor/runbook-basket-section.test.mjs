@@ -5,12 +5,13 @@
 //
 // Run: node --test contracts/order-engine/executor/runbook-basket-section.test.mjs
 
-import { test } from "node:test"
+import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, BASKET_READ_TIMEOUT_MS, LEG_HASHES_PER_REQUEST } from "./basket-db.js"
-import { BASKET_READ_FAILING_CYCLES, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT } from "./basket-wiring.js"
+import { BASKET_READ_FAILING_CYCLES, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
+import { BASKET_CHAINS_DEFAULT, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
 import { emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
 
@@ -126,4 +127,72 @@ test("[158b §2] the failure lines, the drift line, the failure kinds and the al
   assert.deepEqual(kinds, ["bad-answer", "column-drift", "error", "http", "missing-table", "timeout", "transport"])
   for (const kind of kinds) assert.ok(s.includes(`\`${kind}\``), `§ 11 does not name the failure kind ${kind}`)
   assert.ok(s.includes(`failed in ${BASKET_READ_FAILING_CYCLES} cycles in a row`))
+})
+
+// [goal 158b §4, audit A118 S-2] The rules for stopping and rolling back a keeper with baskets alive, and the chain list,
+// as an operator can follow them: each pinned to the spec, the schema and the keeper.
+describe("[158b §4] stopping or rolling back a keeper while baskets are alive; the chain list", () => {
+  const rules = () => {
+    const s = section11()
+    const from = s.indexOf("### Stopping or rolling back a keeper while baskets are alive")
+    assert.ok(from >= 0, "§ 11 has no rules for stopping and rolling back")
+    return s.slice(from, s.indexOf("\n### ", from + 5))
+  }
+
+  test("rule 1: the API's basket flag off first, named as the spec names it, for a stop over 5 minutes or a rollback", () => {
+    const r = rules()
+    const spec = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf-8")
+    assert.ok(spec.includes("a server flag `BASKET_DCA_ENABLED` (503 otherwise)"), "the spec's flag")
+    assert.ok(r.includes("1. **Before stopping a chain's keeper for more than 5 minutes, or rolling it back: turn the API's basket flag off first**,\n   `BASKET_DCA_ENABLED`"))
+    assert.ok(r.includes("when the API ships"))
+    assert.equal(CAPABLE_FRESH_MS, 5 * 60_000, "the 5 minutes of the rules are the readers' rule")
+  })
+
+  test("rule 2: NEVER an older keeper with an active basket or a live leg; the count is read-only and names real columns", () => {
+    const r = rules()
+    assert.ok(r.includes("2. **NEVER run a keeper version older than this wiring (built before PR #766) on a chain that has a basket with status\n   `active` or a leg whose signed expiry is in the future**"))
+    const sql = r.slice(r.indexOf("```sql\n") + 7, r.indexOf("```", r.indexOf("```sql\n") + 7))
+    assert.ok(sql.trim().startsWith("SELECT"), sql)
+    assert.ok(!/\b(INSERT|UPDATE|DELETE|ALTER|DROP|CREATE|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO)\b/i.test(sql), "read-only")
+    assert.equal((sql.match(/;/g) ?? []).length, 1, "one statement")
+    // the tables and columns it names exist (the migration for baskets and orders.basket_id, schema.sql for orders)
+    const migration = readFileSync(new URL("../../../supabase/migrations/20261116120000_baskets_split_dca.sql", import.meta.url), "utf-8")
+    const schema = readFileSync(new URL("../schema.sql", import.meta.url), "utf-8")
+    const table = (text, name) => text.slice(text.indexOf(`CREATE TABLE IF NOT EXISTS ${name} (`), text.indexOf("\n);", text.indexOf(`CREATE TABLE IF NOT EXISTS ${name} (`)))
+    const baskets = table(migration, "baskets")
+    for (const column of ["chain_id", "status"]) assert.match(baskets, new RegExp(`^\\s+${column}\\s`, "m"), `baskets.${column}`)
+    assert.ok(baskets.includes("CHECK (status IN ('active', 'completed', 'expired', 'cancelled'))"), "'active' is a basket status")
+    const orders = table(schema, "orders")
+    for (const column of ["chain_id", "expiry"]) assert.match(orders, new RegExp(`^\\s+${column}\\s`, "m"), `orders.${column}`)
+    assert.match(orders, /^\s+expiry\s+BIGINT NOT NULL,\s+-- Unix timestamp/m, "expiry is unix seconds: compared with extract(epoch FROM now())")
+    assert.ok(migration.includes("ALTER TABLE orders ADD COLUMN IF NOT EXISTS basket_id"))
+    assert.ok(sql.includes("FROM baskets WHERE chain_id = 8453 AND status = 'active'"))
+    assert.ok(sql.includes("FROM orders WHERE chain_id = 8453 AND basket_id IS NOT NULL\n        AND expiry > extract(epoch FROM now())::bigint"))
+    // the 90 days are the owner's (basket-db.js: legs live at most 90 days after creation)
+    const db = readFileSync(new URL("./basket-db.js", import.meta.url), "utf-8")
+    assert.ok(db.includes("a basket's legs can be live until their signed expiry, at most 90 days after creation"))
+    assert.ok(r.includes("at most 90 days after its basket was created"))
+  })
+
+  test("rule 3: a stamp 5 minutes old or more, what it means and what to look at (the lines named are the keeper's)", () => {
+    const r = rules()
+    assert.ok(r.includes("3. **`basket_capable_at` 5 minutes old or more (with `basket_capable` true): that chain's keeper is not refreshing.**"))
+    assert.ok(r.includes("do not set the columns by hand"))
+    assert.ok(r.includes("`baskets: basket_capable=... NOT stored on chain N (...)`"))
+    assert.ok(CAPABILITY.includes("baskets: basket_capable=${capable} NOT stored on chain ${chainId} ("))
+    assert.ok(r.includes("`stats.baskets.capable`, `capableAt`") && EXECUTOR.includes("capableAt: basketCapability.storedAt"))
+  })
+
+  test("the chain list: the variable, its default, the warning, the reason codes are the keeper's", () => {
+    const s = section11()
+    assert.deepEqual(BASKET_CHAINS_DEFAULT, [8453])
+    assert.ok(s.includes("`BASKET_CHAINS` (keeper env: comma-separated chain ids; default `8453`,"))
+    assert.ok(EXECUTOR.includes("readBasketChains(process.env.BASKET_CHAINS)"))
+    const warning = readBasketChains("x").problem
+    assert.ok(s.replace(/\n/g, " ").includes(`\`baskets: WARNING ${warning}\``), "the warning, as the keeper writes it")
+    assert.ok(EXECUTOR.includes("log(`  baskets: WARNING ${BASKET_CHAINS.problem}`)"))
+    assert.ok(s.includes("`chain N is not in BASKET_CHAINS (...)`") && EXECUTOR.includes("why.push(`chain ${CHAIN_ID} is not in BASKET_CHAINS ("))
+    // every reason code of the wiring is named in § 11
+    for (const code of Object.values(WIRING_REASONS)) assert.ok(s.includes(`\`${code}\``), `§ 11 does not name ${code}`)
+  })
 })

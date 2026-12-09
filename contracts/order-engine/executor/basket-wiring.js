@@ -127,6 +127,8 @@ export const WIRING_REASONS = Object.freeze({
   PICK_LEG_COMPLETE: "pick_leg_complete",
   DB_TROUBLE: "db_trouble_this_cycle",
   NO_V3_EXECUTOR: "no_v3_executor",
+  /** [goal 158b §4] this chain is not in the keeper's BASKET_CHAINS: no basket is decided here (its legs stay held) */
+  CHAIN_NOT_LISTED: "chain_not_listed",
 })
 
 const shortId = (id) => String(id).slice(0, 8)
@@ -213,8 +215,10 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
    * @param {(tokens: string[]) => Function} c.priceResolverFor a resolvePrice for this cycle (basket-prices.js)
    * @param {boolean} c.canDecide  false when no V3 executor is configured: the baskets are still read (their legs stay
    *   out of the ordinary path) but none is decided (no_v3_executor, fail closed)
+   * @param {boolean} [c.chainListed] [goal 158b §4] false when this chain is not in BASKET_CHAINS: the same, with
+   *   chain_not_listed
    */
-  async function run({ nowMs, executingIds, reconcileIds, bootHeldIds, batchIds = [], priceResolverFor, canDecide }) {
+  async function run({ nowMs, executingIds, reconcileIds, bootHeldIds, batchIds = [], priceResolverFor, canDecide, chainListed = true }) {
     cycle++
     if (!tables.active()) return answer()
     const out = answer()
@@ -272,10 +276,14 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       out.readOk = true
       return settle(out, null)
     }
-    if (canDecide !== true) {
+    if (canDecide !== true || chainListed !== true) {
       out.readOk = true
       out.stats.blocked = active.length
-      for (const b of active) out.outcomes.push({ basketId: b.id, tick: null, reason: WIRING_REASONS.NO_V3_EXECUTOR, detail: "no V3 executor is configured on this keeper", failClosed: true, picks: [], wrote: [] })
+      const [reason, detail] =
+        canDecide !== true
+          ? [WIRING_REASONS.NO_V3_EXECUTOR, "no V3 executor is configured on this keeper"]
+          : [WIRING_REASONS.CHAIN_NOT_LISTED, `chain ${chainId} is not in this keeper's BASKET_CHAINS`]
+      for (const b of active) out.outcomes.push({ basketId: b.id, tick: null, reason, detail, failClosed: true, picks: [], wrote: [] })
       track(active, out, nowMs)
       return settle(out, null)
     }

@@ -253,7 +253,7 @@ import { createBasketClock, createBasketStep, createBasketTables } from "./baske
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
 import { basketSelfCheck } from "./basket-selfcheck.js"
-import { createBasketCapability } from "./basket-capability.js"
+import { createBasketCapability, readBasketChains } from "./basket-capability.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -471,6 +471,10 @@ let basketStatsNow = null
 // stamp basket_capable_at at boot, refreshed at most once a minute while capable (every tick: the cycle and the idle
 // probe), false at once on drift or 10 failed cycles, false at shutdown (basket-capability.js; readers: true AND the
 // stamp under 5 minutes old). /health `capable` and `capableAt` are what this process last stored.
+// [goal 158b §4] The chains this keeper may be basket-capable on (BASKET_CHAINS; default 8453: SPEC §1, phase 1 is
+// Base). Read once at load; an unparseable value means the default and is said at boot (basketConditions).
+const BASKET_CHAINS = readBasketChains(process.env.BASKET_CHAINS)
+const BASKET_CHAIN_LISTED = BASKET_CHAINS.chains.includes(CHAIN_ID)
 const basketCapability = createBasketCapability({ db: basketDb, tables: basketTables, failingCycles: () => basketStep.failingCycles, chainId: CHAIN_ID, log, nowMs: () => Date.now() })
 // basketLegs    which rows are Split DCA legs (basket-legs.js: a basket set on the row, or a leg hash) (B.1, B.2)
 const basketLegs = createLegIndex({ orderHashOf: (row) => orderTargetOf(row)?.orderHash ?? null, active: () => basketTables.active() })
@@ -1705,6 +1709,8 @@ async function runBasketStep(publicClient, rows) {
       bootHeldIds: scanState.boot.heldIds(),
       batchIds: [],
       canDecide: Boolean(V3_CONTRACT_ADDRESS),
+      // [goal 158b §4] off the list: the baskets are read and their legs held, none is decided (chain_not_listed)
+      chainListed: BASKET_CHAIN_LISTED,
       priceResolverFor: (tokens) =>
         createBasketPriceResolver({ chainId: CHAIN_ID, publicClient, v3Address: V3_CONTRACT_ADDRESS, ethUsdFeed: ETH_USD_FEED, tokens }),
     })
@@ -1798,6 +1804,8 @@ async function bootBaskets() {
 async function basketConditions() {
   if (basketTables.state === "missing" || basketTables.state === "off") return []
   const why = []
+  if (BASKET_CHAINS.problem) log(`  baskets: WARNING ${BASKET_CHAINS.problem}`)
+  if (!BASKET_CHAIN_LISTED) why.push(`chain ${CHAIN_ID} is not in BASKET_CHAINS (${BASKET_CHAINS.chains.join(",")})`)
   if (!V3_CONTRACT_ADDRESS) why.push("no V3 executor is configured")
   const check = await basketSelfCheck({ chainId: CHAIN_ID })
   if (!check.ok) why.push(`the coordinator's self-check failed: ${check.reason}`)

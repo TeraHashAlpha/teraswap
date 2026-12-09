@@ -7,7 +7,7 @@
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
-import { CAPABILITY_REFRESH_MS, CAPABILITY_STOP_LIMIT_MS, CAPABLE_FRESH_MS, createBasketCapability } from "./basket-capability.js"
+import { BASKET_CHAINS_DEFAULT, CAPABILITY_REFRESH_MS, CAPABILITY_STOP_LIMIT_MS, CAPABLE_FRESH_MS, createBasketCapability, readBasketChains } from "./basket-capability.js"
 import { BASKET_READ_FAILING_CYCLES } from "./basket-wiring.js"
 
 test("the constants are the details' numbers: refresh 60 s, fresh 5 min, shutdown 2 s, 10 failed cycles", () => {
@@ -111,3 +111,23 @@ describe("basket-capability.js on a hand-driven clock", () => {
   })
 })
 
+
+describe("[158b §4] readBasketChains: BASKET_CHAINS as the keeper reads it", () => {
+  test("unset: the default, Base only (SPEC §1: Arbitrum is not in phase 1)", () => {
+    assert.deepEqual(BASKET_CHAINS_DEFAULT, [8453])
+    assert.deepEqual(readBasketChains(undefined), { chains: [8453], problem: null })
+    assert.deepEqual(readBasketChains(null), { chains: [8453], problem: null })
+  })
+  test("a comma-separated list of chain ids (spaces allowed, duplicates once)", () => {
+    assert.deepEqual(readBasketChains("8453"), { chains: [8453], problem: null })
+    assert.deepEqual(readBasketChains(" 8453 , 42161 "), { chains: [8453, 42161], problem: null })
+    assert.deepEqual(readBasketChains("1,1,8453"), { chains: [1, 8453], problem: null })
+  })
+  test("anything else: the default, with the problem said (never the value)", () => {
+    for (const raw of ["", " ", "base", "8453,", ",8453", "8453;1", "0", "-1", "8453.0", "08453", "8453,abc", "12345678901"]) {
+      const got = readBasketChains(raw)
+      assert.deepEqual(got.chains, [8453], JSON.stringify(raw))
+      assert.equal(got.problem, "BASKET_CHAINS is not a comma-separated list of chain ids: the default (8453) applies", JSON.stringify(raw))
+    }
+  })
+})
