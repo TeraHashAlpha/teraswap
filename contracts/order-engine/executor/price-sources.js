@@ -106,7 +106,7 @@ export const CHAINLINK_USD_FEED_BY_CHAIN = Object.freeze({
     "0x820c137fa70c8691f0e44dc420a5e53c168921dc": { feed: "0x2330aaE3bca5F05169d5f4597964D44522F62930", decimals: 8, pair: "USDS / USD" },
     // [feat/dca-feed-batch-2026-12] Batch 2026-12: generated from src/config/dca-feed-registrations.json (the drift test proves equality).
     "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf": { feed: "0xaABc55Ca55D70B034e4daA2551A224239890282F", decimals: 18, pair: "VVV / USD" },
-    "0xcb585250f852c6c6bf90434ab21a00f02833a4af": { feed: "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34", decimals: 8, pair: "XRP / USD" },
+    "0xcb585250f852c6c6bf90434ab21a00f02833a4af": { feed: "0x281F1D237Fa1382d96f7A4fd190500D182042e3b", decimals: 8, pair: "XRP / USD" },
   }),
   42161: Object.freeze({
     "0x82af49447d8a07e3bd95bd0d56f35241523fbab1": { feed: "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612", decimals: 8, pair: "ETH / USD" },

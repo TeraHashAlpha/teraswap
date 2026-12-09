@@ -467,7 +467,7 @@
         {
           "symbol": "cbXRP",
           "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
-          "feed": "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34",
+          "feed": "0x281F1D237Fa1382d96f7A4fd190500D182042e3b",
           "description": "XRP / USD",
           "decimals": 8,
           "tokenDecimals": 6,

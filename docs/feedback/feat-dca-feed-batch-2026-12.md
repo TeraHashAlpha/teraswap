@@ -352,8 +352,10 @@ Specification: `teraswap-architect-pack/goals/160b-details.md` (BINDING), re-rea
 ## Checklist (round 2)
 - [x] Commit 1: signed merge of origin/main 79ed6657 (PR #766), its own commit (`06a6a6c6`); no conflict (one file in common,
       `price-sources.js`, merged cleanly); `npm ci` at the root and in the executor on Node 22.23.5, both exit 0
-- [ ] Commit 2: SOL out (row, exception, mirror entry); `ensSecondaryProxy` removed; `standardProxyOfSvrEntry` for cbXRP only; tests first
-- [ ] Commit 3: batch re-run (VVV byte-identical, cbXRP on the Standard proxy), fixture, keeper mirror, heartbeat expectation;
-      `plan.ts --chain base` = 2 register, 0 BLOCKED, 14 unchanged
+- [x] Commit 2 (`b18ae322`): SOL out (row, exception, mirror entry); `ensSecondaryProxy` removed; `standardProxyOfSvrEntry` for cbXRP
+      only; fixture re-recorded. Alone it fails the provenance tests (7, in `batch-provenance` and `plan.pipe`): the committed cbXRP
+      row is round 1's until commit 3 replays the batch. Every other targeted test passed on it.
+- [x] Commit 3: batch re-run at 19:09:10Z (VVV byte-identical, cbXRP on the Standard proxy), keeper mirror, heartbeat checker back to
+      main's code; `plan.ts --chain base` at 19:12:10Z = 2 register, 0 BLOCKED, 14 unchanged
 - [ ] Commit 4: S-2, S-3, S-4; READ FIRST item 4 and the false "same answer" sentence corrected
 - [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate), result here, docs-only commit, push

@@ -45,11 +45,6 @@ export const MATCH_BY_AGGREGATOR: Readonly<Record<number, Readonly<Record<string
 /** The directory fields this check reads. */
 export interface DirectoryEntry {
   proxyAddress?: string | null
-  /**
-   * [feat/dca-feed-batch-2026-12] The entry's second proxy over the same aggregator. On Base a pair listed only as "Shared SVR"
-   * entries has its ENS-named proxy here (`xrp-usd`, `sol-usd`: the feeds registered for cbXRP and SOL).
-   */
-  secondaryProxyAddress?: string | null
   contractAddress?: string | null
   heartbeat?: number | string | null
   path?: string | null
@@ -71,7 +66,7 @@ export interface FeedRow {
   usedFor: string[]
   recorded: number | null
   published: number | null
-  matchedBy: 'proxy' | 'aggregator' | 'secondary' | null
+  matchedBy: 'proxy' | 'aggregator' | null
   directoryPath: string | null
   directoryName: string | null
   limitSec: number
@@ -116,7 +111,7 @@ export function collectConfiguredFeeds(): ConfiguredFeed[] {
   return [...byKey.values()]
 }
 
-function findEntry(chainId: number, feed: string, directory: readonly DirectoryEntry[]): { entry: DirectoryEntry; by: 'proxy' | 'aggregator' | 'secondary' } | null {
+function findEntry(chainId: number, feed: string, directory: readonly DirectoryEntry[]): { entry: DirectoryEntry; by: 'proxy' | 'aggregator' } | null {
   const f = feed.toLowerCase()
   const byProxy = directory.find((e) => (e.proxyAddress ?? '').toLowerCase() === f)
   if (byProxy) return { entry: byProxy, by: 'proxy' }
@@ -125,10 +120,6 @@ function findEntry(chainId: number, feed: string, directory: readonly DirectoryE
     const byAggregator = directory.find((e) => (e.contractAddress ?? '').toLowerCase() === aggregator)
     if (byAggregator) return { entry: byAggregator, by: 'aggregator' }
   }
-  // [feat/dca-feed-batch-2026-12] Last: the directory names the proxy itself, as an entry's secondaryProxyAddress (no typed
-  // address). Exactly one entry must name it; two would leave the heartbeat ambiguous, so neither is cited.
-  const bySecondary = directory.filter((e) => (e.secondaryProxyAddress ?? '').toLowerCase() === f)
-  if (bySecondary.length === 1) return { entry: bySecondary[0], by: 'secondary' }
   return null
 }
 
@@ -231,7 +222,7 @@ export function renderReport(rows: readonly FeedRow[], readAt: string): string {
     out.push('|---|---|---|---|---|---|---|---|')
     for (const r of rows.filter((x) => x.chainId === chainId)) {
       const entry = r.directoryPath
-        ? `\`${r.directoryPath}\`${r.directoryName ? ` (${r.directoryName})` : ''}${r.matchedBy === 'aggregator' ? ', matched by aggregator' : r.matchedBy === 'secondary' ? ', its secondary proxy' : ''}`
+        ? `\`${r.directoryPath}\`${r.directoryName ? ` (${r.directoryName})` : ''}${r.matchedBy === 'aggregator' ? ', matched by aggregator' : ''}`
         : 'none'
       out.push(`| ${r.description ?? '?'} | \`${r.feed}\` | ${r.usedFor.join('; ')} | ${fmtSec(r.published)} | ${entry} | ${fmtSec(r.recorded)} | ${fmtSec(r.limitSec)} | ${r.status} |`)
     }
