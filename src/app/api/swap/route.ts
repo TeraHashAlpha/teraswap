@@ -13,7 +13,7 @@ import { sanitizeUpstreamError } from '@/lib/sanitize-error'
 import { isNoRouteError } from '@/lib/adapters/shared'
 import { clientIpKey } from '@/lib/client-ip-key'
 import { forLog } from '@/lib/log-sanitize'
-import { readJsonObject } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 
 // [SPRINT-9J J2] Give the function enough headroom that a slow swap-build never
 // hits the platform's default ceiling (which serves an HTML 504 the route never
@@ -39,6 +39,12 @@ const ALLOWED_SOURCES: Set<string> = new Set(Object.keys(AGGREGATOR_APIS))
 const MAX_BODY_SIZE = 10_000 // 10KB
 
 export async function POST(req: NextRequest) {
+  // [Audit] Max body size. [goal 144 §6 / A117] bodySizeGuard, not the Content-Length header alone: a chunked body with no
+  // Content-Length used to be read whole. It refuses a declared over-cap body at once (413, cheap, no body read) and caps
+  // what readJsonObject below reads, so an undeclared one is a 413 at MAX_BODY_SIZE bytes too.
+  const tooLarge = bodySizeGuard(req, MAX_BODY_SIZE)
+  if (tooLarge) return tooLarge
+
   // [H-03] Circuit breaker halt — short-circuit before any other work
   if (await isSystemHalted()) {
     return NextResponse.json(
@@ -51,15 +57,6 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    // [Audit] Request size check (header-only — cheap, no body read needed)
-    const contentLength = parseInt(req.headers.get('content-length') || '0', 10)
-    if (contentLength > MAX_BODY_SIZE) {
-      return NextResponse.json(
-        { error: 'Request body too large' },
-        { status: 413 },
-      )
-    }
-
     // [goal 143 §1 / A110 P-3] Not JSON or not an object: 400. Both used to reach the catch below as a 502 carrying the
     // parser's text ("Unexpected token…", "Cannot destructure property 'source' of 'body' as it is null.").
     const read = await readJsonObject(req)

@@ -8,7 +8,7 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 - [x] §3 admin and monitor routes limited before the secret (P-12)
 - [ ] §4 limits from measured use (browser rig, v1 + v2), budget test
 - [x] §5 CORS: exact origins (SEC-13, P-8)
-- [ ] §6 /api/swap: bodySizeGuard at the top of POST (A117)
+- [x] §6 /api/swap: bodySizeGuard at the top of POST (A117)
 - [ ] mutants: one route's limiter removed; the wallet key restored; a *.vercel.app origin echoed in production
 - [ ] one verify (`agent-verify.sh --codeql`, Node 22, load < 10), push, compare link
 
@@ -70,3 +70,7 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 - Credentials: none. `grep -rni "Access-Control-Allow-Credentials" src next.config.* vercel.json workers` finds nothing; the new route
   test asserts the header is absent on all three preflights.
 - Not changed: /api/v1/quote and /api/v1/swap send `Access-Control-Allow-Origin: *` (a public API keyed by header, no cookies).
+
+## §6 notes
+- `bodySizeGuard(req, MAX_BODY_SIZE)` is the first statement of POST /api/swap (before the halt check and `readJsonObject`), replacing
+  the header-only check: same cap (10,000 bytes), same 413 text. Committed before §4, which waits on the orders measurement.
