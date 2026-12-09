@@ -219,16 +219,38 @@ describe("F.3: the same signed order stored again AS A LEG OF THE SAME BASKET", 
   })
 })
 
-describe("tables there, no basket read answered yet", () => {
-  test("every signed V3 DCA row is held (never asked) until a read answers; limit orders go on", async () => {
+// [goal 158b §1, audit A118 S-1] CHANGED EXPECTATION: WHILE NO BASKET READ HAS ANSWERED, AN ORDINARY SIGNED V3 DCA ROW
+// (basket_id NULL) IS ASKED AND EXECUTED AS ON origin/main; ONLY THE ROWS WITH basket_id (THE LEGS) ARE HELD. Round 1
+// asserted the opposite ("every signed V3 DCA row is held (never asked) until a read answers"): that hold stopped
+// ordinary DCA for as long as the basket read failed.
+describe("tables there, no basket read answered yet (a new process: no good read in it)", () => {
+  test("an ordinary V3 DCA row is asked and executed; the legs (basket_id set) are held, never asked", async () => {
     const dcaRow = makeRow(3, { type: "dca" })
-    const { world } = await oneBasket({ extraRows: [dcaRow] })
+    const { world, legs } = await oneBasket({ extraRows: [dcaRow] })
     world.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
     await world.cycle()
-    assert.ok(!asked(world).has(nonceOf(dcaRow)), "a V3 DCA row may be a leg while no read answered: held")
+    assert.ok(asked(world).has(nonceOf(dcaRow)), "an ordinary V3 DCA row is asked while no basket read answered")
+    assert.ok(filled(world).includes(nonceOf(dcaRow)), "and executed")
     assert.ok(filled(world).includes("1000001"))
-    world.db.fail = () => null
-    await world.cycle()
-    assert.ok(asked(world).has(nonceOf(dcaRow)), "asked once a read answered")
+    for (const leg of legs) assert.ok(!asked(world).has(nonceOf(leg)), "a leg is never asked while no read answered")
+    assert.deepEqual(world.db.tables.basket_ticks, [])
+  })
+
+  test("after a good read, failed reads keep the last good leg hashes: a copy of a leg with basket_id null stays held", async () => {
+    const { loaded, nowSec } = await loadedAt(EXPORTS)
+    const b = makeBasket(1, { firstBuy: "now", t0: nowSec - 100, cadence: T })
+    const again = { ...structuredClone(b.legs[0]), id: uuidOf("9", 3), basket_id: null }
+    const world = await basketWorld({ loaded, rows: [again], baskets: [b] })
+    for (const row of world.db.tables.orders) world.chain.set(row, { ready: true })
+    await world.cycle() // a good read: the copy is known by its computed hash
+    const before = world.chain.calls.length
+    const fillsBefore = filled(world).length
+    world.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
+    for (let c = 0; c < 5; c++) await world.cycle()
+    const later = new Set(world.chain.calls.slice(before).flatMap((x) => x.ids))
+    assert.ok(!later.has(nonceOf(again)), "the copy (and its leg) was asked while the reads failed")
+    assert.equal(filled(world).length, fillsBefore, "nothing ran while the reads failed")
+    assert.equal(world.db.row(again.id).dca_executed, 0, "the copy never ran")
+    assert.ok(!world.db.writes().some((w) => w.search.includes(again.id) && w.body?.status === "executing"), "the copy was never locked")
   })
 })

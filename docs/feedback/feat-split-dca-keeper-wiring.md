@@ -167,3 +167,42 @@ ADR-027; ADR-028. Tables are in `feat-split-dca-keeper-wiring.evidence.md` besid
    NOT verified: C.2 database half (no Postgres); SQL mutants A7, A8, A9, A13, A15 (no DSN); the fork test in CI (no RPC: skipped);
    two keeper processes racing inside one request; what the floor and miss ladder do to a basket whose leg falls under
    its own signed minimum; anything in production (no basket tables there).
+
+---
+
+# Round 2 (goal 158b, after audit A118: blocked 0C/2H)
+
+Specification: `goals/158b-details.md` (BINDING, sections 1 to 5) and the A118 findings S-1 to S-5. Round 1 base for
+every failing-first proof: `e3b7a76b`. origin/main `f146e639`, unchanged since round 1 (no merge needed at the start).
+Tables in the evidence file under "Round 2".
+
+## Checklist
+- [x] Commit 1. S-1: a row with `basket_id` null is held only when its computed hash is in the LAST GOOD read's leg
+      hashes (empty before the first good read). CHANGED EXPECTATION in `basket-legs-cycle.test.mjs`.
+- [ ] Commit 2. S-1, S-3: one column list for the probe and the cycle read; state `drift`; the line's tail
+      `baskets=N decided=N picks=N blocked=N held=N basket_read_errors=N` (`baskets=N?` after a failed read); /health;
+      alert `basket-read-failing` after 10 cycles in a row; the log names the failure's kind and HTTP status; runbook.
+- [ ] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
+- [ ] Commit 4. S-2: runbook rules (stop, roll back, stale stamp); `BASKET_CHAINS` (default 8453).
+- [ ] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
+- [ ] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
+      against origin/main; the capability table measured; the five named mutants.
+- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
+
+## Decisions and findings, as they came
+- Commit 1 (S-1). `basket-legs.js` isLeg: the line `if (legHashes === null) return key.v3Dca === true` is gone; null (no good
+  read yet) is the empty set, so only a row with `basket_id` is held. The gate's no-answer case reads null the same way.
+  ACCEPTED by the Architect, not a gap (158b §1): between a restart and the first good basket read, a copy of a leg stored
+  with `basket_id` null runs on the ordinary path (production's UNIQUE(order_hash) `unique_order_hash`, read by the owner
+  2026-11-18; the server computes the hash; only the owner's own wallet can store such a row; the contract bounds it by
+  the order's own signed terms; the first good read ends it). Pinned by `basket-legs.test.mjs` as accepted.
+- Commit 1. CHANGED EXPECTATIONS (CAPITALS in each test): `basket-legs-cycle.test.mjs` "tables there, no basket read
+  answered yet" now asserts that an ordinary V3 DCA row IS ASKED AND EXECUTED while the read fails and that the legs are
+  held (round 1 asserted the hold); `basket-legs.test.mjs` "no good read yet (null)" now asserts that a signed V3 DCA row
+  without `basket_id` IS NOT A LEG.
+- Commit 1. The auditor's failure paths as tests through the shipped cycle: `basket-read-failing-{503,timeout,42703}.test.mjs`
+  (suite in `basket-read-failing.fixture.mjs`): a restarted keeper whose every basket read fails from its boot on, 40
+  cycles, 0 and 100 baskets, against origin/main's executor.js on the same 30 seeded ordinary rows (12 of them V3 DCA).
+  Failing first on e3b7a76b: 6 of 6 fail at cycle 0 ("DCA: 0 here, 2 on main"). The `timeout` worlds load a copy of
+  executor.js whose one basket-db.js import names a double with a 100 ms limit (the shipped 10 s x 40 cycles would be
+  400 s per world); the fake holds each request open until the keeper's own AbortSignal ends it.

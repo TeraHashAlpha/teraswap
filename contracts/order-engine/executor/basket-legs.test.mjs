@@ -48,12 +48,25 @@ describe("which rows are legs (B.1)", () => {
     assert.equal(idx.isLeg(makeRow(2, { type: "dca" }), hashes), false)
     assert.equal(idx.isLeg(makeRow(3, { type: "dca", v3: false }), hashes), false)
   })
-  test("tables there, no read answered yet (null): every signed V3 DCA order may be a leg; nothing else is", () => {
+  // [goal 158b §1, audit A118 S-1] CHANGED EXPECTATION: BEFORE THE FIRST GOOD BASKET READ (null) A SIGNED V3 DCA ROW WITH
+  // basket_id NULL IS NOT A LEG: IT IS AN ORDINARY ORDER AND GOES ON. ONLY A ROW WITH basket_id IS HELD. Round 1 asserted
+  // "every signed V3 DCA order may be a leg" here; that hold stopped every ordinary DCA order while no read answered.
+  test("tables there, no good read yet (null): ONLY a row with basket_id is a leg; a signed V3 DCA row without one is ordinary", () => {
     const { idx } = index()
-    assert.equal(idx.isLeg(makeRow(2, { type: "dca" }), null), true)
+    assert.equal(idx.isLeg(makeRow(2, { type: "dca" }), null), false)
     assert.equal(idx.isLeg(makeRow(1), null), false)
     assert.equal(idx.isLeg(makeRow(3, { type: "dca", v3: false }), null), false)
+    assert.equal(idx.isLeg(legs[0], null), true, "a row with basket_id is held in every state")
     assert.equal(isV3Dca(makeRow(2, { type: "dca" })), true)
+    // ACCEPTED by the Architect (158b §1, not a gap): before the first good read, a copy of a leg stored with basket_id
+    // null is an ordinary row (UNIQUE(order_hash) in production; only the owner's own wallet can store one)
+    assert.equal(idx.isLeg(storedAgain(legs[0], 5), null), false)
+    assert.equal(idx.isLeg(storedAgain(legs[0], 6), new Set()), false)
+  })
+  test("after a good read the last good set decides: a copy of a leg is a leg, an ordinary DCA row is not", () => {
+    const { idx } = index()
+    assert.equal(idx.isLeg(storedAgain(legs[0], 8), hashes), true)
+    assert.equal(idx.isLeg(makeRow(2, { type: "dca" }), hashes), false)
   })
   test("a scan record carries its key: the same answer without the row's signed fields", () => {
     const { idx } = index()

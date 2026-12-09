@@ -5,8 +5,11 @@
 // computes from the signed fields) is a leg hash of a basket of this chain (active, or created within 91 days: owner
 // answer 4). The second form catches the same signed order stored again as an ordinary row (F.3): it can never run
 // on the ordinary path.
-//   While the basket tables are there but no basket read has answered yet (legHashes null), any V3 DCA row MAY be a
-//   leg: it is treated as one (held out, never run) until a read answers. Fail closed, and only for V3 DCA rows.
+//   [goal 158b §1, audit A118 S-1] The hash set is the LAST GOOD basket read's of this process. Before the first good
+//   read it is empty (legHashes null): only the rows with basket_id are held, and a signed V3 DCA row without one is an
+//   ordinary order and goes on (a failed or unanswered basket read never stops ordinary DCA). After a good read, a later
+//   failed read keeps that set. Accepted by the Architect: until the first good read, a copy of a leg stored with
+//   basket_id null is ordinary (production's UNIQUE(order_hash); only the owner's own wallet could store one).
 //
 // B.1  Legs are taken out of the scan's input before anything is asked. A leg the coordinator picked THIS cycle goes
 //      in and is asked through the scan's own path (trusted or untrusted, exactly as any row). A leg past its expiry
@@ -68,15 +71,15 @@ export function createLegIndex({ orderHashOf, active = () => true }) {
   }
 
   /**
-   * Is this row (or scan record) a leg? `legHashes`: the step's answer (a Set; null = the tables are there and no basket
-   * read has answered yet: any signed V3 DCA order may be a leg).
+   * Is this row (or scan record) a leg? `legHashes`: the leg hashes of the last GOOD basket read of this process (a Set;
+   * null = no good read yet, the same as an empty set). A row with basket_id is a leg in every state; any other row only
+   * by its computed hash in that set (158b §1).
    * @returns {boolean}
    */
   function isLeg(rowOrRecord, legHashes) {
     const key = rowOrRecord && Object.hasOwn(rowOrRecord, "basketLeg") ? rowOrRecord.basketLeg : keyOf(rowOrRecord)
     if (key === null || key === undefined) return false
     if (key.basketId !== null) return true
-    if (legHashes === null) return key.v3Dca === true
     if (!(legHashes instanceof Set) || legHashes.size === 0) return false
     // a leg signs a V3 DCA struct: no other signed struct can hash to a leg's
     return key.v3Dca === true && key.hash !== null && legHashes.has(key.hash)
@@ -120,7 +123,8 @@ export function scanInput(rows, answer, index, nowSec) {
 
 /** Why a leg may not run now, or null when it may (or the row is not a leg). Throws only on a broken answer. */
 export function legRefusal(row, { answer, index, tables, nowSec }) {
-  const legHashes = answer ? answer.legHashes : tables.state === "present" || tables.state === "unknown" ? null : new Set()
+  // no answer this cycle: no good read to go by (null), so only a row with basket_id is a leg (158b §1)
+  const legHashes = answer ? answer.legHashes : null
   if (!index.isLeg(row, legHashes)) return null
   if (tables.refusesBasketRows()) return `the basket tables are ${tables.state}: a leg never runs`
   if (!answer) return "no basket step ran this cycle"
