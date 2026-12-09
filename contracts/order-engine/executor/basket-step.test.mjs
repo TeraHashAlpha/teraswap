@@ -308,6 +308,23 @@ describe("[158c §2, A118b R2-3] the basket step's ONE deadline (the shipped BAS
     assert.deepEqual(posts(w.db), [], "a journal row written after the deadline")
   }))
 
+  test("a price that answers after the deadline (16 s): the decision still out makes no call after it, so it stores no journal row", withTimers(async () => {
+    const w = setup({ n: 1 })
+    let first = true
+    const late = () => async (token, { stable }) => {
+      const price = stable ? { price: PRICES[token], source: "chainlink-own-feed", bandAdd: 0.003 } : { price: PRICES[token], source: "quorum:chainlink+defillama" }
+      if (!first) return price
+      first = false
+      return new Promise((resolve) => setTimeout(() => resolve(price), 16_000))
+    }
+    const { out, doneAt } = await timed(w, { priceResolverFor: late }, { afterMs: 30_000 })
+    assert.equal(doneAt, BASKET_STEP_DEADLINE_MS)
+    assert.deepEqual(reasons(out), [WIRING_REASONS.STEP_DEADLINE])
+    // 30 s after the deadline: the decision's later calls were refused (the insert among them), nothing was stored
+    assert.deepEqual(posts(w.db), [], "a journal row was written after the deadline")
+    assert.deepEqual(w.db.tables.basket_ticks, [])
+  }))
+
   test("basket reads answering after 8 s each: the baskets' read answers (their legs held), the journal read is cut at 15 s; all wait, no pick, a good read", withTimers(async () => {
     const w = setup({ n: 3 })
     w.db.fail = (req) => (req.method === "GET" && (req.table === "baskets" || req.table === "basket_ticks") ? 8_000 : null)
