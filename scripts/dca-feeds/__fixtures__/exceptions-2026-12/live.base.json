@@ -1,0 +1,66 @@
+{
+  "now": 1796829759,
+  "feeds": {
+    "0xaabc55ca55d70b034e4daa2551a224239890282f": [
+      {
+        "description": "VVV / USD",
+        "decimals": 18,
+        "answer": "23796238280249610000",
+        "updatedAt": 1796829625
+      },
+      {
+        "description": "VVV / USD",
+        "decimals": 18,
+        "answer": "23796238280249610000",
+        "updatedAt": 1796829625
+      }
+    ],
+    "0x9f0c1dd78c4cbdf5b9cf923a549a201edc676d34": [
+      {
+        "description": "XRP / USD",
+        "decimals": 8,
+        "answer": "82721781",
+        "updatedAt": 1796828896
+      },
+      {
+        "description": "XRP / USD",
+        "decimals": 8,
+        "answer": "82721781",
+        "updatedAt": 1796828896
+      }
+    ],
+    "0xeee1a9d5a0c36d99972c057cb959267e88ab9160": [
+      {
+        "description": "CBXRP / USD",
+        "decimals": 8,
+        "answer": "82538114",
+        "updatedAt": 1796829259
+      },
+      {
+        "description": "CBXRP / USD",
+        "decimals": 8,
+        "answer": "82538114",
+        "updatedAt": 1796829259
+      }
+    ],
+    "0x975043adbb80fc32276cbf9bbcfd4a601a12462d": [
+      {
+        "description": "SOL / USD",
+        "decimals": 8,
+        "answer": "6263243533",
+        "updatedAt": 1796829291
+      },
+      {
+        "description": "SOL / USD",
+        "decimals": 8,
+        "answer": "6263243533",
+        "updatedAt": 1796829291
+      }
+    ]
+  },
+  "tokenDecimals": {
+    "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf": 18,
+    "0xcb585250f852c6c6bf90434ab21a00f02833a4af": 6,
+    "0x311935cd80b76769bf2ecc9d8ab7635b2139cf82": 9
+  }
+}

@@ -146,6 +146,30 @@ describe('applyBatch: batch 2026-11 on the recorded Base fixtures', () => {
   })
 })
 
+describe('A79 S-2: a row the tool touches must be the directory feed of ITS OWN asset', () => {
+  /** AERO's row pointed at LINK's feed, its description edited to match: every other check of the row still passes. */
+  const aeroAsLink = (i: ApplyInput) => {
+    const row = rowOf(i.config, 'AERO')
+    row.feed = entry(i, 'link-usd').proxyAddress as string
+    row.description = 'LINK / USD'
+  }
+
+  it('an existing row edited to another token\'s feed AND description is refused, not switched on', () => {
+    expect(refusal(input(aeroAsLink), 'AERO')).toBe('directory base asset "LINK" of "LINK / USD" is not the row\'s asset "AERO"')
+  })
+
+  it('the same tamper on a row named alone in the batch', () => {
+    expect(refusal(input(aeroAsLink, ['AERO']), 'AERO')).toBe('directory base asset "LINK" of "LINK / USD" is not the row\'s asset "AERO"')
+  })
+
+  it('an existing row compares the base asset without case (row cbETH, directory CBETH); a created row stays exact', () => {
+    const i = input()
+    expect(entry(i, 'cbeth-usd').docs?.baseAsset).toBe('CBETH')
+    expect(refusal(i, 'cbETH')).toBe('')
+    expect(refusal(input(x => { token(x, 'LINK').symbol = 'Link' }, ['Link']), 'Link')).toBe('the directory has no "Link / USD" feed on this chain')
+  })
+})
+
 describe('applyBatch: refusals (each one produces NO config)', () => {
   it('ALL OR NOTHING: one refused symbol stops the whole batch, the others are still reported', () => {
     const { next, report } = applyBatch(input(undefined, [...BATCH_1, 'wstETH']))

@@ -3,9 +3,9 @@ Goal 160 (owner decision 2026-12-09): register VVV, cbXRP and SOL in the Base Or
 exception of the batch tool. Specification: `teraswap-architect-pack/goals/160-details.md` (BINDING). Branch off origin/main `6b48d036`.
 
 ## Checklist
-- [x] Commit 1: premise check per token (details §1), this file
-- [ ] Owner answers to the premise differences (asked once, below)
-- [ ] Commit 2: named exceptions in the batch tool (§2) + A79 S-2 and S-3 (§3), tests fail first on origin/main
+- [x] Commit 1: premise check per token (details §1), this file (`4a011150`)
+- [x] Owner answers to the premise differences (asked once, below)
+- [x] Commit 2: named exceptions in the batch tool (§2) + A79 S-2 and S-3 (§3), tests fail first on origin/main
 - [ ] Commit 3: the batch run 2026-12 and the config (§4)
 - [ ] Commit 4: behaviour changes before / after the execute (§5), runbook "Exceptions" paragraph
 - [ ] `scripts/agent-verify.sh --codeql` on the last code commit (Node 22, load gate), result here, docs-only commit, push
@@ -67,7 +67,38 @@ Precedent: Base WETH (phase 0, registered on-chain) uses `0x71041dddad3595F9CEd3
 4. VVV category is "new" as assumed; it has no SVR proxy. cbXRP vs XRP within 2 % today. All three unregistered.
 
 ## Owner answers (asked once, 2026-12-09; they supersede the goal text)
-(pending)
+1. **cbXRP and SOL: "ENS-named proxies".** A fourth named exception kind, `ensSecondaryProxy`, for these two symbols only: the tool
+   takes the directory's `secondaryProxyAddress` whose `secondaryProxyEns` is the named ENS (`xrp-usd`, `sol-usd`). Addresses come from
+   the directory, none typed; every other symbol keeps the plain-proxy rule. This replaces the details file's two Compound SVR addresses.
+2. **VVV: "Register, no 18-dp triggers".** Register VVV; one guarded line in `resolveOrderPriceFeed` keeps a feed whose declared decimals
+   are not 8 out of the Limit / SL-TP trigger set, with a test. VVV keeps the DCA floor and swap validation; Limit / TP on VVV shows no feed.
+
+## 2 The tool: named exceptions, A79 S-2, A79 S-3 (commit 2)
+- **One mechanism**: the config's `exceptions` list, each entry exactly `{ chain, symbol, token, kind, value, reason, decidedBy: "owner",
+  decidedOn }`, kinds `category`, `underlyingFeed`, `feedDecimals` and (owner answer 1) `ensSecondaryProxy` (`batch-lib.ts`, header).
+  An exception applies to one symbol on one chain, is refused when its token is not the row's, and an entry no row uses fails the whole
+  batch. `underlyingFeed` reads the wrapped token's own feed (the one plain directory entry whose base asset is the symbol) on both RPCs
+  and refuses beyond 2 % (inclusive), never registering it. `lib.ts` (plan.ts / verify.ts) accepts a non-low/medium tier, decimals ≠ 8
+  or a `feedAsset` only with the matching exception in the CURRENT config (`rowExceptionProblems`).
+- **Strictness without an entry, proven on the recorded fixtures** (`batch-exceptions.test.ts`, "the list empty"): VVV
+  `directory category "new" is not low or medium` + `directory feed decimals 18 is not 8 (a feedDecimals exception is needed)`;
+  cbXRP `the directory has no "cbXRP / USD" feed on this chain`; SOL `"SOL / USD": 0 plain proxies among 2 directory entries`.
+- **TIGHTER FOR EVERY SYMBOL (new rule, not an exception): a directory feed whose decimals are not 8 is now refused without a
+  `feedDecimals` exception.** Before, the tool took any directory decimals. It affects no enabled row (all are 8); the disabled 18-dp
+  rows MOG, JITOSOL, HOME would now need the exception. The details file assumed this rule already existed ("the usual feed shape").
+- **A79 S-2** (`batch-lib.ts`, `selectBatch`): an existing row is held to the directory's base asset too (case ignored only there:
+  row cbETH, directory CBETH); a created row keeps the exact join. **A79 S-3**: a phase-2 row is a batch row only if the replay of its
+  recorded fixture (`__fixtures__/batch-<label>/`, `meta.json` added to batch-2026-11) produces it byte for byte (`isBatchRow`,
+  `lib.ts`); `buildContext` refuses when any label has no fixture or two, a fixture has no rows, or a replay differs (`provenanceProblems`).
+  `inPlanScope` now takes the chain (`plan.ts`, `verify.ts`, `plan.pipe.test.ts` call it as `inPlanScope(chainId)`; no expectation changed).
+- **Fail first on origin/main** (tests written before the code): `batch-exceptions.test.ts` 37 of 39 failed (the two that passed are
+  the strictness checks "an exception applies to its chain only" and "...its symbol only", which must hold on both), the two S-2 tests failed
+  (`expected '' to be 'directory base asset "LINK" of "LINK …'`: origin/main switched AERO on with LINK's feed); `batch-provenance.test.ts`
+  failed at collection, and origin/main's own `lib.ts` answered `isBatchRow=true inPlanScope=true` for DEGEN switched on by hand with
+  labels 2026-11, 2026-10 and 2027-01. After the code: `scripts/dca-feeds/` 6 files, 136 tests, 0 failed; `tsc --noEmit` 0; eslint 0.
+- Fixtures `__fixtures__/exceptions-2026-12/` were recorded by a scratch script (not committed) that calls the same `fetchDirectory`,
+  `readFeedReading`, `readTokenDecimals` as `batch.ts`, at block 68196919 on both RPCs, 2026-12-09T15:22Z; `config.before.json` is
+  origin/main's config plus the five exceptions, whose token addresses were taken from the catalog by symbol.
 
 ## Further reads (beyond the goal's list)
 `contracts/order-engine/TeraSwapOrderExecutorV3.sol` (`_checkPriceCondition`, struct `Order`), `src/lib/chainlink.ts`,

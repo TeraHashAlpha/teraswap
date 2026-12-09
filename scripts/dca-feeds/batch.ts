@@ -9,6 +9,9 @@
  * stdout = the WHOLE next config (only when every symbol passes); stderr = one line per symbol. Exit 0 = all passed,
  * 1 = at least one symbol refused (nothing on stdout), 2 = usage or sentinel failure. The rules live in batch-lib.ts.
  *
+ * [feat/dca-feed-batch-2026-12] Named exceptions (the config's `exceptions` list, owner decisions) lift one rule for one symbol on one
+ * chain; each used exception is printed on its row. Without one every rule is as strict as before (batch-lib.ts).
+ *
  * Why stdout and not a file write: the values come from the network, and a redirect makes writing them an explicit,
  * reviewable act (the same choice as scripts/fiat/build-eur-usd-feed.mjs). NEVER redirect straight onto the config:
  * the shell truncates it before this script can read it (the guard below then refuses; `git checkout` restores it).
@@ -71,8 +74,10 @@ const base = { config, chainId: chain.id, symbols, directory, catalog }
 const live: LiveReadings = { now: Math.floor(Date.now() / 1000), feeds: {}, tokenDecimals: {} }
 for (const s of selectBatch(base)) {
   if (!s.candidate) continue
-  const { feed, token } = s.candidate
+  const { feed, token, ownFeed } = s.candidate
   live.feeds[feed.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) => readFeedReading(c, feed)))
+  // [feat/dca-feed-batch-2026-12] underlyingFeed: the wrapped token's own feed, read on both RPCs only to compare (never registered).
+  if (ownFeed) live.feeds[ownFeed.feed.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) => readFeedReading(c, ownFeed.feed)))
   live.tokenDecimals[token.toLowerCase()] = await readTokenDecimals(ctx.clients[0], token).catch((e: Error) => ({ error: e.message.split('\n')[0] }))
 }
 
@@ -83,7 +88,8 @@ const widths = [8, 8, 44, 44, 14, 8, 9, 12, 7]
 console.error(cols.map((c, i) => c.padEnd(widths[i])).join(' '))
 for (const r of report) {
   const cells = [r.symbol, r.status, r.token ?? '-', r.feed ?? '-', r.description ?? '-', r.category ?? '-', r.heartbeat ?? '-', r.maxStaleness ?? '-', r.ageSec ?? '-']
-  console.error(cells.map((c, i) => String(c).padEnd(widths[i])).join(' ') + (r.reasons.length ? `  REFUSED: ${r.reasons.join('; ')}` : ''))
+  console.error(cells.map((c, i) => String(c).padEnd(widths[i])).join(' ') + (r.exceptions?.length ? `  EXCEPTIONS: ${r.exceptions.join(', ')}` : '')
+    + (r.reasons.length ? `  REFUSED: ${r.reasons.join('; ')}` : ''))
 }
 if (!next) { console.error('batch: at least one symbol was refused; no config produced (all or nothing)'); process.exit(1) }
 process.stdout.write(serializeConfig(next))

@@ -5,13 +5,19 @@
  * none is typed here. Every address passes the 42-char + EIP-55 sentinel; equality is always computed.
  * Runs on node >= 22.18 (native TypeScript type stripping): `node scripts/dca-feeds/plan.ts`.
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import config from '../../src/config/dca-feed-registrations.json' with { type: 'json' }
+// [feat/dca-feed-batch-2026-12] The batch rules (exceptions, replay) live in ONE place; lib.ts only applies them.
+// @ts-expect-error TS5097 - Node's native type stripping requires the .ts extension; tsc is noEmit here
+import { BATCH_RE, isReplayedRow, provenanceProblems, replayFixtures, rowExceptionProblems } from './batch-lib.ts'
+// type-only: erased before Node resolves it
+import type { BatchFixture, RegistrationConfig, RegistrationRow } from './batch-lib.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const FIXTURES_DIR = resolve(root, 'scripts/dca-feeds/__fixtures__')
 const viem = createRequire(resolve(root, 'package.json'))('viem')
 export const { createPublicClient, http, getAddress, parseAbi, encodeFunctionData, encodeAbiParameters, keccak256, toBytes, isAddress } = viem
 
@@ -61,14 +67,45 @@ export interface Row {
   heartbeat: number; maxStaleness: number | null; tier: string; phase: number; enabled: boolean; action: string; source: string
   /** [feat/dca-feed-batch] Monthly batch (YYYY-MM) that switched this phase-2 row on; written only by batch.ts. */
   batch?: string
+  /** [feat/dca-feed-batch-2026-12] The asset the feed prices when it is not the symbol (an underlyingFeed exception). */
+  feedAsset?: string
 }
-/** [feat/dca-feed-batch] A phase-2 row may be enabled ONLY as a well-formed member of a monthly batch. */
-export function isBatchRow(r: Row): boolean {
-  return r.phase === 2 && typeof r.batch === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(r.batch) && r.action === 'register'
-    && (r.tier === 'low' || r.tier === 'medium') && typeof r.maxStaleness === 'number'
+
+let fixtureCache: BatchFixture[] | undefined
+/**
+ * [feat/dca-feed-batch-2026-12] A79 S-3: the recorded inputs of every batch run, `__fixtures__/batch-<label>/` (meta.json names
+ * chain, label, date and symbols; config.before.json and the directory / catalog / live files of that chain). Read once.
+ */
+export function batchFixtures(): BatchFixture[] {
+  if (fixtureCache) return fixtureCache
+  const out: BatchFixture[] = []
+  for (const name of readdirSync(FIXTURES_DIR).filter(n => n.startsWith('batch-')).sort()) {
+    const read = (file: string) => JSON.parse(readFileSync(resolve(FIXTURES_DIR, name, file), 'utf8'))
+    const meta = read('meta.json')
+    const key = Object.keys(CHAINS).find(k => CHAINS[k].id === meta.chainId)
+    if (!key) throw new SentinelError(`SENTINEL: fixture ${name} names chain ${String(meta.chainId)}, which the DCA scripts do not know`)
+    out.push({ name, meta, configBefore: read('config.before.json'), directory: read(`directory.${key}.json`), catalog: read(`catalog.${key}.json`), live: read(`live.${key}.json`) })
+  }
+  fixtureCache = out
+  return out
 }
-/** The rows plan.ts turns into calldata: enabled phase-1 rows and enabled batch rows. */
-export const inPlanScope = (r: Row): boolean => r.enabled && (r.phase === 1 || isBatchRow(r))
+let replayCache: Map<string, RegistrationRow[]> | undefined
+const replayedRows = (): Map<string, RegistrationRow[]> => (replayCache ??= replayFixtures(batchFixtures()).rows)
+
+/**
+ * [feat/dca-feed-batch] A phase-2 row may be enabled ONLY as a well-formed member of a monthly batch.
+ * [feat/dca-feed-batch-2026-12] ...and only as the batch tool wrote it: a tier other than low / medium, decimals other than 8 or a
+ * `feedAsset` need their named exception in the CURRENT config (chain, symbol, token), and the row must equal, byte for byte, a row
+ * that the replay of its recorded fixture produces (A79 S-3: a hand-made row, whatever its label, is not a batch row).
+ */
+export function isBatchRow(r: Row, chainId: number): boolean {
+  return r.phase === 2 && typeof r.batch === 'string' && BATCH_RE.test(r.batch) && r.action === 'register'
+    && typeof r.maxStaleness === 'number'
+    && rowExceptionProblems(r as RegistrationRow, chainId, config as RegistrationConfig).length === 0
+    && isReplayedRow(r as RegistrationRow, chainId, replayedRows())
+}
+/** The rows plan.ts turns into calldata on `chainId`: enabled phase-1 rows and enabled batch rows. */
+export const inPlanScope = (chainId: number) => (r: Row): boolean => r.enabled && (r.phase === 1 || isBatchRow(r, chainId))
 export function rowsFor(chainId: number): Row[] {
   return ((config.chains as Record<string, { rows: Row[] }>)[String(chainId)]?.rows ?? [])
 }
@@ -144,7 +181,11 @@ export async function buildContext(key: string): Promise<ChainContext> {
   const rows = rowsFor(chain.id)
   if (rows.length === 0) throw new SentinelError(`SENTINEL: no config rows for chain ${chain.id}`)
   for (const r of rows) { sentinel(`${chain.name} ${r.symbol} token`, r.token); sentinel(`${chain.name} ${r.symbol} feed`, r.feed) }
-  if (rows.some(r => r.phase === 2 && r.enabled && !isBatchRow(r))) throw new SentinelError('SENTINEL: a phase-2 row is enabled outside a monthly batch (needs batch YYYY-MM, action register, tier low|medium, maxStaleness)')
+  // [feat/dca-feed-batch-2026-12] A79 S-3: every batch label has exactly one recorded fixture whose replay is the committed rows.
+  const provenance = provenanceProblems(config as RegistrationConfig, batchFixtures())
+  if (provenance.length) throw new SentinelError(`SENTINEL: batch provenance: ${provenance.join('; ')}`)
+  const outside = rows.filter(r => r.phase === 2 && r.enabled && !isBatchRow(r, chain.id))
+  if (outside.length) throw new SentinelError(`SENTINEL: a phase-2 row is enabled outside a monthly batch: ${outside.map(r => r.symbol).join(', ')} (needs batch YYYY-MM, action register, maxStaleness, tier low|medium and feed decimals 8 or their named exception, and a recorded fixture whose replay produces the row)`)
   const { executor, admin } = deploymentsFor(chain)
   const clients = clientsFor(chain)
   const primary = clients[0]

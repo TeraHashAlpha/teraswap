@@ -19,7 +19,7 @@ for (const key of chains) {
   const { chain, executor, clients, rows, controls } = ctx
   console.log(`\n== ${chain.name} (${chain.id}) executor ${executor} ==`)
   for (const c of controls) console.log(`control  ${c.result.padEnd(16)} ${c.control}`)
-  for (const r of rows.filter(x => (x.enabled && x.phase === 0) || inPlanScope(x))) { // phase-0 controls, phase-1 rows, monthly-batch rows
+  for (const r of rows.filter(x => (x.enabled && x.phase === 0) || inPlanScope(chain.id)(x))) { // phase-0 controls, phase-1 rows, monthly-batch rows
     const reasons: string[] = []
     const reads = await Promise.all(clients.map(c => readOnchain(c, executor, r.token).catch(() => null)))
     const [a, b] = reads

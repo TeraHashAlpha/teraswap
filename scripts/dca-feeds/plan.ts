@@ -31,7 +31,7 @@ for (const key of chains) {
   const grace = Number(await primary.readContract({ address: executor, abi: ABI, functionName: 'TIMELOCK_GRACE' }))
   const table: string[][] = [['symbol', 'action', 'current feed', 'target feed', 'status']]
   const items: any[] = []
-  for (const r of rows.filter(inPlanScope)) { // enabled phase-1 rows + enabled monthly-batch rows
+  for (const r of rows.filter(inPlanScope(chain.id))) { // enabled phase-1 rows + enabled monthly-batch rows
     const on = await readOnchain(primary, executor, r.token)
     const tokDec = await readTokenDecimals(primary, r.token)
     const live = await checkFeedLive(primary, r.feed, r)
