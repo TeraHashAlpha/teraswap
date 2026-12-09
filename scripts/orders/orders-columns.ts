@@ -367,11 +367,11 @@ class Program {
 const plainColumn = (item: string) => item.replace(/::.*$/, '').replace(/^.*:/, '').replace(/->.*$/, '').trim()
 
 /** The orders columns a select list names: its own columns when it selects from orders, and those of orders embeds. */
-function selectColumns(list: string, ofOrders: boolean): string[] {
+function selectColumns(list: string, ofOrders: boolean, target: string = TABLE): string[] {
   const out: string[] = []
   const walk = (items: ReturnType<typeof parseSelect>, own: boolean) => {
     for (const item of items) {
-      if (item.kind === 'embed') walk(item.children ?? [], item.name === TABLE)
+      if (item.kind === 'embed') walk(item.children ?? [], item.name === target)
       else if (item.kind === 'column' && own) out.push(plainColumn(item.name))
     }
   }
@@ -380,7 +380,7 @@ function selectColumns(list: string, ofOrders: boolean): string[] {
 }
 
 // ── The keeper's PostgREST requests ─────────────────────────────────────────────────────────────────────────────
-function queryColumns(query: string, table: string, where: ts.Node): string[] {
+function queryColumns(query: string, table: string, where: ts.Node, target: string = TABLE): string[] {
   const out: string[] = []
   for (const segment of query.split('&')) {
     if (segment === '') continue
@@ -391,9 +391,9 @@ function queryColumns(query: string, table: string, where: ts.Node): string[] {
     if (key === 'limit' || key === 'offset') continue
     if (key === 'select') {
       if (value.includes(HOLE)) throw new Unreadable(`select list that is not written out at ${at(where)}`)
-      out.push(...selectColumns(value, table === TABLE))
-    } else if (table !== TABLE) {
-      if (key.startsWith(`${TABLE}.`)) out.push(key.slice(TABLE.length + 1))
+      out.push(...selectColumns(value, table === target, target))
+    } else if (table !== target) {
+      if (key.startsWith(`${target}.`)) out.push(key.slice(target.length + 1))
     } else if (key === 'order' || key === 'on_conflict') out.push(...value.split(',').map((v) => v.split('.')[0]))
     else if (key === 'or' || key === 'and') out.push(...[...value.matchAll(PATH_OPERATOR)].map((m) => m[1]))
     else out.push(key)
@@ -401,15 +401,19 @@ function queryColumns(query: string, table: string, where: ts.Node): string[] {
   return out
 }
 
-function keeperRequest(program: Program, call: ts.CallExpression, used: Set<ts.Node>): Site | null {
+/**
+ * One keeper `supabaseFetch(path, options)`: the columns it names on `target` (default `orders`, whose child table
+ * order_executions is read for `orders.` filters too). [goal 158 details C.4] `target` may be another table.
+ */
+function keeperRequest(program: Program, call: ts.CallExpression, used: Set<ts.Node>, target: string = TABLE): Site | null {
   const [pathArg, options] = call.arguments
   const text = program.pathText(pathArg, used)
   const match = /^([a-z_]+)(?:\?(.*))?$/s.exec(text)
   if (!match) throw new Unreadable(`supabaseFetch path whose table cannot be told at ${at(call)}`)
   const [, table, query = ''] = match
-  if (table !== TABLE && table !== CHILD_TABLE) return null
+  if (target === TABLE ? table !== TABLE && table !== CHILD_TABLE : table !== target) return null
 
-  const columns = queryColumns(query, table, call)
+  const columns = queryColumns(query, table, call, target)
   let method = 'GET'
   let body: ts.Expression | undefined
   if (options) {
@@ -426,12 +430,12 @@ function keeperRequest(program: Program, call: ts.CallExpression, used: Set<ts.N
     }
   }
   const op: Op = method === 'PATCH' ? 'update' : method === 'POST' || method === 'PUT' ? 'insert' : method === 'DELETE' ? 'delete' : 'select'
-  if (table === TABLE && (op === 'update' || op === 'insert')) {
+  if (table === target && (op === 'update' || op === 'insert')) {
     const json = body && ts.isCallExpression(body) && body.expression.getText() === 'JSON.stringify' ? body.arguments[0] : null
     if (!json) throw new Unreadable(`write whose body is not JSON.stringify(...) at ${at(call)}`)
     columns.push(...program.keys(json))
   }
-  if (table !== TABLE && columns.length === 0) return null
+  if (table !== target && columns.length === 0) return null
   return { file: call.getSourceFile().fileName, line: lineOf(call), op, columns: [...new Set(columns)] }
 }
 
@@ -624,4 +628,56 @@ export function collectOrdersColumns(sources: SourceFile[]): { sites: Site[]; un
     })
   }
   return { sites, unresolved }
+}
+
+/**
+ * [goal 158 details C.4] The columns the KEEPER names on one of the Split DCA tables (`baskets`, `basket_ticks`): its
+ * PostgREST paths and bodies, read exactly as the `orders` ones are. Fail closed the same way: a request on that table
+ * that cannot be read, a path on it not sent through supabaseFetch, a direct REST address, or a supabase-js
+ * `.from('<table>')` anywhere (this guard does not read those for these tables yet: the API goal extends it) is
+ * returned in `unresolved`.
+ */
+export function collectKeeperTableColumns(sources: SourceFile[], table: string): { sites: Site[]; unresolved: string[] } {
+  if (!/^[a-z_]+$/.test(table) || table === TABLE || table === CHILD_TABLE) throw new Error(`collectKeeperTableColumns: not a basket table: ${table}`)
+  const program = new Program(sources.map(parse))
+  const sites: Site[] = []
+  const unresolved: string[] = []
+  const usedPaths = new Set<ts.Node>()
+  for (const { ast } of program.files) {
+    each(ast, (n) => {
+      if (!ts.isCallExpression(n)) return
+      const callee = n.expression
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'from' && n.arguments.length === 1) {
+        const arg = n.arguments[0]
+        if (isText(arg) && arg.text === table) unresolved.push(`.from('${table}') is not read by this guard yet at ${at(n)}`)
+      } else if (ts.isIdentifier(callee) && callee.text === 'supabaseFetch') {
+        try {
+          const site = keeperRequest(program, n, usedPaths, table)
+          if (site) sites.push(site)
+        } catch (err) {
+          if (!(err instanceof Unreadable)) throw err
+          unresolved.push(err.message)
+        }
+      }
+    })
+  }
+  for (const { file, ast } of program.files) {
+    if (!file.startsWith(`${KEEPER_DIR}/`)) continue
+    each(ast, (n) => {
+      const text = isText(n) ? n.text : ts.isTemplateExpression(n) ? n.head.text + HOLE : null
+      if (text === null) return
+      if (new RegExp(`^${table}\\?`).test(text) && !usedPaths.has(n)) unresolved.push(`path not sent through supabaseFetch at ${at(n)}`)
+      if (new RegExp(`rest/v1/${table}\\b`).test(text)) unresolved.push(`direct REST address at ${at(n)}`)
+    })
+  }
+  return { sites, unresolved }
+}
+
+/** [goal 158 details C.4] The column names of one CREATE TABLE of a migration file, in order (comments removed). */
+export function migrationTableColumns(root: string, file: string, table: string): string[] {
+  const sql = fs.readFileSync(path.join(root, file), 'utf8').replace(/--[^\n]*/g, '')
+  const start = sql.indexOf(`CREATE TABLE IF NOT EXISTS ${table} (`)
+  if (start < 0) throw new Error(`no CREATE TABLE IF NOT EXISTS ${table} in ${file}`)
+  const body = sql.slice(start, sql.indexOf('\n);', start)).split('\n').slice(1)
+  return body.map((line) => /^\s{2}([a-z][a-z0-9_]*)\s+[A-Z]/.exec(line)?.[1]).filter((c): c is string => !!c && c !== 'constraint')
 }

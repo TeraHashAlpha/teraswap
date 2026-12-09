@@ -115,7 +115,9 @@ and `infra-miss-ladder.test.mjs` holds the previous one to it. The goal says "no
 owner chose to keep the mirror (answer 1).
 
 ## 3 The coordinator (commits 3 and 6)
-`coordinateBasket({ basket, orders, inFlight }, { now, db, resolvePrice })`, one call per poll per basket. It returns
+`coordinateBasket({ basket, orders, inFlight }, { now, db, resolvePrice })`, one call per poll per basket.
+[SUPERSEDED signature, marked per audit A84 R2-4 in goal 158: round 2 (S-3) added `chainId` to the deps; the call is
+`coordinateBasket({ basket, orders, inFlight }, { chainId, now, db, resolvePrice })`.] It returns
 `{ picks, wrote, reason, detail, failClosed, tick, basketId }`: the picks executable NOW as
 `{ orderId, leg, tick, slot, kind }`, the rows it stored, and a reason whenever there is no pick. It never throws:
 whatever goes wrong is `{ picks: [], reason, failClosed: true }`. The full decision table (18 rows, the state the

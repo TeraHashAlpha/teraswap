@@ -166,6 +166,28 @@ export async function alertNewDcaPosition(
   return body
 }
 
+/**
+ * [goal 158 details D.3] A new Split DCA basket: ONE alert for the basket, not one per leg (its three leg orders are
+ * never announced by alertNewDcaPosition). Built from the leg rows: the token sold, the capital (the three legs'
+ * amounts), and what each leg buys.
+ * @param {{ tokenInSymbol: string, capitalHuman: string, legs: Array<{ symbol: string, parts: number }>, cadence: number, cycles: number }} p
+ * @param {number} score
+ * @returns {Promise<string>} the HTML body that was sent
+ */
+export async function alertNewSplitDcaBasket({ tokenInSymbol, capitalHuman, legs, cadence, cycles }, score) {
+  const body = [
+    `🆕 <b>New Split DCA basket</b>`,
+    `Sells: ${esc(capitalHuman)} ${esc(tokenInSymbol)}`,
+    `Buys: ${legs.map((l) => `${esc(l.symbol)} (${esc(l.parts)} parts)`).join(", ")}`,
+    `Schedule: ${esc(cycles)} ticks × ${esc(cadence)}s`,
+    ``,
+    ...scoreLines(score),
+  ].join("\n")
+
+  await sendTelegramAlert(body)
+  return body
+}
+
 // ─── Low-gas alert: per-process cooldown + recovery ──────────────────────────
 // [fix/keeper-alert-cooldown-and-dca-debug-read] Seen in production 2026-09-13 (Arbitrum keeper,
 // day one): alertLowGas had NO cooldown and executor.js called it every cycle the USD gas value
@@ -362,8 +384,10 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
  * [goal 150c R2-1(c) / audit A114b] The freeze has its own kind; `failed-exec` (an order failed at the retry ladder's
  * cap, one per order) follows the cooldown: A114b measured 1,080 of them, 15 per cycle, all sent.
  * [goal 150c R2-3 / audit A114b] `dca-deviation` is about a fill the keeper sends: never held back.
+ * [goal 158 details D.3] `basket-leg-without-pick`: a Split DCA leg found executed with no stored pick for it (a leg that
+ * took the ordinary path): never held back. The keeper sends it once per leg and fill count (basket-wiring.js).
  */
-export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "long-cycle"])
+export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "long-cycle", "basket-leg-without-pick"])
 
 /**
  * OPS_ALERT_COOLDOWN_MS from the env: a non-negative integer number of milliseconds (0 ⇒ every alert sends, the

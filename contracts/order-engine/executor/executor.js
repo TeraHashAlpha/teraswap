@@ -161,6 +161,7 @@ import {
 } from "./record-execution.js"
 import {
   alertNewDcaPosition,
+  alertNewSplitDcaBasket,
   alertLowGas,
   alertUnexplainedOutflow,
   alertOps as sendOpsAlert,
@@ -246,6 +247,13 @@ import { createCycleQuoteContext } from "./price-sources.js"
 // [ADR-024 scope addition 2026-10-11] Boot-time publish of the effective (ceiling-clamped) no-price
 // fill cap to keeper_runtime_config — logged, never fatal, tolerates the table not existing yet.
 import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publishPausedState } from "./runtime-config.js"
+// [goal 158] Split DCA: the basket tables' adapter (details C) and the keeper's side of the coordinator (B, C.3, D).
+import { createBasketDb, errorName } from "./basket-db.js"
+import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
+import { createBasketPriceResolver } from "./basket-prices.js"
+import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
+import { basketSelfCheck } from "./basket-selfcheck.js"
+import { createBasketCapability, readBasketChains } from "./basket-capability.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -439,9 +447,46 @@ const scanState = {
   boot: createBootReconcile({ chainId: CHAIN_ID }),
 }
 
+// ── [goal 158] Split DCA ("basket"): the tables' state and their adapter ─────────────────────────
+// basketTables  off (no probe ran) | missing (production today: one line at boot and once an hour, no basket code) |
+//               present | unknown (the boot probe failed; the cycle's basket read decides). Details C.3.
+// basketClock   unix seconds that never step back in this process (B.5): the coordinator's clock and the pre-lock check's
+// basketStep    one basket read, the decisions and the picks of each cycle (B.3 to B.8); basketCycle: the last answer
+const basketTables = createBasketTables({ log, nowMs: () => Date.now(), chainId: CHAIN_ID })
+const basketClock = createBasketClock(() => Date.now())
+const basketDb = createBasketDb({ supabaseFetch, chainId: CHAIN_ID })
+const basketStep = createBasketStep({
+  db: basketDb,
+  tables: basketTables,
+  chainId: CHAIN_ID,
+  clock: basketClock,
+  log,
+  orderHashOf: (row) => orderTargetOf(row)?.orderHash?.toLowerCase() ?? null,
+})
+let basketCycle = null
+// basketStatsNow  this cycle's basket numbers (null until the basket step runs this cycle): the `scan …` line's tail and
+//                 /health. [goal 158b §2] `held` (legs kept out of the scan) is added by keepLegsOutOfScan.
+let basketStatsNow = null
+// [goal 158b §3, A118 S-2] basketCapability  keeper_runtime_config.basket_capable as a live statement: written with its
+// stamp basket_capable_at at boot, refreshed at most once a minute while capable (every tick: the cycle and the idle
+// probe), false at once on drift, false at shutdown (basket-capability.js; readers: true AND the stamp under 5 minutes
+// old). /health `capable` and `capableAt` are what this process last stored.
+// [goal 158c §1, A118b R2-1] It follows the basket reads' evidence (basketStep.lastRead, failingSince), by the clock:
+// `true` only when the most recent basket read answered and is at most 2 minutes old; false once reads have failed for
+// 5 minutes in a row. On an idle chain the probe tick makes that read once a minute (basketProbeTick).
+// [goal 158b §4] The chains this keeper may be basket-capable on (BASKET_CHAINS; default 8453: SPEC §1, phase 1 is
+// Base). Read once at load; an unparseable value means the default and is said at boot (basketConditions).
+const BASKET_CHAINS = readBasketChains(process.env.BASKET_CHAINS)
+const BASKET_CHAIN_LISTED = BASKET_CHAINS.chains.includes(CHAIN_ID)
+const basketCapability = createBasketCapability({ db: basketDb, tables: basketTables, reads: () => ({ lastRead: basketStep.lastRead, failingSince: basketStep.failingSince }), chainId: CHAIN_ID, log, nowMs: () => Date.now() })
+// basketLegs    which rows are Split DCA legs (basket-legs.js: a basket set on the row, or a leg hash) (B.1, B.2)
+const basketLegs = createLegIndex({ orderHashOf: (row) => orderTargetOf(row)?.orderHash ?? null, active: () => basketTables.active() })
+
 // [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
 // (the handlers are at the end of this file; main() attaches the cycle loop).
-const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg) })
+// [goal 158b §3] Before the exit: basket_capable=false (basket-capability.js stop()), beside the running cycle's end, at
+// most 2 s from the signal (shutdown.js BEFORE_EXIT_LIMIT_MS); it never delays the order in flight.
+const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg), beforeExit: () => basketCapability.stop() })
 
 // [goal 150b R5.3 / A114 S-5] Every ops alert of this process goes through one gate: at most one alert of a kind per
 // OPS_ALERT_COOLDOWN_MS (default 10 minutes; 0 = every alert sends), the suppressed ones counted in the next. Alerts
@@ -839,6 +884,8 @@ function scanRecordOf(row) {
     scanCall: canExecuteCallFor(row),
     // [goal 150b R5.1, 150c R2-1(b)] a non-DCA order whose pinned route the path refuses: failed at first contact
     routeNotCommitted: isRouteNotCommitted(row.order_type, od),
+    // [goal 158 details B.1] what tells a Split DCA leg (basket-legs.js keyOf): null for a row that can never be one
+    basketLeg: basketLegs.keyOf(row),
   }
 }
 
@@ -1051,7 +1098,24 @@ function reportScan(executed) {
   scan.ready = scanState.ready.size
   stats.scan = { ...scan, at: new Date().toISOString() }
   stats.scanReadErrors += scan.readErrors
-  log(`  ${formatScanLine(scan)}`)
+  // [goal 158 details D.2] While the basket tables are there: four more numbers on the line, and /health stats.baskets
+  // with the last blocked reason of each blocked basket. Tables missing: the line is exactly the one before.
+  // [goal 158b §2, A118 S-3] In every state the basket code runs in (present, unknown, drift) the line ends with six
+  // numbers, so a failed read never looks like "no baskets": `baskets=12?` is the last good count when this cycle has no
+  // good read of its own (its read failed, or the step did not run), and `basket_read_errors` counts the failed reads.
+  const baskets = basketTables.active() ? (basketStatsNow ?? { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, basketReadErrors: 0, failingCycles: basketStep.failingCycles }) : null
+  const blocked = basketStep.blockedReport()
+  stats.baskets = {
+    tables: basketTables.state,
+    capable: basketCapability.stored,
+    capableAt: basketCapability.storedAt,
+    // [goal 158c §2] basketDeadline: 1 when the basket step reached its deadline this cycle, else 0
+    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles, basketDeadline: baskets.deadline === 1 ? 1 : 0 }),
+    blockedTotal: blocked.total,
+    lastBlocked: blocked.list,
+    at: new Date().toISOString(),
+  }
+  log(`  ${formatScanLine(scan, baskets)}`)
 }
 
 /**
@@ -1635,6 +1699,220 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
  * `executing` (it returns true without a write), and the rows it still holds are left out, as the reconcile list's.
  * @returns {Promise<boolean>} false when the write failed
  */
+/**
+ * [goal 158 details B.3 to B.8] The basket step of one cycle (basket-wiring.js). `rows`: this cycle's read, active and
+ * executing rows (an executing row may have a transaction in flight: B.4). Never throws: an unexpected error is a
+ * basket read error of this cycle, with nothing picked.
+ */
+async function runBasketStep(publicClient, rows, { pricing = true } = {}) {
+  try {
+    return await basketStep.run({
+      nowMs: Date.now(),
+      executingIds: rows.filter((o) => o.status === "executing").map((o) => o.id),
+      reconcileIds: scanState.reconcile.ids(),
+      bootHeldIds: scanState.boot.heldIds(),
+      batchIds: [],
+      canDecide: Boolean(V3_CONTRACT_ADDRESS),
+      // [goal 158b §4] off the list: the baskets are read and their legs held, none is decided (chain_not_listed)
+      chainListed: BASKET_CHAIN_LISTED,
+      // [goal 158b §5] `pricing: false` (the no-active-orders path): no price is ever asked, so nothing can be decided
+      // (a decision needs its prices first) and the step makes no RPC call.
+      priceResolverFor: pricing
+        ? (tokens) => createBasketPriceResolver({ chainId: CHAIN_ID, publicClient, v3Address: V3_CONTRACT_ADDRESS, ethUsdFeed: ETH_USD_FEED, tokens })
+        : () => refuseBasketPrice,
+    })
+  } catch (err) {
+    // [goal 158c §3, audit A118b] An error out of the basket step (none of its own paths answered it) is a failed basket
+    // read: counted for the clock rule (basket_capable false after 5 minutes of them) and for the alert, as any failed
+    // read (round 2 logged it and counted nothing). The log keeps to its kind, the error's name: never its message.
+    const kind = errorName(err)
+    log(`  baskets: the basket step failed (${kind}) -- nothing picked this cycle; counted as a failed basket read`)
+    return basketStep.thrown({ nowMs: Date.now(), why: `the basket step threw ${kind}` })
+  }
+}
+
+/**
+ * [goal 158c §1, audit A118b R2-1] A basket read at least every BASKET_READ_EVERY_MS on a chain with no active order. The
+ * probe ticks are POLL_INTERVAL_MS apart start to start and the read comes after the tick's own two requests, so the read
+ * a minute after the last one can measure 59.9 s: it is due from half a probe interval before, which makes it every
+ * second probe tick (once a minute), never every one.
+ */
+const BASKET_READ_DUE_MS = BASKET_READ_EVERY_MS - POLL_INTERVAL_MS / 2
+
+/**
+ * [goal 158c §1, audit A118b R2-1] The idle probe tick's basket work (main()'s runTick). `stillIdle` (the probe found no
+ * active order): the one cheap basket read when it is due (basket-wiring.js read: the baskets of this chain, or the
+ * tables' probe while they are `unknown` or `drift`; no journal, no leg row, no price, no decision) and its alert. Then,
+ * on every probe tick as since 158b §3, the capability's refresh, which writes `true` only on the evidence of a recent
+ * good read. Nothing with the tables missing. Never throws.
+ */
+async function basketProbeTick(stillIdle) {
+  try {
+    if (stillIdle && basketTables.active() && basketStep.readDue(Date.now(), BASKET_READ_DUE_MS)) {
+      const got = await basketStep.read({ nowMs: Date.now() })
+      await basketAlerts(got.events, null)
+    }
+  } catch (err) {
+    // basketStep.read never throws; kept so an idle tick can never end on the basket work. The kind only (the error's
+    // name), never its message (redact.test.mjs source guard).
+    const kind = errorName(err)
+    log(`  baskets: the idle basket read failed (${kind})`)
+  }
+  basketCapability.update() // [goal 158c §2] never awaited
+}
+
+/** [goal 158b §5] The price resolver of the no-active-orders path: it refuses, without any call. */
+async function refuseBasketPrice() {
+  throw new Error("no basket price is asked while the chain has no active order")
+}
+
+/**
+ * [goal 158 details B.1] The scan's input of this cycle: `orders` without the legs (basket-legs.js), except this cycle's
+ * picks and the legs past their expiry. A leg that is not a pick leaves the ready list: never asked, never ready, never
+ * struck, never counted. `allRows`: every row read (executing ones too), so a locked leg leaves the ready list as well.
+ */
+function keepLegsOutOfScan(orders, allRows, present) {
+  basketLegs.prune(present)
+  const answer = basketCycle
+  const { rows, legIds, held } = scanInput(orders, answer, basketLegs, Math.floor(Date.now() / 1000))
+  // [goal 158b §2] `held`: the rows kept out of the scan as legs this cycle (the line's `held=`, /health's `held`)
+  if (answer.stats) answer.stats.held = held
+  // [goal 158 details D.3] A leg is never announced as a DCA position: its basket is, once (basketAlerts).
+  for (const id of legIds) seenDcaOrderIds.add(id)
+  for (const row of allRows) {
+    if (scanState.ready.has(row.id) && !answer.picks.has(row.id) && basketLegs.isLeg(row, answer.legHashes)) scanState.ready.remove(row.id)
+  }
+  return rows
+}
+
+/**
+ * [goal 158 details B.2] The second check, at the execution path's entry, before the lock (basket-legs.js legRefusal),
+ * with the basket clock read again. null: the row goes on (not a leg, or a pick of this cycle that may run now). Else
+ * the reason it is skipped, logged here. Never throws: a check that fails is a refusal.
+ */
+async function basketRefusal(dbOrder) {
+  let reason
+  try {
+    const ask = { answer: basketCycle, index: basketLegs, tables: basketTables }
+    reason = legRefusal(dbOrder, { ...ask, nowSec: basketClock() })
+    // The path's rows were read once, before its loop; another keeper process may have run this very pick since. A
+    // pick's row is read again just before the lock: its executed count must still be the pick's. An ordinary row is
+    // never a pick, so it costs nothing.
+    if (reason === null && basketCycle !== null && basketCycle.picks.has(dbOrder.id)) {
+      const again = await readPickRowAgain(dbOrder.id)
+      reason = again.row === null ? again.reason : legRefusal(again.row, { ...ask, nowSec: basketClock() })
+    }
+  } catch {
+    reason = "the check failed"
+  }
+  if (reason !== null) log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT run: ${reason}`)
+  return reason
+}
+
+/** [goal 158 details B.2] One active row of this chain, whole, by id: { row } or { row: null, reason }. Never throws. */
+async function readPickRowAgain(id) {
+  let res
+  try {
+    res = await supabaseFetch(`orders?id=eq.${id}&status=eq.active&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "unknown"
+    return { row: null, reason: `the row cannot be read again (${name})` }
+  }
+  if (!res.ok) return { row: null, reason: `the row cannot be read again (HTTP ${res.status})` }
+  let rows
+  try {
+    rows = await jsonOf(res)
+  } catch {
+    rows = null
+  }
+  if (!Array.isArray(rows)) return { row: null, reason: "the row cannot be read again (the answer is not a list)" }
+  const row = rows.find((r) => r && r.id === id)
+  return row ? { row } : { row: null, reason: "the row is no longer active (another process holds it, or it has finished)" }
+}
+
+/**
+ * [goal 158 details C.3] Ask once, at boot, whether the basket tables are there (one row of each). Missing: the one
+ * line, and nothing else of the basket code runs. Then D.1: what this keeper publishes as basket_capable. Never throws.
+ */
+async function bootBaskets() {
+  // [goal 158b §2] the probe reads the SAME column lists as the cycle's reads (basket-db.js BASKET_COLUMNS, JOURNAL_COLUMNS)
+  basketTables.boot(await basketDb.probe())
+  await basketCapability.boot(await basketConditions())
+}
+
+/**
+ * [goal 158 details D.1] The keeper's own conditions for basket_capable on this chain: a V3 executor is configured and
+ * the coordinator's self-check passed (basket-selfcheck.js: a fixture basket decided in memory). [goal 158b §3] Given
+ * to basket-capability.js, which adds the tables' state and the failed reads, and writes (with the stamp) at boot and
+ * after. Not asked while the tables are missing (nothing is ever written then). Never throws.
+ * @returns {Promise<string[]>} the unmet conditions ([] = all met)
+ */
+async function basketConditions() {
+  if (basketTables.state === "missing" || basketTables.state === "off") return []
+  const why = []
+  if (BASKET_CHAINS.problem) log(`  baskets: WARNING ${BASKET_CHAINS.problem}`)
+  if (!BASKET_CHAIN_LISTED) why.push(`chain ${CHAIN_ID} is not in BASKET_CHAINS (${BASKET_CHAINS.chains.join(",")})`)
+  if (!V3_CONTRACT_ADDRESS) why.push("no V3 executor is configured")
+  const check = await basketSelfCheck({ chainId: CHAIN_ID })
+  if (!check.ok) why.push(`the coordinator's self-check failed: ${check.reason}`)
+  return why
+}
+
+/**
+ * [goal 158 details D.3] The basket step's events, as alerts:
+ *   new-basket               ONE Telegram alert per new basket (its legs are never announced one by one)
+ *   basket-blocked           a basket blocked for 3 ticks in a row (the ops cooldown applies)
+ *   basket-leg-without-pick  a leg executed with no stored pick (never held back: alert.js OPS_ALERT_NEVER_SUPPRESSED)
+ *   basket-read-failing      [goal 158b §2] the basket read failed in 10 cycles in a row, or a column is gone (drift),
+ *                            [goal 158c §1] or no basket read has answered for 5 minutes (the clock): once per run of
+ *                            failures, whichever comes first (the ops cooldown applies)
+ * Counts, ids and reason codes only. Never throws.
+ */
+async function basketAlerts(events, obsCtx) {
+  const runbook = "Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11."
+  for (const e of events) {
+    try {
+      const basket = `${String(e.basketId ?? e.basket?.id).slice(0, 8)}...`
+      if (e.kind === "new-basket") await announceBasket(e, obsCtx)
+      else if (e.kind === "basket-blocked") {
+        await alertOps({ kind: "basket-blocked", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has been blocked in ${e.ticks} ticks in a row (last reason: ${e.reason}); none of its legs executes while it is. ${runbook}` }, TIER_WARN_THRESHOLD)
+      } else if (e.kind === "basket-read-failing") {
+        // [goal 158b §2, A118 S-1 / S-3] once per run of failed reads (10 cycles in a row, or column drift at once)
+        // [goal 158c §1] or 5 minutes of failed reads by the clock: the run's length is said when that is what raised it
+        const since = basketStep.failingSince
+        const forMs = since === null ? 0 : Date.now() - since
+        const long = forMs >= BASKET_READ_FAILING_MS ? `; no basket read has answered for ${Math.floor(forMs / 60_000)} minute(s)` : ""
+        await alertOps({ kind: "basket-read-failing", detail: `The Split DCA basket read on chain ${CHAIN_ID} has failed in ${e.cycles} cycle(s) in a row (last: ${e.reason})${long}${e.drift ? "; a column the keeper reads is not there (column drift)" : ""}. No basket is decided and no leg runs until it answers; ordinary orders go on. ${runbook}` }, TIER_WARN_THRESHOLD)
+      } else if (e.kind === "basket-leg-without-pick") {
+        await alertOps({ kind: "basket-leg-without-pick", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID}: leg ${e.leg} has ${e.fills} fill(s) and ${e.picks} stored pick(s) -- a leg executed with no stored pick. ${runbook}` }, TIER_WARN_THRESHOLD)
+      }
+    } catch { /* alerts are best-effort */ }
+  }
+}
+
+/** [goal 158 details D.3] One alert for a new basket, from its three leg rows. Never throws. */
+async function announceBasket({ basket, legs }, obsCtx) {
+  try {
+    const byHash = new Map(legs.map((r) => [String(r.order_hash).toLowerCase(), r]))
+    const ordered = [0, 1, 2].map((i) => byHash.get(String(basket[`leg${i}_order_hash`]).toLowerCase())).filter(Boolean)
+    if (ordered.length !== 3) return
+    let capitalHuman = "?"
+    try {
+      capitalHuman = formatUnits(ordered.reduce((sum, r) => sum + BigInt(r.amount_in), 0n), Number(ordered[0].token_in_decimals ?? 18))
+    } catch { /* the raw amounts are not readable: "?" */ }
+    await alertNewSplitDcaBasket(
+      {
+        tokenInSymbol: ordered[0].token_in_symbol || "?",
+        capitalHuman,
+        legs: ordered.map((r) => ({ symbol: r.token_out_symbol || "?", parts: Number(r.dca_total) })),
+        cadence: basket.cadence_s,
+        cycles: basket.cycles,
+      },
+      scoreFromContext(obsCtx),
+    )
+  } catch { /* never throw */ }
+}
+
 async function unlockStaleOrders() {
   const bootHeld = scanState.boot.heldIds()
   if (bootHeld === null) return true
@@ -2217,6 +2495,13 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // [ADR-028 §4.8] This cycle's numbers start at zero; the `scan …` line is logged where the cycle ends.
   scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
+  // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
+  basketTables.hourly()
+  basketStatsNow = null
+  // [goal 158b §3] The capability's refresh, on every tick whatever path the cycle takes (at most once a minute; never
+  // throws): a keeper that is alive and capable keeps basket_capable_at under 5 minutes old.
+  // [goal 158c §2, A118b R2-3] Sent, never awaited: a write that does not answer never holds the cycle.
+  basketCapability.update()
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
 
@@ -2262,6 +2547,15 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   if (orders.length === 0) {
     log("  No active orders")
+    // [goal 158b §5 / A118 S-4] The basket step runs here too, for its read and its status work: a basket whose legs
+    // have all finished becomes completed (or expired) in this cycle, and a failed read is counted and alerted as on
+    // the full path. No leg row is active here: no price is asked (`pricing: false`), so nothing is decided and the
+    // step makes no RPC call. Ordinary work on this path is unchanged (one basket read more; none with the tables
+    // missing).
+    basketCycle = await runBasketStep(publicClient, scanRead.rows, { pricing: false })
+    basketStatsNow = basketCycle.stats
+    await basketAlerts(basketCycle.events ?? [], obsCtx)
+    basketCapability.update() // [goal 158c §2] never awaited
     reportScan(0)
     // [DCA-OBS] Still close out observability (outflow check) even with no orders.
     // [PERF-KEEPER-IDLE-BACKOFF] …without a second balance read: nothing was sent, so the next
@@ -2296,10 +2590,25 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return orders.length
   }
 
+  // [goal 158 details B.8] The order of work: the reconcile (above, first), THEN the baskets, then the scan, then the
+  // execution path. The baskets are decided before anything of this cycle is asked or locked, and never around a row
+  // the reconcile holds (it is in flight). An error here is the basket step's own: it never ends the cycle.
+  // [goal 158 details B.2] Set every cycle, before the scan and the path (runBasketStep never throws): a pick is only
+  // ever this cycle's.
+  basketCycle = await runBasketStep(publicClient, scanRead.rows)
+  basketStatsNow = basketCycle.stats
+  await basketAlerts(basketCycle.events ?? [], obsCtx)
+  // [goal 158b §3] What the step just learned (drift, the 5 minutes of failed reads, a good read again, unknown ->
+  // present) is written at once. [goal 158c §2] Sent, never awaited.
+  basketCapability.update()
+  // [goal 158 details B.1] The legs leave the scan's input before anything is asked: only this cycle's picks (and
+  // legs past their expiry, which the scan marks expired without asking) stay in. With no leg, `scanRows` IS `orders`.
+  const scanRows = keepLegsOutOfScan(orders, scanRead.rows, present)
+
   // [ADR-028] The scan: which of these rows may go to the execution path this cycle. It asks canExecute
   // WITHOUT locking; the path below then locks each row it is given and asks canExecute again.
   // [goal 150b R3.1] The scan holds records, not rows: the rows the path gets are read again, whole, by id.
-  const { batch: readyRecords } = await scanOrders(publicClient, orders, scanRead.complete, present)
+  const { batch: readyRecords } = await scanOrders(publicClient, scanRows, scanRead.complete, present)
   const readyBatch = await readRowsForPath(readyRecords)
 
   // [ADR-024 / feat/keeper-price-quorum] ONE price-quote context per cycle: the off-chain sources
@@ -2370,6 +2679,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         continue // Still inside the infra-miss window — retry a later cycle
       }
 
+      if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason
       // Atomic lock
       const locked = await lockOrder(dbOrder.id)
       if (!locked) {
@@ -3167,6 +3477,8 @@ const stats = {
   // that failed since this process started
   scan: null,
   scanReadErrors: 0,
+  // [goal 158 details D.2] the Split DCA numbers of the last cycle and the blocked baskets (null before the first cycle)
+  baskets: null,
 }
 
 // ---- Health check HTTP server ------------------------------------------
@@ -3220,6 +3532,8 @@ function startHealthServer() {
           reconciled: stats.reconciled,
           reconcileUnresolved: stats.reconcileUnresolved,
           reconcileHeld: scanState.reconcile.size,
+          // [goal 158 details D.2] additive: the Split DCA numbers of the last cycle, the last blocked reason per basket
+          baskets: stats.baskets,
         },
       }, null, 2))
     } else if (req.url === "/") {
@@ -3484,6 +3798,8 @@ async function main() {
   } catch (err) {
     log(`  WARNING: keeper_runtime_config publish error (non-fatal): ${redactError(err, { max: 120 })}`)
   }
+  // [goal 158 details C.3] The basket tables: present, missing (production today) or not confirmed. Never throws.
+  await bootBaskets()
 
   // [fix/executor-alert-masking-rpc-auth] ONE monitor for every RPC outcome this process observes
   // (event watcher, cycle-start balance read, a thrown cycle). Its state is mirrored to stats
@@ -3537,6 +3853,10 @@ async function main() {
     if (cadence.tick() === "probe") {
       await unlockStaleOrders()
       const probe = await fetchActiveOrders()
+      // [goal 158b §3] An idle chain stays capable: the probe tick refreshes the stamp too (one PATCH a minute, no RPC).
+      // [goal 158c §1, A118b R2-1] On evidence: while the chain stays idle the tick first makes the basket read when it is
+      // due (one GET a minute), and `true` is refreshed only after a recent one answered.
+      await basketProbeTick(probe.length === 0)
       if (probe.length === 0) return
       log("  Active order(s) appeared while idle -- running the full cycle now")
     }
