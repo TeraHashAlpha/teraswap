@@ -105,10 +105,14 @@ describe("D.1: basket_capable at boot", () => {
     assert.ok(world.logs.some((l) => l.includes("baskets: basket_capable=false on chain 8453 (no V3 executor is configured)")))
   })
 
-  test("tables missing: nothing is published (the column is the same migration's); the boot log says why", async () => {
+  // [goal 158b §5 / A118 S-5] CHANGED EXPECTATION: WITH THE TABLES MISSING THE BOOT SAYS EXACTLY ONE BASKET LINE (THE
+  // TABLES' OWN, C.3); THE SECOND LINE `basket_capable NOT published ... (the basket tables are missing)` IS GONE.
+  test("tables missing: nothing is published (the column is the same migration's); the boot says ONE basket line", async () => {
     const { world } = await worldWith({ tables: "missing" })
     assert.deepEqual(capabilityWrites(world), [])
-    assert.ok(world.logs.some((l) => l.includes("baskets: basket_capable NOT published on chain 8453 (the basket tables are missing)")))
+    const lines = world.logs.filter((l) => l.includes("baskets:"))
+    assert.equal(lines.length, 1, lines.join("\n"))
+    assert.match(lines[0], /baskets: tables missing on chain 8453 \(.*migration 20261116120000 not applied\) -- Split DCA is off: /)
   })
 
   test("no keeper_runtime_config row: the boot log says it was NOT stored", async () => {

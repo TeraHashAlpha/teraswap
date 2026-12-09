@@ -1700,7 +1700,7 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
  * executing rows (an executing row may have a transaction in flight: B.4). Never throws: an unexpected error is a
  * basket read error of this cycle, with nothing picked.
  */
-async function runBasketStep(publicClient, rows) {
+async function runBasketStep(publicClient, rows, { pricing = true } = {}) {
   try {
     return await basketStep.run({
       nowMs: Date.now(),
@@ -1711,13 +1711,21 @@ async function runBasketStep(publicClient, rows) {
       canDecide: Boolean(V3_CONTRACT_ADDRESS),
       // [goal 158b §4] off the list: the baskets are read and their legs held, none is decided (chain_not_listed)
       chainListed: BASKET_CHAIN_LISTED,
-      priceResolverFor: (tokens) =>
-        createBasketPriceResolver({ chainId: CHAIN_ID, publicClient, v3Address: V3_CONTRACT_ADDRESS, ethUsdFeed: ETH_USD_FEED, tokens }),
+      // [goal 158b §5] `pricing: false` (the no-active-orders path): no price is ever asked, so nothing can be decided
+      // (a decision needs its prices first) and the step makes no RPC call.
+      priceResolverFor: pricing
+        ? (tokens) => createBasketPriceResolver({ chainId: CHAIN_ID, publicClient, v3Address: V3_CONTRACT_ADDRESS, ethUsdFeed: ETH_USD_FEED, tokens })
+        : () => refuseBasketPrice,
     })
   } catch (err) {
     log(`  baskets: the basket step failed (${redactError(err, { max: 80 })}) -- nothing picked this cycle`)
     return { cycle: null, picks: new Map(), legHashes: basketStep.legHashes, readOk: false, stats: { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, basketReadErrors: 1, failingCycles: basketStep.failingCycles }, outcomes: [] }
   }
+}
+
+/** [goal 158b §5] The price resolver of the no-active-orders path: it refuses, without any call. */
+async function refuseBasketPrice() {
+  throw new Error("no basket price is asked while the chain has no active order")
 }
 
 /**
@@ -2495,6 +2503,15 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   if (orders.length === 0) {
     log("  No active orders")
+    // [goal 158b §5 / A118 S-4] The basket step runs here too, for its read and its status work: a basket whose legs
+    // have all finished becomes completed (or expired) in this cycle, and a failed read is counted and alerted as on
+    // the full path. No leg row is active here: no price is asked (`pricing: false`), so nothing is decided and the
+    // step makes no RPC call. Ordinary work on this path is unchanged (one basket read more; none with the tables
+    // missing).
+    basketCycle = await runBasketStep(publicClient, scanRead.rows, { pricing: false })
+    basketStatsNow = basketCycle.stats
+    await basketAlerts(basketCycle.events ?? [], obsCtx)
+    await basketCapability.update()
     reportScan(0)
     // [DCA-OBS] Still close out observability (outflow check) even with no orders.
     // [PERF-KEEPER-IDLE-BACKOFF] …without a second balance read: nothing was sent, so the next

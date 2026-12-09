@@ -333,6 +333,15 @@ const MUTANTS = [
   { id: "C5c", what: "158b S-3 a failed read not counted: a failed probe (tables unknown or drift) is not on the line", file: "basket-wiring.js",
     edits: [["        out.stats.basketReadErrors++\n        const why = `${probe.kind", "        const why = `${probe.kind"]],
     tests: ["basket-read-failing-503.test.mjs", "basket-step.test.mjs"] },
+  { id: "C6a", what: "158b S-4 the basket step not run on the no-active-orders path (a finished basket stays active)", file: "executor.js",
+    edits: [["    basketCycle = await runBasketStep(publicClient, scanRead.rows, { pricing: false })\n    basketStatsNow = basketCycle.stats\n    await basketAlerts(basketCycle.events ?? [], obsCtx)\n", ""]],
+    tests: ["basket-idle-path.test.mjs"] },
+  { id: "C6b", what: "158b S-4 prices asked on the no-active-orders path", file: "executor.js",
+    edits: [["runBasketStep(publicClient, scanRead.rows, { pricing: false })", "runBasketStep(publicClient, scanRead.rows, { pricing: true })"]],
+    tests: ["basket-idle-path.test.mjs"] },
+  { id: "C6c", what: "158b S-5 tables missing at boot: the capability's second line restored", file: "basket-capability.js",
+    edits: [["      if (state === \"missing\" || state === \"off\") return\n", "      if (state === \"missing\" || state === \"off\") return log(`  baskets: basket_capable NOT published on chain ${chainId} (the basket tables are ${state})`)\n"]],
+    tests: ["basket-idle-path.test.mjs", "basket-visibility.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

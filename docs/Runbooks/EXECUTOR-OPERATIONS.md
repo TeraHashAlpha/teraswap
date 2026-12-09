@@ -577,7 +577,7 @@ own phase, never a rollback tool.
 
 | Line | Means |
 |---|---|
-| `baskets: tables missing on chain N (...; migration 20261116120000 not applied) -- Split DCA is off: ...` | The tables are not there (production before step 1). Said at boot and once an hour. The keeper behaves as before this change, except that a row with `basket_id` is never executed. No alert. |
+| `baskets: tables missing on chain N (...; migration 20261116120000 not applied) -- Split DCA is off: ...` | The tables are not there (production before step 1). Said at boot and once an hour, one line each time: at boot it is the only basket line (nothing is published, so nothing more is said). The keeper behaves as before this change, except that a row with `basket_id` is never executed. No alert. |
 | `baskets: tables present on chain N (...)` | Both tables answered. |
 | `baskets: tables NOT confirmed on chain N (...) -- no basket decision until a basket read answers; ...` | The boot probe failed (not a missing table, not a missing column): state `unknown`. Nothing is decided and no leg (a row with `basket_id`) runs until the probe answers; each cycle asks it again. Ordinary orders go on, DCA included. |
 | `baskets: COLUMN DRIFT on chain N (...) -- no basket decision until the tables answer with every column the keeper reads; ...` | State `drift`: a column the keeper reads on `baskets` or `basket_ticks` is not there (PostgREST 42703 or PGRST204). Said at boot or by a cycle's read. Nothing is decided, no leg runs, `basket_capable` is false, the alert `basket-read-failing` comes at once; ordinary orders go on. The probe (both tables, the keeper's own column lists) is asked every cycle until it answers. |
@@ -585,7 +585,7 @@ own phase, never a rollback tool.
 | `baskets: basket_capable=false on chain N (<reason>)` | Stored false. Reasons: `chain N is not in BASKET_CHAINS (...)`, `no V3 executor is configured`, `the coordinator's self-check failed: ...`, `a column the keeper reads on the basket tables is not there (drift)`. |
 | `baskets: WARNING BASKET_CHAINS is not a comma-separated list of chain ids: the default (8453) applies` | The env value could not be read; the default list is used (see "The chain list"). |
 | `... -- NOT stored: <kind>, HTTP <status>` (end of either line above) | The write failed: the stored value and stamp are the previous ones (a stamp that ages out by itself). The keeper tries again at most once a minute. |
-| `baskets: basket_capable NOT published on chain N (the basket tables are <state>)` | Tables missing: nothing is ever written by this process. Tables `unknown` (the line ends `-- it is written when a basket read answers`): written once a read answers. |
+| `baskets: basket_capable NOT published on chain N (the basket tables are unknown) -- it is written when a basket read answers` | Tables `unknown` at boot: nothing is written yet; the value is written once a read answers. With the tables missing there is no such line (the tables' line is the only one, and this process never writes the value). |
 
 ### Cycle lines
 
@@ -621,6 +621,12 @@ any), never "no baskets".
 | `blocked` | baskets refused this cycle (nothing of them executes) | above 0 for several cycles: `stats.baskets.lastBlocked` |
 | `held` | rows kept out of the scan as legs this cycle (legs that are not a pick of this cycle) | |
 | `basket_read_errors` | failed basket or journal reads this cycle (the probe's included while the tables are `unknown` or `drift`) | above 0: the `FAILED` line names the kind; 10 cycles in a row is the alert `basket-read-failing` |
+
+A chain with no active order (`No active orders`) still runs the basket step every cycle it runs (a full cycle every
+300 s while idle, `IDLE_POLL_INTERVAL_MS` in `idle-backoff.js`): its read, its failed-read count and alert, and its status work, so a basket whose legs have all
+finished becomes `completed` (or `expired`, past its end) on an idle chain too. It asks no price there, so it decides
+nothing (no leg is active to buy); the reference prices of a basket whose three legs are all locked wait for a cycle with
+an active order. Its only request more than the ordinary idle cycle is the basket read.
 
 The line has these six numbers while the tables are `present`, `unknown` or `drift`. With the tables missing the line ends at `read_errors` (exactly as in § 9).
 A failed basket read counts in `basket_read_errors`, never in `read_errors` (that is § 9's count of the order reads).

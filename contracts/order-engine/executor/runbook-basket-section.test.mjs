@@ -82,6 +82,7 @@ test("every stats.baskets field of /health is named in § 11", () => {
 test("the boot lines in § 11 are the keeper's, and every table state is named", () => {
   const s = section11()
   for (const head of ["baskets: tables missing on chain N (", "baskets: tables present on chain N (", "baskets: tables NOT confirmed on chain N (", "baskets: basket_capable NOT published on chain N ("]) {
+    // [158b §5 / A118 S-5] CHANGED EXPECTATION: THE `NOT published` LINE IS THE `unknown` STATE'S ONLY (CHECKED BELOW)
     assert.ok(s.includes(head), `§ 11 lacks the boot line ${head}`)
     assert.ok((EXECUTOR + WIRING + CAPABILITY).includes(head.replace("chain N (", "chain ${")), `the keeper has no line ${head}`)
   }
@@ -194,5 +195,28 @@ describe("[158b §4] stopping or rolling back a keeper while baskets are alive; 
     assert.ok(s.includes("`chain N is not in BASKET_CHAINS (...)`") && EXECUTOR.includes("why.push(`chain ${CHAIN_ID} is not in BASKET_CHAINS ("))
     // every reason code of the wiring is named in § 11
     for (const code of Object.values(WIRING_REASONS)) assert.ok(s.includes(`\`${code}\``), `§ 11 does not name ${code}`)
+  })
+})
+
+describe("[158b §5] the no-active-orders path and the one missing-tables boot line", () => {
+  test("§ 11 says the basket step runs on an idle chain (read, status work, no price), at the keeper's idle cadence", () => {
+    const s = section11()
+    assert.ok(s.includes("A chain with no active order (`No active orders`) still runs the basket step every cycle it runs"))
+    assert.ok(s.includes("becomes `completed` (or `expired`, past its end) on an idle chain too. It asks no price there"))
+    assert.ok(s.includes("Its only request more than the ordinary idle cycle is the basket read."))
+    assert.ok(s.includes("a full cycle every\n300 s while idle, `IDLE_POLL_INTERVAL_MS` in `idle-backoff.js`"))
+    assert.match(readFileSync(new URL("./idle-backoff.js", import.meta.url), "utf8"), /export const IDLE_POLL_INTERVAL_MS = 300_000\n/)
+    const from = EXECUTOR.indexOf('log("  No active orders")')
+    const idle = EXECUTOR.slice(from, EXECUTOR.indexOf("reportScan(0)", from))
+    assert.ok(idle.includes("runBasketStep(publicClient, scanRead.rows, { pricing: false })"), "the idle path runs the step without prices")
+  })
+
+  test("the NOT published line is the unknown state's only; with the tables missing the tables' line is the one", () => {
+    const s = section11()
+    assert.ok(s.includes("| `baskets: basket_capable NOT published on chain N (the basket tables are unknown) -- it is written when a basket read answers` |"))
+    assert.ok(s.includes("With the tables missing there is no such line (the tables' line is the only one"))
+    assert.ok(s.includes("at boot it is the only basket line (nothing is published, so nothing more is said)"))
+    assert.ok(!s.includes("the basket tables are <state>"))
+    assert.ok(CAPABILITY.includes('if (state === "missing" || state === "off") return\n'))
   })
 })

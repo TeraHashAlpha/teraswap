@@ -184,7 +184,7 @@ Tables in the evidence file under "Round 2".
       alert `basket-read-failing` after 10 cycles in a row; the log names the failure's kind and HTTP status; runbook.
 - [x] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
 - [x] Commit 4. S-2: runbook rules (stop, roll back, stale stamp); `BASKET_CHAINS` (default 8453).
-- [ ] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
+- [x] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
 - [ ] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
       against origin/main; the capability table measured; the five named mutants.
 - [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
@@ -305,3 +305,31 @@ Tables in the evidence file under "Round 2".
   fills; false not refreshed); unset, `8453`, ` 42161 , 8453 ` (true); seven unparseable values (true by the default,
   one warning, the value not echoed); the parser's own table. Mutants C4a (the list ignored: capable everywhere) and C4b
   (the step not told: an unlisted chain decides while it says false): 2 of 2 KILLED.
+- Commit 5 (S-4). `executor.js` executeCycle, the `No active orders` path: the basket step runs (its read, the journal and
+  leg reads, the coordinator's status work), then `basketStatsNow`, `basketAlerts` and `basketCapability.update()`, as on
+  the full path, before `reportScan(0)`. It is given `pricing: false`: the price resolver of that path refuses without a
+  call (`refuseBasketPrice`), so nothing is decided there and the step makes no RPC call. The coordinator's rules are
+  untouched: status comes first in it (completed, then expired past the end), before any price, so a finished basket is
+  closed in that cycle on an idle chain. The one case where the coordinator asks a price with no active leg (first_buy
+  `reference`, before t0 + T / 2, all three legs `executing`) is refused `price_error`, fail closed, tick null: it never
+  counts to the `basket-blocked` alert (that streak counts ticks); the reference waits for a cycle with an active order.
+- Commit 5. Cadence: an idle chain runs a full cycle every 300 s (`IDLE_POLL_INTERVAL_MS`, `idle-backoff.js`), so a
+  finished basket on an idle chain is closed within 5 minutes of the cycle that sees its last leg done; the 30 s idle
+  probe reads orders only (no basket read on the probe; the capability's refresh is on it, as since commit 3). Said in
+  the runbook (§ 11, before the scan line's six numbers).
+- Commit 5. Differential with 0 baskets, 6 idle cycles, against origin/main's executor.js (`basket-idle-path.test.mjs`):
+  every request of main in every cycle, plus ONE `GET baskets?...` per cycle and the capability's refresh (one PATCH of
+  `keeper_runtime_config` per 60 s, cycles 2 and 4); the same RPC (method and kind, in order), the same lines up to the
+  scan line's basket tail, the same alerts. With the tables missing: every request, RPC, line and alert as main.
+- Commit 5 (S-5). `basket-capability.js` boot(): with the tables missing (or off) it returns without a line; the tables'
+  own line (`baskets: tables missing on chain N (...) -- Split DCA is off: ...`) is the boot's ONE basket line. The
+  `NOT published` line stays for `unknown` only. CHANGED EXPECTATIONS: `basket-visibility.test.mjs` "tables missing"
+  NOW ASSERTS EXACTLY ONE `baskets:` LINE AT BOOT (it asserted the second line); `runbook-basket-section.test.mjs` THE
+  `NOT published` ROW IS THE `unknown` STATE'S ONLY.
+- Commit 5. Failing first: `basket-idle-path.test.mjs` on e3b7a76b, 6 of 6 fail on behaviour (no status write; no
+  `BLOCKED price_error` line; `cycle 0: one basket read 0 !== 1` with every other request equal to main; no
+  `basket_read_errors=1`; two boot lines); on f88c0239 the same 6 fail. The two new runbook pins fail on f88c0239, the
+  other 11 pass. (The rig now archives `docs/Prompts` too: rule 1 of commit 4 reads `SPEC-BASKET-DCA.md`; without it the
+  test failed on ENOENT, a rig gap, not a result.)
+- Commit 5. Mutants C6a (the step not run on the idle path), C6b (prices asked there), C6c (the second boot line back):
+  3 of 3 KILLED. Keeper suite on Node 22.23.5: 3122 tests, 0 fail, 2 skipped.

@@ -129,15 +129,14 @@ export function createBasketCapability({ db, tables, failingCycles, chainId, log
 
     /**
      * At boot, after the tables' probe. `why`: the keeper's unmet conditions ([] = all met). Missing (or off): nothing,
-     * ever, in this process. Unknown: nothing now; update() writes once they are present. Never throws.
+     * ever, in this process, and no line (the tables' line is the one). Unknown: nothing now; update() writes once they
+     * are present. Never throws.
      * @param {string[]} why
      */
     async boot(why) {
       const state = tables.state
-      if (state === "missing" || state === "off") {
-        log(`  baskets: basket_capable NOT published on chain ${chainId} (the basket tables are ${state})`)
-        return
-      }
+      // [goal 158b §5 / A118 S-5] Tables missing: the tables' own line is the boot's ONE basket line; nothing more here.
+      if (state === "missing" || state === "off") return
       unmet = [...why]
       if (state === "unknown") {
         log(`  baskets: basket_capable NOT published on chain ${chainId} (the basket tables are ${state}) -- it is written when a basket read answers`)
