@@ -185,6 +185,8 @@ Tables in the evidence file under "Round 2".
 - [x] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
 - [x] Commit 4. S-2: runbook rules (stop, roll back, stale stamp); `BASKET_CHAINS` (default 8453).
 - [x] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
+- [x] Details §6 (MISSED at first, added): the red `CI / full-suite` test `production-columns.test.ts:150`; the cause
+      measured; the sources read once per file run; that test given the keeper folder only. Its own commit.
 - [ ] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
       against origin/main; the capability table measured; the five named mutants.
 - [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
@@ -333,3 +335,33 @@ Tables in the evidence file under "Round 2".
   test failed on ENOENT, a rig gap, not a result.)
 - Commit 5. Mutants C6a (the step not run on the idle path), C6b (prices asked there), C6c (the second boot line back):
   3 of 3 KILLED. Keeper suite on Node 22.23.5: 3122 tests, 0 fail, 2 skipped.
+- Before the verify. Failing first recorded (rig `failfirst.sh`, labels in the evidence file): the 40-cycle suite fails 9
+  of 9 on `e3b7a76b` at cycle 0 on the fills and 9 of 9 on `95514b4a` at cycle 0 on the scan line; the final
+  `basket-capability-keeper.test.mjs` fails 14 of 16 on `e3b7a76b`; commit 4's 4 runbook pins fail on `f88c0239`'s code
+  with `0245e7ce`'s runbook (the test imports `readBasketChains`, so it cannot load on an older base).
+- Before the verify. origin/main still `f146e639`: no merge. `git worktree list` 2678 bytes (< 16 KB). No
+  `e2e/category-chips/.harness`.
+- Load gate self-test. My first inputs were WRONG: `{ 1 15.66 3 }` puts 15.66 in field 3 (field 1 is `{`), and the gate
+  said GO on it. Retested with the value in field 2, as `sysctl -n vm.loadavg` prints it (`{ 2.88 1.94 2.30 }`):
+  `{ 15.66 1.00 3.00 }` WAIT, `{ 9.5 1.00 3.00 }` GO, `{ 10.00 1.00 3.00 }` WAIT. The gate is
+  `LC_ALL=C sysctl -n vm.loadavg | LC_ALL=C awk '$2+0 < 10'`.
+- MISSED, then done: details §6 (the red `CI / full-suite` on `e3b7a76b`) was not on my round-2 checklist. A second
+  session the owner had given the same goal by mistake (it stood down, touching nothing) pointed it out after I had
+  started the verify on `810881a7`. I stopped that verify (started 10:47:12Z; it had printed nothing, no worktree or
+  process left): it was not on the last code commit, and the other session's measuring had overlapped its start
+  (load 28, then 44). It is not counted; the ONE verify is the one below.
+- §6 cause, measured here (Node 22.23.5): `scripts/orders/production-columns.test.ts` read the sources 4 times
+  (allSites, `describe.each` twice, and inside the `:150` test body), and the `:150` test ("the keeper never names
+  orders.basket_id") parsed all of them again in its own body: 576 files (527 under `src`, 49 keeper), 4,957,021
+  characters; the TypeScript parse is the cost. `:150` before: 1518, 1641, 1556 ms (3 runs, load 18-19, Spotlight
+  indexing). On the efficiency cores only (`taskpolicy -c background`, a stand-in for the slower CI runner),
+  `e3b7a76b`'s file fails exactly as CI did: `Error: Test timed out in 5000ms.` (6843 ms; a second run 7726 ms).
+- §6 fix (test file only; no timeout change, retry or skip): the sources are read ONCE per file run (`SOURCES`, module
+  level) and shared by every test; the full collection is computed once (`ALL_SITES`); the `:150` test parses only the
+  keeper folder (`KEEPER_SOURCES`, 49 files, 815,169 characters). After: 337, 355, 388 ms (3 runs, load 16-18); on the
+  efficiency cores 1743 ms, pass. New test in the same file, "[158b §6] that test reads the keeper folder only and
+  loses nothing by it": the keeper-only collection has no unreadable request and its sites EQUAL the full collection's
+  keeper sites (so the narrower input checks the same requests), and the file calls `repoSources(` once. 22 of 22 pass.
+- Details "Not in this round": `basket.fixture.mjs:170`'s constant signature is left as it is, with a comment that no
+  production row could hold it (the API stores an order only when its signature recovers to the row's wallet,
+  `src/app/api/orders/route.ts:453`; the fork test signs each leg itself, `basket-fork.test.mjs:168`). Its own commit.

@@ -17,6 +17,12 @@ import { ORDER_READ_COLUMNS } from '../../src/app/api/orders/order-read-columns'
 import { collectKeeperTableColumns, collectOrdersColumns, creationFunctionInsert, migrationTableColumns, repoSources, type Site, type SourceFile } from './orders-columns'
 
 const ROOT = path.resolve(__dirname, '../..')
+// [goal 158b §6] The sources are read ONCE per file run and shared by every test of this file. Before, the file read
+// them four times, and the basket_id test read and parsed all of them again inside its own body: 576 files, over 5 s
+// on the CI runner (CI / full-suite on e3b7a76b, "Test timed out in 5000ms"). That test is given the keeper folder only.
+const SOURCES = repoSources(ROOT)
+const KEEPER_PREFIX = 'contracts/order-engine/executor/'
+const KEEPER_SOURCES = SOURCES.filter((f) => f.file.startsWith(KEEPER_PREFIX))
 const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, 'supabase/production-columns/orders.json'), 'utf8')) as {
   table: string
   readOn: string
@@ -26,7 +32,7 @@ const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, 'supabase/production
 
 /** Every place the repository names an `orders` column: the read list, the code's requests, the creation function. */
 function allSites(): { sites: Site[]; unresolved: string[] } {
-  const { sites, unresolved } = collectOrdersColumns(repoSources(ROOT))
+  const { sites, unresolved } = collectOrdersColumns(SOURCES)
   const readList: Site = { file: 'src/app/api/orders/order-read-columns.ts', line: 0, op: 'select', columns: [...ORDER_READ_COLUMNS] }
   return { sites: [readList, creationFunctionInsert(ROOT), ...sites], unresolved }
 }
@@ -34,9 +40,11 @@ function allSites(): { sites: Site[]; unresolved: string[] } {
 const notInProduction = (sites: Site[], columns: readonly string[]): string[] =>
   sites.flatMap((s) => s.columns.filter((c) => !columns.includes(c)).map((c) => `${c} (${s.op}, ${s.file}:${s.line})`))
 
+const ALL_SITES = allSites()
+
 describe('orders: the code names only columns production has', () => {
-  const collected = allSites()
-  const keeper = collected.sites.filter((s) => s.file.startsWith('contracts/order-engine/executor/'))
+  const collected = ALL_SITES
+  const keeper = collected.sites.filter((s) => s.file.startsWith(KEEPER_PREFIX))
   const columnsOf = (sites: Site[]) => new Set(sites.flatMap((s) => s.columns))
 
   it('the snapshot is a dated read of production with the SQL that produces it', () => {
@@ -99,7 +107,7 @@ const readSnapshot = (file: string) => JSON.parse(fs.readFileSync(path.join(ROOT
 
 describe.each(BASKET_TABLES)('%s: the keeper names only columns its snapshot has', (table) => {
   const snap = readSnapshot(`${table}.json`)
-  const collected = collectKeeperTableColumns(repoSources(ROOT), table)
+  const collected = collectKeeperTableColumns(SOURCES, table)
 
   it('the snapshot is a dated read of production, or marked not in production with the migration\'s own columns', () => {
     expect(snap.table).toBe(table)
@@ -148,8 +156,24 @@ describe('the not-in-production state is for the two Split DCA tables only', () 
   })
 
   it('the keeper never names orders.basket_id (owner answer 3: it reads it from select=* rows only)', () => {
-    const keeper = collectOrdersColumns(repoSources(ROOT)).sites.filter((s) => s.file.startsWith('contracts/order-engine/executor/'))
+    // [goal 158b §6] only what it needs: the keeper folder's files (read once, above), parsed here
+    const keeper = collectOrdersColumns(KEEPER_SOURCES).sites
     expect(keeper.flatMap((s) => s.columns)).not.toContain('basket_id')
+  })
+
+  it('[158b §6] that test reads the keeper folder only and loses nothing by it; the file reads the sources once', () => {
+    expect(KEEPER_SOURCES.length).toBeGreaterThan(0)
+    expect(KEEPER_SOURCES.length).toBeLessThan(SOURCES.length)
+    expect(KEEPER_SOURCES.every((f) => f.file.startsWith(KEEPER_PREFIX))).toBe(true)
+    // the keeper folder alone gives exactly the keeper's sites of the whole collection (the keeper imports nothing
+    // outside its folder), so the narrower input checks the same requests
+    const own = collectOrdersColumns(KEEPER_SOURCES)
+    expect(own.unresolved).toEqual([])
+    expect(own.sites).toEqual(ALL_SITES.sites.filter((s) => s.file.startsWith(KEEPER_PREFIX)))
+    expect(own.sites.length).toBeGreaterThan(0)
+    // one read of the sources in this file (the import line names the function without a call)
+    const self = fs.readFileSync(path.join(ROOT, 'scripts/orders/production-columns.test.ts'), 'utf8')
+    expect(self.match(/repoSources\(/g)).toHaveLength(1)
   })
 
   it('the basket collector refuses what it cannot read, as the orders one does', () => {
