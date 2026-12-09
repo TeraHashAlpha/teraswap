@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabase, isSupabaseEnabled } from '@/lib/supabase'
-import { safeCompare } from '@/lib/validation'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
+import { errorDetailForLog } from '@/lib/sanitize-error'
+
+/** [goal 143 §2] What a failed table read shows in the authed diagnostics: the database's text goes to the log. */
+const TABLE_READ_FAILED = 'read failed: detail in the server log'
 
 /**
- * GET /api/health?token=<HEALTH_TOKEN>
+ * GET /api/health   (diagnostics with `Authorization: Bearer <HEALTH_TOKEN>`)
  *
  * Diagnostics endpoint — checks if analytics pipeline is working.
  * Tests: env vars → Supabase connection → tables exist → row count.
@@ -13,11 +17,11 @@ import { publicSwaps } from '@/lib/swap-log/public-filter'
  * Without a valid token, only returns basic status (no sample data).
  */
 export async function GET(request: NextRequest) {
-  // ── Auth check (Q10: moved from query params to Authorization header) ──
-  const healthToken = process.env.HEALTH_TOKEN
-  const authHeader = request.headers.get('authorization')
-  const providedToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : request.nextUrl.searchParams.get('token')
-  const isAuthed = !!(healthToken && providedToken && safeCompare(providedToken, healthToken))
+  // ── Auth check ──
+  // [goal 143 §5 / A85 SEC-16, A110 P-7] Bearer header only, through the shared constant-time check: the `?token=`
+  // form is gone (a token in a URL lands in access logs and browser history), and so is safeCompare's length
+  // short-circuit. [goal 143 §4] An unset or weak HEALTH_TOKEN: the public answer only, logged once by NAME.
+  const isAuthed = verifyBearerToken(request.headers.get('authorization'), configuredSecret('HEALTH_TOKEN'))
 
   // Public check: return minimal health status without data
   if (!isAuthed) {
@@ -25,7 +29,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       status: supabaseOk ? 'OK' : 'DEGRADED',
       timestamp: new Date().toISOString(),
-      hint: 'Provide ?token=HEALTH_TOKEN for detailed diagnostics.',
+      hint: 'Send Authorization: Bearer <HEALTH_TOKEN> for detailed diagnostics.',
     }, { status: supabaseOk ? 200 : 503 })
   }
 
@@ -58,7 +62,9 @@ export async function GET(request: NextRequest) {
 
   checks.swapsTableExists = !swapErr
   if (swapErr) {
-    checks.swapsTableError = swapErr.message
+    // [goal 143 §2, owner 2026-12-08 "HTTP fixed"] A fixed text, also behind HEALTH_TOKEN; the detail is in the log.
+    console.error('[health] swaps read failed:', errorDetailForLog(swapErr))
+    checks.swapsTableError = TABLE_READ_FAILED
   } else {
     checks.swapsRowCount = '≥' + (swapTest?.length ?? 0)
   }
@@ -71,7 +77,8 @@ export async function GET(request: NextRequest) {
 
   checks.quotesTableExists = !quoteErr
   if (quoteErr) {
-    checks.quotesTableError = quoteErr.message
+    console.error('[health] quotes read failed:', errorDetailForLog(quoteErr))
+    checks.quotesTableError = TABLE_READ_FAILED
   }
 
   // [BUGFIX] Write test removed — inserting/deleting test rows into production tables

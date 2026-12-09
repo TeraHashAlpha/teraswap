@@ -76,11 +76,13 @@ describe('diagnoseQuoteSources [diag]', () => {
     expect(by['uniswapv3'].toAmount).toBe('1000')
     expect(typeof by['uniswapv3'].latencyMs).toBe('number')
 
+    // CHANGED EXPECTATION (goal 143 §2, owner "HTTP fixed"): THE FIXED CASE, EXACTLY, NOT THE ADAPTER'S RAW TEXT
+    // (was toContain('401') / toContain('API key not configured') on the raw message).
     expect(by['1inch'].status).toBe('error')
-    expect(by['1inch'].error).toContain('401')
+    expect(by['1inch'].error).toBe('auth rejected (401/403)')
 
     expect(by['0x'].status).toBe('error')
-    expect(by['0x'].error).toContain('API key not configured')
+    expect(by['0x'].error).toBe('API key not configured')
 
     expect(by['curve'].status).toBe('error') // zero output is not a usable quote
   })

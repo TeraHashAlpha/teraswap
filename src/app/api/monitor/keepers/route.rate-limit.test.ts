@@ -16,7 +16,7 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
   checkRateLimit: (...args: unknown[]) => mockRate(...args),
 }))
 
-const TEST_SECRET = 'test-monitor-secret-keepers-123'
+const TEST_SECRET = 'test-monitor-secret-keepers-123-padded-to-32-characters'
 const IP = '203.0.113.7'
 let originalSecret: string | undefined
 

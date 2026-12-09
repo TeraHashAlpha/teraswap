@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom, RPC_MAX_BODY_BYTES } from '@/lib/body-limit'
+import { bodySizeGuard, bodyTooLargeResponse, readJsonBody, RPC_MAX_BODY_BYTES } from '@/lib/body-limit'
 import { checkRateLimitWithin, RPC_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { resolveProxyChainId } from '@/lib/rpc-proxy-chain'
 import { serverRpcUrl } from '@/lib/rpc-env'
@@ -89,17 +89,12 @@ export async function POST(req: NextRequest) {
   const ip = clientIpKey(req)
   // [FEAT-SERVER-RPC-ENV-SPLIT] Parse BEFORE limiting: the budget is charged per JSON-RPC call in
   // a batch (rpcRateLimitUnits), not per HTTP request. Same per-IP key/limit/window as before; a
-  // body that does not parse still costs 1 and still ends in the 500 below.
-  let body: unknown
-  let parseFailed = false
-  try {
-    body = await req.json()
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
-    parseFailed = true
-  }
+  // body that does not parse still costs 1 and ends in the 400 parse error below.
+  // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
+  const read = await readJsonBody(req)
+  if (!read.ok && read.reason === 'too_large') return bodyTooLargeResponse()
+  const parseFailed = !read.ok
+  const body: unknown = read.ok ? read.body : undefined
   // [fix/user-ip-privacy A76 S-5] Bounded at 1 s (RATE_LIMIT_GATE_TIMEOUT_MS), as /api/quote bounds its KV gate: with
   // Redis unreachable the Upstash client retried for ~4.3 s on EVERY proxied read. Past the deadline the request is
   // decided by the in-memory fallback (half the limit, per instance) — degraded, never unlimited.
@@ -122,10 +117,12 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  // [goal 143 §1 / A110 P-3] Malformed input is the caller's error, never a 500: JSON-RPC 2.0's Parse error (-32700,
+  // id null) with a 400. It used to be the proxy's own 500 "Internal proxy error".
   if (parseFailed) {
     return NextResponse.json(
-      { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal proxy error' } },
-      { status: 500 },
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+      { status: 400 },
     )
   }
 

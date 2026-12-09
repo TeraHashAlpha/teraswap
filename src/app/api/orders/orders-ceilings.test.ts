@@ -367,12 +367,22 @@ describe('[goal 150b R2.2] the function missing or failing is a 503, never an in
     })
   }
 
-  it('the insert refused the row as a duplicate (23505): the existing 409; its own data (23502): the existing 500 with the message', async () => {
-    db.creationError = { code: '23505', message: 'duplicate key value violates unique constraint "unique_order_hash"' }
-    expect(await post(await signedBody())).toEqual({ status: 409, json: { error: 'Order already exists (duplicate hash)' } })
-    db.creationError = { code: '23502', message: 'null value in column "token_in_symbol" violates not-null constraint' }
-    expect(await post(await signedBody())).toEqual({ status: 500, json: { error: 'null value in column "token_in_symbol" violates not-null constraint' } })
-    expect(inserted()).toHaveLength(0)
+  // CHANGED EXPECTATION (goal 143 §2 / A110 P-11): THE 23502 ANSWER IS A FIXED TEXT, NOT THE DATABASE'S MESSAGE (this
+  // test used to pin the column name and the constraint in the body). The message goes to the server log only.
+  it('the insert refused the row as a duplicate (23505): the existing 409; its own data (23502): a 500 with a fixed text', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      db.creationError = { code: '23505', message: 'duplicate key value violates unique constraint "unique_order_hash"' }
+      expect(await post(await signedBody())).toEqual({ status: 409, json: { error: 'Order already exists (duplicate hash)' } })
+      db.creationError = { code: '23502', message: 'null value in column "token_in_symbol" violates not-null constraint' }
+      expect(await post(await signedBody())).toEqual({ status: 500, json: { error: 'Could not save the order. Try again.' } })
+      expect(logged.mock.calls.map((c) => c.map(String).join(' '))).toContain(
+        '[orders] insert refused: null value in column "token_in_symbol" violates not-null constraint',
+      )
+      expect(inserted()).toHaveLength(0)
+    } finally {
+      logged.mockRestore()
+    }
   })
 })
 

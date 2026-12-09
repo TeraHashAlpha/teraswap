@@ -22,10 +22,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { kv } from '@/lib/kv'
 import { forceDisable, getStatus } from '@/lib/source-state-machine'
-import { verifyBearerToken } from '@/lib/auth'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { clientIpKey } from '@/lib/client-ip-key'
 
 export const dynamic = 'force-dynamic'
@@ -131,17 +131,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // ② Check KILL_SWITCH_SECRET is configured
-  const secret = process.env.KILL_SWITCH_SECRET
-  if (!secret) {
-    return NextResponse.json(
-      { error: 'kill-switch not configured' },
-      { status: 503 },
-    )
-  }
-
-  // ③ Authenticate — constant-time SHA-256 comparison via shared helper
-  if (!verifyBearerToken(req.headers.get('authorization'), secret)) {
+  // ② + ③ Authenticate — constant-time comparison via the shared helper. [goal 143 §3 / A110 P-4] An unset
+  // KILL_SWITCH_SECRET answers exactly as a wrong token (it was a 503 "kill-switch not configured", which told any
+  // caller the route was unarmed); configuredSecret logs it once per process.
+  if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('KILL_SWITCH_SECRET'))) {
     return NextResponse.json(
       { error: 'unauthorized' },
       { status: 401 },
@@ -149,18 +142,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   // ④ Parse & validate body
-  let body: { sourceId?: string; reason?: string }
-  try {
-    body = await req.json()
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    const tooLarge = bodyTooLargeFrom(err)
-    if (tooLarge) return tooLarge
-    return NextResponse.json(
-      { error: 'invalid JSON body' },
-      { status: 400 },
-    )
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413. [goal 143 §1] `null` or any non-object: 400 (a
+  // destructuring TypeError, Next's 500, before).
+  const read = await readJsonObject(req, { invalidMessage: 'invalid JSON body' })
+  if (!read.ok) return read.response
+  const body: { sourceId?: string; reason?: string } = read.body
 
   const { sourceId, reason } = body
   if (!sourceId || typeof sourceId !== 'string') {

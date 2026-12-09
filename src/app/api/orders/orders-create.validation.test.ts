@@ -502,11 +502,19 @@ describe('POST /api/orders — per-chain EIP-712 domain binding (#184, CHORE-ORD
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('recover throws → 400 "Signature verification failed: <msg>"', async () => {
-    mockRecover.mockRejectedValue(new Error('bad sig'))
-    const { status, json } = await post(validBody())
-    expect(status).toBe(400)
-    expect(json.error).toBe('Signature verification failed: bad sig')
+  // CHANGED EXPECTATION (goal 143 §2 / A110 P-11): THE FIXED TEXT ALONE, NOT "…: <the library's message>" (this test
+  // used to pin that suffix). The library's message goes to the server log only.
+  it('recover throws → 400 "Signature verification failed", the message only in the server log', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mockRecover.mockRejectedValue(new Error('bad sig'))
+      const { status, json } = await post(validBody())
+      expect(status).toBe(400)
+      expect(json.error).toBe('Signature verification failed')
+      expect(warned.mock.calls.map((c) => c.map(String).join(' '))).toContain('[orders] signature check threw: bad sig')
+    } finally {
+      warned.mockRestore()
+    }
   })
 
   // [SPRINT-P1B] This was one assertion over a stop_loss+BELOW body. That exact shape is now

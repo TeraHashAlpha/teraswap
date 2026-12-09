@@ -45,7 +45,7 @@ vi.mock('@/lib/kv', () => ({
   },
 }))
 
-const DEBUG_TOKEN = 'debug-quote-token-xyz'
+const DEBUG_TOKEN = 'debug-quote-token-xyz-padded-to-32-characters'
 // A valid checksummed-looking address so the real isValidAddress passes.
 const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 const WETH = '0xC02aaA39b223FE8D0A6e5c4F27eAD9083C756Cc2'

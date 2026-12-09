@@ -44,7 +44,7 @@ import { KNOWN_SOURCES_PRUNE_SAMPLE, SOURCE_HEALTH_MAX_KV_COMMANDS } from '@/lib
 const SET_KEY = 'teraswap:source-health:known-sources'
 const POLLUTED = 20_000
 const REGISTRY: readonly string[] = ADAPTER_SOURCE_NAMES
-const SECRET = 'test-monitor-secret-0123456789'
+const SECRET = 'test-monitor-secret-0123456789-padded-to-32-characters'
 const ODD = ['true', 'null', '"x"', ' 7', '1e3', '{"a": 1}', '[1, 2]', '__proto__', 'constructor', '']
 
 function invented(i: number) {

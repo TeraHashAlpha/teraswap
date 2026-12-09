@@ -19,7 +19,9 @@ import {
   ADAPTER_REGISTRY,
   withTimeout,
   friendlyError,
+  isNoRouteError,
 } from './adapters'
+import { errorDetailForLog } from './sanitize-error'
 import { withCircuitBreaker, getCircuitBreaker, getAllCircuitStates, circuitKey } from './adapters/circuit-breaker'
 import { withSwapBuildRetry } from './adapters/swap-build-retry'
 import { applyLowQuorumSanityWithReference, getLowQuorumMaxDeviationBps } from './quote-quorum'
@@ -354,9 +356,10 @@ export async function fetchMetaQuote(
 //     failure and could flip a production breaker toward OPEN).
 //   • It reads breaker state via the pure getInfo() snapshot, never isOpen()
 //     (which transitions OPEN→HALF_OPEN as a side effect).
-// It surfaces the RAW adapter error (not friendlyError, which drops the HTTP
-// status) so missing-key (early throw) vs 401/403 vs no-route vs Timeout are
-// all distinguishable.
+// It names each failure's CASE (not friendlyError, which drops the HTTP status)
+// so missing-key (early throw) vs 401/403 vs no-route vs Timeout are all
+// distinguishable. [goal 143 §2] A case, never the adapter's raw text: that
+// goes to the server log (errorDetailForLog). See diagErrorCase.
 
 /** One source's quote outcome. `error`/`toAmount` are mutually informative. */
 export interface SourceDiagnostic {
@@ -382,13 +385,37 @@ export interface QuoteSourcesDiagnostics {
   }
 }
 
-/** Cap the raw upstream error surfaced so a verbose body can't bloat the payload. */
-const DIAG_ERROR_MAX = 200
 const RPC_PROBE_TIMEOUT_MS = 3_000
 
-function rawDiagError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err)
-  return msg.length > DIAG_ERROR_MAX ? `${msg.slice(0, DIAG_ERROR_MAX)}…` : msg
+/**
+ * [goal 143 §2 / A85 SEC-7, owner 2026-12-08 "HTTP fixed"] The texts a failed source can show in the diagnostic. The
+ * adapter's own text (a provider URL, a key in a query string, an upstream body) used to be returned as it was, cut at
+ * 200 characters; it now goes to the server log only.
+ */
+export const DIAG_ERROR_CASES = {
+  timeout: 'timeout',
+  network: 'network error',
+  rateLimited: 'rate limited (429)',
+  auth: 'auth rejected (401/403)',
+  notConfigured: 'API key not configured',
+  noRoute: 'no route or insufficient liquidity',
+  upstream5xx: 'upstream server error (5xx)',
+  other: 'other error: detail in the server log',
+} as const
+
+/** The fixed case for a source's failure. Reads the error only to pick the case; never returns its text. */
+export function diagErrorCase(err: unknown): string {
+  const lower = (err instanceof Error ? err.message : String(err)).toLowerCase()
+  if (lower.includes('timeout') || lower.includes('timed out')) return DIAG_ERROR_CASES.timeout
+  if (lower.includes('failed to fetch') || lower.includes('fetch failed') || lower.includes('networkerror') || lower.includes('network error')) {
+    return DIAG_ERROR_CASES.network
+  }
+  if (/\b429\b/.test(lower) || lower.includes('rate limit')) return DIAG_ERROR_CASES.rateLimited
+  if (/\b40[13]\b/.test(lower) || lower.includes('unauthorized') || lower.includes('forbidden')) return DIAG_ERROR_CASES.auth
+  if (lower.includes('not configured')) return DIAG_ERROR_CASES.notConfigured
+  if (isNoRouteError(lower)) return DIAG_ERROR_CASES.noRoute
+  if (/\b5\d\d\b/.test(lower)) return DIAG_ERROR_CASES.upstream5xx
+  return DIAG_ERROR_CASES.other
 }
 
 /** Read-only probe of a single adapter. Never mutates circuit-breaker state. */
@@ -429,7 +456,8 @@ async function probeSource(adapter: DEXAdapter, params: QuoteParams): Promise<So
       latencyMs,
     }
   } catch (err) {
-    return { source, status: 'error', error: rawDiagError(err), latencyMs: Date.now() - t0 }
+    console.warn('[diag] source failed:', source, errorDetailForLog(err))
+    return { source, status: 'error', error: diagErrorCase(err), latencyMs: Date.now() - t0 }
   }
 }
 

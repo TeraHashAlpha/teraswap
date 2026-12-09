@@ -22,15 +22,23 @@ export const SEQUENCER_GRACE_PERIOD_SEC = 3600
  * /api/quote route maps it to a calm 503 { error, sequencerDown: true } so the
  * client can show "quotes paused" instead of a generic failure.
  */
+/**
+ * [goal 143 §2] The sentence a sequencer-down 503 answers, built from the chain id alone: /api/quote answers this, never
+ * an error's own text. SequencerDownError carries the same sentence as its message.
+ */
+export function sequencerDownMessage(chainId: number): string {
+  let chainName = `Chain ${chainId}`
+  try {
+    chainName = getChainConfig(chainId).name
+  } catch { /* unknown chain — keep the numeric label */ }
+  return `${chainName} sequencer is down or recovering: quotes are paused until it stabilizes.`
+}
+
 export class SequencerDownError extends Error {
   readonly sequencerDown = true as const
   readonly chainId: number
   constructor(chainId: number) {
-    let chainName = `Chain ${chainId}`
-    try {
-      chainName = getChainConfig(chainId).name
-    } catch { /* unknown chain — keep the numeric label */ }
-    super(`${chainName} sequencer is down or recovering: quotes are paused until it stabilizes.`)
+    super(sequencerDownMessage(chainId))
     this.name = 'SequencerDownError'
     this.chainId = chainId
   }

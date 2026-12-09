@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { fetchApproveSpender } from '@/lib/api'
 import { getChainStatus } from '@/lib/chains/activation'
 import type { AggregatorName } from '@/lib/constants'
+import { errorDetailForLog } from '@/lib/sanitize-error'
 
 /**
  * Server-side proxy for fetching approve spender address.
@@ -43,7 +44,9 @@ export async function GET(req: NextRequest) {
     const spender = await fetchApproveSpender(source, chainIdParam ? Number(chainIdParam) : undefined)
     return NextResponse.json({ spender })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    return NextResponse.json({ error: message }, { status: 502 })
+    // [goal 143 §2 / A85 SEC-7] A fixed text: an upstream failure, or our own "no spender" / "unknown source" text (which
+    // echoed the caller's `source`), goes to the server log only. Both clients read `spender` and ignore `error`.
+    console.warn('[spender] lookup failed:', errorDetailForLog(err))
+    return NextResponse.json({ error: 'Could not get the spender for this source.' }, { status: 502 })
   }
 }

@@ -40,7 +40,7 @@
  */
 
 import { NextResponse, type NextRequest } from 'next/server'
-import { bodySizeGuard, bodyTooLargeFrom } from '@/lib/body-limit'
+import { bodySizeGuard, bodyTooLargeResponse, isJsonObject, readJsonBody } from '@/lib/body-limit'
 import { encodeFunctionData } from 'viem'
 import {
   fetchMetaQuote,
@@ -430,13 +430,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   // 3. Parse body.
-  let rawBody: SwapRequestBody
-  try {
-    rawBody = (await req.json()) as SwapRequestBody
-  } catch (err) {
-    // [SEC-8] A read past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
-    return bodyTooLargeFrom(err) ?? jsonError(400, 'Invalid JSON body.')
-  }
+  // [SEC-8] Past the cap bodySizeGuard put on the request: 413, as for a declared over-cap body.
+  // [goal 143 §1] `null` or any non-object: 400 (parseBody's destructuring threw, Next's 500, before).
+  const read = await readJsonBody(req)
+  if (!read.ok) return read.reason === 'too_large' ? bodyTooLargeResponse() : jsonError(400, 'Invalid JSON body.')
+  if (!isJsonObject(read.body)) return jsonError(400, 'Request body must be a JSON object.')
+  const rawBody = read.body as SwapRequestBody
   const parsed = parseBody(rawBody)
   if (parsed instanceof NextResponse) return parsed
 

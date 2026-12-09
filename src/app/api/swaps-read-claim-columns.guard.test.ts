@@ -20,8 +20,8 @@ import { privateKeyToAccount } from 'viem/accounts'
 
 const state = vi.hoisted(() => {
   process.env.TZ = 'UTC'
-  process.env.MONITOR_SECRET = 'guard-monitor-secret'
-  process.env.HEALTH_TOKEN = 'guard-health-token'
+  process.env.MONITOR_SECRET = 'guard-monitor-secret-padded-to-32-characters'
+  process.env.HEALTH_TOKEN = 'guard-health-token-padded-to-32-characters'
   process.env.SUPABASE_URL = 'https://guard.invalid'
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'guard-not-a-key'
   process.env.RATE_LIMIT_SALT = 'test-only-salt-0123456789-abcdefghijklmnop'
@@ -127,9 +127,9 @@ const READERS: Record<string, () => Promise<Response | unknown>> = {
   'GET /api/analytics': () => analyticsGet(),
   'GET /api/analytics/export?wallet': () => exportGet(new NextRequest(`http://localhost/api/analytics/export?wallet=${WALLET}`)),
   'GET /api/analytics/personal?wallet': () => personalGet(new NextRequest(`http://localhost/api/analytics/personal?wallet=${WALLET}`)),
-  'GET /api/monitor': () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer guard-monitor-secret' } })),
-  'GET /api/monitor?wallet': () => monitorGet(new Request(`http://localhost/api/monitor?wallet=${WALLET}`, { headers: { authorization: 'Bearer guard-monitor-secret' } })),
-  'GET /api/health': () => healthGet(new NextRequest('http://localhost/api/health', { headers: { authorization: 'Bearer guard-health-token' } })),
+  'GET /api/monitor': () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer guard-monitor-secret-padded-to-32-characters' } })),
+  'GET /api/monitor?wallet': () => monitorGet(new Request(`http://localhost/api/monitor?wallet=${WALLET}`, { headers: { authorization: 'Bearer guard-monitor-secret-padded-to-32-characters' } })),
+  'GET /api/health': () => healthGet(new NextRequest('http://localhost/api/health', { headers: { authorization: 'Bearer guard-health-token-padded-to-32-characters' } })),
   'surplus-report generateSurplusReport()': () => generateSurplusReport(),
   'GET /api/history?wallet': () => historyGet(new NextRequest(`http://localhost/api/history?wallet=${WALLET}&limit=100`)),
   'GET /api/history?wallet (read signature: swaps + fills)': async () =>

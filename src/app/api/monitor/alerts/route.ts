@@ -12,7 +12,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { kv } from '@/lib/kv'
-import { safeCompare } from '@/lib/validation'
+import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { bodySizeGuard } from '@/lib/body-limit'
 import { getAlertChannelStatus, ALERT_CHANNEL_ENV_NAMES } from '@/lib/alert-channels/status'
 import { sendTelegramAlert } from '@/lib/alert-channels/telegram'
@@ -27,10 +27,9 @@ const TEST_THROTTLE_SECONDS = 30
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
 function authorised(req: NextRequest): boolean {
-  const header = req.headers.get('authorization')
-  const key = header?.startsWith('Bearer ') ? header.slice(7) : null
-  const secret = process.env.MONITOR_SECRET
-  return Boolean(secret && key && safeCompare(key, secret))
+  // [goal 143 §5 / A85 SEC-16] The shared constant-time check (no length short-circuit). [goal 143 §4] Unset or weak
+  // MONITOR_SECRET: refused, logged once by NAME (configuredSecret).
+  return verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_SECRET'))
 }
 
 export async function GET(req: NextRequest) {

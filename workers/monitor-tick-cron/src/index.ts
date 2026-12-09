@@ -8,8 +8,11 @@
  * the failure is surfaced (non-2xx response logged to Cloudflare tail).
  */
 
+import { bearerMatches } from './auth'
+
 export interface Env {
   TICK_URL: string
+  /** Unset in a Worker means `undefined` at run time, whatever this type says: bearerMatches refuses then. */
   MONITOR_CRON_SECRET: string
 }
 
@@ -28,8 +31,8 @@ export default {
       if (request.method !== 'POST') {
         return new Response('method not allowed', { status: 405 })
       }
-      const auth = request.headers.get('authorization')
-      if (auth !== `Bearer ${env.MONITOR_CRON_SECRET}`) {
+      // [goal 143 §5 / A85 SEC-16] Constant-time, and an unset secret refuses (it accepted "Bearer undefined").
+      if (!(await bearerMatches(request.headers.get('authorization'), env.MONITOR_CRON_SECRET))) {
         return new Response('unauthorized', { status: 401 })
       }
       await triggerTick(env)
