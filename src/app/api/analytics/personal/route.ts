@@ -5,7 +5,7 @@
  * Aggregation runs server-side via Supabase (filtered by wallet, scan
  * capped at 10k rows); a 5-minute Upstash KV cache absorbs repeated
  * dashboard refreshes from the same browser. Rate-limited at 10 req/min
- * per wallet to keep the endpoint cheap.
+ * per client (goal 144 §2: it was per wallet, which anyone could spend) to keep the endpoint cheap.
  *
  * Access model [13B-L-02]: the wallet parameter is treated as a public
  * key — anyone who knows a wallet address can query its swap analytics
@@ -24,7 +24,8 @@ import {
   type PersonalAnalytics,
 } from '@/lib/personal-analytics'
 import { isValidAddress } from '@/lib/validation'
-import { checkRateLimit } from '@/lib/kv-rate-limiter'
+import { checkRateLimitWithin } from '@/lib/kv-rate-limiter'
+import { clientIpKey } from '@/lib/client-ip-key'
 import { kv } from '@/lib/kv'
 import { swapsPublicVerifiedOnly } from '@/lib/swap-log/public-filter'
 
@@ -56,11 +57,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // Rate limit keyed by the (lowercased) wallet so a busy dashboard
-  // doesn't burn through a shared per-IP quota.
+  // [goal 144 §2 / A85 SEC-6] Keyed by the CLIENT, never by the wallet the caller names: with the wallet as the key a new
+  // wallet was a new bucket, and anyone could spend a victim's. Same number as before; bounded wait (checkRateLimitWithin).
   const walletLc = wallet.toLowerCase()
-  const rate = await checkRateLimit(
-    `analytics-personal:${walletLc}`,
+  const rate = await checkRateLimitWithin(
+    `analytics-personal:${clientIpKey(req)}`,
     RATE_LIMIT.limit,
     RATE_LIMIT.windowMs,
   )

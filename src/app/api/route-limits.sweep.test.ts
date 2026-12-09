@@ -142,14 +142,11 @@ const EXEMPT: Array<{ match: (h: Handler) => boolean; reason: string; holds: (h:
 ]
 
 /**
- * Fixed by a later commit of this branch (goal 144 §2: wallet-keyed limits; §3: admin and monitor routes, A110 P-12). Each
+ * Fixed by a later commit of this branch (goal 144 §3: admin and monitor routes, A110 P-12). Each
  * entry must still be unlimited: one whose handler is now limited per client fails below, so this list only shrinks. It is
  * empty at the end of the branch.
  */
 const PENDING = new Set<string>([
-  'GET analytics/export/route.ts',
-  'GET analytics/personal/route.ts',
-  'GET history/route.ts',
   'POST admin/api-keys/route.ts',
   'GET admin/api-keys/route.ts',
   'DELETE admin/api-keys/route.ts',

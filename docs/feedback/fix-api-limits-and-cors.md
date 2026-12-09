@@ -4,7 +4,7 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 
 ## Checklist
 - [x] §1 every public route has a per-client limit (SEC-6) + sweep test
-- [ ] §2 a wallet in the query is not the limiter key (SEC-6)
+- [x] §2 a wallet in the query is not the limiter key (SEC-6)
 - [ ] §3 admin and monitor routes limited before the secret (P-12)
 - [ ] §4 limits from measured use (browser rig, v1 + v2), budget test
 - [ ] §5 CORS: exact origins (SEC-13, P-8)
@@ -43,3 +43,9 @@ Base: origin/main `6b48d036` (PR #764). Spec: `goals/144-details.md`, one sectio
 - Existing tests (no assertion changed): 16 files that test what stats/analytics/orders/monitor routes ANSWER now pass the limiter through
   (`src/test-utils/route-limits-off.ts`; the limit is tested in `route-limits.routes.test.ts`). 11 of them called a handler with no request
   (`GET()`), which the handler now reads: they pass a `new Request(...)`.
+
+## §2 notes
+- history (30/min), analytics/personal (10/min), analytics/export (5/h): same numbers, key `<name>:${clientIpKey(req)}`, through
+  `checkRateLimitWithin`. No per-wallet limit kept: any per-wallet bucket is one a stranger can spend.
+- CHANGED EXPECTATION: `history/route.test.ts` "is rate-limited PER CLIENT, NOT PER WALLET" now expects `history:<clientIpKey>`, no longer
+  `history:<wallet>`. Two orders tests whose limiter mock allowed `checkRateLimit` allow `checkRateLimitWithin` the same way.
