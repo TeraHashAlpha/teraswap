@@ -17,6 +17,8 @@ import { UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
 const RUNBOOK = readFileSync(new URL("../../../docs/Runbooks/EXECUTOR-OPERATIONS.md", import.meta.url), "utf-8")
 const EXECUTOR = readFileSync(new URL("./executor.js", import.meta.url), "utf-8")
 const WIRING = readFileSync(new URL("./basket-wiring.js", import.meta.url), "utf-8")
+// [goal 158b §3] the capability's lines live in basket-capability.js
+const CAPABILITY = readFileSync(new URL("./basket-capability.js", import.meta.url), "utf-8")
 
 /** § 11: from its heading to the next `## ` heading. */
 function section11() {
@@ -64,7 +66,8 @@ test("every stats.baskets field of /health is named in § 11", () => {
   const block = EXECUTOR.slice(EXECUTOR.indexOf("stats.baskets = {"), EXECUTOR.indexOf("at: new Date().toISOString(),", EXECUTOR.indexOf("stats.baskets = {")) + 40)
   const fields = [...block.matchAll(/(?:^\s+|\{ |, )([a-zA-Z]+):/gm)].map((m) => m[1])
   // [goal 158b §2] CHANGED EXPECTATION: `fresh`, `held`, `failingCycles` ADDED; `readErrors` IS NOW `basketReadErrors`
-  assert.deepEqual(fields, ["tables", "capable", "baskets", "fresh", "decided", "picks", "blocked", "held", "basketReadErrors", "failingCycles", "blockedTotal", "lastBlocked", "at"])
+  // [goal 158b §3] CHANGED EXPECTATION: `capableAt` ADDED (the stamp of what this process last stored)
+  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "basketReadErrors", "failingCycles", "blockedTotal", "lastBlocked", "at"])
   for (const field of fields) assert.ok(section11().includes(`\`${field}\``), `§ 11 does not name the /health field ${field}`)
   // lastBlocked's entries and its size
   const report = WIRING.slice(WIRING.indexOf("blockedReport() {"), WIRING.indexOf("return { total: blocked.size, list }"))
@@ -79,7 +82,7 @@ test("the boot lines in § 11 are the keeper's, and every table state is named",
   const s = section11()
   for (const head of ["baskets: tables missing on chain N (", "baskets: tables present on chain N (", "baskets: tables NOT confirmed on chain N (", "baskets: basket_capable NOT published on chain N ("]) {
     assert.ok(s.includes(head), `§ 11 lacks the boot line ${head}`)
-    assert.ok((EXECUTOR + WIRING).includes(head.replace("chain N (", "chain ${")), `the keeper has no line ${head}`)
+    assert.ok((EXECUTOR + WIRING + CAPABILITY).includes(head.replace("chain N (", "chain ${")), `the keeper has no line ${head}`)
   }
   assert.ok(WIRING.includes("migration 20261116120000 not applied) -- Split DCA is off: ") && s.includes("migration 20261116120000 not applied) -- Split DCA is off: "))
   for (const why of ["no V3 executor is configured", "the coordinator's self-check failed: "]) {

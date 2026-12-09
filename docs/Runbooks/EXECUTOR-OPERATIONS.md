@@ -501,12 +501,36 @@ A pick shares the 5 executions per cycle with ordinary orders (`MAX_BATCH`).
 ### Deploy order (nothing to do until the API exists)
 
 1. Apply migration `20261116120000_baskets_split_dca.sql` (the `baskets` and `basket_ticks` tables, `orders.basket_id`,
-   `keeper_runtime_config.basket_capable`), then refresh the production column snapshots (§ 10).
-2. Restart the keeper of the chain. At boot it reads both tables and publishes `basket_capable` (below).
-3. Then the API (SPEC §6: `POST /api/baskets` refuses with 503 unless `basket_capable` is true for the chain and `BASKET_DCA_ENABLED`
-   is set), then the interface. Phase 1 is Base only (SPEC §1).
+   `keeper_runtime_config.basket_capable` and `basket_capable_at`), then refresh the production column snapshots (§ 10).
+2. Restart the keeper of the chain. At boot it reads both tables and publishes `basket_capable` with its stamp
+   `basket_capable_at`, then keeps the stamp fresh (below).
+3. Then the API (SPEC §6: `POST /api/baskets` refuses with 503 unless the chain is capable by the readers' rule below and
+   `BASKET_DCA_ENABLED` is set), then the interface. Phase 1 is Base only (SPEC §1).
 
 Never the other way round: a keeper without this wiring would run the three legs as three independent DCA orders.
+
+### `basket_capable` is a live statement
+
+The keeper writes `keeper_runtime_config.basket_capable` and `basket_capable_at` (its clock, now) together, through one
+function (`basket-db.js` `publishBasketCapable`; when: `basket-capability.js`). **The readers' rule** (the API applies it;
+it is also the columns' comment): a chain is capable when `basket_capable` is true AND `basket_capable_at` is less than
+5 minutes old. NULL, false or an older stamp: not capable, no basket may be created there.
+
+| Moment | What the keeper writes |
+|---|---|
+| Boot, tables present, a V3 executor configured, the coordinator's self-check passed | true, now |
+| Boot, tables present, any of those false | false, now (the reason in the boot line) |
+| Boot, tables missing | nothing (the columns are the same migration's) |
+| Boot, tables `unknown`; later a read answers and they are `present` | nothing at boot; evaluated and written then |
+| Every tick while capable (the cycle, and the 30 s idle probe), at most once per 60 s | true, now (a refresh) |
+| State `drift`, or 10 cycles in a row with a failed basket read | false, now, at once; true again after the next good read |
+| Shutdown (SIGTERM, SIGINT: every pm2 stop and restart), before the process exits | false, now; 2 s at most, beside the running cycle's end (never delays it) |
+| The write itself fails | logged (kind and HTTP status only); the keeper goes on; tried again at most once a minute |
+
+A stale stamp (`basket_capable` true, `basket_capable_at` 5 minutes old or more) means that keeper is not refreshing: it
+stopped, crashed, cannot write to the database, or is a version without this wiring (a rollback). Nothing has to be done
+to the row: by the readers' rule the chain is already not capable. Look at that keeper (pm2 status and log); do not set
+the column by hand. The refresh costs one small PATCH a minute per chain.
 
 ### Boot lines (pm2 log)
 
@@ -516,10 +540,10 @@ Never the other way round: a keeper without this wiring would run the three legs
 | `baskets: tables present on chain N (...)` | Both tables answered. |
 | `baskets: tables NOT confirmed on chain N (...) -- no basket decision until a basket read answers; ...` | The boot probe failed (not a missing table, not a missing column): state `unknown`. Nothing is decided and no leg (a row with `basket_id`) runs until the probe answers; each cycle asks it again. Ordinary orders go on, DCA included. |
 | `baskets: COLUMN DRIFT on chain N (...) -- no basket decision until the tables answer with every column the keeper reads; ...` | State `drift`: a column the keeper reads on `baskets` or `basket_ticks` is not there (PostgREST 42703 or PGRST204). Said at boot or by a cycle's read. Nothing is decided, no leg runs, `basket_capable` is false, the alert `basket-read-failing` comes at once; ordinary orders go on. The probe (both tables, the keeper's own column lists) is asked every cycle until it answers. |
-| `baskets: basket_capable=true on chain N (...)` | Stored in `keeper_runtime_config`: the API may accept baskets on this chain. |
-| `baskets: basket_capable=false on chain N (<reason>)` | Stored false. Reasons: `no V3 executor is configured`, `the coordinator's self-check failed: ...`. |
-| `... -- NOT stored: <reason>` (end of either line above) | The write failed: the stored value is the previous one. Restart once the database answers. |
-| `baskets: basket_capable NOT published on chain N (the basket tables are <state>)` | Tables missing or not confirmed: nothing is written. |
+| `baskets: basket_capable=true on chain N (...)` | Stored in `keeper_runtime_config` with its stamp: while the keeper refreshes it, the API may accept baskets on this chain. |
+| `baskets: basket_capable=false on chain N (<reason>)` | Stored false. Reasons: `no V3 executor is configured`, `the coordinator's self-check failed: ...`, `a column the keeper reads on the basket tables is not there (drift)`. |
+| `... -- NOT stored: <kind>, HTTP <status>` (end of either line above) | The write failed: the stored value and stamp are the previous ones (a stamp that ages out by itself). The keeper tries again at most once a minute. |
+| `baskets: basket_capable NOT published on chain N (the basket tables are <state>)` | Tables missing: nothing is ever written by this process. Tables `unknown` (the line ends `-- it is written when a basket read answers`): written once a read answers. |
 
 ### Cycle lines
 
@@ -532,6 +556,9 @@ Never the other way round: a keeper without this wiring would run the three legs
 | `baskets: journal or leg read FAILED (<kind>, HTTP <status>) -- ...` | The same, for the journal (`basket_ticks`) or the leg rows. |
 | `baskets: the tables' probe FAILED (<kind>, HTTP <status>) -- ...` | State `unknown` or `drift`: the probe asked at the start of the cycle failed. The same as a failed read. |
 | `baskets: the basket read answers again on chain N after K cycle(s) in a row that failed` | The run of failed reads is over (no alert says so). |
+| `baskets: basket_capable=false on chain N (the basket read failed in 10 cycles in a row)` | Written at the 10th failed cycle (the same cycle as the alert `basket-read-failing`). `basket_capable=true on chain N (...)` follows the next good read. |
+| `baskets: basket_capable=<value> NOT stored on chain N (<kind>, HTTP <status>) -- the stamp expires by itself` | A change or a refresh could not be written. Nothing else stops; the next try is a minute later. |
+| `baskets: basket_capable=false on chain N (the keeper is shutting down)` | The last line of a stop or a restart before `Shut down cleanly` (`-- NOT stored: ...` when the write did not answer in 2 s: the stamp then expires by itself). |
 | `Order <id>... Split DCA leg NOT run: <reason>` | The check before the lock refused a leg: not a pick of this cycle, its tick ended, `the pick has run already (dca_executed is X, the pick was made at Y)` (another process ran it), `the row is no longer active (...)`, `the row cannot be read again (...)`, or the tables are not there. The row is not locked. |
 
 ### The `scan` line, with the tables there (or not confirmed)
@@ -559,7 +586,7 @@ Ordinary orders never wait for a basket read: before the first good read of a pr
 held; after one, also a row whose computed order hash is a leg's in that read (a copy of a leg stored again).
 
 `GET /health` has the same numbers under `stats.baskets`: `tables` (`missing` / `present` / `unknown` / `drift` / `off`),
-`capable` (what was stored at boot), `baskets`, `fresh` (false: `baskets` is the last good read's), `decided`, `picks`,
+`capable` (what this process last stored: true, false, or null for nothing), `capableAt` (that write's stamp), `baskets`, `fresh` (false: `baskets` is the last good read's), `decided`, `picks`,
 `blocked`, `held`, `basketReadErrors`, `failingCycles` (cycles in a row whose basket read failed), `blockedTotal` (baskets
 blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `reason`, `since`, `ticks` in a row) and `at`.
 

@@ -140,7 +140,9 @@ describe("D.2: the scan line and /health", () => {
     // `basketReadErrors` (WAS `readErrors`) AND `failingCycles`. The three legs: the picks go to the scan, the rest held.
     assert.ok(line.endsWith(` baskets=1 decided=1 picks=${picks} blocked=0 held=${3 - picks} basket_read_errors=0`), line)
     const b = world.mod.stats.baskets
-    assert.deepEqual({ ...b, at: undefined }, { tables: "present", capable: true, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, basketReadErrors: 0, failingCycles: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
+    // [goal 158b §3] CHANGED EXPECTATION: /health ALSO HAS `capableAt`, the stamp of what this process last stored
+    assert.match(b.capableAt, /^2026-12-01T/)
+    assert.deepEqual({ ...b, at: undefined, capableAt: undefined }, { tables: "present", capable: true, capableAt: undefined, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, basketReadErrors: 0, failingCycles: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
   })
 
   test("tables missing: the line is exactly the one before (no basket field); /health says only the tables' state", async () => {
@@ -148,7 +150,8 @@ describe("D.2: the scan line and /health", () => {
     world.chain.set(world.db.tables.orders.find((r) => r.basket_id === undefined || r.basket_id === null), { ready: true })
     await world.cycle()
     assert.doesNotMatch(world.lastLine("scan "), /baskets=/)
-    assert.deepEqual({ ...world.mod.stats.baskets, at: undefined }, { tables: "missing", capable: null, blockedTotal: 0, lastBlocked: [], at: undefined })
+    // [goal 158b §3] CHANGED EXPECTATION: `capableAt` IS THERE, null (nothing stored)
+    assert.deepEqual({ ...world.mod.stats.baskets, at: undefined }, { tables: "missing", capable: null, capableAt: null, blockedTotal: 0, lastBlocked: [], at: undefined })
   })
 
   test("a blocked basket: /health lists it (id prefix, reason, since, ticks in a row); unblocked, it leaves the list", async () => {

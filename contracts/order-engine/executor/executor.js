@@ -253,6 +253,7 @@ import { createBasketClock, createBasketStep, createBasketTables } from "./baske
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
 import { basketSelfCheck } from "./basket-selfcheck.js"
+import { createBasketCapability } from "./basket-capability.js"
 // [CHORE-KEEPER-HARDENING / P5a] A configured-but-unwired VAULT_ADDR must NOT
 // count as a managed signer (else it suppresses the plaintext-key FATAL).
 import { resolveSignerKind, vaultCountsAsManagedSigner } from "./signer-guard.js"
@@ -465,15 +466,20 @@ const basketStep = createBasketStep({
 let basketCycle = null
 // basketStatsNow  this cycle's basket numbers (null until the basket step runs this cycle): the `scan …` line's tail and
 //                 /health. [goal 158b §2] `held` (legs kept out of the scan) is added by keepLegsOutOfScan.
-// basketCapable   what the boot published as keeper_runtime_config.basket_capable: true | false | null (not published)
 let basketStatsNow = null
-let basketCapable = null
+// [goal 158b §3, A118 S-2] basketCapability  keeper_runtime_config.basket_capable as a live statement: written with its
+// stamp basket_capable_at at boot, refreshed at most once a minute while capable (every tick: the cycle and the idle
+// probe), false at once on drift or 10 failed cycles, false at shutdown (basket-capability.js; readers: true AND the
+// stamp under 5 minutes old). /health `capable` and `capableAt` are what this process last stored.
+const basketCapability = createBasketCapability({ db: basketDb, tables: basketTables, failingCycles: () => basketStep.failingCycles, chainId: CHAIN_ID, log, nowMs: () => Date.now() })
 // basketLegs    which rows are Split DCA legs (basket-legs.js: a basket set on the row, or a leg hash) (B.1, B.2)
 const basketLegs = createLegIndex({ orderHashOf: (row) => orderTargetOf(row)?.orderHash ?? null, active: () => basketTables.active() })
 
 // [goal 150b R3.4] SIGINT / SIGTERM: no new order is started, the order in flight finishes, then the process exits
 // (the handlers are at the end of this file; main() attaches the cycle loop).
-const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg) })
+// [goal 158b §3] Before the exit: basket_capable=false (basket-capability.js stop()), beside the running cycle's end, at
+// most 2 s from the signal (shutdown.js BEFORE_EXIT_LIMIT_MS); it never delays the order in flight.
+const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg), beforeExit: () => basketCapability.stop() })
 
 // [goal 150b R5.3 / A114 S-5] Every ops alert of this process goes through one gate: at most one alert of a kind per
 // OPS_ALERT_COOLDOWN_MS (default 10 minutes; 0 = every alert sends), the suppressed ones counted in the next. Alerts
@@ -1094,7 +1100,8 @@ function reportScan(executed) {
   const blocked = basketStep.blockedReport()
   stats.baskets = {
     tables: basketTables.state,
-    capable: basketCapable,
+    capable: basketCapability.stored,
+    capableAt: basketCapability.storedAt,
     ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles }),
     blockedTotal: blocked.total,
     lastBlocked: blocked.list,
@@ -1778,30 +1785,23 @@ async function readPickRowAgain(id) {
 async function bootBaskets() {
   // [goal 158b §2] the probe reads the SAME column lists as the cycle's reads (basket-db.js BASKET_COLUMNS, JOURNAL_COLUMNS)
   basketTables.boot(await basketDb.probe())
-  basketCapable = await publishBasketCapability()
+  await basketCapability.boot(await basketConditions())
 }
 
 /**
- * [goal 158 details D.1] basket_capable in keeper_runtime_config for this chain: true only when a V3 executor is
- * configured, both basket tables answered the boot read, and the coordinator's self-check passed (basket-selfcheck.js:
- * a fixture basket decided in memory). Otherwise false (tables there) or not published (tables not there: the column
- * is the same migration's), with the reason in the boot log. Never throws.
- * @returns {Promise<boolean|null>} what was stored (null: nothing stored)
+ * [goal 158 details D.1] The keeper's own conditions for basket_capable on this chain: a V3 executor is configured and
+ * the coordinator's self-check passed (basket-selfcheck.js: a fixture basket decided in memory). [goal 158b §3] Given
+ * to basket-capability.js, which adds the tables' state and the failed reads, and writes (with the stamp) at boot and
+ * after. Not asked while the tables are missing (nothing is ever written then). Never throws.
+ * @returns {Promise<string[]>} the unmet conditions ([] = all met)
  */
-async function publishBasketCapability() {
-  if (basketTables.state !== "present") {
-    log(`  baskets: basket_capable NOT published on chain ${CHAIN_ID} (the basket tables are ${basketTables.state})`)
-    return null
-  }
+async function basketConditions() {
+  if (basketTables.state === "missing" || basketTables.state === "off") return []
   const why = []
   if (!V3_CONTRACT_ADDRESS) why.push("no V3 executor is configured")
   const check = await basketSelfCheck({ chainId: CHAIN_ID })
   if (!check.ok) why.push(`the coordinator's self-check failed: ${check.reason}`)
-  const capable = why.length === 0
-  const stored = await basketDb.publishBasketCapable(capable, new Date().toISOString())
-  const because = capable ? "a V3 executor is configured, both basket tables answered, the coordinator's self-check passed" : why.join("; ")
-  log(`  baskets: basket_capable=${capable} on chain ${CHAIN_ID} (${because})${stored.ok ? "" : ` -- NOT stored: ${stored.reason}`}`)
-  return stored.ok ? capable : null
+  return why
 }
 
 /**
@@ -2439,6 +2439,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
   basketTables.hourly()
   basketStatsNow = null
+  // [goal 158b §3] The capability's refresh, on every tick whatever path the cycle takes (at most once a minute; never
+  // throws): a keeper that is alive and capable keeps basket_capable_at under 5 minutes old.
+  await basketCapability.update()
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
 
@@ -2526,6 +2529,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   basketCycle = await runBasketStep(publicClient, scanRead.rows)
   basketStatsNow = basketCycle.stats
   await basketAlerts(basketCycle.events ?? [], obsCtx)
+  // [goal 158b §3] What the step just learned (drift, the 10th failed cycle, a good read again, unknown -> present) is
+  // written at once.
+  await basketCapability.update()
   // [goal 158 details B.1] The legs leave the scan's input before anything is asked: only this cycle's picks (and
   // legs past their expiry, which the scan marks expired without asking) stay in. With no leg, `scanRows` IS `orders`.
   const scanRows = keepLegsOutOfScan(orders, scanRead.rows, present)
@@ -3778,6 +3784,8 @@ async function main() {
     if (cadence.tick() === "probe") {
       await unlockStaleOrders()
       const probe = await fetchActiveOrders()
+      // [goal 158b §3] An idle chain stays capable: the probe tick refreshes the stamp too (one PATCH a minute, no RPC).
+      await basketCapability.update()
       if (probe.length === 0) return
       log("  Active order(s) appeared while idle -- running the full cycle now")
     }

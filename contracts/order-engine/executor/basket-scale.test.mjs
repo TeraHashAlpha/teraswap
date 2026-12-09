@@ -125,6 +125,8 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
         for (const [name, load, tables] of [["main", loadMain, null], ["present", loadTree, "present"], ["missing", loadTree, "missing"]]) {
           const loaded = await load()
           const world = createWorld({ loaded, rows: table.rows(), abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI], ...(tables ? { baskets: tables } : {}) })
+          // [goal 158b §3] the chain's keeper_runtime_config row, as production's boot upsert leaves it (all three worlds)
+          world.db.tables.keeper_runtime_config.push({ chain_id: 8453, updated_at: null })
           if (tables) {
             await world.run((mod) => mod.bootBaskets())
             assert.ok(world.logs.some((l) => l.includes(tables === "present" ? "baskets: tables present" : "baskets: tables missing")), world.logs.join("\n"))
@@ -137,9 +139,20 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
           const m = main.cycles[c]
           for (const [name, run] of [["present", present], ["missing", missing]]) {
             const x = run.cycles[c]
-            for (const part of ["orders", "other", "calls", "fills", "api", "telegram", "adr028", "logs"]) {
+            for (const part of ["orders", "calls", "fills", "api", "telegram", "adr028", "logs"]) {
               assert.deepEqual(x[part], m[part], `cycle ${c}, tables ${name}: ${part} differ from origin/main's`)
             }
+            // [goal 158b §3 / A118 S-2] CHANGED EXPECTATION: WITH THE TABLES PRESENT (AND THE KEEPER CAPABLE) THE OTHER
+            // REQUESTS ARE origin/main's PLUS THE CAPABILITY'S REFRESH: ONE PATCH OF basket_capable=true WITH THE CYCLE'S
+            // STAMP, ONCE A MINUTE (every second cycle from cycle 2; the boot wrote at the first). Tables missing: none.
+            const refresh = (r) => r.method === "PATCH" && r.table === "keeper_runtime_config" && r.body && "basket_capable" in r.body
+            assert.deepEqual(x.other.filter((r) => !refresh(r)), m.other, `cycle ${c}, tables ${name}: other differ from origin/main's`)
+            const due = name === "present" && c >= 2 && c % 2 === 0
+            assert.deepEqual(
+              x.other.filter(refresh).map((r) => r.body),
+              due ? [{ basket_capable: true, basket_capable_at: new Date(START + c * 30_000).toISOString() }] : [],
+              `cycle ${c}, tables ${name}: the capability's refresh`,
+            )
           }
           assert.deepEqual(m.basket, [])
           assert.deepEqual(missing.cycles[c].basket, [], "tables missing: no basket request")

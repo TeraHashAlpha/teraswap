@@ -26,7 +26,9 @@ import { pathToFileURL } from "node:url"
 import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { makeBasket } from "./basket.fixture.mjs"
 import { BASKET_EXPORTS, basketWorld } from "./basket-cycle.fixture.mjs"
-import { BASKET_READ_FAILING_CYCLES } from "./basket-wiring.js"
+// [goal 158b §2] the alert after 10 cycles in a row: the details' number (pinned to basket-wiring.js in basket-capability.test.mjs),
+// not an import, so this suite loads unchanged against an older tree (the failing-first proofs)
+const BASKET_READ_FAILING_CYCLES = 10
 
 export const MAIN_COPY = new URL("./fixtures/executor.main-e3a45a74.js.txt", import.meta.url)
 export const START = Date.parse("2026-12-01T00:00:00.000Z")
@@ -186,10 +188,11 @@ export async function treeWorld(kind, table, { baskets = 0, exports = BASKET_EXP
   for (const m of made) for (const leg of m.legs) world.chain.set(leg, { ready: true })
   // `boot`: the failure is there from the boot probe on; `after-boot`: the probe answered, every later read fails
   if (failFrom === "boot") world.db.fail = FAILURES[kind].fail
+  const bootAt = world.clock.now
   await world.run((mod) => mod.bootBaskets())
   if (failFrom === "after-boot") world.db.fail = FAILURES[kind].fail
   const legNonces = new Set(made.flatMap((m) => m.legs.map((l) => String(l.order_data.nonce))))
-  return { world, legNonces, made }
+  return { world, legNonces, made, bootAt }
 }
 
 /** The worlds of one failure kind: 0 and 100 baskets with the failure from the boot probe on, and 100 baskets with it
@@ -244,7 +247,7 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
 
     for (const { baskets, failFrom } of WORLDS) {
       test(`${baskets} baskets, failing from ${failFrom === "boot" ? "the boot probe" : "the first cycle (the boot probe answered)"}: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once`, { timeout: 120_000 }, async (t) => {
-        const { world, legNonces } = await treeWorld(kind, table, { baskets, failFrom })
+        const { world, legNonces, bootAt } = await treeWorld(kind, table, { baskets, failFrom })
         const { why, state, alertAt } = expectedOf(kind, failFrom)
         const health = []
         const tree = await runCycles(world, table, { legNonces, onCycle: (w) => ({ ...w.mod.stats.baskets }) })
@@ -282,6 +285,15 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
           assert.deepEqual(x.telegram.filter((m2) => !m2.includes(ALERT)), m.telegram, `cycle ${c}: the other Telegram messages`)
         }
         assert.deepEqual(world.db.tables.basket_ticks, [], "nothing was decided")
+        // [goal 158b §3] S-2 on the same paths: tables unknown, nothing is stored; otherwise exactly one false, written in
+        // the cycle of the alert (cycle c starts 30 s x c after the boot), and nothing true after it
+        const writes = world.db.writes().filter((w) => w.table === "keeper_runtime_config" && w.body && "basket_capable" in w.body).map((w) => [w.body.basket_capable, w.body.basket_capable_at])
+        if (state === "unknown") assert.deepEqual(writes, [], "tables unknown: basket_capable is not written")
+        else {
+          const falseAt = new Date(bootAt + 30_000 * alertAt).toISOString()
+          assert.deepEqual(writes.filter((w) => w[0] === false), [[false, falseAt]], `basket_capable writes: ${JSON.stringify(writes)}`)
+          assert.deepEqual(writes.at(-1), [false, falseAt])
+        }
         const lines = world.logs.join("\n")
         assert.ok(!lines.includes("does not exist") && !lines.includes("upstream connect error"), "no database text in a log line")
         if (kind === "42703") assert.ok(world.logs.some((l) => l.includes("baskets: COLUMN DRIFT on chain 8453 (")))

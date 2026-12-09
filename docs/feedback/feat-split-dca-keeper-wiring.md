@@ -182,7 +182,7 @@ Tables in the evidence file under "Round 2".
 - [x] Commit 2. S-1, S-3: one column list for the probe and the cycle read; state `drift`; the line's tail
       `baskets=N decided=N picks=N blocked=N held=N basket_read_errors=N` (`baskets=N?` after a failed read); /health;
       alert `basket-read-failing` after 10 cycles in a row; the log names the failure's kind and HTTP status; runbook.
-- [ ] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
+- [x] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
 - [ ] Commit 4. S-2: runbook rules (stop, roll back, stale stamp); `BASKET_CHAINS` (default 8453).
 - [ ] Commit 5. S-4: the basket step on the no-active-order path; S-5: one boot line with the tables missing.
 - [ ] The auditor's failure paths through the shipped cycle (503, time-out, 400/42703; 40 cycles; 0 and 100 baskets)
@@ -238,3 +238,44 @@ Tables in the evidence file under "Round 2".
   kind and status, the alert in exactly one cycle, every other Telegram message equal to main's. 9 of 9 pass (40 s).
 - Commit 2. Mutation tool: B6 and B17 RETARGETED (their text changed: the probe's helper, `active()`); C1 (the hold on v3Dca
   restored), C5a, C5b, C5c (a failed read not counted: the run, the read's count, the probe's count) added. 6 of 6 KILLED.
+- Commit 3 (S-2). `keeper_runtime_config.basket_capable_at TIMESTAMPTZ` (nullable, no default) in the unapplied migration
+  and its schema.sql copy, with the readers' rule in both columns' comments and in the rollback list. CHANGED
+  EXPECTATION: THREE NULLABLE COLUMNS ON EXISTING TABLES (`basket-coordinator.test.mjs`). No database was touched.
+- Commit 3. ONE writer: `basket-db.js` publishBasketCapable writes `basket_capable` and `basket_capable_at` and nothing
+  else. Round 1 also wrote `updated_at`; now the boot's `no_price_fill_cap_usd` upsert alone owns `updated_at` (no web
+  reader selects it: `src/` reads `paused, paused_since` and `no_price_fill_cap_usd` only). The upsert's body is pinned
+  to its four columns (`basket-capability-keeper.test.mjs`).
+- Commit 3. WHEN, in `basket-capability.js` (pure; the writer, the tables, the failed-cycle count, the log and the
+  keeper's clock injected): every row of details §3. `update()` runs on every tick: at the cycle's start (so the RPC-auth
+  pause, a pending reconcile and a failed order read still refresh: the keeper is alive), right after the basket step
+  (so drift, the 10th failed cycle, a good read again and unknown -> present are written at once), and on the idle probe
+  tick. Why the probe tick: with no active order a full cycle runs only every 300 s (`IDLE_POLL_INTERVAL_MS`), so a
+  refresh on full cycles alone would let the stamp of an idle chain pass 5 minutes, and an idle chain is exactly where
+  the first basket is created. A change is written at once; the same `true` again at most once per 60 s; `false` is not
+  refreshed; a failed write is tried again no sooner than 60 s after it (logged each time, kind and HTTP status only).
+- Commit 3. Shutdown: `shutdown.js` takes an optional `beforeExit` (the keeper gives it `basketCapability.stop()`). It
+  starts at the first signal right after the flag is set, beside the loop's stop and the running cycle's end, which are
+  unchanged; the exit (0) waits for it at most 2 s from the signal (`BEFORE_EXIT_LIMIT_MS`; the write itself has the same
+  2 s limit). So the order in flight is never delayed; with no cycle running the exit can come up to 2 s later than
+  before (pm2 gives 200 s). A second signal exits 1 at once, as before. A capability write already in flight at the
+  signal is awaited first, so the `false` is the write that lands last. After `stop()` nothing writes.
+- Commit 3. /health `stats.baskets.capable` is what this process last STORED and `capableAt` its stamp (CHANGED
+  EXPECTATION in `basket-visibility.test.mjs` and `runbook-basket-section.test.mjs`: `capableAt` added). The boot lines
+  moved to `basket-capability.js` (the runbook test reads that file too); `unknown` at boot now says `-- it is written
+  when a basket read answers`.
+- Commit 3. CHANGED EXPECTATION in `basket-scale.test.mjs` F.2 (0 baskets against origin/main): WITH THE TABLES PRESENT
+  THE OTHER REQUESTS ARE origin/main's PLUS ONE REFRESH PATCH A MINUTE (every second cycle from cycle 2, with that cycle's
+  stamp); everything else still equal. The three worlds now have the chain's `keeper_runtime_config` row, as production's
+  boot upsert leaves it (without it every refresh logs `NOT stored`).
+- Commit 3. Measured (`basket-capability-keeper.test.mjs`): 20 cycles 30 s apart (10 minutes) = 10 PATCHes (the boot's and
+  one refresh every 60 s), and they are the only `keeper_runtime_config` requests; before every cycle the stamp is at most
+  60 s old. On the 40-cycle failure paths: `unknown` from boot writes nothing; otherwise exactly one `false`, in the
+  alert's cycle (cycle 9 for 503 and time-out after a good boot, cycle 0 for 42703), nothing `true` after it.
+- Commit 3. Failing first on e3b7a76b (`failfirst.sh`: e3b7a76b's shipped code, this branch's test and fixtures): the
+  keeper file imports nothing new (the details' numbers as literals; the module's constants pinned to them in
+  `basket-capability.test.mjs`). 11 of 13 fail: boot true (the body is `basket_capable, updated_at`), boot false (no
+  stamp), unknown then present (nothing written when the read answers), the refresh (1 write in 20 cycles, not 10),
+  drift (no false), 10 failed cycles (no false), a failed write (no kind), and all four shutdown tests (no false). The 2
+  that pass pin what round 1 already did right: nothing with the tables missing, the upsert's columns.
+- Commit 3. Mutants C2 (the refresh removed), C3a (the shutdown not given `stop()`), C3b (`stop()` writes nothing): 3 of 3
+  KILLED.

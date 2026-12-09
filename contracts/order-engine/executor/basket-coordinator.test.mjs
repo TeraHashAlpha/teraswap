@@ -2202,16 +2202,25 @@ describe("migration 20261116120000_baskets_split_dca.sql (text only: it is never
   // [goal 158 / owner answer 1, 2026-12-08] CHANGED EXPECTATION: TWO CHANGES TO EXISTING TABLES, NOT ONE. THE MIGRATION ALSO
   // ADDS keeper_runtime_config.basket_capable (SPEC §6), NULLABLE WITH NO DEFAULT, SO THE COLUMN EXISTS EXACTLY WHEN THE
   // BASKET TABLES DO. Still additive, nullable and forward-only.
-  test("additive, nullable, forward-only: the only changes to existing tables are two nullable columns with no default", () => {
+  // [goal 158b §3 / audit A118 S-2] CHANGED EXPECTATION: THREE NULLABLE COLUMNS ON EXISTING TABLES, NOT TWO. THE MIGRATION
+  // ALSO ADDS keeper_runtime_config.basket_capable_at TIMESTAMPTZ (NULLABLE, NO DEFAULT): basket_capable is read with it
+  // (capable = true AND the stamp is less than 5 minutes old). The file has not shipped (owner answer 1's decision).
+  test("additive, nullable, forward-only: the only changes to existing tables are three nullable columns with no default", () => {
     const alters = ddl.split("\n").filter((line) => /^ALTER TABLE/.test(line))
     assert.deepEqual(alters, [
       "ALTER TABLE orders ADD COLUMN IF NOT EXISTS basket_id UUID REFERENCES baskets(id) ON DELETE RESTRICT;",
       "ALTER TABLE keeper_runtime_config ADD COLUMN IF NOT EXISTS basket_capable BOOLEAN;",
+      "ALTER TABLE keeper_runtime_config ADD COLUMN IF NOT EXISTS basket_capable_at TIMESTAMPTZ;",
       "ALTER TABLE baskets ENABLE ROW LEVEL SECURITY;",
       "ALTER TABLE basket_ticks ENABLE ROW LEVEL SECURITY;",
     ])
     assert.ok(!/NOT NULL|DEFAULT/.test(alters[0]), "orders.basket_id is NULL for every existing order")
     assert.ok(!/NOT NULL|DEFAULT/.test(alters[1]), "keeper_runtime_config.basket_capable is NULL (not capable) for every existing row")
+    assert.ok(!/NOT NULL|DEFAULT/.test(alters[2]), "keeper_runtime_config.basket_capable_at is NULL (never written) for every existing row")
+    // the readers' rule is on the column, and the rollback names the new column
+    const stampComment = sql.slice(sql.indexOf("COMMENT ON COLUMN keeper_runtime_config.basket_capable_at IS"), sql.indexOf("';", sql.indexOf("COMMENT ON COLUMN keeper_runtime_config.basket_capable_at IS")))
+    assert.ok(stampComment.includes("capable = basket_capable is true AND this is less than 5 minutes old"), "the readers' rule is on basket_capable_at")
+    assert.match(sql, /^-- {3}ALTER TABLE keeper_runtime_config DROP COLUMN IF EXISTS basket_capable_at;$/m)
     for (const forbidden of [/\bDROP TABLE\b/, /\bDROP COLUMN\b/, /\bALTER COLUMN\b/, /\bDELETE FROM\b/, /\bTRUNCATE\b/, /^UPDATE /m, /\bRENAME\b/, /^INSERT /m]) {
       assert.ok(!forbidden.test(ddl), `the migration has ${forbidden}`)
     }

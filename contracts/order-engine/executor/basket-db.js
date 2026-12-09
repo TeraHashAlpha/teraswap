@@ -19,7 +19,8 @@
 //   insertTick          a plain INSERT with `return=representation`; the row AS STORED; any non-2xx rejects; a
 //                       unique violation on (basket_id, tick) reads the stored row back and returns THAT (C.1)
 //   setBasketStatus     only where status = 'active' (and this chain); true only if exactly one row changed
-//   publishBasketCapable keeper_runtime_config.basket_capable for this chain (D.1)
+//   publishBasketCapable keeper_runtime_config.basket_capable and basket_capable_at for this chain (D.1; 158b §3: the
+//                        ONE writer of both, basket-capability.js decides when)
 //
 // Every column read or written is written out in the request text below, where the schema guard
 // (scripts/orders/orders-columns.ts, production-columns.test.ts) reads it (C.4).
@@ -377,22 +378,31 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
    * keeper_runtime_config.basket_capable for this chain (the row the boot publish created). Never throws.
    * @returns {Promise<{ ok: boolean, rows: number|null, reason: string }>}
    */
-  async function publishBasketCapable(capable, nowIso) {
+  /**
+   * [goal 158b §3 / audit A118 S-2] THE one write of the capability: basket_capable and basket_capable_at (the keeper's
+   * clock) together, nothing else of the row (the boot's no_price_fill_cap_usd upsert owns `updated_at`). Never throws.
+   * A failure is named by its kind and HTTP status only (failureText), never a body or a URL.
+   * @param {boolean} capable
+   * @param {string} nowIso the stamp
+   * @param {{ timeoutMs?: number }} [opts] the shutdown's write has its own, shorter limit
+   * @returns {Promise<{ ok: boolean, rows: number|null, reason: string }>}
+   */
+  async function publishBasketCapable(capable, nowIso, { timeoutMs = readTimeoutMs } = {}) {
     try {
-      const res = await withTimeLimit(readTimeoutMs, (signal) =>
+      const res = await withTimeLimit(timeoutMs, (signal) =>
         supabaseFetch(`keeper_runtime_config?chain_id=eq.${chain}&select=chain_id`, {
           method: "PATCH",
           headers: { Prefer: "return=representation" },
           signal,
-          body: JSON.stringify({ basket_capable: capable === true, updated_at: nowIso }),
+          body: JSON.stringify({ basket_capable: capable === true, basket_capable_at: nowIso }),
         }),
       )
-      if (!res.ok) return { ok: false, rows: null, reason: `HTTP ${res.status}` }
+      if (!res.ok) return { ok: false, rows: null, reason: failureText(await failure(res, "capability write failed")) }
       const body = await bodyOf(res)
       const rows = Array.isArray(body) ? body.length : null
       return rows === 1 ? { ok: true, rows, reason: "published" } : { ok: false, rows, reason: "no keeper_runtime_config row for this chain" }
     } catch (err) {
-      return { ok: false, rows: null, reason: `the write failed (${errorName(err)})` }
+      return { ok: false, rows: null, reason: failureText(err) }
     }
   }
 
