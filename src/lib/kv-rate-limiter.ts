@@ -302,6 +302,50 @@ export async function checkRateLimitWithin(
   return fallbackRateLimit(key, limit, windowMs, units)
 }
 
+/**
+ * [goal 144, owner 2026-12-09] Whether `key`'s window still has room for one unit, WITHOUT charging it: for a limit that
+ * only some requests pay (the /api/v1 failed-key gate in route-limits.ts, charged with checkRateLimitWithin afterwards).
+ * Same deadline as {@link checkRateLimitWithin}. Past it, or on a KV error, the in-memory fallback's count for `key` decides
+ * against ceil(limit / 2), the limit the charging side enforces in degraded mode.
+ */
+export async function peekRateLimitWithin(
+  key: string,
+  limit: number,
+  windowMs: number,
+  timeoutMs: number = RATE_LIMIT_GATE_TIMEOUT_MS,
+): Promise<RateLimitResult> {
+  const fromFallback = (): RateLimitResult => {
+    const now = Date.now()
+    const fallbackLimit = Math.ceil(limit / 2)
+    const entry = fallbackMap.get(key)
+    if (!entry || now - entry.windowStart > windowMs) return { allowed: true, remaining: fallbackLimit, resetAt: now + windowMs }
+    const resetAt = entry.windowStart + windowMs
+    return entry.count >= fallbackLimit ? { allowed: false, remaining: 0, resetAt } : { allowed: true, remaining: fallbackLimit - entry.count, resetAt }
+  }
+  const read = (async (): Promise<RateLimitResult> => {
+    const redisKey = `ratelimit:${key}`
+    const now = Date.now()
+    const pipeline = kv.pipeline()
+    pipeline.zremrangebyscore(redisKey, 0, now - windowMs)
+    pipeline.zcard(redisKey)
+    const results = await pipeline.exec()
+    const count = (results[1] as number) ?? 0
+    if (count < limit) return { allowed: true, remaining: limit - count, resetAt: now + windowMs }
+    const oldest = await kv.zrange(redisKey, 0, 0, { withScores: true }).catch(() => [])
+    const oldestScore = oldest.length >= 2 ? Number(oldest[1]) : now
+    return { allowed: false, remaining: 0, resetAt: oldestScore + windowMs }
+  })().catch(() => null)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs)
+  })
+  try {
+    return (await Promise.race([read, deadline])) ?? fromFallback()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // ── Test-only exports ───────────────────────────────────
 
 /** Reset module state for tests. Do NOT call from production code. */

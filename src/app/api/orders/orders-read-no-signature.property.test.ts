@@ -10,6 +10,10 @@
  * its seed alone.
  */
 import { describe, it, expect, vi } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import { privateKeyToAccount } from 'viem/accounts'
 import {

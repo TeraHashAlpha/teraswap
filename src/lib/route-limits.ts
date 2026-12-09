@@ -1,0 +1,129 @@
+/**
+ * [goal 144 / A85 SEC-6, A110 P-12] Per-client limits for the API routes that had none.
+ *
+ * Every bucket is `<name>:<clientIpKey(req)>`: the keyed hash of the TRUSTED client IP (client-ip-key.ts), never a wallet,
+ * an order id or anything else the caller writes in the request. A caller who names a victim's wallet fills only their own
+ * bucket. Each check is checkRateLimitWithin: Redis is waited for 1 s at most, then the in-memory fallback decides
+ * (ceil(limit / 2) per instance: degraded, never unlimited).
+ *
+ * The numbers. Each limit is at least 3 times the official client's peak for that route, measured with two tabs of one
+ * browser (one bucket) in e2e/api-budget (v1 and v2: landing, swap at 10,000 USD, portfolio, DCA, orders, history, analytics,
+ * the status page, and a tour through every tab). The owner's rule after the incident of 27 Nov: normal use never sees a
+ * 429. src/app/api/route-limits.budget.test.ts pins every number against those peaks (MEASURED_PEAKS_PER_MINUTE there).
+ *
+ * Secret-gated routes (P-12): one shared `admin:` bucket, 30 a minute, checked BEFORE the secret. Two callers are platforms
+ * whose address is shared with strangers (owner, 2026-12-09): the Cloudflare cron Worker (a Worker subrequest from any other
+ * Cloudflare zone arrives with CF-Connecting-IP 2a06:98c0:3600::103, Cloudflare's documented Worker address) and Telegram's
+ * webhook delivery. Their routes (monitor/tick, telegram/webhook) check the secret FIRST and charge `admin:` only for a
+ * request that fails it ({@link refuseFailedSecret}): a correct secret is never refused.
+ *
+ * /api/v1/* (owner, 2026-12-09): the key lookup is gated by the client's FAILED lookups only ({@link verifyApiKeyLimited}).
+ */
+import { NextResponse } from 'next/server'
+import { verifyApiKey, type ApiAuthResult } from './api-auth'
+import { clientIpKey } from './client-ip-key'
+import { checkRateLimitWithin, peekRateLimitWithin } from './kv-rate-limiter'
+
+export interface RouteLimit {
+  readonly limit: number
+  readonly windowMs: number
+}
+
+const perMinute = (limit: number): RouteLimit => ({ limit, windowMs: 60_000 })
+
+/** The new per-client limits, by bucket name. History / analytics/personal / analytics/export keep their own numbers. */
+export const ROUTE_LIMITS = {
+  /** GET /api/stats */
+  stats: perMinute(60),
+  /** GET /api/analytics */
+  analytics: perMinute(60),
+  /** GET /api/orders/stats */
+  'orders-stats': perMinute(60),
+  /** GET /api/orders (the wallet's list, and the by-hash poll every 10 s per tab) */
+  'orders-read': perMinute(120),
+  /** GET /api/orders/:id */
+  'order-read': perMinute(60),
+  /** PATCH /api/orders/:id (a cancel: one wallet signature each) */
+  'order-cancel': perMinute(30),
+  /** GET /api/orders/:id/executions */
+  'order-executions': perMinute(120),
+  /** GET /api/monitor/status (the public status page polls it every 60 s) */
+  'monitor-status': perMinute(30),
+  /** GET /api/monitor/heartbeat (the GitHub watchdog reads it every 5 minutes) */
+  heartbeat: perMinute(30),
+  /** GET /api/health (the daily health report reads it once a day) */
+  health: perMinute(30),
+  /** GET /api/spender */
+  spender: perMinute(60),
+  /** Every secret-gated admin and monitor route, one bucket (A110 P-12). */
+  admin: perMinute(30),
+  /** /api/v1/*: API-key lookups that failed (owner, 2026-12-09). */
+  'v1-failed-key': perMinute(30),
+} as const satisfies Record<string, RouteLimit>
+
+export type RouteLimitName = keyof typeof ROUTE_LIMITS
+
+/** The 429 every limit here answers. `no-store`: a refusal must never be cached and served to other clients. */
+export function tooManyRequests(cfg: RouteLimit, resetAt: number, headers?: Record<string, string>): NextResponse {
+  return NextResponse.json(
+    { error: 'Rate limit exceeded. Try again in a minute.' },
+    {
+      status: 429,
+      headers: {
+        ...(headers ?? {}),
+        'Cache-Control': 'no-store',
+        'Retry-After': String(Math.max(1, Math.ceil((resetAt - Date.now()) / 1000))),
+        'X-RateLimit-Limit': String(cfg.limit),
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': String(Math.ceil(resetAt / 1000)),
+      },
+    },
+  )
+}
+
+/**
+ * One request from this client against bucket `name`: null when it is allowed (go on, the request is answered exactly as
+ * before), else the 429 to return. Call it first in the handler, before any database, KV or upstream work.
+ */
+export async function limitClient(req: Request, name: RouteLimitName, headers?: Record<string, string>): Promise<NextResponse | null> {
+  const cfg = ROUTE_LIMITS[name]
+  const rate = await checkRateLimitWithin(`${name}:${clientIpKey(req)}`, cfg.limit, cfg.windowMs)
+  return rate.allowed ? null : tooManyRequests(cfg, rate.resetAt, headers)
+}
+
+/** [A110 P-12] The shared admin bucket, BEFORE the secret check of an admin or monitor route. */
+export function limitAdminClient(req: Request, headers?: Record<string, string>): Promise<NextResponse | null> {
+  return limitClient(req, 'admin', headers)
+}
+
+/**
+ * [owner, 2026-12-09] monitor/tick and telegram/webhook: called only AFTER the request failed the secret. It is charged to
+ * the same `admin:` bucket; the 429 when that bucket is spent, else null (answer the route's own refusal, as before).
+ */
+export function refuseFailedSecret(req: Request): Promise<NextResponse | null> {
+  return limitClient(req, 'admin')
+}
+
+/** The answer a client gets once its failed key lookups are spent. Same envelope as the per-key 429 (api-auth.ts). */
+const V1_FAILED_KEY_ERROR = 'Too many failed API key attempts. Retry in a minute.'
+
+/**
+ * [goal 144 §1, owner 2026-12-09: "failed lookups only"] verifyApiKey behind a per-client gate. Before the lookup: when this
+ * client's `v1-failed-key:` bucket already holds its limit, 429 without touching the database. After it: a request whose
+ * key failed (401: missing, unknown, revoked, expired) is charged one unit. A valid key, a per-key 429 and a 503 are never
+ * charged, so a working integration is never limited by this gate.
+ */
+export async function verifyApiKeyLimited(req: Parameters<typeof verifyApiKey>[0]): Promise<ApiAuthResult> {
+  const cfg = ROUTE_LIMITS['v1-failed-key']
+  const key = `v1-failed-key:${clientIpKey(req)}`
+  const gate = await peekRateLimitWithin(key, cfg.limit, cfg.windowMs)
+  if (!gate.allowed) {
+    const res = tooManyRequests(cfg, gate.resetAt)
+    const rateLimitHeaders: Record<string, string> = {}
+    for (const name of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) rateLimitHeaders[name] = res.headers.get(name) ?? ''
+    return { ok: false, status: 429, error: V1_FAILED_KEY_ERROR, rateLimitHeaders }
+  }
+  const auth = await verifyApiKey(req)
+  if (!auth.ok && auth.status === 401) await checkRateLimitWithin(key, cfg.limit, cfg.windowMs)
+  return auth
+}

@@ -50,7 +50,7 @@ import {
   type NormalizedQuote,
   type MetaQuoteResult,
 } from '@/lib/api'
-import { verifyApiKey } from '@/lib/api-auth'
+import { verifyApiKeyLimited } from '@/lib/route-limits'
 import { isSystemHalted } from '@/lib/circuit-breaker'
 import { isValidAddress } from '@/lib/validation'
 import { safeBigInt } from '@/lib/utils'
@@ -424,7 +424,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   // 2. Auth + per-key rate limit.
-  const auth = await verifyApiKey(req)
+  // [goal 144 §1 / A85 SEC-6, owner 2026-12-09] Before the key lookup: a client whose failed lookups are spent gets 429
+  //    without a database read; a lookup that fails is charged (route-limits.ts verifyApiKeyLimited). A valid key never is.
+  const auth = await verifyApiKeyLimited(req)
   if (!auth.ok) {
     return jsonError(auth.status, auth.error, auth.rateLimitHeaders)
   }

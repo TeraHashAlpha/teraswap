@@ -14,6 +14,10 @@
  * Not vacuous: each seed removes live fills from the list, keeps finished ones, and has more than 50 events.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import type { Row } from '@/test-utils/fake-postgrest'
 import { makeExecutionRow, makeOrderRow, makeOrdersDb, makeSwapRow, prng } from '@/test-utils/orders-db-fixture'
 
@@ -51,7 +55,7 @@ function tables(rand: () => number) {
 
 async function dashboard(t: { swaps: Row[]; orders: Row[]; fills: Row[] }) {
   db = makeOrdersDb({ orders: t.orders, order_executions: t.fills, swaps: t.swaps })
-  const res = await GET()
+  const res = await GET(new Request('http://localhost/api/analytics'))
   const body = await res.json()
   return { body, cacheControl: res.headers.get('cache-control') }
 }
