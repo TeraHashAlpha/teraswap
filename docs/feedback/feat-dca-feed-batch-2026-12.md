@@ -33,7 +33,7 @@ For item 2, pricing cbXRP's swaps on its own `CBXRP / USD` feed would be a separ
 - [x] Commit 2: named exceptions in the batch tool (§2) + A79 S-2 and S-3 (§3), tests fail first on origin/main
 - [x] Commit 3: the batch run 2026-12 and the config (§4)
 - [x] Commit 4: behaviour changes before / after the execute (§5), runbook "Exceptions" paragraph
-- [ ] `scripts/agent-verify.sh --codeql` on the last code commit (Node 22, load gate), result here, docs-only commit, push
+- [x] `scripts/agent-verify.sh --codeql` on the last code commit (Node 22, load gate), result here, docs-only commit, push
 
 ## 1 Premise (2026-12-09, read-only)
 Sources: `https://mainnet.base.org` at block **68189897** (2026-12-09T14:59:15Z) and `https://base-rpc.publicnode.com` at block
@@ -265,6 +265,70 @@ offering them; (2) a route from the token sold to the leg on Base at chunk size 
 the three can be the stable leg (USDT or DAI only, spec line 19); (4) for cbXRP, its variation (rule 4) is read on XRP when Chainlink is fresh
 and on cbXRP's quorum otherwise; (5) the analyst's runs (v3.2) modelled WETH, cbBTC and a stable; none modelled a "new"-category token
 like VVV.
+
+## Findings
+- **Follow-up (process, from A79 S-3):** every batch label now needs exactly one recorded fixture, and the repo has no recorder.
+  2026-11 and 2026-12 were recorded by a second read beside the run (here 15:22Z, run 15:31Z, so the live values differ while the rows
+  do not). A `batch.ts --record DIR` that writes the four inputs it actually read would make the fixture the run itself.
+- **Owner step:** `docs/Reports/CHAINLINK-FEED-HEARTBEATS.md` lacks the three new rows. Its command downloads `tsx` (`npx --yes`), which
+  the goal forbids here. The CI job `chainlink-heartbeats` reads the live directory and does not diff the file.
+- **Concern (READ FIRST item 2):** cbXRP's swap check compares cbXRP with XRP. Its copy blames manipulation or low liquidity when the cause
+  can be the basis. A swap-side price for cbXRP from its own `CBXRP / USD` feed (category `high`) would be a separate owner decision.
+- **Concern (carried from batch 2026-11, unchanged):** a trigger feed is judged at 300 s staleness unless `oracleConfigs[feed]` is set.
+  On the 24 h SOL and XRP feeds, a Limit / TP fills only within 5 min of a round. The fix is `setOracleConfig` (ADR-019), outside this runbook.
+- **Tighter for every symbol:** a directory feed whose decimals are not 8 now needs a `feedDecimals` exception (section 2). It affects no
+  enabled row.
+- **Edge:** the dead-exception check reads the directory only for the batch's own chain. An `ensSecondaryProxy` entry for another chain is
+  checked for row use, not against that chain's directory, until a batch runs there.
+- **Test gap (as in batch 2026-11):** `batch.ts`, the I/O shell, has no test. Its new own-feed read (underlyingFeed) ran live once, in
+  the real run.
+- **Measured once, not over time:** DefiLlama's quote for cbXRP and SOL was 1637 s old at 15:50Z (more than 600 s is absent). Their DCA
+  tier before the execute and their Split DCA ticks depend on how often DefiLlama refreshes them.
+
+## 5 Verify (evidence 6)
+**One run, RESULT: PASS.** `scripts/agent-verify.sh --codeql --keeper` (the goal's `--codeql`, plus `--keeper` because the keeper mirror
+changed, runbook §9.b) on the last code commit `bd49192011022077cb94a4c67bc19968e8033b60`, checked out detached, base origin/main
+`6b48d036` (fetched just before the run: unchanged, nothing to merge). `node -v` **v22.23.5** (`/opt/homebrew/opt/node@22/bin/node`, first on
+PATH), npm 10.9.9. Executor dependencies restored beforehand with `npm ci --ignore-scripts` in `contracts/order-engine/executor`.
+- Load gate: field 2 of `LC_ALL=C sysctl -n vm.loadavg`, commas made dots, `($2 + 0) < 10`. Self-test before launch: `{ 15.66 3 3 }` gave
+  `WAIT field2=15.66`, `{ 9.5 3 3 }` gave `GO field2=9.5` (and `{ 9,5 3 3 }` GO). The waiter needed two quiet checks 30 s apart with no
+  other agent-verify or CodeQL process running. It started 15:55:16Z at 16.68 and took 51 readings in all: 9.71 and 8.79 at 16:03Z, then
+  5.23 at 16:19:19Z were reset because another verify / CodeQL run was active. It opened 2026-12-09T16:20:19Z at `{ 3.40 5.97 7.56 }`. The run
+  ended 16:32:06Z, exit 0, and the worktree went back to the branch head `6541e0da`.
+```
+=== EVIDENCE ===
+branch: HEAD @ bd491920 (base origin/main @ 6b48d036)
+suite:       PASS 12882 tests passed, 0 failed, 614 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1304 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:2926-pass/0-fail/0-cancelled node22:2926-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD: 25 files changed, 2631 insertions(+), 55 deletions(-)
+RESULT: PASS
+=== END EVIDENCE ===
+```
+Runs listed (the goal's rule): this is the only `agent-verify` run. The earlier runs were targeted (sections 2 and 3): `scripts/dca-feeds/` 136 / 0
+after commit 2; the config-and-mirror set 3565 passed, 7 skipped, 0 failed after commit 3; the keeper suite twice by hand (10 failures on
+the root's viem, the same on origin/main code, then 2926 / 2926 on Node 22 and 20 after the executor's `npm ci`).
+`node scripts/gen-claude-state.mjs --check`: current (the CLAUDE.md block counts no feed).
+
+**SHAs:** last code commit (verified) `bd49192011022077cb94a4c67bc19968e8033b60`; the branch head pushed is this docs-only commit, whose
+SHA is in the final report (a file cannot hold its own commit's hash). Commits: `4a011150` premise, `6c0203ab` tool, `bd491920` run + mirror,
+`6541e0da` behaviour + runbook, then this one.
+**Compare:** https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+No PR was opened. The owner opens it as **Draft, Auditor required**: it sets the on-chain price floor of future DCA fills.
+
+### NOT verified
+- No transaction was sent and no key was touched. The queue, the 48 h delay, the execute and `verify.ts` after it are the owner's.
+- The deploy behaviour in READ FIRST and section 4 is read from code and pinned by tests. It was not observed on a deployed site.
+  Whether `NEXT_PUBLIC_LIMIT_ENABLED` is set in production cannot be read from the repo.
+- The keeper reads its new mirror entries only after the owner redeploys it (owner terminal). That was not run.
+- Split DCA's creation path does not exist yet, so "appears as a leg by itself" is the spec's statement, not a measurement.
+- cbXRP's issuer page (Coinbase) answered HTTP 403 to curl (section 1).
 
 ## Further reads (beyond the goal's list)
 `contracts/order-engine/TeraSwapOrderExecutorV3.sol` (`_checkPriceCondition`, struct `Order`), `src/lib/chainlink.ts`,
