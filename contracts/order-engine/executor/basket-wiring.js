@@ -10,7 +10,7 @@
 //      the picks of THIS cycle (only those may become ready and execute: B.1 and B.2)
 
 import { CALL_TIME_LIMITS_MS, basketTimeline, coordinateBasket } from "./basket-coordinator.js"
-import { BasketDbError, errorName, withTimeLimit } from "./basket-db.js"
+import { BasketDbError, errorName, failureOf, failureText, withTimeLimit } from "./basket-db.js"
 
 /** While the tables are missing, the one line is logged at boot and then once an hour (details C.3). */
 export const BASKET_TABLES_LINE_EVERY_MS = 3_600_000
@@ -21,7 +21,10 @@ export const BASKET_TABLES_LINE_EVERY_MS = 3_600_000
  *   missing  a read answered PGRST205 / 42P01: production today. No basket code, no basket_capable, no alert;
  *            every order is ordinary, except a row with basket_id set, which is never executed
  *   present  both tables answered a read
- *   unknown  the boot probe failed (not "missing"): each cycle reads the baskets again, and the answer decides
+ *   unknown  the boot probe failed (not "missing"): each cycle asks the probe again, and its answer decides
+ *   drift    [goal 158b §2] a column the keeper reads is not there (42703 / PGRST204), at boot or in a cycle: no basket
+ *            is decided, basket_capable is false, one alert; ordinary orders go on. Each cycle asks the probe again
+ *            (both tables, the cycle's own column lists): `present` once it answers
  * In every state but `present`, a row with basket_id set is never executed (refusesBasketRows).
  * @param {{ log: (line: string) => void, nowMs?: () => number, chainId: number }} p
  */
@@ -47,9 +50,9 @@ export function createBasketTables({ log, nowMs = () => Date.now(), chainId }) {
     refusesBasketRows() {
       return state !== "present"
     },
-    /** Is there basket work to do this cycle (present, or unknown and to be read again)? */
+    /** Is there basket work to do this cycle (present, or unknown or drift and to be asked again)? */
     active() {
-      return state === "present" || state === "unknown"
+      return state === "present" || state === "unknown" || state === "drift"
     },
     /** The boot probe's answer (probeBasketTables). Never throws. */
     boot(probe) {
@@ -60,15 +63,18 @@ export function createBasketTables({ log, nowMs = () => Date.now(), chainId }) {
       } else if (probe?.state === "missing") {
         state = "missing"
         say()
+      } else if (probe?.state === "drift") {
+        state = "drift"
+        log(`  baskets: COLUMN DRIFT on chain ${chainId} (${reason}) -- no basket decision until the tables answer with every column the keeper reads; ordinary orders go on; a row with basket_id is never executed`)
       } else {
         state = "unknown"
         log(`  baskets: tables NOT confirmed on chain ${chainId} (${reason}) -- no basket decision until a basket read answers; a row with basket_id is never executed`)
       }
     },
-    /** A cycle's basket read answered: the tables are there (from unknown) or not (from any state). */
+    /** A cycle's basket read answered: the tables are there (from unknown or drift) or not (from any state). */
     readAnswered(present, why) {
       if (present) {
-        if (state === "unknown") {
+        if (state === "unknown" || state === "drift") {
           state = "present"
           reason = "a basket read answered"
           log(`  baskets: tables present on chain ${chainId} (a basket read answered)`)
@@ -79,6 +85,15 @@ export function createBasketTables({ log, nowMs = () => Date.now(), chainId }) {
       state = "missing"
       reason = String(why ?? "a basket read answered: table missing")
       say()
+    },
+    /** [goal 158b §2] A read answered 42703 / PGRST204: a column the keeper reads is not there. Said once per change. */
+    drift(why) {
+      if (state === "missing" || state === "off") return
+      if (state !== "drift") {
+        state = "drift"
+        reason = String(why ?? "a column the keeper reads is not there")
+        log(`  baskets: COLUMN DRIFT on chain ${chainId} (${reason}) -- no basket decision until the tables answer with every column the keeper reads; ordinary orders go on; a row with basket_id is never executed`)
+      }
     },
     /** Once an hour while missing (only after the boot line: a process that never probed says nothing). */
     hourly() {
@@ -128,6 +143,8 @@ export const BLOCKED_TICKS_TO_ALERT = 3
 export const BLOCKED_REPORT_MAX = 50
 /** The baskets (and legs) the announcement and the no-pick alert remember, at most. */
 const ANNOUNCED_MAX = 10_000
+/** [goal 158b §2] A failed basket read in this many cycles in a row is one alert (`basket-read-failing`), once per run. */
+export const BASKET_READ_FAILING_CYCLES = 10
 
 /**
  * The basket step. One instance per process; `run` once per cycle, AFTER the reconcile and BEFORE the scan (B.8).
@@ -143,21 +160,48 @@ const ANNOUNCED_MAX = 10_000
 export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf, limits = CALL_TIME_LIMITS_MS }) {
   let legHashes = null // every leg hash of this chain's active and recent baskets, from the last GOOD read
   let cycle = 0
+  // [goal 158b §2] A failed read is never silent: the active baskets of the last good read (the line prints them with a
+  // `?` when this cycle's read failed), the cycles in a row whose read failed, and whether that run was alerted.
+  let lastGoodCount = null
+  let failingCycles = 0
+  let failingAlerted = false
   // D.2 / D.3, kept in memory for this process (bounded by the active baskets of the chain: pruned on every good read)
   const blocked = new Map() // basketId -> { reason, since (ms), lastTick, streak, alerted }
   const announced = new Set() // baskets this process has looked at for the "new basket" alert
   const unpickedAlerted = new Map() // `${basketId}:${leg}` -> the fill count already alerted
 
-  /** An empty answer: nothing picked. `legHashes` is what the scan keeps out (null = never read, while it matters). */
+  /** An empty answer: nothing picked. `legHashes` is what the scan keeps out (null = no good read yet, while it matters:
+   *  only the rows with basket_id are legs then, basket-legs.js). `fresh` false: `baskets` is the last good count. */
   const answer = () => ({
     cycle,
     picks: new Map(),
-    legHashes: tables.state === "present" || tables.state === "unknown" ? legHashes : new Set(),
+    legHashes: tables.active() ? legHashes : new Set(),
     readOk: false,
-    stats: { baskets: 0, decided: 0, picks: 0, blocked: 0, readErrors: 0 },
+    stats: { baskets: lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, basketReadErrors: 0, failingCycles },
     outcomes: [],
     events: [],
   })
+
+  /**
+   * [goal 158b §2] The end of every cycle the step ran in with the tables active: a cycle whose read did not answer
+   * (readOk false) adds to the run of failed cycles; BASKET_READ_FAILING_CYCLES of them in a row, or column drift, is ONE
+   * `basket-read-failing` event per run (the ops cooldown applies on top). A good read ends the run (a log line).
+   */
+  function settle(out, lastFailure) {
+    if (out.readOk) {
+      if (failingCycles > 0) log(`  baskets: the basket read answers again on chain ${chainId} after ${failingCycles} cycle(s) in a row that failed`)
+      failingCycles = 0
+      failingAlerted = false
+    } else {
+      failingCycles++
+      if (!failingAlerted && (failingCycles >= BASKET_READ_FAILING_CYCLES || tables.state === "drift")) {
+        failingAlerted = true
+        out.events.push({ kind: "basket-read-failing", cycles: failingCycles, reason: lastFailure ?? "unknown", drift: tables.state === "drift" })
+      }
+    }
+    out.stats.failingCycles = failingCycles
+    return out
+  }
 
   /**
    * @param {object} c
@@ -174,15 +218,37 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     cycle++
     if (!tables.active()) return answer()
     const out = answer()
+    // [goal 158b §2] Every failed basket or journal read of this cycle: counted (basket_read_errors), logged with its
+    // kind and HTTP status only; a column error moves the tables to `drift`; the cycle's run of failures is settled.
     const failed = (what, err) => {
-      if (err instanceof BasketDbError && err.kind === "missing-table") {
+      const { kind } = failureOf(err)
+      if (kind === "missing-table") {
         tables.readAnswered(false, `${what}: table missing (HTTP ${err.status})`)
         return answer()
       }
-      out.stats.readErrors++
-      const why = describe(err) // a BasketDbError's kind and HTTP status, or an error's name: never a message
+      if (kind === "column-drift") tables.drift(`${what}: a column the keeper reads is not there (HTTP ${err.status})`)
+      out.stats.basketReadErrors++
+      const why = failureText(err) // a kind and an HTTP status: never a message, a body or a URL
       log(`  baskets: ${what} FAILED (${why}) -- no basket decision this cycle; ordinary orders go on`)
-      return out
+      return settle(out, why)
+    }
+
+    // [goal 158b §2] Not `present` (the boot probe failed, or a column is gone): the probe is asked again, with the
+    // cycle's own column lists for both tables; only its `present` lets this cycle read and decide.
+    if (tables.state === "unknown" || tables.state === "drift") {
+      const probe = await db.probe()
+      if (probe.state === "missing") {
+        tables.readAnswered(false, probe.reason)
+        return answer()
+      }
+      if (probe.state !== "present") {
+        if (probe.state === "drift") tables.drift(probe.reason)
+        out.stats.basketReadErrors++
+        const why = `${probe.kind ?? "error"}, HTTP ${probe.status ?? "-"}`
+        log(`  baskets: the tables' probe FAILED (${why}) -- no basket decision this cycle; ordinary orders go on`)
+        return settle(out, why)
+      }
+      tables.readAnswered(true)
     }
 
     // B.3: ONE read of this chain's baskets (active ones and recent ones: owner answer 4), in pages, each under its
@@ -199,17 +265,19 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     legHashes = hashes
     out.legHashes = hashes
     const active = baskets.filter((b) => b.status === "active")
+    lastGoodCount = active.length
     out.stats.baskets = active.length
+    out.stats.fresh = true
     if (active.length === 0) {
       out.readOk = true
-      return out
+      return settle(out, null)
     }
     if (canDecide !== true) {
       out.readOk = true
       out.stats.blocked = active.length
       for (const b of active) out.outcomes.push({ basketId: b.id, tick: null, reason: WIRING_REASONS.NO_V3_EXECUTOR, detail: "no V3 executor is configured on this keeper", failClosed: true, picks: [], wrote: [] })
       track(active, out, nowMs)
-      return out
+      return settle(out, null)
     }
 
     let journals
@@ -326,7 +394,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       out.outcomes.push({ basketId: basket.id, tick: result.tick, reason: result.reason, detail: result.detail, failClosed: result.failClosed, picks: kept, wrote: result.wrote })
     }
     track(active, out, nowMs)
-    return out
+    return settle(out, null)
   }
 
   /**
@@ -397,6 +465,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       const again = await db.readJournals([basket.id])
       picks = picksOf(again.get(basket.id) ?? [])
     } catch (err) {
+      out.stats.basketReadErrors++ // [goal 158b §2] a failed journal read: counted on the line (the cycle's read answered)
       const why = describe(err)
       log(`  baskets: ${shortId(basket.id)} counts more fills than picks; the journal could not be read again (${why}) -- checked next cycle`)
       return
@@ -417,6 +486,13 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     /** The leg hashes of the last good read (null: never read). */
     get legHashes() {
       return legHashes
+    },
+    /** [goal 158b §2] The active baskets of the last good read (null: never read), and the cycles in a row that failed. */
+    get lastGoodCount() {
+      return lastGoodCount
+    },
+    get failingCycles() {
+      return failingCycles
     },
     /**
      * D.2: the last blocked reason of each basket still blocked (id prefix, reason, since, blocked ticks in a row), the

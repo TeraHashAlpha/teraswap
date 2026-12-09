@@ -6,7 +6,9 @@
 // throws on a non-2xx: every function here reads the status itself. A failure rejects with a BasketDbError whose
 // message holds a kind and an HTTP status only: nothing a database or a provider said reaches a log line or an alert.
 //
-//   probeBasketTables   one row of `baskets` and of `basket_ticks`: present, missing (PGRST205 / 42P01) or error
+//   probeBasketTables   one row of `baskets` and of `basket_ticks`, read with the SAME column lists as the cycle's reads
+//                       (BASKET_COLUMNS, JOURNAL_COLUMNS: goal 158b §2): present, missing (PGRST205 / 42P01), drift (a
+//                       column the keeper reads is not there: 42703 / PGRST204) or error
 //   readBaskets         this chain's baskets whose legs can still be live (owner answer 4): status 'active', or
 //                       created in the last LEG_HASH_WINDOW_DAYS days. Keyset pages of BASKET_PAGE_SIZE.
 //   readJournals        EVERY basket_ticks row of the given baskets (one read per cycle for all of them), keyset
@@ -33,6 +35,19 @@ export const LEG_HASHES_PER_REQUEST = 60
 export const LEG_HASH_WINDOW_DAYS = 91
 /** SQLSTATE / PostgREST codes of a table that is not there. */
 export const MISSING_TABLE_CODES = Object.freeze(["PGRST205", "42P01"])
+/** [goal 158b §2] SQLSTATE / PostgREST codes of a column that is not there (column drift): 42703 undefined_column, and
+ *  PGRST204 (a column PostgREST's schema cache does not have). */
+export const MISSING_COLUMN_CODES = Object.freeze(["42703", "PGRST204"])
+/**
+ * [goal 158b §2] The columns the keeper reads on `baskets`: the cycle's basket read AND the boot probe (one list, so a
+ * column the read names and the table lacks is found at boot, not first by the cycle).
+ */
+export const BASKET_COLUMNS =
+  "id,created_at,wallet,chain_id,token_in,cadence_s,cycles,t0,first_buy,mode,threshold_bps,stable_leg,band_bps,status," +
+  "leg0_token_out,leg0_n,leg0_order_hash,leg1_token_out,leg1_n,leg1_order_hash,leg2_token_out,leg2_n,leg2_order_hash"
+/** [goal 158b §2] The columns the keeper reads on `basket_ticks`: the journal read, the read-back, the insert's answer
+ *  AND the boot probe. */
+export const JOURNAL_COLUMNS = "basket_id,tick,leg0_price,leg1_price,leg2_price,picks,next_state,idle_reason"
 export const MIGRATION_FILE = "supabase/migrations/20261116120000_baskets_split_dca.sql"
 
 /** A failed basket request. `kind` and `status` only: never a body, a URL or a provider's text. */
@@ -72,16 +87,43 @@ async function bodyOf(res) {
   }
 }
 
-/** Was this answer "the table is not there"? Read from the error code only. */
-async function missingTable(res) {
-  if (!res || res.ok) return false
+/** The error code of a failed answer (its body is read once), or null. Read from the code only, never the message. */
+async function codeOf(res) {
+  if (!res || res.ok) return null
   const body = await bodyOf(res)
-  return body !== null && typeof body === "object" && MISSING_TABLE_CODES.includes(body.code)
+  return body !== null && typeof body === "object" && typeof body.code === "string" ? body.code : null
 }
 
+/** What a failed answer says: a missing table, a missing column (drift), or `what`. Kind and HTTP status only. */
 async function failure(res, what) {
-  if (await missingTable(res)) return new BasketDbError("missing-table", res.status)
+  const code = await codeOf(res)
+  if (MISSING_TABLE_CODES.includes(code)) return new BasketDbError("missing-table", res.status)
+  if (MISSING_COLUMN_CODES.includes(code)) return new BasketDbError("column-drift", res.status)
   return new BasketDbError(what, Number.isFinite(res?.status) ? res.status : null)
+}
+
+/**
+ * [goal 158b §2] A failure as a log line or an alert may name it: one of a few kinds and the HTTP status (or null). Never
+ * a message, a body or a URL.
+ *   missing-table  column-drift  http (any other non-2xx)  bad-answer (2xx that is not what was asked: not a list,
+ *   partial, no count, a page that did not advance)  timeout (the time limit ended it)  transport  error
+ * @returns {{ kind: string, status: number|null }}
+ */
+export function failureOf(err) {
+  if (err instanceof BasketDbError) {
+    if (err.kind === "missing-table" || err.kind === "column-drift") return { kind: err.kind, status: err.status }
+    return { kind: err.status !== null && (err.status < 200 || err.status > 299) ? "http" : "bad-answer", status: err.status }
+  }
+  const name = errorName(err)
+  if (name === "TimeoutError") return { kind: "timeout", status: null }
+  if (name === "AbortError" || name === "TypeError") return { kind: "transport", status: null }
+  return { kind: "error", status: null }
+}
+
+/** `kind <kind>, HTTP <status>` (or `HTTP -`): the reason a log line gives. */
+export function failureText(err) {
+  const { kind, status } = failureOf(err)
+  return `${kind}, HTTP ${status === null ? "-" : status}`
 }
 
 async function rowsOf(res, what) {
@@ -113,20 +155,32 @@ function isoSeconds(ms) {
 }
 
 /**
- * Is the basket schema there? Both tables are asked for one row. Never throws.
- * @returns {Promise<{ state: "present"|"missing"|"error", table: string|null, reason: string }>}
+ * Is the basket schema there, with every column the keeper reads? Both tables are asked for one row, each with the SAME
+ * column list as the cycle's read of it (BASKET_COLUMNS, JOURNAL_COLUMNS: goal 158b §2). Never throws.
+ *   present  both answered       missing  PGRST205 / 42P01       drift  42703 / PGRST204 (a column is not there)
+ *   error    anything else (no answer, another status): the state stays unknown
+ * `kind` and `status` are failureOf's (null when present).
+ * @returns {Promise<{ state: "present"|"missing"|"drift"|"error", table: string|null, reason: string, kind: string|null, status: number|null }>}
  */
 export async function probeBasketTables({ supabaseFetch, timeoutMs = BASKET_READ_TIMEOUT_MS }) {
+  const ask = async (table, read) => {
+    const res = await withTimeLimit(timeoutMs, read)
+    if (res && res.ok) return null
+    const err = await failure(res, `${table} probe failed`)
+    const { kind, status } = failureOf(err)
+    if (kind === "missing-table") return { state: "missing", table, reason: `${table} is not there (HTTP ${status})`, kind, status }
+    if (kind === "column-drift") return { state: "drift", table, reason: `a column the keeper reads on ${table} is not there (HTTP ${status})`, kind, status }
+    return { state: "error", table, reason: `${table} answered HTTP ${status === null ? "-" : status}`, kind, status }
+  }
   try {
-    const baskets = await withTimeLimit(timeoutMs, (signal) => supabaseFetch(`baskets?select=id&limit=1`, { signal }))
-    if (await missingTable(baskets)) return { state: "missing", table: "baskets", reason: `baskets is not there (HTTP ${baskets.status})` }
-    if (!baskets.ok) return { state: "error", table: "baskets", reason: `baskets answered HTTP ${baskets.status}` }
-    const ticks = await withTimeLimit(timeoutMs, (signal) => supabaseFetch(`basket_ticks?select=id&limit=1`, { signal }))
-    if (await missingTable(ticks)) return { state: "missing", table: "basket_ticks", reason: `basket_ticks is not there (HTTP ${ticks.status})` }
-    if (!ticks.ok) return { state: "error", table: "basket_ticks", reason: `basket_ticks answered HTTP ${ticks.status}` }
-    return { state: "present", table: null, reason: "both tables answered" }
+    const baskets = await ask("baskets", (signal) => supabaseFetch(`baskets?select=${BASKET_COLUMNS}&limit=1`, { signal }))
+    if (baskets) return baskets
+    const ticks = await ask("basket_ticks", (signal) => supabaseFetch(`basket_ticks?select=${JOURNAL_COLUMNS}&limit=1`, { signal }))
+    if (ticks) return ticks
+    return { state: "present", table: null, reason: "both tables answered", kind: null, status: null }
   } catch (err) {
-    return { state: "error", table: null, reason: `the read failed (${errorName(err)})` }
+    const { kind, status } = failureOf(err)
+    return { state: "error", table: null, reason: `the read failed (${errorName(err)})`, kind, status }
   }
 }
 
@@ -160,8 +214,7 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
       const res = await page((signal) =>
         supabaseFetch(
           `baskets?chain_id=eq.${chain}&and=(or(status.eq.active,created_at.gte.${cut})${keyset})` +
-            `&select=id,created_at,wallet,chain_id,token_in,cadence_s,cycles,t0,first_buy,mode,threshold_bps,stable_leg,band_bps,status,` +
-            `leg0_token_out,leg0_n,leg0_order_hash,leg1_token_out,leg1_n,leg1_order_hash,leg2_token_out,leg2_n,leg2_order_hash` +
+            `&select=${BASKET_COLUMNS}` +
             `&order=created_at.asc,id.asc&limit=${pageSize}`,
           { signal },
         ),
@@ -199,7 +252,7 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
         const res = await page((signal) =>
           supabaseFetch(
             `basket_ticks?basket_id=in.(${list})${keyset}` +
-              `&select=basket_id,tick,leg0_price,leg1_price,leg2_price,picks,next_state,idle_reason` +
+              `&select=${JOURNAL_COLUMNS}` +
               `&order=basket_id.asc,tick.asc&limit=${pageSize}`,
             { signal, headers: after ? {} : { Prefer: "count=exact" } },
           ),
@@ -258,7 +311,7 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
     const res = await page((signal) =>
       supabaseFetch(
         `basket_ticks?basket_id=eq.${encodeURIComponent(basketId)}&tick=eq.${Number(tick)}` +
-          `&select=basket_id,tick,leg0_price,leg1_price,leg2_price,picks,next_state,idle_reason`,
+          `&select=${JOURNAL_COLUMNS}`,
         { signal },
       ),
     )
@@ -275,7 +328,7 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
    */
   async function insertTick(row, { signal } = {}) {
     if (!row || typeof row !== "object") throw new BasketDbError("insertTick: no row")
-    const res = await supabaseFetch(`basket_ticks?select=basket_id,tick,leg0_price,leg1_price,leg2_price,picks,next_state,idle_reason`, {
+    const res = await supabaseFetch(`basket_ticks?select=${JOURNAL_COLUMNS}`, {
       method: "POST",
       headers: { Prefer: "return=representation" },
       signal,
@@ -343,5 +396,9 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
     }
   }
 
-  return { chainId: chain, readBaskets, readJournals, readLegRows, insertTick, setBasketStatus, publishBasketCapable }
+  /** [goal 158b §2] The boot probe (probeBasketTables) under this adapter's time limit: the boot and the cycles of a
+   *  state that is not `present` ask the same question. Never throws. */
+  const probe = () => probeBasketTables({ supabaseFetch, timeoutMs: readTimeoutMs })
+
+  return { chainId: chain, probe, readBaskets, readJournals, readLegRows, insertTick, setBasketStatus, publishBasketCapable }
 }

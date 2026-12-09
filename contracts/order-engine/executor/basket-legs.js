@@ -105,11 +105,13 @@ export function createLegIndex({ orderHashOf, active = () => true }) {
  * @param {{ picks: Map<string, object>, legHashes: Set<string>|null }} answer  the basket step's answer of THIS cycle
  * @param {object} index      createLegIndex(...)
  * @param {number} nowSec     the scan's own clock (its overdue test: `Number(expiry) < nowSec`)
- * @returns {{ rows: object[], legIds: Set<string> }} `rows` is `rows` itself (the same array) when no row is a leg
+ * @returns {{ rows: object[], legIds: Set<string>, held: number }} `rows` is `rows` itself (the same array) when no row is
+ *   a leg; `held` the legs kept out of the scan (not a pick of this cycle, not past their expiry) [goal 158b §2]
  */
 export function scanInput(rows, answer, index, nowSec) {
   const legIds = new Set()
   const kept = []
+  let held = 0
   for (const row of rows) {
     if (!index.isLeg(row, answer.legHashes)) {
       kept.push(row)
@@ -117,8 +119,9 @@ export function scanInput(rows, answer, index, nowSec) {
     }
     legIds.add(row.id)
     if (answer.picks.has(row.id) || Number(row.expiry) < nowSec) kept.push(row)
+    else held++
   }
-  return { rows: legIds.size === 0 ? rows : kept, legIds }
+  return { rows: legIds.size === 0 ? rows : kept, legIds, held }
 }
 
 /** Why a leg may not run now, or null when it may (or the row is not a leg). Throws only on a broken answer. */

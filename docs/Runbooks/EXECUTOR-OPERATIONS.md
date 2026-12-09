@@ -514,7 +514,8 @@ Never the other way round: a keeper without this wiring would run the three legs
 |---|---|
 | `baskets: tables missing on chain N (...; migration 20261116120000 not applied) -- Split DCA is off: ...` | The tables are not there (production before step 1). Said at boot and once an hour. The keeper behaves as before this change, except that a row with `basket_id` is never executed. No alert. |
 | `baskets: tables present on chain N (...)` | Both tables answered. |
-| `baskets: tables NOT confirmed on chain N (...) -- no basket decision until a basket read answers; ...` | The boot read failed (not a missing table). Nothing is decided and no leg runs until a basket read answers. |
+| `baskets: tables NOT confirmed on chain N (...) -- no basket decision until a basket read answers; ...` | The boot probe failed (not a missing table, not a missing column): state `unknown`. Nothing is decided and no leg (a row with `basket_id`) runs until the probe answers; each cycle asks it again. Ordinary orders go on, DCA included. |
+| `baskets: COLUMN DRIFT on chain N (...) -- no basket decision until the tables answer with every column the keeper reads; ...` | State `drift`: a column the keeper reads on `baskets` or `basket_ticks` is not there (PostgREST 42703 or PGRST204). Said at boot or by a cycle's read. Nothing is decided, no leg runs, `basket_capable` is false, the alert `basket-read-failing` comes at once; ordinary orders go on. The probe (both tables, the keeper's own column lists) is asked every cycle until it answers. |
 | `baskets: basket_capable=true on chain N (...)` | Stored in `keeper_runtime_config`: the API may accept baskets on this chain. |
 | `baskets: basket_capable=false on chain N (<reason>)` | Stored false. Reasons: `no V3 executor is configured`, `the coordinator's self-check failed: ...`. |
 | `... -- NOT stored: <reason>` (end of either line above) | The write failed: the stored value is the previous one. Restart once the database answers. |
@@ -527,25 +528,39 @@ Never the other way round: a keeper without this wiring would run the three legs
 | `baskets: <id> tick T BLOCKED <reason>` | That basket is refused this cycle: none of its legs executes. |
 | `baskets: <id> its timeline cannot be read -- no pick this cycle` | The basket row does not describe a valid schedule. |
 | `baskets: <id> tick T leg L: the pick names a complete leg (...) -- not executable` | A stored pick on a leg already complete (a corrupted or forged row): not run. |
+| `baskets: basket read FAILED (<kind>, HTTP <status>) -- no basket decision this cycle; ordinary orders go on` | This cycle's read of `baskets` failed: nothing is decided, no leg runs, ordinary orders go on (DCA included). Counted in `basket_read_errors`. `<kind>` is one of `missing-table`, `column-drift`, `http` (any other non-2xx), `bad-answer` (a 2xx that is not what was asked), `timeout` (10 s), `transport`, `error`; the HTTP status is `-` when there was none. Nothing else of the failure is logged. |
+| `baskets: journal or leg read FAILED (<kind>, HTTP <status>) -- ...` | The same, for the journal (`basket_ticks`) or the leg rows. |
+| `baskets: the tables' probe FAILED (<kind>, HTTP <status>) -- ...` | State `unknown` or `drift`: the probe asked at the start of the cycle failed. The same as a failed read. |
+| `baskets: the basket read answers again on chain N after K cycle(s) in a row that failed` | The run of failed reads is over (no alert says so). |
 | `Order <id>... Split DCA leg NOT run: <reason>` | The check before the lock refused a leg: not a pick of this cycle, its tick ended, `the pick has run already (dca_executed is X, the pick was made at Y)` (another process ran it), `the row is no longer active (...)`, `the row cannot be read again (...)`, or the tables are not there. The row is not locked. |
 
-### The `scan` line, with the tables there
+### The `scan` line, with the tables there (or not confirmed)
 
 ```
-scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12 decided=3 picks=4 blocked=0
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12 decided=3 picks=4 blocked=0 held=32 basket_read_errors=0
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12? decided=0 picks=0 blocked=0 held=36 basket_read_errors=1
 ```
+
+The second line is a cycle whose basket read failed: `baskets=12?` is the count of the last good read (`baskets=0?` before
+any), never "no baskets".
 
 | Field | Meaning | Look closer when |
 |---|---|---|
-| `baskets` | active baskets read this cycle | |
+| `baskets` | active baskets read this cycle; with a `?`, this cycle has no good read of its own (it failed, or the basket step did not run) and the number is the last good read's | a `?` for several cycles: the `baskets: ... FAILED (...)` lines say why |
 | `decided` | journal rows this keeper stored this cycle (one per basket and tick at most) | |
 | `picks` | leg picks given to the scan this cycle | picks stay above 0 while `executed` stays 0 |
 | `blocked` | baskets refused this cycle (nothing of them executes) | above 0 for several cycles: `stats.baskets.lastBlocked` |
+| `held` | rows kept out of the scan as legs this cycle (legs that are not a pick of this cycle) | |
+| `basket_read_errors` | failed basket or journal reads this cycle (the probe's included while the tables are `unknown` or `drift`) | above 0: the `FAILED` line names the kind; 10 cycles in a row is the alert `basket-read-failing` |
 
-With the tables missing the line ends at `read_errors` (exactly as in § 9). A failed basket read counts in `read_errors`.
+The line has these six numbers while the tables are `present`, `unknown` or `drift`. With the tables missing the line ends at `read_errors` (exactly as in § 9).
+A failed basket read counts in `basket_read_errors`, never in `read_errors` (that is § 9's count of the order reads).
+Ordinary orders never wait for a basket read: before the first good read of a process only the rows with `basket_id` are
+held; after one, also a row whose computed order hash is a leg's in that read (a copy of a leg stored again).
 
-`GET /health` has the same numbers under `stats.baskets`: `tables` (`missing` / `present` / `unknown` / `off`),
-`capable` (what was stored at boot), `baskets`, `decided`, `picks`, `blocked`, `readErrors`, `blockedTotal` (baskets
+`GET /health` has the same numbers under `stats.baskets`: `tables` (`missing` / `present` / `unknown` / `drift` / `off`),
+`capable` (what was stored at boot), `baskets`, `fresh` (false: `baskets` is the last good read's), `decided`, `picks`,
+`blocked`, `held`, `basketReadErrors`, `failingCycles` (cycles in a row whose basket read failed), `blockedTotal` (baskets
 blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `reason`, `since`, `ticks` in a row) and `at`.
 
 ### Alerts
@@ -553,6 +568,7 @@ blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `r
 | Kind | Means | Do |
 |---|---|---|
 | `basket-blocked` | one basket has been refused in 3 ticks in a row (the ops cooldown applies) | The reason code is in the alert and in `lastBlocked`: one of the coordinator's fail-closed codes (`FAIL_CLOSED_REASONS` in `basket-coordinator.js`, e.g. `price_error`, `journal_unreadable`, `orders_mismatch`) or the wiring's (`WIRING_REASONS` in `basket-wiring.js`: `leg_hash_mismatch`, `db_trouble_this_cycle`, `no_v3_executor`). None of its legs runs until it clears. |
+| `basket-read-failing` | the basket read failed in 10 cycles in a row, or a column the keeper reads is gone (state `drift`: at once). Once per run of failures; the ops cooldown applies | No basket is decided and no leg runs; ordinary orders go on. The alert names the last failure's kind and HTTP status. `column-drift`: the tables lack a column the keeper reads (compare migration `20261116120000` with production's columns, § 10). `timeout`, `transport`, `http` 5xx: the database. The run ends with the line `baskets: the basket read answers again ...`. |
 | `basket-leg-without-pick` | a leg's row counts more fills than the journal has picks for it, after the journal was read again | Never held back. A leg ran outside a decision: stop the keeper (`pm2 stop`), keep the logs, open an incident. |
 | `🆕 New Split DCA basket` (Telegram, not an ops alert) | one message per new basket (its three legs are never announced as DCA orders) | |
 

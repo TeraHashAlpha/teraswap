@@ -15,6 +15,9 @@ import {
   createBasketDb,
   probeBasketTables,
   withTimeLimit,
+  BASKET_COLUMNS,
+  JOURNAL_COLUMNS,
+  failureOf,
 } from "./basket-db.js"
 import { CALL_TIME_LIMITS_MS, coordinateBasket } from "./basket-coordinator.js"
 
@@ -47,9 +50,36 @@ async function coordinatorRow() {
 }
 
 describe("probeBasketTables", () => {
+  // [goal 158b §2] CHANGED EXPECTATION: THE ANSWER ALSO CARRIES `kind` AND `status` (null when present), AND THE PROBE
+  // READS EACH TABLE WITH THE CYCLE'S OWN COLUMN LIST (round 1 read `select=id` only, so a column drift passed it).
   test("both tables answer: present", async () => {
     const { db } = world()
-    assert.deepEqual(await probeBasketTables({ supabaseFetch: fetchOf(db) }), { state: "present", table: null, reason: "both tables answered" })
+    assert.deepEqual(await probeBasketTables({ supabaseFetch: fetchOf(db) }), { state: "present", table: null, reason: "both tables answered", kind: null, status: null })
+  })
+  test("[158b §2] the probe reads the SAME column lists as the cycle's reads: one constant per table, used by both", async () => {
+    const { db, adapter } = world()
+    await probeBasketTables({ supabaseFetch: fetchOf(db) })
+    const probe = db.requests.map((r) => [r.table, r.params.get("select"), r.params.get("limit")])
+    assert.deepEqual(probe, [["baskets", BASKET_COLUMNS, "1"], ["basket_ticks", JOURNAL_COLUMNS, "1"]])
+    db.requests.length = 0
+    const { basket } = makeBasket(91, { firstBuy: "now", t0: 1_800_000_000 })
+    db.tables.baskets.push(structuredClone(basket))
+    await adapter.readBaskets({ nowMs: NOW_MS })
+    await adapter.readJournals([basket.id])
+    assert.deepEqual(db.requests.map((r) => [r.table, r.params.get("select")]), [["baskets", BASKET_COLUMNS], ["basket_ticks", JOURNAL_COLUMNS]])
+    // the adapter's own probe is the same question under its own time limit
+    db.requests.length = 0
+    assert.equal((await adapter.probe()).state, "present")
+    assert.deepEqual(db.requests.map((r) => [r.table, r.params.get("select"), r.limited]), [["baskets", BASKET_COLUMNS, true], ["basket_ticks", JOURNAL_COLUMNS, true]])
+  })
+  test("[158b §2] a column the keeper reads is not there (42703 or PGRST204, on either table): drift, naming the table", async () => {
+    for (const [table, code] of [["baskets", "42703"], ["basket_ticks", "42703"], ["baskets", "PGRST204"], ["basket_ticks", "PGRST204"]]) {
+      const { db } = world()
+      db.fail = (req) => (req.table === table ? { status: 400, body: JSON.stringify({ code, message: `column ${table}.secret_text does not exist` }) } : null)
+      const got = await probeBasketTables({ supabaseFetch: fetchOf(db) })
+      assert.deepEqual(got, { state: "drift", table, reason: `a column the keeper reads on ${table} is not there (HTTP 400)`, kind: "column-drift", status: 400 }, `${table} ${code}`)
+      assert.ok(!JSON.stringify(got).includes("secret_text"), "the database's message is never echoed")
+    }
   })
   test("PGRST205 (production today) or 42P01 on either table: missing, naming the table", async () => {
     const { db } = world({ mode: "missing" })
@@ -283,5 +313,33 @@ describe("withTimeLimit (B.6): a call that does not answer in time rejects, and 
   })
   test("the limits are the coordinator's (S-4)", () => {
     assert.deepEqual(CALL_TIME_LIMITS_MS, { readTicks: 10_000, insertTick: 10_000, setBasketStatus: 10_000, resolvePrice: 30_000 })
+  })
+})
+
+describe("[158b §2] failureOf: a failure as a log line may name it (kind and HTTP status only)", () => {
+  test("every kind", () => {
+    const named = (name) => Object.assign(new Error("https://key.example/secret"), { name })
+    assert.deepEqual(failureOf(new BasketDbError("missing-table", 404)), { kind: "missing-table", status: 404 })
+    assert.deepEqual(failureOf(new BasketDbError("column-drift", 400)), { kind: "column-drift", status: 400 })
+    assert.deepEqual(failureOf(new BasketDbError("baskets read failed", 503)), { kind: "http", status: 503 })
+    assert.deepEqual(failureOf(new BasketDbError("journal read is partial")), { kind: "bad-answer", status: null })
+    assert.deepEqual(failureOf(new BasketDbError("baskets read failed: not a list", 200)), { kind: "bad-answer", status: 200 })
+    assert.deepEqual(failureOf(named("TimeoutError")), { kind: "timeout", status: null })
+    assert.deepEqual(failureOf(named("AbortError")), { kind: "transport", status: null })
+    assert.deepEqual(failureOf(new TypeError("fetch failed https://key.example/secret")), { kind: "transport", status: null })
+    assert.deepEqual(failureOf(named("RangeError")), { kind: "error", status: null })
+    assert.deepEqual(failureOf("not an error"), { kind: "error", status: null })
+  })
+  test("a read answering 42703 or PGRST204 rejects as column-drift, 503 as http, a time-out as timeout", async () => {
+    for (const [code, kind] of [["42703", "column-drift"], ["PGRST204", "column-drift"], ["XX000", "http"]]) {
+      const { db, adapter } = world()
+      db.fail = (req) => (req.table === "baskets" ? { status: 400, body: JSON.stringify({ code, message: "x" }) } : null)
+      await assert.rejects(adapter.readBaskets({ nowMs: NOW_MS }), (err) => failureOf(err).kind === kind && failureOf(err).status === 400)
+    }
+    const { db, adapter } = world({ pageSize: 500 })
+    const short = createBasketDb({ supabaseFetch: fetchOf(db), chainId: 8453, readTimeoutMs: 20 })
+    db.fail = (req) => (req.table === "baskets" ? 60_000 : null)
+    await assert.rejects(short.readBaskets({ nowMs: NOW_MS }), (err) => failureOf(err).kind === "timeout")
+    assert.ok(adapter)
   })
 })

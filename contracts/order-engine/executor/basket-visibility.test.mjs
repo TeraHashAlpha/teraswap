@@ -117,12 +117,16 @@ describe("D.1: basket_capable at boot", () => {
 })
 
 describe("D.2: the scan line and /health", () => {
-  test("formatScanLine: no basket numbers = the line before, exactly; with them, four fields at the end", () => {
+  // [goal 158b §2, A118 S-3] CHANGED EXPECTATION: SIX FIELDS AT THE END, NOT FOUR (`held`, `basket_read_errors`), AND
+  // `baskets=N?` WHEN THE COUNT IS THE LAST GOOD ONE (this cycle's basket read failed or did not run).
+  test("formatScanLine: no basket numbers = the line before, exactly; with them, six fields at the end; `?` when not fresh", () => {
     const s = { ...emptyScanStats(400), trusted: 3, trustedAsked: 3, ready: 1, executed: 1 }
     const before = "scan trusted=3 asked=3 untrusted=0 asked=0 pool=0/400 ready=1 executed=1 failed_unexecutable=0 read_errors=0"
     assert.equal(formatScanLine(s), before)
     assert.equal(formatScanLine(s, null), before)
-    assert.equal(formatScanLine(s, { baskets: 2, decided: 1, picks: 3, blocked: 1 }), `${before} baskets=2 decided=1 picks=3 blocked=1`)
+    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, basketReadErrors: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 basket_read_errors=0`)
+    assert.equal(formatScanLine(s, { baskets: 12, fresh: false, decided: 0, picks: 0, blocked: 0, held: 36, basketReadErrors: 1 }), `${before} baskets=12? decided=0 picks=0 blocked=0 held=36 basket_read_errors=1`)
+    assert.equal(formatScanLine(s, { baskets: 0, fresh: false, basketReadErrors: 1 }), `${before} baskets=0? decided=0 picks=0 blocked=0 held=0 basket_read_errors=1`)
   })
 
   test("tables present: the cycle's line ends with the basket numbers; /health stats.baskets has them and the capability", async () => {
@@ -132,9 +136,11 @@ describe("D.2: the scan line and /health", () => {
     const picks = world.db.tables.basket_ticks[0].picks.length
     assert.ok(picks >= 1)
     const line = world.lastLine("scan ")
-    assert.ok(line.endsWith(` baskets=1 decided=1 picks=${picks} blocked=0`), line)
+    // [goal 158b §2] CHANGED EXPECTATION: THE TAIL ENDS `held=N basket_read_errors=0`; /health HAS `fresh`, `held`,
+    // `basketReadErrors` (WAS `readErrors`) AND `failingCycles`. The three legs: the picks go to the scan, the rest held.
+    assert.ok(line.endsWith(` baskets=1 decided=1 picks=${picks} blocked=0 held=${3 - picks} basket_read_errors=0`), line)
     const b = world.mod.stats.baskets
-    assert.deepEqual({ ...b, at: undefined }, { tables: "present", capable: true, baskets: 1, decided: 1, picks, blocked: 0, readErrors: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
+    assert.deepEqual({ ...b, at: undefined }, { tables: "present", capable: true, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, basketReadErrors: 0, failingCycles: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
   })
 
   test("tables missing: the line is exactly the one before (no basket field); /health says only the tables' state", async () => {

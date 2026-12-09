@@ -179,7 +179,7 @@ Tables in the evidence file under "Round 2".
 ## Checklist
 - [x] Commit 1. S-1: a row with `basket_id` null is held only when its computed hash is in the LAST GOOD read's leg
       hashes (empty before the first good read). CHANGED EXPECTATION in `basket-legs-cycle.test.mjs`.
-- [ ] Commit 2. S-1, S-3: one column list for the probe and the cycle read; state `drift`; the line's tail
+- [x] Commit 2. S-1, S-3: one column list for the probe and the cycle read; state `drift`; the line's tail
       `baskets=N decided=N picks=N blocked=N held=N basket_read_errors=N` (`baskets=N?` after a failed read); /health;
       alert `basket-read-failing` after 10 cycles in a row; the log names the failure's kind and HTTP status; runbook.
 - [ ] Commit 3. S-2: `basket_capable_at` (migration + schema.sql + snapshot test); ONE writer; every row of details §3.
@@ -206,3 +206,35 @@ Tables in the evidence file under "Round 2".
   Failing first on e3b7a76b: 6 of 6 fail at cycle 0 ("DCA: 0 here, 2 on main"). The `timeout` worlds load a copy of
   executor.js whose one basket-db.js import names a double with a 100 ms limit (the shipped 10 s x 40 cycles would be
   400 s per world); the fake holds each request open until the keeper's own AbortSignal ends it.
+- Commit 2 (S-1, S-3). One column list per table: `basket-db.js` BASKET_COLUMNS and JOURNAL_COLUMNS, used by the boot probe,
+  the cycle's reads, the journal read-back and the insert's answer. The schema guard reads the constants (21 vitest pass).
+- Commit 2. State `drift` (42703 or PGRST204 on either table, at boot or from a cycle's read): no basket decided, a row with
+  `basket_id` never runs, one alert, ordinary orders go on. While the state is `unknown` or `drift`, each cycle asks the
+  probe first (both tables, the cycle's own column lists); only its `present` lets the cycle read. Why: a good `baskets`
+  read alone cannot see a drift on `basket_ticks` while no basket is active, and would end `drift` too early. Cost: 1 or 2
+  limited GETs per cycle while `unknown` or `drift`; in `present` nothing changes (the 0-basket differential still has
+  exactly one GET of `baskets` per cycle).
+- Commit 2. ONE alert kind, `basket-read-failing`, for both triggers the details name: 10 cycles in a row with a failed
+  read, and `drift` (at once). Once per run of failures (a good read ends the run with a log line, no alert); the ops
+  cooldown (10 min per kind) applies on top. So with 42703 from boot there is exactly one alert in 40 cycles (cycle 0), and
+  with 503 or a time-out exactly one (cycle 9).
+- Commit 2. The six-number tail is on the line while the tables are `present`, `unknown` or `drift` (round 1: `present`
+  only), so a failure in `unknown` or `drift` shows. `baskets=N?` whenever the cycle has no good read of its own: its read
+  failed, or the basket step did not run (the early returns: an order read that failed with no row, a reconcile pending,
+  the RPC-auth pause). The journal read again before the no-pick alert counts in `basket_read_errors` when it fails, but
+  is not a failed cycle (the cycle's read answered).
+- Commit 2. The log names a failure by kind and HTTP status only (`basket-db.js` failureOf): `missing-table`,
+  `column-drift`, `http`, `bad-answer`, `timeout`, `transport`, `error`; e.g. `basket read FAILED (http, HTTP 503) -- no
+  basket decision this cycle; ordinary orders go on` (true again since commit 1).
+- Commit 2. CHANGED EXPECTATIONS (CAPITALS in each test): `basket-db.test.mjs` (the probe's answer has `kind` and `status`;
+  it reads the cycle's column lists, not `select=id`); `basket-tables-missing.test.mjs` (the probe's request text);
+  `basket-step.test.mjs` (the count is named `basketReadErrors`; the log says `(http, HTTP 500)`; a failed read carries the
+  last good count); `basket-visibility.test.mjs` and `basket-scale.test.mjs` (SIX FIELDS IN THE TAIL, `held` and
+  `basket_read_errors` added; /health `readErrors` IS NOW `basketReadErrors`, `fresh`, `held`, `failingCycles` added);
+  `runbook-basket-section.test.mjs` (six fields, the failed-read example line, ONE MORE ALERT KIND, the /health fields).
+- Commit 2. The 40-cycle suite gained a third world per kind: 100 baskets with the failure starting right after a good boot
+  (the probe answered; the cycle's own read fails), and per cycle: the line equals origin/main's line plus
+  ` baskets=0? decided=0 picks=0 blocked=0 held=H basket_read_errors=1`, /health says the same, one failure line naming
+  kind and status, the alert in exactly one cycle, every other Telegram message equal to main's. 9 of 9 pass (40 s).
+- Commit 2. Mutation tool: B6 and B17 RETARGETED (their text changed: the probe's helper, `active()`); C1 (the hold on v3Dca
+  restored), C5a, C5b, C5c (a failed read not counted: the run, the read's count, the probe's count) added. 6 of 6 KILLED.

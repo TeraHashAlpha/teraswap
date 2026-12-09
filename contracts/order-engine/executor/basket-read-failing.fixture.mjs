@@ -26,6 +26,7 @@ import { pathToFileURL } from "node:url"
 import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { makeBasket } from "./basket.fixture.mjs"
 import { BASKET_EXPORTS, basketWorld } from "./basket-cycle.fixture.mjs"
+import { BASKET_READ_FAILING_CYCLES } from "./basket-wiring.js"
 
 export const MAIN_COPY = new URL("./fixtures/executor.main-e3a45a74.js.txt", import.meta.url)
 export const START = Date.parse("2026-12-01T00:00:00.000Z")
@@ -174,7 +175,7 @@ export async function loadTree(kind, { exports = BASKET_EXPORTS } = {}) {
  * failure in place from the boot probe on, the boot run (the probe, the capability). Returns the world and the legs'
  * signed nonces.
  */
-export async function treeWorld(kind, table, { baskets = 0, exports = BASKET_EXPORTS, seedConfig = true } = {}) {
+export async function treeWorld(kind, table, { baskets = 0, exports = BASKET_EXPORTS, seedConfig = true, failFrom = "boot" } = {}) {
   const loaded = await loadTree(kind, { exports })
   const nowSec = Math.floor(loaded.clock.now / 1000)
   const made = []
@@ -183,15 +184,36 @@ export async function treeWorld(kind, table, { baskets = 0, exports = BASKET_EXP
   if (seedConfig) world.db.tables.keeper_runtime_config.push({ chain_id: 8453, updated_at: null })
   // every leg would execute if it were asked: only a pick may run it, and no read answers, so none may
   for (const m of made) for (const leg of m.legs) world.chain.set(leg, { ready: true })
-  world.db.fail = FAILURES[kind].fail
+  // `boot`: the failure is there from the boot probe on; `after-boot`: the probe answered, every later read fails
+  if (failFrom === "boot") world.db.fail = FAILURES[kind].fail
   await world.run((mod) => mod.bootBaskets())
+  if (failFrom === "after-boot") world.db.fail = FAILURES[kind].fail
   const legNonces = new Set(made.flatMap((m) => m.legs.map((l) => String(l.order_data.nonce))))
   return { world, legNonces, made }
 }
 
+/** The worlds of one failure kind: 0 and 100 baskets with the failure from the boot probe on, and 100 baskets with it
+ *  starting right after a good boot (the probe answered: the cycle's own read is what fails). */
+export const WORLDS = Object.freeze([
+  { baskets: 0, failFrom: "boot" },
+  { baskets: 100, failFrom: "boot" },
+  { baskets: 100, failFrom: "after-boot" },
+])
+
+/** What one failure kind looks like to the keeper: the reason its lines name, its table state, the cycle it alerts in. */
+export function expectedOf(kind, failFrom) {
+  const why = { 503: "http, HTTP 503", timeout: "timeout, HTTP -", 42703: "column-drift, HTTP 400" }[kind]
+  // a column drift is its own state at once (and alerts at once); any other failure alerts after 10 cycles in a row
+  const state = kind === "42703" ? "drift" : failFrom === "boot" ? "unknown" : "present"
+  const alertAt = kind === "42703" ? 0 : BASKET_READ_FAILING_CYCLES - 1
+  return { why, state, alertAt }
+}
+
+const ALERT = "Ops issue: basket-read-failing"
+
 /**
- * The suite of one failure kind (one test file each: three worlds of 40 cycles stay under the mutation tool's 120 s per
- * file). origin/main runs the ordinary table once; this tree runs it twice, with 0 and with 100 baskets.
+ * The suite of one failure kind (one test file each: four worlds of 40 cycles stay under the mutation tool's 120 s per
+ * file). origin/main runs the ordinary table once; this tree runs it in each of WORLDS.
  * @param {"503"|"timeout"|"42703"} kind
  * @param {{ describe: Function, test: Function, before: Function, beforeEach: Function, afterEach: Function }} t node:test
  */
@@ -220,22 +242,50 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
       assert.ok(dca.reduce((a, b) => a + b, 0) >= 10, `origin/main filled only ${dca.reduce((a, b) => a + b, 0)} DCA orders`)
     })
 
-    for (const baskets of [0, 100]) {
-      test(`${baskets} baskets: ordinary fills (DCA included) equal origin/main's in every cycle; no leg is asked or sent`, { timeout: 120_000 }, async (t) => {
-        const { world, legNonces } = await treeWorld(kind, table, { baskets })
-        const tree = await runCycles(world, table, { legNonces })
+    for (const { baskets, failFrom } of WORLDS) {
+      test(`${baskets} baskets, failing from ${failFrom === "boot" ? "the boot probe" : "the first cycle (the boot probe answered)"}: ordinary fills equal origin/main's in every cycle, no leg runs, the line and /health show it, the alert fires once`, { timeout: 120_000 }, async (t) => {
+        const { world, legNonces } = await treeWorld(kind, table, { baskets, failFrom })
+        const { why, state, alertAt } = expectedOf(kind, failFrom)
+        const health = []
+        const tree = await runCycles(world, table, { legNonces, onCycle: (w) => ({ ...w.mod.stats.baskets }) })
         assert.equal(tree.length, main.cycles.length)
         for (let c = 0; c < tree.length; c++) {
           const m = main.cycles[c]
           const x = tree[c]
+          // S-1: ordinary orders exactly as on origin/main; no leg asked or sent
           assert.deepEqual(x.legCalls, [], `cycle ${c}: a leg was asked with no read answered`)
           assert.equal(x.legFills, 0, `cycle ${c}: a leg was sent with no read answered`)
           assert.deepEqual(x.fills, m.fills, `cycle ${c}: the fills differ from origin/main's (DCA: ${x.dcaFills} here, ${m.dcaFills} on main)`)
           assert.deepEqual(x.calls, m.calls, `cycle ${c}: the eth_calls differ from origin/main's`)
           assert.deepEqual(x.orders, m.orders, `cycle ${c}: the orders requests differ from origin/main's`)
+          // S-3: the line is origin/main's line (the ADR-028 numbers unchanged) with the failure in its tail
+          assert.equal(x.scanLine, `${m.scanLine} baskets=0? decided=0 picks=0 blocked=0 held=${3 * baskets} basket_read_errors=1`, `cycle ${c}: the scan line`)
+          // /health says the same
+          const h = x.extra
+          assert.deepEqual(
+            { tables: h.tables, baskets: h.baskets, fresh: h.fresh, decided: h.decided, picks: h.picks, blocked: h.blocked, held: h.held, basketReadErrors: h.basketReadErrors, failingCycles: h.failingCycles },
+            { tables: state, baskets: 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 3 * baskets, basketReadErrors: 1, failingCycles: c + 1 },
+            `cycle ${c}: /health stats.baskets`,
+          )
+          health.push(h.failingCycles)
+          // the log names the failure by its kind and HTTP status only, and says what is true: ordinary orders go on
+          const said = x.logs.filter((l) => / FAILED \(/.test(l) && l.includes("baskets: "))
+          assert.equal(said.length, 1, `cycle ${c}: one failure line: ${said.join(" | ")}`)
+          assert.match(said[0], new RegExp(`baskets: (basket read|the tables' probe) FAILED \\(${why.replace(/[()]/g, "\\$&")}\\) -- no basket decision this cycle; ordinary orders go on$`))
+          // the alert: once, in its cycle; every other Telegram message is origin/main's
+          const alerts = x.telegram.filter((m2) => m2.includes(ALERT))
+          assert.equal(alerts.length, c === alertAt ? 1 : 0, `cycle ${c}: basket-read-failing alerts`)
+          if (alerts.length) {
+            assert.match(alerts[0], new RegExp(`has failed in ${c + 1} cycle\\(s\\) in a row \\(last: ${why.replace(/[()]/g, "\\$&")}\\)`))
+            assert.ok(alerts[0].includes("ordinary orders go on"))
+          }
+          assert.deepEqual(x.telegram.filter((m2) => !m2.includes(ALERT)), m.telegram, `cycle ${c}: the other Telegram messages`)
         }
         assert.deepEqual(world.db.tables.basket_ticks, [], "nothing was decided")
-        t.diagnostic(`${kind}, ${baskets} baskets: DCA fills per cycle (both) ${JSON.stringify(main.cycles.map((c) => c.dcaFills))}; all fills ${JSON.stringify(main.cycles.map((c) => c.fills.length))}`)
+        const lines = world.logs.join("\n")
+        assert.ok(!lines.includes("does not exist") && !lines.includes("upstream connect error"), "no database text in a log line")
+        if (kind === "42703") assert.ok(world.logs.some((l) => l.includes("baskets: COLUMN DRIFT on chain 8453 (")))
+        t.diagnostic(`${kind}, ${baskets} baskets, from ${failFrom}: DCA fills per cycle (both) ${JSON.stringify(main.cycles.map((c) => c.dcaFills))}; all fills ${JSON.stringify(main.cycles.map((c) => c.fills.length))}; alert in cycle ${alertAt}`)
       })
     }
   })

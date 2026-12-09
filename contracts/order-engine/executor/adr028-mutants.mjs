@@ -245,8 +245,9 @@ const MUTANTS = [
   { id: "B5", what: "158 F.6 in-flight list defaulting to empty before the boot reconcile has read its rows", file: "basket-wiring.js",
     edits: [["const inFlight = bootHeldIds === null ? null : new Set(", "const inFlight = bootHeldIds === null ? new Set() : new Set("]],
     tests: ["basket-step.test.mjs"] },
-  { id: "B6", what: "158 F.6 a missing table treated as an error (not 'missing': every signed V3 DCA row is held, the line never comes)", file: "basket-db.js",
-    edits: [['if (await missingTable(baskets)) return { state: "missing", table: "baskets"', 'if (await missingTable(baskets)) return { state: "error", table: "baskets"']],
+  // [goal 158b commit 2] retargeted: the probe asks each table through one helper (the same column lists as the reads)
+  { id: "B6", what: "158 F.6 a missing table treated as an error (not 'missing': the keeper reads and probes for nothing, the line never comes)", file: "basket-db.js",
+    edits: [['if (kind === "missing-table") return { state: "missing", table,', 'if (kind === "missing-table") return { state: "error", table,']],
     tests: ["basket-db.test.mjs", "basket-tables-missing.test.mjs"] },
   // ── [goal 158] at least one per commit ──
   { id: "B7", what: "158 commit 2 the journal's counted read not checked (a short read taken as the whole journal)", file: "basket-db.js",
@@ -279,8 +280,9 @@ const MUTANTS = [
   { id: "B16", what: "158 commit 5 basket_capable published true when the self-check failed", file: "executor.js",
     edits: [["  if (!check.ok) why.push(`the coordinator's self-check failed: ${check.reason}`)", ""]],
     tests: ["basket-visibility.test.mjs"] },
+  // [goal 158b commit 2] retargeted: the numbers are on the line in every state the basket code runs in (active())
   { id: "B17", what: "158 commit 5 basket numbers on the scan line with the tables missing", file: "executor.js",
-    edits: [['const baskets = basketTables.state === "present" ? (basketStatsNow', "const baskets = true ? (basketStatsNow"]],
+    edits: [["const baskets = basketTables.active() ? (basketStatsNow", "const baskets = true ? (basketStatsNow"]],
     tests: ["basket-visibility.test.mjs"] },
   { id: "B18", what: "158 commit 5 no journal read again before the no-pick alert (a pick stored and filled by another process alerts)", file: "basket-wiring.js",
     edits: [["      const again = await db.readJournals([basket.id])\n      picks = picksOf(again.get(basket.id) ?? [])", ""]],
@@ -303,6 +305,19 @@ const MUTANTS = [
   { id: "B24", what: "158 commit 6 the pick records a wrong executed count (every pick of a later tick refused)", file: "basket-wiring.js",
     edits: [["done: rows.find((r) => r.id === pick.orderId).dca_executed })", "done: 0 })"]],
     tests: ["basket-property-control.test.mjs"] },
+  // ── [goal 158b] round 2 after audit A118: the five faults the goal names (C1 to C5), each killed by the tests named ──
+  { id: "C1", what: "158b S-1 the hold on v3Dca restored: before the first good read every signed V3 DCA row is held", file: "basket-legs.js",
+    edits: [["    if (!(legHashes instanceof Set) || legHashes.size === 0) return false\n    // a leg signs", "    if (legHashes === null) return key.v3Dca === true\n    if (!(legHashes instanceof Set) || legHashes.size === 0) return false\n    // a leg signs"]],
+    tests: ["basket-read-failing-503.test.mjs", "basket-legs.test.mjs", "basket-legs-cycle.test.mjs"] },
+  { id: "C5a", what: "158b S-3 a failed read not counted: the run of failed cycles never grows (no alert, /health 0)", file: "basket-wiring.js",
+    edits: [["      failingCycles++\n", ""]],
+    tests: ["basket-read-failing-503.test.mjs", "basket-step.test.mjs"] },
+  { id: "C5b", what: "158b S-3 a failed read not counted: basket_read_errors stays 0 on the line", file: "basket-wiring.js",
+    edits: [["      out.stats.basketReadErrors++\n      const why = failureText(err)", "      const why = failureText(err)"]],
+    tests: ["basket-read-failing-503.test.mjs", "basket-step.test.mjs"] },
+  { id: "C5c", what: "158b S-3 a failed read not counted: a failed probe (tables unknown or drift) is not on the line", file: "basket-wiring.js",
+    edits: [["        out.stats.basketReadErrors++\n        const why = `${probe.kind", "        const why = `${probe.kind"]],
+    tests: ["basket-read-failing-503.test.mjs", "basket-step.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

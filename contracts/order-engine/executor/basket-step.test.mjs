@@ -15,7 +15,7 @@ import { FAKE_SUPABASE_URL, createFakeDb } from "./executor-cycle.fixture.mjs"
 import { BASE, makeBasket, v3OrderHash } from "./basket.fixture.mjs"
 import { createBasketDb } from "./basket-db.js"
 import { CALL_TIME_LIMITS_MS } from "./basket-coordinator.js"
-import { WIRING_REASONS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
+import { BASKET_READ_FAILING_CYCLES, WIRING_REASONS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 
 const T = 86_400
 const NOW = 1_800_000_000
@@ -70,25 +70,29 @@ describe("B.3: one read per cycle, then the decisions", () => {
     assert.deepEqual([...second.picks.keys()].sort(), [...first.picks.keys()].sort())
     assert.equal(second.stats.decided, 0)
   })
-  test("a failed basket page: nothing decided, read_errors 1, the last good leg hashes stay; never read: null", async () => {
+  // [goal 158b §2] CHANGED EXPECTATION: THE COUNT IS NAMED `basketReadErrors` (THE LINE'S `basket_read_errors`), AND THE
+  // LOG NAMES THE FAILURE BY ITS KIND AND HTTP STATUS ONLY: `(http, HTTP 500)`, NOT `(baskets read failed (HTTP 500))`.
+  // A FAILED READ NOW CARRIES THE LAST GOOD COUNT (`fresh` false).
+  test("a failed basket page: nothing decided, basket_read_errors 1, the last good leg hashes stay; never read: null", async () => {
     const w = setup()
     w.db.fail = () => ({ status: 503 })
     const never = await w.run()
-    assert.deepEqual([never.stats.readErrors, never.picks.size, never.legHashes], [1, 0, null])
+    assert.deepEqual([never.stats.basketReadErrors, never.picks.size, never.legHashes, never.stats.baskets, never.stats.fresh], [1, 0, null, 0, false])
     w.db.fail = () => null
     const good = await w.run()
+    assert.deepEqual([good.stats.baskets, good.stats.fresh, good.stats.basketReadErrors], [3, true, 0])
     w.db.fail = (req) => (req.table === "baskets" ? { status: 500 } : null)
     const bad = await w.run()
-    assert.deepEqual([bad.stats.readErrors, bad.picks.size], [1, 0])
+    assert.deepEqual([bad.stats.basketReadErrors, bad.picks.size, bad.stats.baskets, bad.stats.fresh], [1, 0, 3, false])
     assert.deepEqual([...bad.legHashes].sort(), [...good.legHashes].sort())
-    assert.ok(w.lines.some((l) => /basket read FAILED \(baskets read failed \(HTTP 500\)\) -- no basket decision this cycle; ordinary orders go on/.test(l)))
+    assert.ok(w.lines.some((l) => /basket read FAILED \(http, HTTP 500\) -- no basket decision this cycle; ordinary orders go on/.test(l)), w.lines.join("\n"))
   })
-  test("a failed journal or leg read: nothing decided, read_errors 1, the fresh leg hashes kept", async () => {
+  test("a failed journal or leg read: nothing decided, basket_read_errors 1, the fresh leg hashes kept", async () => {
     for (const table of ["basket_ticks", "orders"]) {
       const w = setup()
       w.db.fail = (req) => (req.table === table ? { status: 502 } : null)
       const out = await w.run()
-      assert.deepEqual([out.stats.readErrors, out.picks.size, posts(w.db).length, out.legHashes.size], [1, 0, 0, 9], table)
+      assert.deepEqual([out.stats.basketReadErrors, out.picks.size, posts(w.db).length, out.legHashes.size, out.stats.fresh], [1, 0, 0, 9, true], table)
     }
   })
   test("a read that answers PGRST205: the tables are missing from then on; no leg hash, no decision", async () => {
@@ -96,7 +100,7 @@ describe("B.3: one read per cycle, then the decisions", () => {
     w.db.baskets = "missing"
     const out = await w.run()
     assert.equal(w.tables.state, "missing")
-    assert.deepEqual([out.picks.size, out.legHashes.size, out.stats.readErrors], [0, 0, 0])
+    assert.deepEqual([out.picks.size, out.legHashes.size, out.stats.basketReadErrors], [0, 0, 0])
     const again = await w.run()
     assert.equal(w.db.requests.filter((r) => r.table === "baskets").length, 1, "no basket read once missing")
     assert.equal(again.picks.size, 0)
@@ -254,5 +258,74 @@ describe("E / R2-1: a pick on a complete leg is never executable", () => {
     assert.equal(out.picks.size, 0)
     assert.deepEqual([out.outcomes[0].reason, out.stats.blocked], [WIRING_REASONS.PICK_LEG_COMPLETE, 1])
     assert.ok(w.lines.some((l) => /leg 0: the pick names a complete leg \(pick_leg_complete\) -- not executable/.test(l)))
+  })
+})
+
+// [goal 158b §2, audit A118 S-1 / S-3] A failed basket read is never silent, and a column drift is its own state.
+describe("158b §2: the run of failed reads, column drift, the probe while not present", () => {
+  const drift = (table) => (req) => (req.table === table && req.method === "GET" ? { status: 400, body: '{"code":"42703","message":"column x does not exist"}' } : null)
+  const events = (outs) => outs.flatMap((o) => o.events.filter((e) => e.kind === "basket-read-failing"))
+  const runs = async (w, n) => {
+    const outs = []
+    for (let c = 0; c < n; c++) outs[outs.length] = await w.run()
+    return outs
+  }
+
+  test(`${BASKET_READ_FAILING_CYCLES} cycles in a row with a failed read: ONE event, at the ${BASKET_READ_FAILING_CYCLES}th; none after in the same run`, async () => {
+    const w = setup()
+    w.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
+    const outs = await runs(w, 3 * BASKET_READ_FAILING_CYCLES)
+    assert.deepEqual(outs.map((o) => o.stats.failingCycles), outs.map((_o, i) => i + 1))
+    assert.deepEqual(outs.map((o) => o.events.length), outs.map((_o, i) => (i === BASKET_READ_FAILING_CYCLES - 1 ? 1 : 0)))
+    assert.deepEqual(events(outs), [{ kind: "basket-read-failing", cycles: BASKET_READ_FAILING_CYCLES, reason: "http, HTTP 503", drift: false }])
+  })
+  test("a good read ends the run (a log line, no event); the next run of 10 is one event again", async () => {
+    const w = setup()
+    w.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
+    const first = await runs(w, BASKET_READ_FAILING_CYCLES - 1)
+    w.db.fail = () => null
+    const good = await w.run()
+    assert.deepEqual([good.stats.failingCycles, good.events.filter((e) => e.kind === "basket-read-failing").length], [0, 0])
+    assert.ok(w.lines.some((l) => l.includes(`baskets: the basket read answers again on chain 8453 after ${BASKET_READ_FAILING_CYCLES - 1} cycle(s) in a row that failed`)))
+    w.db.fail = (req) => (req.table === "basket_ticks" ? "throw" : null)
+    const second = await runs(w, BASKET_READ_FAILING_CYCLES)
+    assert.deepEqual(events([...first, ...second]), [{ kind: "basket-read-failing", cycles: BASKET_READ_FAILING_CYCLES, reason: "transport, HTTP -", drift: false }])
+  })
+  test("a cycle's read answering 42703: the tables are `drift` at once, ONE event at once; the probe is asked until it answers", async () => {
+    const w = setup()
+    await w.run()
+    w.db.fail = drift("baskets")
+    const first = await w.run()
+    assert.equal(w.tables.state, "drift")
+    assert.deepEqual(events([first]), [{ kind: "basket-read-failing", cycles: 1, reason: "column-drift, HTTP 400", drift: true }])
+    assert.equal(w.tables.refusesBasketRows(), true, "a leg never runs in drift")
+    assert.ok(w.lines.some((l) => /baskets: COLUMN DRIFT on chain 8453 \(basket read: a column the keeper reads is not there \(HTTP 400\)\)/.test(l)), w.lines.join("\n"))
+    const before = w.db.requests.length
+    const outs = await runs(w, 5)
+    assert.deepEqual(events(outs), [], "one event per run")
+    // in drift each cycle asks the probe (the cycle's own column list), and nothing else
+    assert.deepEqual([...new Set(w.db.requests.slice(before).map((r) => `${r.table} ${r.params.get("limit")}`))], ["baskets 1"])
+    assert.ok(outs.every((o) => o.picks.size === 0 && o.stats.decided === 0 && o.stats.basketReadErrors === 1 && o.stats.fresh === false && o.stats.baskets === 3))
+    // the column is back: the probe answers, the tables are present, the cycle reads
+    w.db.fail = () => null
+    const back = await w.run()
+    assert.equal(w.tables.state, "present")
+    assert.deepEqual([back.stats.failingCycles, back.stats.fresh, back.stats.basketReadErrors], [0, true, 0])
+  })
+  test("a drift on basket_ticks only is found by the probe even with no active basket (the journal's column list)", async () => {
+    const w = setup({ n: 0, tablesState: "unknown" })
+    w.db.fail = drift("basket_ticks")
+    const out = await w.run()
+    assert.equal(w.tables.state, "drift")
+    assert.deepEqual(events([out]).map((e) => e.drift), [true])
+  })
+  test("unknown at boot: the probe is asked each cycle; a 503 counts as a failed read and the run alerts at 10", async () => {
+    const w = setup({ tablesState: "unknown" })
+    w.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
+    const outs = await runs(w, BASKET_READ_FAILING_CYCLES)
+    assert.equal(w.tables.state, "unknown")
+    assert.deepEqual(outs.map((o) => [o.stats.baskets, o.stats.fresh, o.stats.basketReadErrors]), outs.map(() => [0, false, 1]))
+    assert.deepEqual(events(outs).map((e) => e.cycles), [BASKET_READ_FAILING_CYCLES])
+    assert.ok(w.lines.some((l) => l.includes("baskets: the tables' probe FAILED (http, HTTP 503) -- no basket decision this cycle; ordinary orders go on")))
   })
 })

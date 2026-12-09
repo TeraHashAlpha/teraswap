@@ -11,6 +11,7 @@ import assert from "node:assert/strict"
 
 import { ABI_EXPORTS, DEFAULT_EXPORTS, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { BASKET_TABLES_LINE_EVERY_MS, createBasketTables } from "./basket-wiring.js"
+import { BASKET_COLUMNS } from "./basket-db.js"
 
 const realRandom = Math.random
 beforeEach(() => {
@@ -99,7 +100,8 @@ describe("the shipped keeper with the basket tables missing (fake PGRST205)", ()
     const world = await run("missing", { boot: true })
     const asked = basketRequests(world)
     assert.equal(asked.length, 1)
-    assert.deepEqual([asked[0].method, asked[0].table, asked[0].search], ["GET", "baskets", "?select=id&limit=1"])
+    // [goal 158b §2] CHANGED EXPECTATION: THE PROBE ASKS WITH THE CYCLE'S OWN COLUMN LIST (BASKET_COLUMNS), NOT `select=id`
+    assert.deepEqual([asked[0].method, asked[0].table, asked[0].search], ["GET", "baskets", `?select=${BASKET_COLUMNS}&limit=1`])
     assert.deepEqual(world.db.unexpected, [])
   })
 
