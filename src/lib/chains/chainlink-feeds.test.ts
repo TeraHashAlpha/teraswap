@@ -392,6 +392,9 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
   const chains = Object.entries(registrations.chains) as [string, { rows: Array<{
     symbol: string; token: string; feed: string; description: string; decimals: number; heartbeat: number
     maxStaleness: number | null; tier: string; phase: number; enabled: boolean; action: string; batch?: string }> }][]
+  // [feat/dca-feed-batch-2026-12] The owner's named exceptions (scripts/dca-feeds/batch-lib.ts, FeedException).
+  const exceptions = ((registrations as { exceptions?: unknown }).exceptions ?? []) as Array<{
+    chain: number; symbol: string; token: string; kind: string; value: string | number; reason: string; decidedBy: string; decidedOn: string }>
 
   // [feat/dca-feed-batch] Was "every ENABLED row is present in CHAINLINK_FEEDS_BY_CHAIN": still true for every
   // row but ONE. A token served by the preferred-direct map (Base cbETH) keeps that resolution, so its row must
@@ -442,16 +445,44 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
         }
         expect(r.batch, `${chainId} ${r.symbol} batch`).toMatch(/^\d{4}-(0[1-9]|1[0-2])$/)
         expect({ enabled: r.enabled, action: r.action }, `${chainId} ${r.symbol}`).toEqual({ enabled: true, action: 'register' })
-        expect(['low', 'medium'], `${chainId} ${r.symbol} tier`).toContain(r.tier)
+        // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): WAS "TIER IS low OR medium" FOR EVERY BATCH ROW, NOW "TIER IS low OR
+        // medium, OR THE CONFIG'S exceptions LIST HAS A category ENTRY FOR THIS CHAIN, SYMBOL AND TOKEN WHOSE VALUE IS THIS TIER"
+        // (owner decision 2026-12-09: Base VVV, directory category "new"). The list itself is pinned in the next test.
+        const categoryException = exceptions.find(e => e.chain === Number(chainId) && e.symbol === r.symbol && e.token === r.token && e.kind === 'category')
+        if (!['low', 'medium'].includes(r.tier)) expect(categoryException?.value, `${chainId} ${r.symbol} tier`).toBe(r.tier)
         const key = `${chainId}:${r.batch}`
         batchRows[key] = [...(batchRows[key] ?? []), r.symbol].sort()
       }
       // The batch label belongs to phase 2 only: phase-0 and phase-1 rows never carry one.
       for (const r of rows.filter(x => x.phase !== 2)) expect(r.batch, `${chainId} ${r.symbol}`).toBeUndefined()
     }
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): BATCH 2026-12 ADDS SOL, VVV AND cbXRP ON BASE.
     expect(batchRows).toEqual({
       '8453:2026-11': ['AAVE', 'AERO', 'LINK', 'MORPHO', 'USDS', 'YFI', 'ZRO', 'cbETH'],
+      '8453:2026-12': ['SOL', 'VVV', 'cbXRP'],
     })
+  })
+
+  // [feat/dca-feed-batch-2026-12] An exception exists only as a named owner entry: the whole list, pinned. Every entry is used by
+  // exactly the row it names (same chain, symbol and token), and only a row of batch 2026-12 carries a non-default shape.
+  it('the exceptions list is exactly the five owner entries of 2026-12-09, each used by the row it names', () => {
+    expect(exceptions.map(e => [e.chain, e.symbol, e.kind, e.value, e.decidedBy, e.decidedOn])).toEqual([
+      [8453, 'VVV', 'category', 'new', 'owner', '2026-12-09'],
+      [8453, 'VVV', 'feedDecimals', 18, 'owner', '2026-12-09'],
+      [8453, 'cbXRP', 'underlyingFeed', 'XRP / USD', 'owner', '2026-12-09'],
+      [8453, 'cbXRP', 'ensSecondaryProxy', 'xrp-usd', 'owner', '2026-12-09'],
+      [8453, 'SOL', 'ensSecondaryProxy', 'sol-usd', 'owner', '2026-12-09'],
+    ])
+    for (const e of exceptions) {
+      const row = registrations.chains[String(e.chain) as '8453'].rows.find(r => r.symbol === e.symbol)!
+      expect({ token: row.token, batch: (row as { batch?: string }).batch, enabled: row.enabled }, `${e.symbol} ${e.kind}`)
+        .toEqual({ token: e.token, batch: '2026-12', enabled: true })
+      expect(e.reason.length, `${e.symbol} ${e.kind} reason`).toBeGreaterThan(40)
+    }
+    const odd = Object.values(registrations.chains).flatMap(c => c.rows)
+      .filter(r => r.enabled && (r.decimals !== 8 || !['low', 'medium'].includes(r.tier) || 'feedAsset' in r))
+      .map(r => r.symbol)
+    expect(odd).toEqual(['VVV', 'cbXRP'])
   })
 
   // [feat/dca-feed-batch] Was phase-1 rows only; a batch row is registered on-chain the same way.
@@ -465,7 +496,8 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
         counts[key] = (counts[key] ?? 0) + 1
       }
     }
-    expect(counts).toEqual({ '8453:phase1': 6, '8453:batch': 8, '42161:phase1': 13 })
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): '8453:batch' WAS 8, NOW 11 (VVV, cbXRP, SOL).
+    expect(counts).toEqual({ '8453:phase1': 6, '8453:batch': 11, '42161:phase1': 13 })
   })
 
   it('batch 2026-11 on Base: seven tokens gain a terminal direct feed, cbETH keeps direct-first with its composition', () => {
@@ -481,6 +513,26 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
     expect(getChainlinkFeed(cbeth.token, 8453)).toBeNull()
     expect(resolveFeed(cbeth.token, 8453)?.kind).toBe('preferred')
     expect(getComposedFeed(cbeth.token, 8453)).not.toBeNull()
+  })
+
+  // [feat/dca-feed-batch-2026-12] Each of the three gains a terminal single feed: its row's feed, read by the swap path with the
+  // row's declared identity. cbXRP's feed prices XRP (the row's feedAsset, an underlyingFeed exception); VVV's answers with 18
+  // decimals (a feedDecimals exception). SOL and cbXRP read the pair's ENS-named secondary proxy (ensSecondaryProxy).
+  it('batch 2026-12 on Base: VVV, cbXRP and SOL gain a terminal direct feed with the row\'s identity', () => {
+    const rows = registrations.chains['8453'].rows.filter(r => (r as { batch?: string }).batch === '2026-12')
+    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP', 'SOL'])
+    for (const r of rows) {
+      expect(resolveFeed(r.token, 8453)?.kind, r.symbol).toBe('single')
+      expect(getChainlinkFeed(r.token, 8453), r.symbol).toBe(r.feed)
+      expect(getComposedFeed(r.token, 8453), r.symbol).toBeNull()
+      expect(getFeedExpectation(r.feed), r.symbol).toEqual({ description: r.description, decimals: r.decimals })
+      expect(getFeedHeartbeatSec(r.feed), r.symbol).toBe(r.heartbeat)
+    }
+    expect(rows.map(r => [r.symbol, r.description, r.decimals, (r as { feedAsset?: string }).feedAsset ?? null])).toEqual([
+      ['VVV', 'VVV / USD', 18, null],
+      ['cbXRP', 'XRP / USD', 8, 'XRP'],
+      ['SOL', 'SOL / USD', 8, null],
+    ])
   })
 
   // The on-chain DCA floor reads the row's feed; the swap side reads the preferred-direct feed. For one token

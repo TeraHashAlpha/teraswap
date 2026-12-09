@@ -25,6 +25,7 @@ import { resolveOrderPriceFeed } from './price-feed'
 import { getChainlinkFeeds } from './config'
 import { getChainTokenList } from '../chains/tokens'
 import { CHAINLINK_FEEDS } from '../constants'
+import { getFeedExpectation } from '../chains/chainlink-feeds'
 import registrations from '../../config/dca-feed-registrations.json'
 
 /** symbol → feed (lowercased) for every catalog token on `chainId` that resolves at all. */
@@ -173,6 +174,30 @@ describe('resolveOrderPriceFeed — the signable feed set is PINNED per chain', 
     expect(signable.filter(r => !curated.has(r.symbol)).map(r => r.symbol).sort()).toEqual(['AAVE', 'LINK', 'USDS'])
     const cbeth = rows.find(r => r.symbol === 'cbETH')!
     expect(feedOf(cbeth)).toBe('')
+  })
+
+  // [feat/dca-feed-batch-2026-12] Owner decision 2026-12-09 ("register, no 18-dp triggers"): a trigger's targetPrice is built
+  // and shown with 8 decimals (LimitOrderPanel.tsx:443, ConditionalOrderPanel.tsx:346, OrderDashboard.tsx:247,
+  // the v2 orders-model.ts:77) and `_checkPriceCondition` compares it with the feed's RAW answer, so a feed answering with
+  // 18 decimals would trigger at a price 10^10 times off. cbXRP and SOL sign their row feed (8 dp); VVV (18 dp) resolves NOTHING.
+  // All three are in the full search catalog only, so the curated BASE pin above does not list them.
+  it('BASE batch 2026-12: cbXRP and SOL sign their own row feed; VVV (an 18-decimal feed) is not a trigger feed', () => {
+    const rows = registrations.chains['8453'].rows.filter(r => (r as { batch?: string }).batch === '2026-12')
+    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP', 'SOL'])
+    const feedOf = (r: { token: string; symbol: string }) => resolveOrderPriceFeed({ address: r.token as `0x${string}`, symbol: r.symbol }, 8453)
+    const signable = rows.filter(r => feedOf(r) !== '')
+    expect(signable.map(r => r.symbol)).toEqual(['cbXRP', 'SOL'])
+    for (const r of signable) expect([feedOf(r), r.decimals], r.symbol).toEqual([r.feed, 8])
+    const vvv = rows.find(r => r.symbol === 'VVV')!
+    expect(vvv.decimals).toBe(18)
+    expect(feedOf(vvv)).toBe('')
+    // Every feed any Base or Arbitrum catalog token signs answers with 8 decimals.
+    for (const chainId of [8453, 42161]) {
+      for (const t of getChainTokenList(chainId)) {
+        const feed = resolveOrderPriceFeed(t, chainId)
+        if (feed) expect(getFeedExpectation(feed)?.decimals, `${chainId} ${t.symbol}`).toBe(8)
+      }
+    }
   })
 
   it('ARBITRUM: exactly these catalog symbols resolve, to Arbitrum feeds — never a mainnet aggregator', () => {

@@ -66,7 +66,7 @@ import { listConfiguredFeedTokens, resolveFeed, getFeedExpectation, getChainlink
 import { getChainlinkPriceUSD } from '@/lib/price-monitor'
 
 // ── The rule, from Chainlink's published heartbeats ──
-type Entry = { proxyAddress?: string | null; contractAddress?: string | null; heartbeat?: number | string | null }
+type Entry = { proxyAddress?: string | null; secondaryProxyAddress?: string | null; contractAddress?: string | null; heartbeat?: number | string | null }
 const DIRS = (fixture as unknown as { directories: Record<string, Entry[]> }).directories
 // The one proxy the directory lists only under its aggregator (on-chain aggregator(), mainnet.base.org, 2026-12-04).
 const BY_AGGREGATOR: Record<string, string> = { '8453:0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70': '0x05c84a58fe042275b37db038baacd15f410c7bb0' }
@@ -74,7 +74,14 @@ function published(chainId: number, feed: string): number | null {
   const f = feed.toLowerCase()
   const list = DIRS[String(chainId)] ?? []
   const agg = BY_AGGREGATOR[`${chainId}:${f}`]
-  const e = list.find((x) => (x.proxyAddress ?? '').toLowerCase() === f) ?? (agg ? list.find((x) => (x.contractAddress ?? '').toLowerCase() === agg) : undefined)
+  // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): A FEED THE DIRECTORY NAMES AS THE secondaryProxyAddress OF EXACTLY ONE
+  // ENTRY NOW HAS THAT ENTRY'S PUBLISHED HEARTBEAT (WAS: NO PUBLISHED HEARTBEAT, 60 MIN). Base cbXRP and SOL register the ENS-named
+  // secondary proxy of a "Shared SVR" entry (owner decision 2026-12-09); no feed configured before them is matched this way (the
+  // slice's only entries with secondaryProxyAddress are theirs, and it is checked last), so no earlier limit moves.
+  const secondary = list.filter((x) => (x.secondaryProxyAddress ?? '').toLowerCase() === f)
+  const e = list.find((x) => (x.proxyAddress ?? '').toLowerCase() === f)
+    ?? (agg ? list.find((x) => (x.contractAddress ?? '').toLowerCase() === agg) : undefined)
+    ?? (secondary.length === 1 ? secondary[0] : undefined)
   return e?.heartbeat != null ? Number(e.heartbeat) : null
 }
 // CHANGED EXPECTATION (goal 145b, A116 low): WAS Math.round(hb * 1.5), NOW Math.floor(hb * 1.5). A PRICE IS NEVER ACCEPTED PAST

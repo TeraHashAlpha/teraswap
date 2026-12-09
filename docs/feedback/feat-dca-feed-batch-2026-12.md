@@ -6,7 +6,7 @@ exception of the batch tool. Specification: `teraswap-architect-pack/goals/160-d
 - [x] Commit 1: premise check per token (details §1), this file (`4a011150`)
 - [x] Owner answers to the premise differences (asked once, below)
 - [x] Commit 2: named exceptions in the batch tool (§2) + A79 S-2 and S-3 (§3), tests fail first on origin/main
-- [ ] Commit 3: the batch run 2026-12 and the config (§4)
+- [x] Commit 3: the batch run 2026-12 and the config (§4)
 - [ ] Commit 4: behaviour changes before / after the execute (§5), runbook "Exceptions" paragraph
 - [ ] `scripts/agent-verify.sh --codeql` on the last code commit (Node 22, load gate), result here, docs-only commit, push
 
@@ -99,6 +99,100 @@ Precedent: Base WETH (phase 0, registered on-chain) uses `0x71041dddad3595F9CEd3
 - Fixtures `__fixtures__/exceptions-2026-12/` were recorded by a scratch script (not committed) that calls the same `fetchDirectory`,
   `readFeedReading`, `readTokenDecimals` as `batch.ts`, at block 68196919 on both RPCs, 2026-12-09T15:22Z; `config.before.json` is
   origin/main's config plus the five exceptions, whose token addresses were taken from the catalog by symbol.
+
+## 3 The batch run 2026-12 and the config (commit 3)
+The five exceptions were added to `src/config/dca-feed-registrations.json` as its last key (the file then equalled the fixture's
+`config.before.json` byte for byte), then the real run, stdout to a temp file, then `mv` (runbook):
+`node --no-warnings scripts/dca-feeds/batch.ts --chain base --batch 2026-12 --symbols VVV,cbXRP,SOL` at 2026-12-09T15:31:52Z, exit 0:
+```
+== Base (8453) batch 2026-12: directory https://reference-data-directory.vercel.app/feeds-ethereum-mainnet-base-1.json (202 entries), 2 RPCs ==
+symbol   status   token                                        feed                                         description    category heartbeat maxStaleness age(s)
+VVV      create   0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf   0xaABc55Ca55D70B034e4daA2551A224239890282F   VVV / USD      new      86400     90000        534      EXCEPTIONS: category=new, feedDecimals=18
+cbXRP    create   0xcb585250f852C6c6bf90434AB21A00f02833a4af   0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34   XRP / USD      low      86400     90000        1414     EXCEPTIONS: underlyingFeed=XRP / USD, ensSecondaryProxy=xrp-usd
+SOL      create   0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82   0x975043adBb80fc32276CbF9Bbcfd4A601a12462D   SOL / USD      low      86400     90000        1019     EXCEPTIONS: ensSecondaryProxy=sol-usd
+batch: 3 row(s) switched on; review the diff, then run plan.ts --chain base
+```
+The fixture `__fixtures__/exceptions-2026-12/` became `__fixtures__/batch-2026-12/` with `meta.json`
+`{ chainId 8453, batch "2026-12", date "2026-12-09", symbols [VVV, cbXRP, SOL] }`; its replay produces the three committed rows byte
+for byte (the `buildContext` sentinel and `batch-provenance.test.ts` both replay it, as for 2026-11, whose fixture was also recorded
+beside its run: `batch.ts` does not write its inputs).
+
+### Evidence 2: `node --no-warnings scripts/dca-feeds/plan.ts --chain base` (2026-12-09T15:39:49Z, exit 0)
+```
+== Base (8453) executor 0x686b4f812291F4De238E59ED00BA6dD6129e60a0 admin 0x9A387f681a7674F10d255f5b2651EBc4c672C73C (EOA, no external timelock) delay 172800s grace 604800s ==
+symbol   action   current feed                                 target feed                                  status
+USDC     replace  0x7e860098F58bBFC8648a4311b374B1D669a2bc6B   0x7e860098F58bBFC8648a4311b374B1D669a2bc6B   unchanged (skipped)
+AERO     register 0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0   0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0   unchanged (skipped)
+COMP     register 0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428   0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428   unchanged (skipped)
+EURC     register 0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250   0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250   unchanged (skipped)
+MORPHO   register 0xe95e258bb6615d47515Fc849f8542dA651f12bF6   0xe95e258bb6615d47515Fc849f8542dA651f12bF6   unchanged (skipped)
+USDT     register 0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9   0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9   unchanged (skipped)
+VIRTUAL  register 0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7   0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7   unchanged (skipped)
+YFI      register 0xD40e758b5eC80820B68DFC302fc5Ce1239083548   0xD40e758b5eC80820B68DFC302fc5Ce1239083548   unchanged (skipped)
+ZRO      register 0xdc31a4CCfCA039BeC6222e20BE7770E12581bfEB   0xdc31a4CCfCA039BeC6222e20BE7770E12581bfEB   unchanged (skipped)
+cbBTC    register 0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D   0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D   unchanged (skipped)
+cbETH    register 0xd7818272B9e248357d13057AAb0B417aF31E817d   0xd7818272B9e248357d13057AAb0B417aF31E817d   unchanged (skipped)
+AAVE     register 0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07   0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07   unchanged (skipped)
+LINK     register 0x17CAb8FE31E32f08326e5E27412894e49B0f9D65   0x17CAb8FE31E32f08326e5E27412894e49B0f9D65   unchanged (skipped)
+USDS     register 0x2330aaE3bca5F05169d5f4597964D44522F62930   0x2330aaE3bca5F05169d5f4597964D44522F62930   unchanged (skipped)
+VVV      register (unregistered)                               0xaABc55Ca55D70B034e4daA2551A224239890282F   plan
+cbXRP    register (unregistered)                               0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34   plan
+SOL      register (unregistered)                               0x975043adBb80fc32276CbF9Bbcfd4A601a12462D   plan
+summary: 3 register, 0 replace, 0 BLOCKED, 14 unchanged (skipped)
+```
+Exactly three `register`, zero BLOCKED, every older row `unchanged`. The queue calldata (`queueTokenUsdFeed(token, feed, tokenDecimals,
+maxStaleness)`, selector `0x05a1ce8a`) carries tokenDecimals 0x12 / 0x06 / 0x09 and maxStaleness 0x15f90 (90000) for the three; the
+executor reads the feed's own `decimals()` at execute and accepts 8 or 18 (`TeraSwapOrderExecutorV3.sol:1006-1007`). NO tx was sent.
+
+### Evidence 3: per token (live values from the plan run above, two RPCs agreeing; batch-run ages in brackets)
+| | VVV | cbXRP | SOL |
+|---|---|---|---|
+| token (catalog) | `0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf`, 18 dp | `0xcb585250f852C6c6bf90434AB21A00f02833a4af`, 6 dp | `0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82`, 9 dp |
+| feed | `0xaABc55Ca55D70B034e4daA2551A224239890282F` (`vvv-usd`, plain proxy) | `0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34` (ENS `xrp-usd`, secondary of `xrp-usd-shared-svr-2`) | `0x975043adBb80fc32276CbF9Bbcfd4A601a12462D` (ENS `sol-usd`, secondary of `sol-usd-shared-svr-2`) |
+| description | VVV / USD | XRP / USD (feedAsset XRP) | SOL / USD |
+| feed decimals | 18 | 8 | 8 |
+| category | new | low | low |
+| heartbeat / maxStaleness | 86400 / 90000 | 86400 / 90000 | 86400 / 90000 |
+| answer | 24147254003271070000 (24.147 USD) | 82721781 (0.82721781 USD) | 6263243533 (62.63243533 USD) |
+| age | 471 s [534 s] | 1892 s [1414 s] | 1498 s [1019 s] |
+| exceptions used | category=new, feedDecimals=18 | underlyingFeed=XRP / USD, ensSecondaryProxy=xrp-usd | ensSecondaryProxy=sol-usd |
+
+cbXRP's own feed `CBXRP / USD` is read only to compare: the run passed the 2 % check (it refuses otherwise); in the recorded fixture
+(15:22Z) XRP / USD 0.82721781 against CBXRP / USD 0.82538114, 0.22 % apart.
+
+### Evidence 5: config diff against origin/main
+`git diff --numstat origin/main -- src/config/dca-feed-registrations.json`: 102 insertions, 1 deletion (the deleted line is the `}`
+that closes the last earlier Base row, now `},`). Checked by script: Base 29 rows then 32, Arbitrum 34 and 34, every earlier row
+byte-identical and in place, the three rows appended last on Base, top-level keys `schema, source, chains, exceptions` (the list
+appended last), `schema` and `source` unchanged.
+
+### What the three rows change in the mirror, and the pins that moved (commit 3)
+- `price-feed.ts` (`resolveOrderPriceFeed`, non-mainnet branch): owner answer 2. A feed whose declared decimals are not 8 resolves '' (no
+  Limit / SL-TP trigger). Test first: `price-feed.test.ts` "BASE batch 2026-12" failed on the config alone
+  (`expected [ 'VVV', 'cbXRP', 'SOL' ] to deeply equal [ 'cbXRP', 'SOL' ]`), passed with the guard; the Base 13 and Arbitrum 16 pins
+  are unchanged (the guard removes nothing else: every feed a Base or Arbitrum catalog token signs declares 8, asserted).
+- Keeper `price-sources.js`: three data entries GENERATED from the config rows (as for 2026-11); no code. Drift guard green.
+- Heartbeat checker (`scripts/chainlink-heartbeats/lib.ts`): it found a directory entry by `proxyAddress` (or a hand-typed aggregator
+  for Base ETH/USD, which is itself the `eth-usd` secondary of `eth-usd-shared-svr-2`). cbXRP's and SOL's feeds are secondary proxies, so
+  the live report-only CI job would have called them `unpublished`. It now also matches an entry's own `secondaryProxyAddress`, last,
+  and only when exactly ONE entry names it (no typed address). The recorded slice `directory-2026-12-04.json` gained the three Base
+  entries (read 2026-12-09, same URL, its `$comment` says so). `docs/Reports/CHAINLINK-FEED-HEARTBEATS.md` is NOT regenerated: its
+  command is `npx --yes tsx ...` and `tsx` is not in node_modules, so it would download software (goal: never install). Owner step:
+  `npx --yes tsx --tsconfig tsconfig.json scripts/chainlink-heartbeats/check.ts > docs/Reports/CHAINLINK-FEED-HEARTBEATS.md`.
+- CHANGED EXPECTATIONS (each marked in CAPITALS in its test): `chainlink-feeds.test.ts` TIER low|medium OR A NAMED category EXCEPTION
+  (+ a new test pinning the five exceptions), BATCH ROSTER + 2026-12, '8453:batch' 8 → 11; `price-age-agreement.test.ts` the oracle
+  reads a single entry's `secondaryProxyAddress` (no earlier limit moves); `scripts/chainlink-heartbeats/lib.test.ts` 65 → 68 feeds,
+  64 → 67 ok and recorded (+ a test: two entries or none naming a secondary = `unpublished`).
+- `src/ui/v2/isolation.test.ts` refused my first comment wording (the text `ui/v2` in a `src/lib` comment); reworded, no code change.
+- Keeper suite: run from the worktree with no `contracts/order-engine/executor/node_modules`, viem resolved to the root's 2.58.8 (the
+  executor pins 2.47.10) and 10 boot / rpc-auth tests failed; the SAME 10 (same set, A/B by swapping in origin/main's
+  `price-sources.js`) fail on origin/main code, so not this diff. After `npm ci --ignore-scripts` in the executor (what
+  `agent-verify --keeper` does): 2926 / 2926 on Node 22.23.5 and on Node 20.20.2.
+- Targeted runs after commit 3's changes: `scripts/chainlink-heartbeats/ src/lib/chains/ src/lib/order-engine/ src/lib/chainlink.test.ts
+  src/hooks/useChainlinkPrice.test.ts src/config/product-claims.test.ts src/app/api/orders/orders-ceilings.test.ts src/components/
+  scripts/dca-feeds/ src/ui/v2/`, rerun after the reword: 238 files passed + 1 skipped file, 3565 passed + 7 skipped (the 7 are
+  `create-order-within-ceilings.pg.test.ts`, `describe.skipIf(!RUN)` without Postgres; this branch does not touch it), 0 failed; `tsc --noEmit` 0; eslint 0 errors;
+  `node scripts/gen-claude-state.mjs --check` current.
 
 ## Further reads (beyond the goal's list)
 `contracts/order-engine/TeraSwapOrderExecutorV3.sol` (`_checkPriceCondition`, struct `Order`), `src/lib/chainlink.ts`,

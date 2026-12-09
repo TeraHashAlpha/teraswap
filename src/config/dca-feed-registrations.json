@@ -447,6 +447,55 @@
           "enabled": false,
           "action": "none",
           "source": "chainlink-directory 2026-11-14"
+        },
+        {
+          "symbol": "VVV",
+          "token": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+          "feed": "0xaABc55Ca55D70B034e4daA2551A224239890282F",
+          "description": "VVV / USD",
+          "decimals": 18,
+          "tokenDecimals": 18,
+          "heartbeat": 86400,
+          "maxStaleness": 90000,
+          "tier": "new",
+          "phase": 2,
+          "enabled": true,
+          "action": "register",
+          "source": "chainlink-directory 2026-12-09",
+          "batch": "2026-12"
+        },
+        {
+          "symbol": "cbXRP",
+          "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+          "feed": "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34",
+          "description": "XRP / USD",
+          "decimals": 8,
+          "tokenDecimals": 6,
+          "heartbeat": 86400,
+          "maxStaleness": 90000,
+          "tier": "low",
+          "phase": 2,
+          "enabled": true,
+          "action": "register",
+          "source": "chainlink-directory 2026-12-09",
+          "batch": "2026-12",
+          "feedAsset": "XRP"
+        },
+        {
+          "symbol": "SOL",
+          "token": "0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82",
+          "feed": "0x975043adBb80fc32276CbF9Bbcfd4A601a12462D",
+          "description": "SOL / USD",
+          "decimals": 8,
+          "tokenDecimals": 9,
+          "heartbeat": 86400,
+          "maxStaleness": 90000,
+          "tier": "low",
+          "phase": 2,
+          "enabled": true,
+          "action": "register",
+          "source": "chainlink-directory 2026-12-09",
+          "batch": "2026-12"
         }
       ]
     },
@@ -965,5 +1014,57 @@
         }
       ]
     }
-  }
+  },
+  "exceptions": [
+    {
+      "chain": 8453,
+      "symbol": "VVV",
+      "token": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+      "kind": "category",
+      "value": "new",
+      "reason": "Owner decision 2026-12-09 (goal 160): Split DCA opens with VVV. Chainlink lists VVV / USD in category \"new\"; the batch otherwise takes low or medium only.",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    },
+    {
+      "chain": 8453,
+      "symbol": "VVV",
+      "token": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+      "kind": "feedDecimals",
+      "value": 18,
+      "reason": "VVV / USD answers with 18 decimals. The executor stores feedDecimals and accepts 8 or 18; the app keeps a feed whose decimals are not 8 out of Limit and SL/TP triggers (owner answer 2026-12-09).",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    },
+    {
+      "chain": 8453,
+      "symbol": "cbXRP",
+      "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+      "kind": "underlyingFeed",
+      "value": "XRP / USD",
+      "reason": "cbXRP is XRP held 1:1 by Coinbase. Its own CBXRP / USD feed is category high (a DEX-state price), so the floor reads XRP / USD; the tool requires the two answers within 2 % at run time.",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    },
+    {
+      "chain": 8453,
+      "symbol": "cbXRP",
+      "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+      "kind": "ensSecondaryProxy",
+      "value": "xrp-usd",
+      "reason": "Base lists XRP / USD only as SVR entries. The canonical ENS proxy xrp-usd is the secondary proxy of the Shared SVR entry, the same shape as WETH's registered eth-usd (owner answer 2026-12-09).",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    },
+    {
+      "chain": 8453,
+      "symbol": "SOL",
+      "token": "0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82",
+      "kind": "ensSecondaryProxy",
+      "value": "sol-usd",
+      "reason": "Base lists SOL / USD only as SVR entries. The canonical ENS proxy sol-usd is the secondary proxy of the Shared SVR entry, the same shape as WETH's registered eth-usd (owner answer 2026-12-09).",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    }
+  ]
 }

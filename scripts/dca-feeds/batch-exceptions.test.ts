@@ -2,7 +2,7 @@
  * [feat/dca-feed-batch-2026-12] Named exceptions of the monthly batch (goal 160, owner decision 2026-12-09), on RECORDED fixtures:
  * no network, no clock.
  *
- * __fixtures__/exceptions-2026-12/ was recorded 2026-12-09 (block 68196919 on both RPCs) from the sources batch.ts reads:
+ * __fixtures__/batch-2026-12/ was recorded 2026-12-09 (block 68196919 on both RPCs) from the sources batch.ts reads:
  *   config.before.json   src/config/dca-feed-registrations.json at origin/main 6b48d036 plus the owner's five exceptions
  *   directory.base.json  12 entries of Chainlink's Base directory (VVV, CBXRP, XRP, SOL, ETH, AAVE, LINK, JITOSOL)
  *   catalog.base.json    7 tokens of src/config/generated/token-catalog.8453.json
@@ -21,8 +21,8 @@ import {
 } from './batch-lib'
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-const fx = <T>(name: string): T => JSON.parse(read(`./__fixtures__/exceptions-2026-12/${name}`)) as T
-const BEFORE_TEXT = read('./__fixtures__/exceptions-2026-12/config.before.json')
+const fx = <T>(name: string): T => JSON.parse(read(`./__fixtures__/batch-2026-12/${name}`)) as T
+const BEFORE_TEXT = read('./__fixtures__/batch-2026-12/config.before.json')
 const BATCH = ['VVV', 'cbXRP', 'SOL']
 const BASE = '8453'
 

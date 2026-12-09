@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import fixture from './__fixtures__/directory-2026-12-04.json'
+import registrations from '../../src/config/dca-feed-registrations.json'
 import { getSupportedChainIds } from '@/lib/chains/registry'
 import { listRecordedHeartbeatFeeds, getFeedStalenessSec } from '@/lib/chains/chainlink-feeds'
 import { CHAINLINK_MAX_STALENESS_SEC } from '@/lib/constants'
@@ -27,15 +28,19 @@ const PEPE = '0x02de28ab3c28a5b1e8236b1069a211b7494f0f35'
 const BASE_ETH_USD = '0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70'
 const MAINNET_USDC_USD = '0x8fffffd4afb6115b954bd326cbe7b4ba576818f6'
 const BASE_USDC_USD_SVR = '0x458138fc0d67027e9a6778ef40a6ffc318c69061'
+// [feat/dca-feed-batch-2026-12] The batch 2026-12 rows, read from the config (no address typed here).
+const BATCH_2026_12 = registrations.chains['8453'].rows.filter((r) => (r as { batch?: string }).batch === '2026-12')
+const feedOfRow = (symbol: string) => BATCH_2026_12.find((r) => r.symbol === symbol)!.feed.toLowerCase()
 
 describe('recorded heartbeats = published heartbeats [goal 145]', () => {
   it('every feed the app reads on the three chains: recorded = published, or not in the directory (PEPE only)', () => {
     const rows = compareHeartbeats(collectConfiguredFeeds(), directories())
     expect(new Set(rows.map((r) => r.chainId))).toEqual(new Set([1, 8453, 42161]))
-    expect(rows).toHaveLength(65)
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): 65 FEEDS WAS, NOW 68; 64 OK WAS, NOW 67 (Base VVV, cbXRP, SOL).
+    expect(rows).toHaveLength(68)
     expect(failures(rows)).toEqual([])
     expect(rows.filter((r) => r.status === 'not-in-directory').map((r) => r.feed.toLowerCase())).toEqual([PEPE])
-    expect(rows.filter((r) => r.status === 'ok')).toHaveLength(64)
+    expect(rows.filter((r) => r.status === 'ok')).toHaveLength(67)
     // One recorded heartbeat no price path reads: Base USDC/USD `usdc-usd-svr` (the feed the Base OrderExecutor registers on
     // chain). It is checked against the directory all the same.
     expect(rows.filter((r) => r.usedFor.includes(NOT_READ)).map((r) => [r.chainId, r.feed, r.directoryPath, r.status]))
@@ -44,6 +49,26 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
     const eth = rows.find((r) => r.feed.toLowerCase() === BASE_ETH_USD)!
     expect(eth).toMatchObject({ matchedBy: 'aggregator', directoryPath: 'eth-usd-shared-svr-2', published: 1200, recorded: 1200 })
     expect(rows.filter((r) => r.matchedBy === 'aggregator')).toHaveLength(1)
+    // [feat/dca-feed-batch-2026-12] cbXRP and SOL register the ENS-named secondary proxy of a "Shared SVR" entry: matched as that
+    // entry's secondaryProxyAddress, and only those two. VVV's feed is a plain proxy.
+    expect(rows.filter((r) => r.matchedBy === 'secondary').map((r) => [r.feed.toLowerCase(), r.directoryPath, r.published, r.recorded, r.status]))
+      .toEqual([
+        [feedOfRow('SOL'), 'sol-usd-shared-svr-2', 86400, 86400, 'ok'],
+        [feedOfRow('cbXRP'), 'xrp-usd-shared-svr-2', 86400, 86400, 'ok'],
+      ])
+    expect(rows.find((r) => r.feed.toLowerCase() === feedOfRow('VVV'))).toMatchObject({ matchedBy: 'proxy', directoryPath: 'vvv-usd', published: 86400, status: 'ok' })
+  })
+
+  // [feat/dca-feed-batch-2026-12] The secondary match cites ONE entry or none: a second entry naming the same proxy, or none
+  // naming it, leaves the recorded heartbeat with nothing to cite (unpublished), never a guess between two.
+  it('a secondary proxy named by two directory entries, or by none, is a failing row (unpublished)', () => {
+    const twice = directories()
+    const xrp = twice[8453].find((e) => e.path === 'xrp-usd-shared-svr-2')!
+    twice[8453].push({ ...xrp, path: 'xrp-usd-copy', proxyAddress: '0x0000000000000000000000000000000000000001' })
+    expect(failures(compareHeartbeats(collectConfiguredFeeds(), twice)).map((r) => [r.feed.toLowerCase(), r.status])).toEqual([[feedOfRow('cbXRP'), 'unpublished']])
+    const none = directories()
+    delete (none[8453].find((e) => e.path === 'sol-usd-shared-svr-2') as { secondaryProxyAddress?: string }).secondaryProxyAddress
+    expect(failures(compareHeartbeats(collectConfiguredFeeds(), none)).map((r) => [r.feed.toLowerCase(), r.status])).toEqual([[feedOfRow('SOL'), 'unpublished']])
   })
 
   it('each row\'s limit is the one rule: 1.5 x the recorded heartbeat, else 60 minutes', () => {
@@ -53,7 +78,8 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
       expect(r.limitSec, `${r.chainId} ${r.description}`).toBe(r.recorded != null ? Math.floor(r.recorded * 1.5) : CHAINLINK_MAX_STALENESS_SEC)
       expect(r.limitSec).toBe(getFeedStalenessSec(r.feed))
     }
-    expect(listRecordedHeartbeatFeeds()).toHaveLength(64)
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): 64 RECORDED HEARTBEATS WAS, NOW 67 (Base VVV, cbXRP, SOL rows).
+    expect(listRecordedHeartbeatFeeds()).toHaveLength(67)
   })
 
   it('a heartbeat Chainlink changes is a failing row (mismatch)', () => {
@@ -114,7 +140,9 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
     expect(md).toContain('| USDC / USD | `0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6` |')
     expect(md).toContain('| 82800 s | `usdc-usd`')
     expect(md).toContain('| 124200 s | ok |')
-    expect(md).toMatch(/Feeds: 65\. Recorded = published: 64\. Not in the directory \(60 min rule\): 1\. Failing: 0\./)
+    expect(md).toContain('`xrp-usd-shared-svr-2` (XRP/USD-RefPrice-DF-Base-001), its secondary proxy')
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): FEEDS 65 WAS, NOW 68; RECORDED = PUBLISHED 64 WAS, NOW 67.
+    expect(md).toMatch(/Feeds: 68\. Recorded = published: 67\. Not in the directory \(60 min rule\): 1\. Failing: 0\./)
     expect(md).not.toMatch(/—/)
   })
 })

@@ -1,5 +1,5 @@
 {
- "$comment": "Subset of Chainlink reference-data-directory files (reference-data-directory.vercel.app), read 2026-12-04: the entries of every feed with a recorded heartbeat or read by a price path, plus the Base ETH/USD entry matched by aggregator. Fields as published.",
+ "$comment": "Subset of Chainlink reference-data-directory files (reference-data-directory.vercel.app), read 2026-12-04: the entries of every feed with a recorded heartbeat or read by a price path, plus the Base ETH/USD entry matched by aggregator. Fields as published. [feat/dca-feed-batch-2026-12] Three Base entries appended, read 2026-12-09 from the same URL: vvv-usd, xrp-usd-shared-svr-2 and sol-usd-shared-svr-2, the feeds of the batch 2026-12 rows VVV, cbXRP and SOL; the last two carry secondaryProxyAddress (the ENS-named proxy those rows register), the only entries here that do.",
  "directories": {
   "1": [
    {
@@ -492,6 +492,38 @@
     "heartbeat": 86400,
     "docs": {
      "clicProductName": "ZRO/USD-RefPrice-DF-Base-001"
+    }
+   },
+   {
+    "name": "VVV / USD",
+    "path": "vvv-usd",
+    "proxyAddress": "0xaABc55Ca55D70B034e4daA2551A224239890282F",
+    "contractAddress": "0xe18a8d430d611e79d978cf7396fDa01018b1102b",
+    "heartbeat": 86400,
+    "docs": {
+     "clicProductName": "VVV/USD-RefPrice-DF-Base-001"
+    }
+   },
+   {
+    "name": "XRP / USD",
+    "path": "xrp-usd-shared-svr-2",
+    "proxyAddress": "0x281F1D237Fa1382d96f7A4fd190500D182042e3b",
+    "secondaryProxyAddress": "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34",
+    "contractAddress": "0xfa9ebD1FC381C5Babb495BB53664ae9B6665E4E4",
+    "heartbeat": 86400,
+    "docs": {
+     "clicProductName": "XRP/USD-RefPrice-DF-Base-001"
+    }
+   },
+   {
+    "name": "SOL / USD",
+    "path": "sol-usd-shared-svr-2",
+    "proxyAddress": "0x5D424D5a664a9f3c820F422297077d49877F9C93",
+    "secondaryProxyAddress": "0x975043adBb80fc32276CbF9Bbcfd4A601a12462D",
+    "contractAddress": "0x57B823541ab83ECdcd0B25A23d8fd572764d4AD9",
+    "heartbeat": 86400,
+    "docs": {
+     "clicProductName": "SOL/USD-RefPrice-DF-Base-001"
     }
    }
   ],
