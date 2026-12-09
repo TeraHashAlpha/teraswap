@@ -11,12 +11,33 @@
 // plus the writes) before it kills the process; a process killed anyway is reconciled from the chain at the next boot
 // (boot-reconcile.js).
 //
-// Pure: the exit, the log and the cycle loop are injected.
+// [goal 158b §3 / audit A118 S-2] `beforeExit` (optional): work that must be done before the process exits (the keeper
+// writes basket_capable=false). It starts at the FIRST signal, right after the flag is set, and runs beside the work
+// above, never in its way: the loop is stopped and waited for exactly as without it. The exit (0) then waits for it, at most
+// `beforeExitLimitMs` after the signal; a hook that throws or never answers changes nothing else. A second signal
+// exits at once, as before.
+//
+// Pure: the exit, the log, the cycle loop, the hook and the wait are injected.
+
+/** The most the exit waits for `beforeExit`, from the signal. */
+export const BEFORE_EXIT_LIMIT_MS = 2_000
 
 /**
- * @param {{ exit: (code: number) => void, log: (msg: string) => void }} deps
+ * @param {{ exit: (code: number) => void, log: (msg: string) => void, beforeExit?: (() => unknown) | null,
+ *   beforeExitLimitMs?: number, wait?: (ms: number) => Promise<void> }} deps
  */
-export function createShutdown({ exit, log }) {
+export function createShutdown({ exit, log, beforeExit = null, beforeExitLimitMs = BEFORE_EXIT_LIMIT_MS, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+  /** The hook, started now; resolves when it ends or at its limit, whichever comes first. Never rejects. */
+  function startBeforeExit() {
+    if (typeof beforeExit !== "function") return null
+    let run
+    try {
+      run = Promise.resolve(beforeExit()).catch(() => {})
+    } catch {
+      run = Promise.resolve()
+    }
+    return Promise.race([run, wait(beforeExitLimitMs)])
+  }
   let requested = false
   let loop = null
   let exiting = false
@@ -43,6 +64,7 @@ export function createShutdown({ exit, log }) {
         return
       }
       requested = true
+      const last = startBeforeExit()
       try {
         if (loop) {
           const running = loop.state().running
@@ -57,6 +79,7 @@ export function createShutdown({ exit, log }) {
       } catch {
         /* exit anyway */
       }
+      if (last) await last
       if (exiting) return
       exiting = true
       log("Shut down cleanly")

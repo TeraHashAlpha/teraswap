@@ -14,6 +14,8 @@
 --                      reference row: prices only, no decision). UNIQUE (basket_id, tick) is what
 --                      makes "decide once" hold between two keeper processes.
 --    orders.basket_id  NULL for every existing order and for every order that is not a leg.
+--    keeper_runtime_config.basket_capable  [goal 158] the keeper's capability flag (SPEC §6); NULL = not capable.
+--    keeper_runtime_config.basket_capable_at  [goal 158b §3] when the keeper last wrote it; capable = true AND < 5 min old.
 --
 --  Decision prices and band_add are DOUBLE PRECISION, never NUMERIC: they are the doubles the
 --  selection module decided with, and the next tick's variation divides by them. float8 returns
@@ -192,6 +194,27 @@ COMMENT ON COLUMN orders.basket_id IS
   'The basket this order is a leg of (Split DCA, ADR-027). NULL = an ordinary order. A leg order executes only when the journal row of the current tick picked it (SPEC-BASKET-DCA §6).';
 RESET lock_timeout;
 
+-- ── keeper_runtime_config.basket_capable, basket_capable_at ────────────────────────────────────
+-- [goal 158 / owner answer 1, 2026-12-08] SPEC §6: the keeper of a chain publishes that it understands baskets
+-- (ADR-027 §5: an older keeper would run the three legs as three plain DCAs). The keeper writes it only after both
+-- tables above answered a read, so the columns exist exactly when the tables do. NULL (never written) and false
+-- both mean "not capable": the API refuses to create a basket on that chain (SPEC §7, §11).
+-- [goal 158b §3 / audit A118 S-2] A live statement, not a boot mark: the keeper writes basket_capable and
+-- basket_capable_at (its clock, now) together, through one function, at boot, again at most once a minute while it
+-- is capable, false when it stops being so and when it shuts down. THE READERS' RULE: a chain is capable when
+-- basket_capable is true AND basket_capable_at is less than 5 minutes old. A keeper that stopped, crashed, or was
+-- rolled back to a version without this wiring stops refreshing, and the flag expires by itself.
+-- keeper_runtime_config is the keeper's one-row-per-chain table (20261011120000); both columns are nullable with
+-- no default, so no row changes and nothing is rewritten.
+ALTER TABLE keeper_runtime_config ADD COLUMN IF NOT EXISTS basket_capable BOOLEAN;
+ALTER TABLE keeper_runtime_config ADD COLUMN IF NOT EXISTS basket_capable_at TIMESTAMPTZ;
+
+COMMENT ON COLUMN keeper_runtime_config.basket_capable IS
+  'true = this chain''s keeper decides Split DCA baskets (V3 executor configured, baskets and basket_ticks readable with every column it reads, coordinator self-check passed, chain in its BASKET_CHAINS list). Read it ONLY with basket_capable_at: capable = basket_capable is true AND basket_capable_at is less than 5 minutes old. NULL, false or an older stamp = not capable: no basket may be created on this chain. ADR-027 §5, SPEC-BASKET-DCA §6.';
+
+COMMENT ON COLUMN keeper_runtime_config.basket_capable_at IS
+  'When this chain''s keeper last wrote basket_capable (its clock). The keeper refreshes it at most once a minute while capable; capable = basket_capable is true AND this is less than 5 minutes old. A keeper that stopped, crashed or was rolled back stops refreshing, so the flag expires by itself. NULL = never written.';
+
 -- ── basket_ticks (the decision journal) ─────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS basket_ticks (
   id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -291,5 +314,7 @@ CREATE POLICY "Users can view ticks of own baskets"
 --   DROP TABLE IF EXISTS basket_ticks;
 --   DROP INDEX IF EXISTS idx_orders_basket_id;   (if the owner step built it)
 --   ALTER TABLE orders DROP COLUMN IF EXISTS basket_id;
+--   ALTER TABLE keeper_runtime_config DROP COLUMN IF EXISTS basket_capable_at;
+--   ALTER TABLE keeper_runtime_config DROP COLUMN IF EXISTS basket_capable;
 --   DROP TABLE IF EXISTS baskets;
 --   (Nothing reads these objects until the keeper wiring and the API ship.)

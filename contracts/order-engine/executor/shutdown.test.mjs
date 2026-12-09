@@ -8,7 +8,7 @@ import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-import { createShutdown } from "./shutdown.js"
+import { BEFORE_EXIT_LIMIT_MS, createShutdown } from "./shutdown.js"
 import { createCycleLoop } from "./cycle-loop.js"
 
 /** A cycle loop whose tick waits for `release()`. Timers are recorded, never fired by themselves. */
@@ -136,5 +136,106 @@ describe("executor.js wires it", () => {
     const { createRequire } = await import("node:module")
     const eco = createRequire(import.meta.url)("./ecosystem.config.cjs")
     for (const app of eco.apps) assert.equal(app.kill_timeout, 200_000)
+  })
+})
+
+// [goal 158b §3 / audit A118 S-2] `beforeExit`: started at the first signal, beside the running cycle's end, never in its
+// way; the exit waits for it at most its limit.
+describe("beforeExit: the work before the exit (the keeper writes basket_capable=false)", () => {
+  function hooked({ hook, limitMs = 2_000 }) {
+    const h = harness()
+    let limitReached = null
+    const waits = []
+    const shutdown = createShutdown({
+      exit: (code) => h.exits.push(code),
+      log: (m) => h.logs.push(m),
+      beforeExit: hook,
+      beforeExitLimitMs: limitMs,
+      wait: (ms) =>
+        new Promise((resolve) => {
+          waits.push(ms)
+          limitReached = resolve
+        }),
+    })
+    shutdown.attach(h.loop)
+    return { ...h, shutdown, waits, reachLimit: () => limitReached() }
+  }
+
+  test(`the default limit is ${BEFORE_EXIT_LIMIT_MS} ms`, () => {
+    assert.equal(BEFORE_EXIT_LIMIT_MS, 2_000)
+  })
+
+  test("a cycle running: the hook starts at the signal, the loop is stopped as before, exit 0 after the cycle AND the hook", async () => {
+    let started = 0
+    let endHook = null
+    const h = hooked({
+      hook: () => {
+        started++
+        return new Promise((resolve) => {
+          endHook = resolve
+        })
+      },
+    })
+    const first = h.loop.runFirst()
+    await flush()
+    const done = h.shutdown.onSignal("SIGTERM")
+    await flush()
+    assert.equal(started, 1, "started at the signal, while the cycle runs")
+    assert.equal(h.shutdown.requested, true)
+    assert.deepEqual(h.waits, [2_000])
+    h.release()
+    await first
+    await flush()
+    assert.deepEqual(h.exits, [], "the cycle ended; the exit waits for the hook")
+    endHook()
+    await done
+    assert.deepEqual(h.exits, [0])
+    assert.deepEqual(h.ticks, ["started", "ended"])
+    h.loop.start() // the loop was stopped as without the hook: nothing is scheduled
+    assert.equal(h.timers.filter((t) => t.ms === 30_000 && !t.cleared).length, 0)
+  })
+
+  test("a hook that never answers: the exit comes at the limit, nothing else waits", async () => {
+    const h = hooked({ hook: () => new Promise(() => {}) })
+    const done = h.shutdown.onSignal("SIGINT")
+    await flush()
+    assert.deepEqual(h.exits, [])
+    h.reachLimit()
+    await done
+    assert.deepEqual(h.exits, [0])
+    assert.equal(h.logs.at(-1), "Shut down cleanly")
+  })
+
+  test("a hook that throws, or rejects: exit 0 as without it", async () => {
+    for (const hook of [() => {
+      throw new Error("sync")
+    }, () => Promise.reject(new Error("async"))]) {
+      const h = hooked({ hook })
+      await h.shutdown.onSignal("SIGTERM")
+      assert.deepEqual(h.exits, [0])
+    }
+  })
+
+  test("a second signal while the hook is pending exits 1 at once; the hook runs once", async () => {
+    let started = 0
+    const h = hooked({
+      hook: () => {
+        started++
+        return new Promise(() => {})
+      },
+    })
+    const first = h.shutdown.onSignal("SIGINT")
+    await flush()
+    await h.shutdown.onSignal("SIGINT")
+    assert.deepEqual(h.exits, [1])
+    h.reachLimit()
+    await first
+    assert.deepEqual(h.exits, [1], "no exit 0 after the exit 1")
+    assert.equal(started, 1)
+  })
+
+  test("executor.js gives the shutdown the capability's stop() as its hook", () => {
+    const SRC = readFileSync(new URL("./executor.js", import.meta.url), "utf-8")
+    assert.ok(SRC.includes("const shutdown = createShutdown({ exit: (code) => process.exit(code), log: (msg) => log(msg), beforeExit: () => basketCapability.stop() })"))
   })
 })

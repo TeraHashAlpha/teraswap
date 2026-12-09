@@ -610,7 +610,7 @@ keeps nothing, so it cannot tell; a poll at the deadline + 1 s answers `tick_mis
 | 7 | more executions on a leg than the tick picked | WIRING: alert, it means a leg ran outside the journal; the coordinator counts the picks as used |
 | 8 | an `executing` row put back to `active` by the 60 s stale unlock while its transaction is pending | WIRING: list every sent pick whose outcome is not in its order row in `inFlight`; never rely on `executing` |
 | 9 | an insert that upserts, or answers without storing | WIRING (db adapter): a plain INSERT with `Prefer: return=representation`, reject on any non-2xx, resolve with the stored row |
-| 10 | a truncated journal read | WIRING (db adapter): read every row of the basket (at most `N + 5`) and reject a partial answer |
+| 10 | a truncated journal read | WIRING (db adapter): read every row of the basket (at most `N + 4`; was `N + 5`, corrected per audit A84 R2-3 in goal 158) and reject a partial answer |
 | 11 | a status write racing an API cancel | WIRING (db adapter): `setBasketStatus` only where `status = 'active'`, `true` only if one row changed; API: cancel the basket and its three orders in one transaction |
 | 12 | a reference row with all prices null | coordinator, row 17: written, final; test `uncovered state 12: …` |
 | 13 | the same signed leg order stored again as an ordinary order | API (S-5, its own goal): compute order hashes on the server and refuse a leg's hash outside `POST /api/baskets`; keeper: recognise a leg from its signed order, not only `basket_id` |

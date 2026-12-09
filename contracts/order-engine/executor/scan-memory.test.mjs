@@ -106,7 +106,11 @@ describe("R3.1: what the scan keeps", () => {
     await world.cycle()
     assert.equal(seen.length, 1)
     // (routeNotCommitted: goal 150b R5.1, a boolean computed from the row)
-    assert.deepEqual(Object.keys(seen[0]).sort(), ["consecutive_failures", "created_at", "expiry", "id", "last_attempt_at", "order_data", "order_type", "routeNotCommitted", "scanCall", "status"])
+    // [goal 158 details B.1] CHANGED EXPECTATION: ONE MORE KEY, `basketLeg` (basket-legs.js keyOf): WHAT TELLS A SPLIT DCA
+    // LEG ONCE THE ROW IS GONE (its basket_id, whether its SIGNED order is V3 DCA, its computed hash). NULL FOR A ROW THAT CAN
+    // NEVER BE A LEG, AS THIS LIMIT ORDER: ASSERTED BELOW. Still no signature, no route, no other column.
+    assert.deepEqual(Object.keys(seen[0]).sort(), ["basketLeg", "consecutive_failures", "created_at", "expiry", "id", "last_attempt_at", "order_data", "order_type", "routeNotCommitted", "scanCall", "status"])
+    assert.equal(seen[0].basketLeg, null)
     assert.deepEqual(Object.keys(seen[0].order_data).sort(), ["priceFeed", "tokenIn"])
     assert.equal(JSON.stringify(seen[0]).includes(row.signature.slice(2, 40)), true, "the call's calldata carries the signature, as the call always did")
     assert.equal("signature" in seen[0] || "routerData" in seen[0].order_data, false)
