@@ -1,6 +1,5 @@
 'use client'
 
-import * as Sentry from '@sentry/nextjs'
 import { useEffect } from 'react'
 
 import { SUPPORT_EMAIL } from '@/lib/constants'
@@ -13,7 +12,8 @@ export default function GlobalError({
   reset: () => void
 }) {
   useEffect(() => {
-    Sentry.captureException(error)
+    // No error reporting service: the error goes to the browser console only.
+    console.error(error)
   }, [error])
 
   return (
@@ -22,7 +22,7 @@ export default function GlobalError({
         <div style={{ textAlign: 'center', maxWidth: 400, padding: 24 }}>
           <h2 style={{ fontSize: 24, marginBottom: 12 }}>Something went wrong</h2>
           <p style={{ fontSize: 14, opacity: 0.6, marginBottom: 24 }}>
-            An unexpected error occurred. The team has been notified.
+            An unexpected error occurred. Please try again.
           </p>
           <p style={{ fontSize: 13, opacity: 0.6, marginBottom: 24 }}>
             Need help? Contact{' '}
