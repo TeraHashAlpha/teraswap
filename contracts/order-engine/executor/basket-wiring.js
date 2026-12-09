@@ -147,6 +147,15 @@ export const BLOCKED_REPORT_MAX = 50
 const ANNOUNCED_MAX = 10_000
 /** [goal 158b §2] A failed basket read in this many cycles in a row is one alert (`basket-read-failing`), once per run. */
 export const BASKET_READ_FAILING_CYCLES = 10
+/**
+ * [goal 158c §1, audit A118b R2-1] Basket reads failing without a break for this long (the keeper's clock, from the first
+ * failed read of the run, whatever the number of cycles): basket_capable is written false at once (basket-capability.js),
+ * and the alert `basket-read-failing` comes then if the 10 cycles have not come first. The same on a busy chain and on a
+ * chain with no active order (a full cycle only every 300 s there: counting cycles alone took 50 minutes).
+ */
+export const BASKET_READ_FAILING_MS = 5 * 60_000
+/** [goal 158c §1] While capable or trying to be, a basket read at least this often: on an idle chain the probe tick makes it. */
+export const BASKET_READ_EVERY_MS = 60_000
 
 /**
  * The basket step. One instance per process; `run` once per cycle, AFTER the reconcile and BEFORE the scan (B.8).
@@ -167,6 +176,11 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
   let lastGoodCount = null
   let failingCycles = 0
   let failingAlerted = false
+  // [goal 158c §1, A118b R2-1] The evidence basket_capable is written on (basket-capability.js): the most recent basket
+  // read of this process, a cycle's or the idle probe tick's ({ at: when it was asked (ms), ok: whether it answered }),
+  // and the time the run of failed reads began (null: the most recent read answered).
+  let lastRead = null
+  let failingSince = null
   // D.2 / D.3, kept in memory for this process (bounded by the active baskets of the chain: pruned on every good read)
   const blocked = new Map() // basketId -> { reason, since (ms), lastTick, streak, alerted }
   const announced = new Set() // baskets this process has looked at for the "new basket" alert
@@ -185,21 +199,45 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
   })
 
   /**
-   * [goal 158b §2] The end of every cycle the step ran in with the tables active: a cycle whose read did not answer
-   * (readOk false) adds to the run of failed cycles; BASKET_READ_FAILING_CYCLES of them in a row, or column drift, is ONE
-   * `basket-read-failing` event per run (the ops cooldown applies on top). A good read ends the run (a log line).
+   * [goal 158c §1] One basket read answered (`ok`) or failed, asked at `at` (ms): the evidence. A failure starts the run
+   * of failed reads (failingSince) or extends it; an answer ends it (a log line when there was one), the alert's cycle
+   * count included.
    */
-  function settle(out, lastFailure) {
-    if (out.readOk) {
-      if (failingCycles > 0) log(`  baskets: the basket read answers again on chain ${chainId} after ${failingCycles} cycle(s) in a row that failed`)
-      failingCycles = 0
-      failingAlerted = false
-    } else {
+  function noteRead(ok, at) {
+    lastRead = { at, ok }
+    if (!ok) {
+      failingSince ??= at
+      return
+    }
+    if (failingCycles > 0 || failingSince !== null) log(`  baskets: the basket read answers again on chain ${chainId} after ${failingCycles} cycle(s) in a row that failed`)
+    failingCycles = 0
+    failingSince = null
+    failingAlerted = false
+  }
+
+  /**
+   * [goal 158b §2, 158c §1] ONE `basket-read-failing` event per run of failed reads (the ops cooldown applies on top),
+   * whichever comes first: BASKET_READ_FAILING_CYCLES cycles in a row, BASKET_READ_FAILING_MS of failed reads by the
+   * clock (an idle chain reads between its full cycles too), or column drift.
+   */
+  function alertIfDue(events, lastFailure, at) {
+    const forMs = failingSince === null ? 0 : at - failingSince
+    if (failingAlerted || !(failingCycles >= BASKET_READ_FAILING_CYCLES || forMs >= BASKET_READ_FAILING_MS || tables.state === "drift")) return
+    failingAlerted = true
+    events.push({ kind: "basket-read-failing", cycles: failingCycles, reason: lastFailure ?? "unknown", drift: tables.state === "drift" })
+  }
+
+  /**
+   * [goal 158b §2] The end of every cycle the step ran in with the tables active: a cycle whose read did not answer
+   * (readOk false) adds to the run of failed cycles and may raise the alert (alertIfDue). A good read ends the run.
+   * [goal 158c §1] Either way it is the evidence of a read asked at `at`.
+   */
+  function settle(out, lastFailure, at) {
+    if (out.readOk) noteRead(true, at)
+    else {
       failingCycles++
-      if (!failingAlerted && (failingCycles >= BASKET_READ_FAILING_CYCLES || tables.state === "drift")) {
-        failingAlerted = true
-        out.events.push({ kind: "basket-read-failing", cycles: failingCycles, reason: lastFailure ?? "unknown", drift: tables.state === "drift" })
-      }
+      noteRead(false, at)
+      alertIfDue(out.events, lastFailure, at)
     }
     out.stats.failingCycles = failingCycles
     return out
@@ -234,7 +272,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       out.stats.basketReadErrors++
       const why = failureText(err) // a kind and an HTTP status: never a message, a body or a URL
       log(`  baskets: ${what} FAILED (${why}) -- no basket decision this cycle; ordinary orders go on`)
-      return settle(out, why)
+      return settle(out, why, nowMs)
     }
 
     // [goal 158b §2] Not `present` (the boot probe failed, or a column is gone): the probe is asked again, with the
@@ -250,7 +288,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
         out.stats.basketReadErrors++
         const why = `${probe.kind ?? "error"}, HTTP ${probe.status ?? "-"}`
         log(`  baskets: the tables' probe FAILED (${why}) -- no basket decision this cycle; ordinary orders go on`)
-        return settle(out, why)
+        return settle(out, why, nowMs)
       }
       tables.readAnswered(true)
     }
@@ -274,7 +312,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     out.stats.fresh = true
     if (active.length === 0) {
       out.readOk = true
-      return settle(out, null)
+      return settle(out, null, nowMs)
     }
     if (canDecide !== true || chainListed !== true) {
       out.readOk = true
@@ -285,7 +323,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
           : [WIRING_REASONS.CHAIN_NOT_LISTED, `chain ${chainId} is not in this keeper's BASKET_CHAINS`]
       for (const b of active) out.outcomes.push({ basketId: b.id, tick: null, reason, detail, failClosed: true, picks: [], wrote: [] })
       track(active, out, nowMs)
-      return settle(out, null)
+      return settle(out, null, nowMs)
     }
 
     let journals
@@ -402,7 +440,57 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       out.outcomes.push({ basketId: basket.id, tick: result.tick, reason: result.reason, detail: result.detail, failClosed: result.failClosed, picks: kept, wrote: result.wrote })
     }
     track(active, out, nowMs)
-    return settle(out, null)
+    return settle(out, null, nowMs)
+  }
+
+  /**
+   * [goal 158c §1, audit A118b R2-1] The idle probe tick's basket read (executor.js runTick, a chain with no active order,
+   * when the last read is a minute old): the first part of a cycle's step and nothing more. While the tables are `unknown`
+   * or `drift`, the tables' probe (as a cycle asks it first); else ONE read of this chain's baskets. No journal, no leg
+   * row, no coordinator, no price, no decision (158b §5's rule for that path is unchanged), and nothing the cycle holds or
+   * counts changes (the leg hashes and the count stay those of the last good CYCLE read). It is evidence for
+   * basket_capable either way: an answer, or a failure that starts or extends the run of failed reads (and may raise the
+   * alert by the clock or by drift). It is not a cycle: a failure here does not add to the alert's cycle count; an answer
+   * ends the run, as any good read. Never throws.
+   * @param {{ nowMs: number }} p the keeper's clock when the read is asked
+   * @returns {Promise<{ readOk: boolean|null, events: object[] }>} readOk null: nothing was read (tables not active, or
+   *   the read answered that a table is missing)
+   */
+  async function read({ nowMs }) {
+    const events = []
+    if (!tables.active()) return { readOk: null, events }
+    const failedHere = (why) => {
+      log(`  baskets: idle basket read FAILED (${why}) -- basket_capable is not refreshed on it`)
+      noteRead(false, nowMs)
+      alertIfDue(events, why, nowMs)
+      return { readOk: false, events }
+    }
+    try {
+      if (tables.state === "unknown" || tables.state === "drift") {
+        const probe = await db.probe()
+        if (probe.state === "missing") {
+          tables.readAnswered(false, probe.reason)
+          return { readOk: null, events }
+        }
+        if (probe.state !== "present") {
+          if (probe.state === "drift") tables.drift(probe.reason)
+          return failedHere(`${probe.kind ?? "error"}, HTTP ${probe.status ?? "-"}`)
+        }
+        tables.readAnswered(true)
+      }
+      await db.readBaskets({ nowMs })
+      tables.readAnswered(true)
+      noteRead(true, nowMs)
+      return { readOk: true, events }
+    } catch (err) {
+      const { kind } = failureOf(err)
+      if (kind === "missing-table") {
+        tables.readAnswered(false, `basket read: table missing (HTTP ${err.status})`)
+        return { readOk: null, events }
+      }
+      if (kind === "column-drift") tables.drift(`basket read: a column the keeper reads is not there (HTTP ${err.status})`)
+      return failedHere(failureText(err))
+    }
   }
 
   /**
@@ -491,6 +579,19 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
 
   return {
     run,
+    read,
+    /** [goal 158c §1] The most recent basket read of this process, { at (ms, when asked), ok }, or null (none yet). */
+    get lastRead() {
+      return lastRead
+    },
+    /** [goal 158c §1] When the run of failed basket reads began (ms), or null: the most recent read answered. */
+    get failingSince() {
+      return failingSince
+    },
+    /** [goal 158c §1] Is a basket read due: none yet, or the last one asked at least `everyMs` before `nowMs`. */
+    readDue(nowMs, everyMs = BASKET_READ_EVERY_MS) {
+      return lastRead === null || nowMs - lastRead.at >= everyMs
+    },
     /** The leg hashes of the last good read (null: never read). */
     get legHashes() {
       return legHashes

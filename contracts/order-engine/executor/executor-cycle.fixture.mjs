@@ -9,7 +9,8 @@
 //      from this directory's node_modules);
 //   2. the tail from "// Handle graceful shutdown" on (the signal handlers and the `main().catch(…)` call) is cut;
 //   3. `Date` and `console` are bound to this load's own clock and log capture (two `const` lines at the top);
-//   4. an `export { … }` line is appended.
+//   4. an `export { … }` line is appended (after `append`, module-scope code a test adds: basket-tick.fixture.mjs puts
+//      main()'s own tick there, cut from the same source).
 // `source` loads another executor.js the same way (the differential test loads origin/main's frozen copy).
 //
 // Each load is a fresh module: its in-memory state (rotation, strikes, ready list, registry) starts empty,
@@ -102,10 +103,11 @@ export const DEFAULT_EXPORTS = ["executeCycle", "stats"]
 /**
  * Load a copy of executor.js (edits in the header). `env` is applied on top of the fixture's own variables
  * for this load only (executor.js reads them at module scope). `optional` names are exported as
- * `<name>__opt`, undefined when that executor.js has no such binding (an older source).
+ * `<name>__opt`, undefined when that executor.js has no such binding (an older source). `append`: module-scope code
+ * placed after the source and before the export line.
  * @returns {Promise<{ mod: object, clock: { now: number }, logs: string[] }>}
  */
-export async function loadExecutor({ source = new URL("executor.js", EXECUTOR_DIR), exports = DEFAULT_EXPORTS, optional = [], env = {}, startAt = Date.parse("2026-12-01T00:00:00.000Z") } = {}) {
+export async function loadExecutor({ source = new URL("executor.js", EXECUTOR_DIR), exports = DEFAULT_EXPORTS, optional = [], env = {}, startAt = Date.parse("2026-12-01T00:00:00.000Z"), append = "" } = {}) {
   const id = `load${++loadSeq}`
   const clock = { now: startAt }
   const logs = []
@@ -134,7 +136,7 @@ export async function loadExecutor({ source = new URL("executor.js", EXECUTOR_DI
   assert.ok(rewritten >= 20, `only ${rewritten} import specifiers rewritten: the fixture's import pattern is stale`)
   // At the very top: module-scope code of executor.js (the stats object, a FATAL line) uses both.
   const head = `const Date = globalThis.__keeperCycleFixtureLoads.get(${JSON.stringify(id)}).Date\nconst console = globalThis.__keeperCycleFixtureLoads.get(${JSON.stringify(id)}).console\n`
-  body = `${head}${body}\nexport { ${exports.join(", ")} }\n`
+  body = `${head}${body}\n${append}\nexport { ${exports.join(", ")} }\n`
   for (const name of optional) body += `export const ${name}__opt = (() => { try { return ${name} } catch { return undefined } })()\n`
 
   const saved = {}

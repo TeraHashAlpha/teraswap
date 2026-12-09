@@ -9,32 +9,45 @@
 //
 // A keeper that stops refreshing is no longer capable, by itself. When it writes (details §3):
 //
-//   boot, tables present, every condition met            true, now
+//   boot, tables present, every condition met            true, now (the boot probe has just answered: the evidence)
 //   boot, tables present or drift, a condition unmet     false, now
 //   boot, tables missing (or the basket code off)        nothing (the columns are the same migration's)
 //   boot, tables unknown                                 nothing; evaluated and written when they are present
-//   every tick while capable                             true, now, at most once per CAPABILITY_REFRESH_MS
-//   drift, or BASKET_READ_FAILING_CYCLES failed cycles    false, now, at once; true again after the next good read
+//   every tick while capable                             true, now, at most once per CAPABILITY_REFRESH_MS, and
+//                                                        [158c §1] ONLY when the most recent basket read of this
+//                                                        process answered and is at most CAPABLE_EVIDENCE_MS old;
+//                                                        no such read: no refresh (the stamp ages out by itself)
+//   drift                                                false, now, at once; true again after the next good read
+//   [158c §1] basket reads failing for BASKET_READ_FAILING_MS (the clock, from the first failed read of the run,
+//   whatever the number of cycles)                       false, now, at once; true again after the next good read
 //   shutdown (SIGTERM, SIGINT)                           false, now, within CAPABILITY_STOP_LIMIT_MS (shutdown.js:
 //                                                        beside the existing work, never in its way)
 //   a write fails                                        logged (kind and HTTP status only); the keeper goes on; the
 //                                                        next try no sooner than CAPABILITY_REFRESH_MS; the stamp
 //                                                        expires by itself
 //
+// [goal 158c §1, audit A118b R2-1] Round 2 counted failed CYCLES (10), while the idle probe tick refreshed `true` every
+// minute: on a chain with no active order (a full cycle every 300 s) reads failing from minute 6 left the flag readable
+// as capable until minute 55. Now the flag follows the evidence, by the clock, on a busy and on an idle chain alike: the
+// idle probe tick makes a basket read at least once a minute (executor.js), `true` needs a recent good one, and a run of
+// failed reads ends the capability at 5 minutes. The 10 cycles stay for the alert only (basket-wiring.js).
+//
 // The conditions (a V3 executor, the coordinator's self-check, the chain list) are the keeper's, given at boot. Pure:
-// the writer, the tables, the failing-cycle count, the log and the clock are injected.
+// the writer, the tables, the basket reads' evidence, the log and the clock are injected.
 //
 // [goal 158b §4] The chain list: the keeper is capable only on a chain in BASKET_CHAINS (comma-separated chain ids;
 // default 8453: SPEC §1 puts phase 1 on Base, Arbitrum out). Anything unparseable means the default, and the boot says
 // so. On another chain with the tables present it writes false and decides no basket (chain_not_listed); the legs there
 // are held as everywhere (basket-legs.js rule 1).
 
-import { BASKET_READ_FAILING_CYCLES } from "./basket-wiring.js"
+import { BASKET_READ_FAILING_MS } from "./basket-wiring.js"
 
 /** The readers' rule: a `true` older than this is not capable. */
 export const CAPABLE_FRESH_MS = 5 * 60_000
 /** While capable, the stamp is written again at most this often (one small PATCH a minute per chain). */
 export const CAPABILITY_REFRESH_MS = 60_000
+/** [goal 158c §1] `true` is written only when the most recent basket read answered and was asked at most this long ago. */
+export const CAPABLE_EVIDENCE_MS = 120_000
 /** The shutdown's write has this long; the process exits then whatever the write did. */
 export const CAPABILITY_STOP_LIMIT_MS = 2_000
 /** [goal 158b §4] Phase 1 (SPEC §1): Base only. */
@@ -61,13 +74,13 @@ export function readBasketChains(raw) {
  * @param {{
  *   db: { publishBasketCapable: (capable: boolean, nowIso: string, opts?: { timeoutMs?: number }) => Promise<{ ok: boolean, reason: string }> },
  *   tables: { state: string },
- *   failingCycles: () => number,
+ *   reads: () => { lastRead: { at: number, ok: boolean }|null, failingSince: number|null },
  *   chainId: number,
  *   log: (line: string) => void,
  *   nowMs?: () => number,
- * }} deps
+ * }} deps `reads`: [158c §1] the basket reads' evidence (basket-wiring.js createBasketStep: lastRead, failingSince)
  */
-export function createBasketCapability({ db, tables, failingCycles, chainId, log, nowMs = () => Date.now() }) {
+export function createBasketCapability({ db, tables, reads, chainId, log, nowMs = () => Date.now() }) {
   /** The keeper's own conditions, given at boot: [] all met, else the reasons; null = never given (tables missing). */
   let unmet = null
   /** The last value this process STORED: true | false | null (nothing stored yet). */
@@ -88,9 +101,17 @@ export function createBasketCapability({ db, tables, failingCycles, chainId, log
   function wanted() {
     if (tables.state === "drift") return { capable: false, because: "a column the keeper reads on the basket tables is not there (drift)" }
     if (unmet.length > 0) return { capable: false, because: unmet.join("; ") }
-    const failing = failingCycles()
-    if (failing >= BASKET_READ_FAILING_CYCLES) return { capable: false, because: `the basket read failed in ${failing} cycles in a row` }
+    // [goal 158c §1] false by the clock: the run of failed basket reads, from its first, whatever the number of cycles
+    const { failingSince } = reads()
+    const failingMs = failingSince === null ? 0 : nowMs() - failingSince
+    if (failingMs >= BASKET_READ_FAILING_MS) return { capable: false, because: `no basket read has answered for ${Math.floor(failingMs / 60_000)} minute(s)` }
     return { capable: true, because: "a V3 executor is configured, both basket tables answered, the coordinator's self-check passed, the chain is in BASKET_CHAINS" }
+  }
+
+  /** [goal 158c §1] The evidence `true` is written on: the most recent basket read answered, at most CAPABLE_EVIDENCE_MS ago. */
+  function evidence() {
+    const { lastRead } = reads()
+    return lastRead !== null && lastRead.ok === true && nowMs() - lastRead.at <= CAPABLE_EVIDENCE_MS
   }
 
   /** THE write (one function: both columns). Never throws. */
@@ -130,7 +151,8 @@ export function createBasketCapability({ db, tables, failingCycles, chainId, log
     /**
      * At boot, after the tables' probe. `why`: the keeper's unmet conditions ([] = all met). Missing (or off): nothing,
      * ever, in this process, and no line (the tables' line is the one). Unknown: nothing now; update() writes once they
-     * are present. Never throws.
+     * are present. Present: the probe (both tables, the cycle's own column lists) has just answered, which is the evidence
+     * for this one write. Never throws.
      * @param {string[]} why
      */
     async boot(why) {
@@ -150,11 +172,14 @@ export function createBasketCapability({ db, tables, failingCycles, chainId, log
     /**
      * Every tick (the cycle's start, right after the basket step, the idle probe): a change is written at once, the
      * same value again (true only) at most once per CAPABILITY_REFRESH_MS. A failed write waits that long too.
-     * Never throws. @returns {Promise<boolean>} whether it wrote (tried to)
+     * [goal 158c §1] `true` (a change or a refresh) only on the evidence of a recent good basket read: without it nothing
+     * is written, and a stored `true` ages out by its stamp. Never throws. @returns {Promise<boolean>} whether it wrote
+     * (tried to)
      */
     async update() {
       if (stopping || !writable()) return false
       const { capable, because } = wanted()
+      if (capable && !evidence()) return false
       const since = lastAttemptMs === null ? Infinity : nowMs() - lastAttemptMs
       const change = capable !== stored
       const due = change ? !lastFailed || since >= CAPABILITY_REFRESH_MS : capable === true && since >= CAPABILITY_REFRESH_MS

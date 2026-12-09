@@ -20,6 +20,8 @@ const CAPABILITY_REFRESH_MS = 60_000
 const CAPABLE_FRESH_MS = 5 * 60_000
 const CAPABILITY_STOP_LIMIT_MS = 2_000
 const BASKET_READ_FAILING_CYCLES = 10
+// [goal 158c §1] the details' number for the clock rule (pinned to basket-wiring.js in basket-capability.test.mjs)
+const BASKET_READ_FAILING_MS = 5 * 60_000
 
 const T = 86_400
 const EXPORTS = [...BASKET_EXPORTS, "shutdown"]
@@ -138,24 +140,27 @@ describe("158b §3: the capability table, row by row, through the shipped keeper
     assert.ok(world.logs.some((l) => l.endsWith("baskets: basket_capable=false on chain 8453 (a column the keeper reads on the basket tables is not there (drift))")))
   })
 
-  test(`${BASKET_READ_FAILING_CYCLES} cycles in a row with a failed basket read: false, now, in the ${BASKET_READ_FAILING_CYCLES}th; true again after the next good read`, async () => {
+  // [goal 158c §1, audit A118b R2-1] CHANGED EXPECTATION: NO REFRESH AFTER THE FIRST FAILED READ (THE MOST RECENT READ
+  // MUST HAVE ANSWERED), AND THE FALSE COMES 5 MINUTES AFTER THE FIRST FAILED READ BY THE CLOCK (cycle 10 here), NOT AT
+  // THE 10TH FAILED CYCLE. Round 2 refreshed true four times while the reads failed and wrote false in cycle 9.
+  test(`basket reads failing in every cycle: no refresh from the first failure; false, now, when the run is ${BASKET_READ_FAILING_MS / 60_000} minutes old; true again after the next good read`, async () => {
     const { world, t0 } = await worldWith()
     const at = await cycles(world, 18, (k) => {
       if (k === 0) world.db.fail = http503
       if (k === 15) world.db.fail = () => null
     })
-    const failing = at[BASKET_READ_FAILING_CYCLES - 1]
+    // the first failed read is cycle 0's (asked at t0); the run is 5 minutes old in cycle 10
+    assert.equal(at[10] - at[0], BASKET_READ_FAILING_MS)
     assert.deepEqual(capWrites(world), [
       [true, iso(t0)],
-      [true, iso(t0 + 60_000)],
-      [true, iso(t0 + 120_000)],
-      [true, iso(t0 + 180_000)],
-      [true, iso(t0 + 240_000)],
-      [false, iso(failing)],
+      [false, iso(at[10])],
       [true, iso(at[15])],
       [true, iso(at[17])],
     ])
-    assert.ok(world.logs.some((l) => l.endsWith(`baskets: basket_capable=false on chain 8453 (the basket read failed in ${BASKET_READ_FAILING_CYCLES} cycles in a row)`)))
+    assert.ok(world.logs.some((l) => l.endsWith("baskets: basket_capable=false on chain 8453 (no basket read has answered for 5 minute(s))")))
+    // the alert still counts cycles: once, at the 10th failed cycle (cycle 9), before the 5 minutes
+    assert.equal(world.telegram.filter((m) => m.includes("Ops issue: basket-read-failing")).length, 1)
+    assert.ok(world.telegram.find((m) => m.includes("Ops issue: basket-read-failing")).includes(`has failed in ${BASKET_READ_FAILING_CYCLES} cycle(s) in a row (last: http, HTTP 503)`))
   })
 
   test("the write itself fails: logged (kind and HTTP status only), the keeper goes on, the next try a minute later", async () => {

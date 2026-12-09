@@ -10,8 +10,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, BASKET_READ_TIMEOUT_MS, LEG_HASHES_PER_REQUEST } from "./basket-db.js"
-import { BASKET_READ_FAILING_CYCLES, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
-import { BASKET_CHAINS_DEFAULT, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
+import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
+import { BASKET_CHAINS_DEFAULT, CAPABLE_EVIDENCE_MS, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
 import { emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
 
@@ -218,5 +218,38 @@ describe("[158b §5] the no-active-orders path and the one missing-tables boot l
     assert.ok(s.includes("at boot it is the only basket line (nothing is published, so nothing more is said)"))
     assert.ok(!s.includes("the basket tables are <state>"))
     assert.ok(CAPABILITY.includes('if (state === "missing" || state === "off") return\n'))
+  })
+})
+
+// [goal 158c §1, audit A118b R2-1] basket_capable on evidence, by the clock: the rows, lines and numbers § 11 gives are
+// the keeper's.
+describe("[158c §1] the capability by the clock, as § 11 says it", () => {
+  test("the table's rows and the numbers (2 minutes of evidence, 5 minutes of failed reads, a read a minute) are the code's", () => {
+    const s = section11()
+    assert.deepEqual([CAPABLE_EVIDENCE_MS, BASKET_READ_FAILING_MS, BASKET_READ_EVERY_MS], [2 * 60_000, 5 * 60_000, 60_000])
+    assert.ok(s.includes("at most once per 60 s, and only when the most recent basket read of this keeper answered and is at most 2 minutes old |"))
+    assert.ok(s.includes("| Basket reads failing for 5 minutes in a row (the clock, from the first failed read, whatever the number of cycles;"))
+    assert.ok(!s.includes("| State `drift`, or 10 cycles in a row with a failed basket read |"), "the 10 cycles no longer make basket_capable false")
+    assert.ok(s.includes("within 6 minutes on a busy chain and 7 on an idle one"))
+    assert.ok(CAPABILITY.includes("if (capable && !evidence()) return false"))
+    assert.ok(CAPABILITY.includes("if (failingMs >= BASKET_READ_FAILING_MS) return { capable: false"))
+  })
+
+  test("the lines named are the keeper's: the clock's false, the idle read's failure, the alert's 5 minutes", () => {
+    const s = section11()
+    assert.ok(s.includes("| `baskets: basket_capable=false on chain N (no basket read has answered for 5 minute(s))` |"))
+    assert.ok(CAPABILITY.includes("because: `no basket read has answered for ${Math.floor(failingMs / 60_000)} minute(s)`"))
+    assert.ok(s.includes("| `baskets: idle basket read FAILED (<kind>, HTTP <status>) -- basket_capable is not refreshed on it` |"))
+    assert.ok(WIRING.includes("log(`  baskets: idle basket read FAILED (${why}) -- basket_capable is not refreshed on it`)"))
+    assert.ok(s.includes("the alert then says `no basket read has answered for 5 minute(s)`"))
+    assert.ok(EXECUTOR.includes("`; no basket read has answered for ${Math.floor(forMs / 60_000)} minute(s)`"))
+  })
+
+  test("the idle chain's once-a-minute read is said, and the probe tick makes it", () => {
+    const s = section11()
+    assert.ok(s.includes("Its only request more than the ordinary idle cycle is the basket read. Between those cycles the 30 s probe\ntick makes the same basket read once a minute"))
+    const tick = EXECUTOR.slice(EXECUTOR.indexOf("async function runTick() {"), EXECUTOR.indexOf("const pausedCyclesBefore", EXECUTOR.indexOf("async function runTick() {")))
+    assert.ok(tick.includes("await basketProbeTick(probe.length === 0)"))
+    assert.ok(EXECUTOR.includes("basketStep.readDue(Date.now(), BASKET_READ_DUE_MS)"))
   })
 })

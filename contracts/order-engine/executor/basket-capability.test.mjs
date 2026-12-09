@@ -7,18 +7,24 @@
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
-import { BASKET_CHAINS_DEFAULT, CAPABILITY_REFRESH_MS, CAPABILITY_STOP_LIMIT_MS, CAPABLE_FRESH_MS, createBasketCapability, readBasketChains } from "./basket-capability.js"
-import { BASKET_READ_FAILING_CYCLES } from "./basket-wiring.js"
+import { BASKET_CHAINS_DEFAULT, CAPABILITY_REFRESH_MS, CAPABILITY_STOP_LIMIT_MS, CAPABLE_EVIDENCE_MS, CAPABLE_FRESH_MS, createBasketCapability, readBasketChains } from "./basket-capability.js"
+import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS } from "./basket-wiring.js"
 
 test("the constants are the details' numbers: refresh 60 s, fresh 5 min, shutdown 2 s, 10 failed cycles", () => {
   assert.deepEqual([CAPABILITY_REFRESH_MS, CAPABLE_FRESH_MS, CAPABILITY_STOP_LIMIT_MS, BASKET_READ_FAILING_CYCLES], [60_000, 300_000, 2_000, 10])
 })
 
+test("[158c §1] the constants are the details' numbers: evidence at most 120 s old, false after 5 min of failed reads, a read every 60 s", () => {
+  assert.deepEqual([CAPABLE_EVIDENCE_MS, BASKET_READ_FAILING_MS, BASKET_READ_EVERY_MS], [120_000, 300_000, 60_000])
+})
+
 describe("basket-capability.js on a hand-driven clock", () => {
+  // [goal 158c §1] `ev`: the basket reads' evidence. `auto` (the default): the most recent read answered just now, so the
+  // rows of round 2 below are tested as before; a test of the evidence itself sets `auto` false and the two fields.
   function rig({ state = "present", unmet = [], answer = () => ({ ok: true, rows: 1, reason: "published" }) } = {}) {
     const clock = { ms: Date.parse("2027-01-01T00:00:00.000Z") }
     const tables = { state }
-    const failing = { n: 0 }
+    const ev = { auto: true, lastRead: null, failingSince: null }
     const sent = []
     const lines = []
     const db = {
@@ -27,8 +33,15 @@ describe("basket-capability.js on a hand-driven clock", () => {
         return answer(capable)
       },
     }
-    const cap = createBasketCapability({ db, tables, failingCycles: () => failing.n, chainId: 8453, log: (l) => lines.push(l), nowMs: () => clock.ms })
-    return { cap, clock, tables, failing, sent, lines, boot: () => cap.boot(unmet) }
+    const reads = () => (ev.auto ? { lastRead: { at: clock.ms, ok: true }, failingSince: null } : { lastRead: ev.lastRead, failingSince: ev.failingSince })
+    const cap = createBasketCapability({ db, tables, reads, chainId: 8453, log: (l) => lines.push(l), nowMs: () => clock.ms })
+    /** [158c §1] reads failing from `ms` before now (the most recent one just now) */
+    const failingFor = (ms) => {
+      ev.auto = false
+      ev.lastRead = { at: clock.ms, ok: false }
+      ev.failingSince = clock.ms - ms
+    }
+    return { cap, clock, tables, ev, failingFor, sent, lines, boot: () => cap.boot(unmet) }
   }
 
   test("the refresh: the same true no sooner than 60 s after the last try; a change at once", async () => {
@@ -40,7 +53,9 @@ describe("basket-capability.js on a hand-driven clock", () => {
     }
     r.clock.ms += 1
     assert.equal(await r.cap.update(), true)
-    r.failing.n = BASKET_READ_FAILING_CYCLES
+    // [goal 158c §1] CHANGED EXPECTATION: THE CHANGE TO FALSE IS CAUSED BY 5 MINUTES OF FAILED READS (THE CLOCK), NO
+    // LONGER BY 10 FAILED CYCLES (the rule under test, a change written at once, is the same)
+    r.failingFor(BASKET_READ_FAILING_MS)
     r.clock.ms += 1
     assert.equal(await r.cap.update(), true, "a change is written at once")
     r.clock.ms += 120_000
@@ -97,6 +112,51 @@ describe("basket-capability.js on a hand-driven clock", () => {
     assert.equal(await m.cap.update(), false, "the boot saw the tables missing: this process never writes")
     await m.cap.stop()
     assert.deepEqual(m.sent, [])
+  })
+
+  test("[158c §1] true only on the evidence: the most recent read answered and is at most 120 s old; else nothing is written", async () => {
+    const r = rig()
+    await r.boot()
+    r.ev.auto = false
+    // a good read 120 s ago: still evidence (the refresh is due 60 s after the boot's write)
+    r.clock.ms += CAPABILITY_REFRESH_MS
+    r.ev.lastRead = { at: r.clock.ms - CAPABLE_EVIDENCE_MS, ok: true }
+    assert.equal(await r.cap.update(), true, "a good read 120 s old is evidence")
+    // one millisecond older: no refresh, ever, until a newer good read
+    r.clock.ms += CAPABILITY_REFRESH_MS
+    r.ev.lastRead = { at: r.clock.ms - CAPABLE_EVIDENCE_MS - 1, ok: true }
+    assert.equal(await r.cap.update(), false, "a good read older than 120 s is not evidence")
+    // the most recent read failed (a good one before it does not count): no refresh, minute after minute
+    r.ev.lastRead = { at: r.clock.ms, ok: false }
+    r.ev.failingSince = r.clock.ms
+    for (let k = 0; k < 4; k++) {
+      r.clock.ms += 60_000
+      assert.equal(await r.cap.update(), false, `minute ${k + 1} of failed reads: nothing written`)
+    }
+    // no read at all (a new process before its first read): nothing
+    r.ev.lastRead = null
+    r.ev.failingSince = null
+    assert.equal(await r.cap.update(), false)
+    assert.deepEqual(r.sent.map((s) => s.capable), [true, true])
+  })
+
+  test("[158c §1] false by the clock: reads failing for 5 minutes, whatever the cycles; at 4:59.999 nothing yet; true again on the first good read", async () => {
+    const r = rig()
+    await r.boot()
+    r.clock.ms += CAPABILITY_REFRESH_MS
+    r.failingFor(BASKET_READ_FAILING_MS - 1)
+    assert.equal(await r.cap.update(), false, "4:59.999 of failed reads: not false yet, and no refresh either")
+    r.clock.ms += 1
+    assert.equal(await r.cap.update(), true, "5:00: false at once")
+    assert.equal(r.sent.at(-1).capable, false)
+    assert.ok(r.lines.at(-1).endsWith("baskets: basket_capable=false on chain 8453 (no basket read has answered for 5 minute(s))"), r.lines.at(-1))
+    r.clock.ms += 600_000
+    assert.equal(await r.cap.update(), false, "false is not refreshed")
+    // the first good read: true at once (a change), the run over
+    r.ev.lastRead = { at: r.clock.ms, ok: true }
+    r.ev.failingSince = null
+    assert.equal(await r.cap.update(), true)
+    assert.deepEqual(r.sent.map((s) => s.capable), [true, false, true])
   })
 
   test("a writer that throws is a failed write (never thrown)", async () => {

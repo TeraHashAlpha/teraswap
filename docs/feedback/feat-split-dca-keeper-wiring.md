@@ -408,3 +408,54 @@ Tables in the evidence file under "Round 2".
    this line (given in the report). Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-wiring.
    NOT verified: CI on GitHub; the new column on any database; the readers' rule; shutdown under a real process
    manager's signal; the real idle timers; the A and M mutants; two processes at once (list in R2 §5).
+
+# Round 3 (goal 158c, after re-check A118b: blocked 0C/1H)
+
+Specification: `goals/158c-details.md` (BINDING, §1 to §3) and the A118b findings R2-1 and R2-3. Round 2 base for every
+failing-first proof: `40326008`. origin/main moved (PR #764): merged first, as its own signed commit `a250b6b5`.
+Not in this round, nothing changed: R2-2 (the stamp from the keeper's clock), database time-outs thrown out of the
+ordinary path, the runbook's 90-day sentence. Tables in the evidence file under "Round 3".
+
+## Checklist
+- [x] Commit 1. The ordinary signed merge of origin/main (PR #764), `a250b6b5`.
+- [ ] Commit 2. R2-1: `true` only on a basket read that answered and is at most 120 s old; a basket read at least once a
+      minute (the idle probe tick makes it when the last one is older than that); `false` at once after 5 minutes of
+      failed reads by the clock; the alert `basket-read-failing` at 10 cycles or 5 minutes, whichever first; runbook.
+- [ ] Commit 3. R2-3: the capability write not awaited in the cycle (tracked, never two in flight, its own 10 s limit,
+      logged when it settles; shutdown unchanged); ONE 15 s deadline for the basket step; `basket_deadline=1`; /health.
+- [ ] Commit 4. A throw out of the basket step counts as a failed read (the clock rule and the alert); the log line keeps
+      to the kind.
+- [ ] The tests of the goal through the shipped keeper (idle and busy timelines; the hung write with 8 s reads and 20
+      baskets); the five named mutants; requests per hour on an idle chain before and after.
+- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate); result; docs commit; push.
+
+## Decisions and findings, as they came
+- Commit 2 (R2-1). The evidence is the most recent basket read of this process (`basket-wiring.js` `noteRead`: the cycle's
+  read and the idle tick's read both record it); `basket-capability.js` refuses a `true` (first or refresh) unless that read
+  answered and is at most `CAPABLE_EVIDENCE_MS` = 120 s old; nothing is written then, the stamp ages out by itself.
+- The clock: `failingSince` is the time of the first failed read of the run (a cycle's or the idle tick's), cleared by the
+  first good one. `wanted()` is false once it is 5 minutes old, so the next update writes `false` at once (the idle probe
+  tick runs `update()` every 30 s, the busy cycle every cycle). The 10 cycles stay for the alert only; the alert also fires
+  at the 5 minutes (once per run): on an idle chain the clock comes first, its full cycles being 300 s apart.
+- The idle probe tick's read (`executor.js` `basketProbeTick`): only while the probe found no active order and the tables
+  are active; due when the last read is at least `BASKET_READ_EVERY_MS - POLL_INTERVAL_MS / 2` = 45 s old, so on the 30 s
+  ticks it reads every second tick (60 s apart, measured) and a late tick cannot stretch the gap to 90 s. It is
+  `basketStep.read()`: GET `baskets` (or the probe in `unknown`/`drift`), no journal, no leg row, no price, no decision;
+  never throws. A failed idle read extends the clock run but is not a cycle (`failingCycles` and `basket_read_errors`
+  unchanged), so the alert's 10 still counts cycles. S-4 unchanged: the probe block still makes no RPC call and no
+  executeCycle (idle-backoff.test.mjs anchors pass).
+- Edge case: a busy chain's cycle refreshes on the previous cycle's read before it reads itself (update at the cycle's
+  start). At minute 6:00 it wrote `true` on 5:30's good read, then read and failed; no `true` after that read. The
+  timeline test orders by the database's request order, not the fake instant, for that reason.
+- CHANGED EXPECTATIONS (capitals in the files): `basket-capability.test.mjs` (the refresh test drives the change by the
+  clock), `basket-capability-keeper.test.mjs` (false at the 5th minute, cycle 10, not the 10th failed cycle; no refresh
+  after the first failed read), `basket-read-failing.fixture.mjs` (S-2's assertion only: the false at bootAt + 300 s;
+  S-1 and S-3 unchanged). Runbook § 11: the two rows, the stale-stamp paragraph, two log lines, the alert row.
+- Measured through the shipped loop (`basket-tick.fixture.mjs`: main()'s own runTick and cadence cut from executor.js,
+  run by the shipped `createCycleLoop` on the fake clock): reads failing from minute 6, last readable as capable 9:59
+  (idle) and 10:59 (busy), false written at 11:00 on both, true again at 20:00 (the first good read). On `40326008` the
+  same test fails 3/3: idle readable to the end of the run (refresh every minute, 12 reads an hour), busy true written
+  four times while the reads failed.
+- Requests per hour, idle chain, 0 baskets, nothing failing (minute 5 to 65, same fixture on both trees): `40326008`
+  324 (GET baskets 12, PATCH basket_capable 60, GET orders 120, PATCH orders 120, GET circuit_breaker 12); this round
+  372 (GET baskets 60, the rest the same). No eth_call on either.

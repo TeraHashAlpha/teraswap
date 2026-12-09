@@ -522,15 +522,23 @@ it is also the columns' comment): a chain is capable when `basket_capable` is tr
 | Boot, tables present, any of those false | false, now (the reason in the boot line) |
 | Boot, tables missing | nothing (the columns are the same migration's) |
 | Boot, tables `unknown`; later a read answers and they are `present` | nothing at boot; evaluated and written then |
-| Every tick while capable (the cycle, and the 30 s idle probe), at most once per 60 s | true, now (a refresh) |
-| State `drift`, or 10 cycles in a row with a failed basket read | false, now, at once; true again after the next good read |
+| Every tick while capable (the cycle, and the 30 s idle probe), at most once per 60 s, and only when the most recent basket read of this keeper answered and is at most 2 minutes old | true, now (a refresh); with no such read, nothing (the stamp ages out by itself) |
+| State `drift` | false, now, at once; true again after the next good read |
+| Basket reads failing for 5 minutes in a row (the clock, from the first failed read, whatever the number of cycles; the same on a busy chain and on one with no active order) | false, now, at once; true again at the first good read |
 | Shutdown (SIGTERM, SIGINT: every pm2 stop and restart), before the process exits | false, now; 2 s at most, beside the running cycle's end (never delays it) |
 | The write itself fails | logged (kind and HTTP status only); the keeper goes on; tried again at most once a minute |
 
 A stale stamp (`basket_capable` true, `basket_capable_at` 5 minutes old or more) means that keeper is not refreshing: it
-stopped, crashed, cannot write to the database, or is a version without this wiring (a rollback). Nothing has to be done
-to the row: by the readers' rule the chain is already not capable. Look at that keeper (pm2 status and log); do not set
-the column by hand. The refresh costs one small PATCH a minute per chain.
+stopped, crashed, cannot write to the database, cannot read the basket tables, or is a version without this wiring (a
+rollback). Nothing has to be done to the row: by the readers' rule the chain is already not capable. Look at that keeper
+(pm2 status and log); do not set the column by hand. The refresh costs one small PATCH a minute per chain.
+
+The keeper says `true` only on evidence: a basket read of its own that answered at most 2 minutes before. A busy chain
+reads the baskets every cycle; a chain with no active order runs a full cycle only every 300 s, so its 30 s probe tick
+makes the same read once a minute (one GET of `baskets`, or the tables' probe while they are `unknown` or `drift`; no
+journal, no leg row, no price, no decision). So once the basket reads fail, the stamp is not refreshed again, and 5 minutes
+after the first failed read the keeper writes false: from the first failed read the chain stops being capable by the
+readers' rule within 6 minutes on a busy chain and 7 on an idle one (measured: 5 and 4).
 
 ### Stopping or rolling back a keeper while baskets are alive
 
@@ -598,7 +606,8 @@ own phase, never a rollback tool.
 | `baskets: journal or leg read FAILED (<kind>, HTTP <status>) -- ...` | The same, for the journal (`basket_ticks`) or the leg rows. |
 | `baskets: the tables' probe FAILED (<kind>, HTTP <status>) -- ...` | State `unknown` or `drift`: the probe asked at the start of the cycle failed. The same as a failed read. |
 | `baskets: the basket read answers again on chain N after K cycle(s) in a row that failed` | The run of failed reads is over (no alert says so). |
-| `baskets: basket_capable=false on chain N (the basket read failed in 10 cycles in a row)` | Written at the 10th failed cycle (the same cycle as the alert `basket-read-failing`). `basket_capable=true on chain N (...)` follows the next good read. |
+| `baskets: basket_capable=false on chain N (no basket read has answered for 5 minute(s))` | Written when the basket reads have failed for 5 minutes in a row, by the clock (the alert `basket-read-failing` comes at the 10th failed cycle or at these 5 minutes, whichever is first). `basket_capable=true on chain N (...)` follows the first good read. |
+| `baskets: idle basket read FAILED (<kind>, HTTP <status>) -- basket_capable is not refreshed on it` | A chain with no active order: the once-a-minute basket read of the probe tick failed (kinds as for `basket read FAILED`). It extends the run of failed reads (the 5 minutes) but is not a cycle (not in `basket_read_errors`, not one of the 10). |
 | `baskets: basket_capable=<value> NOT stored on chain N (<kind>, HTTP <status>) -- the stamp expires by itself` | A change or a refresh could not be written. Nothing else stops; the next try is a minute later. |
 | `baskets: basket_capable=false on chain N (the keeper is shutting down)` | The last line of a stop or a restart before `Shut down cleanly` (`-- NOT stored: ...` when the write did not answer in 2 s: the stamp then expires by itself). |
 | `Order <id>... Split DCA leg NOT run: <reason>` | The check before the lock refused a leg: not a pick of this cycle, its tick ended, `the pick has run already (dca_executed is X, the pick was made at Y)` (another process ran it), `the row is no longer active (...)`, `the row cannot be read again (...)`, or the tables are not there. The row is not locked. |
@@ -620,13 +629,15 @@ any), never "no baskets".
 | `picks` | leg picks given to the scan this cycle | picks stay above 0 while `executed` stays 0 |
 | `blocked` | baskets refused this cycle (nothing of them executes) | above 0 for several cycles: `stats.baskets.lastBlocked` |
 | `held` | rows kept out of the scan as legs this cycle (legs that are not a pick of this cycle) | |
-| `basket_read_errors` | failed basket or journal reads this cycle (the probe's included while the tables are `unknown` or `drift`) | above 0: the `FAILED` line names the kind; 10 cycles in a row is the alert `basket-read-failing` |
+| `basket_read_errors` | failed basket or journal reads this cycle (the probe's included while the tables are `unknown` or `drift`) | above 0: the `FAILED` line names the kind; 10 cycles in a row, or 5 minutes of failed reads, is the alert `basket-read-failing` |
 
 A chain with no active order (`No active orders`) still runs the basket step every cycle it runs (a full cycle every
 300 s while idle, `IDLE_POLL_INTERVAL_MS` in `idle-backoff.js`): its read, its failed-read count and alert, and its status work, so a basket whose legs have all
 finished becomes `completed` (or `expired`, past its end) on an idle chain too. It asks no price there, so it decides
 nothing (no leg is active to buy); the reference prices of a basket whose three legs are all locked wait for a cycle with
-an active order. Its only request more than the ordinary idle cycle is the basket read.
+an active order. Its only request more than the ordinary idle cycle is the basket read. Between those cycles the 30 s probe
+tick makes the same basket read once a minute, only to keep `basket_capable` on evidence (above): one GET a minute, no
+other basket work.
 
 The line has these six numbers while the tables are `present`, `unknown` or `drift`. With the tables missing the line ends at `read_errors` (exactly as in § 9).
 A failed basket read counts in `basket_read_errors`, never in `read_errors` (that is § 9's count of the order reads).
@@ -643,7 +654,7 @@ blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `r
 | Kind | Means | Do |
 |---|---|---|
 | `basket-blocked` | one basket has been refused in 3 ticks in a row (the ops cooldown applies) | The reason code is in the alert and in `lastBlocked`: one of the coordinator's fail-closed codes (`FAIL_CLOSED_REASONS` in `basket-coordinator.js`, e.g. `price_error`, `journal_unreadable`, `orders_mismatch`) or the wiring's (`WIRING_REASONS` in `basket-wiring.js`: `leg_hash_mismatch`, `pick_leg_complete`, `db_trouble_this_cycle`, `no_v3_executor`, `chain_not_listed`). None of its legs runs until it clears. |
-| `basket-read-failing` | the basket read failed in 10 cycles in a row, or a column the keeper reads is gone (state `drift`: at once). Once per run of failures; the ops cooldown applies | No basket is decided and no leg runs; ordinary orders go on. The alert names the last failure's kind and HTTP status. `column-drift`: the tables lack a column the keeper reads (compare migration `20261116120000` with production's columns, § 10). `timeout`, `transport`, `http` 5xx: the database. The run ends with the line `baskets: the basket read answers again ...`. |
+| `basket-read-failing` | the basket read failed in 10 cycles in a row, or no basket read has answered for 5 minutes (the clock: on a chain with no active order this comes first, its full cycles being 300 s apart; the alert then says `no basket read has answered for 5 minute(s)`), or a column the keeper reads is gone (state `drift`: at once). Once per run of failures, whichever comes first; the ops cooldown applies | No basket is decided and no leg runs; ordinary orders go on. The alert names the last failure's kind and HTTP status. `column-drift`: the tables lack a column the keeper reads (compare migration `20261116120000` with production's columns, § 10). `timeout`, `transport`, `http` 5xx: the database. The run ends with the line `baskets: the basket read answers again ...`. |
 | `basket-leg-without-pick` | a leg's row counts more fills than the journal has picks for it, after the journal was read again | Never held back. A leg ran outside a decision: stop the keeper (`pm2 stop`), keep the logs, open an incident. |
 | `🆕 New Split DCA basket` (Telegram, not an ops alert) | one message per new basket (its three legs are never announced as DCA orders) | |
 

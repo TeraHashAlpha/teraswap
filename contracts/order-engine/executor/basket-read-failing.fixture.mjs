@@ -29,6 +29,8 @@ import { BASKET_EXPORTS, basketWorld } from "./basket-cycle.fixture.mjs"
 // [goal 158b §2] the alert after 10 cycles in a row: the details' number (pinned to basket-wiring.js in basket-capability.test.mjs),
 // not an import, so this suite loads unchanged against an older tree (the failing-first proofs)
 const BASKET_READ_FAILING_CYCLES = 10
+// [goal 158c §1] basket_capable false after 5 minutes of failed reads (the clock): the details' number, as above
+const BASKET_READ_FAILING_MS = 5 * 60_000
 
 export const MAIN_COPY = new URL("./fixtures/executor.main-e3a45a74.js.txt", import.meta.url)
 export const START = Date.parse("2026-12-01T00:00:00.000Z")
@@ -288,12 +290,15 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
           assert.deepEqual(x.telegram.filter((m2) => !m2.includes(ALERT)), m.telegram, `cycle ${c}: the other Telegram messages`)
         }
         assert.deepEqual(world.db.tables.basket_ticks, [], "nothing was decided")
-        // [goal 158b §3] S-2 on the same paths: tables unknown, nothing is stored; otherwise exactly one false, written in
-        // the cycle of the alert (cycle c starts 30 s x c after the boot), and nothing true after it
+        // [goal 158b §3] S-2 on the same paths: tables unknown, nothing is stored; otherwise exactly one false, and nothing
+        // true after it (cycle c starts 30 s x c after the boot).
+        // [goal 158c §1, A118b R2-1] CHANGED EXPECTATION (S-2's assertion only; S-1 and S-3 above are unchanged): THE FALSE
+        // IS WRITTEN WHEN THE RUN OF FAILED READS IS 5 MINUTES OLD (CYCLE 10, THE FIRST FAILED READ BEING CYCLE 0's), NOT
+        // IN THE CYCLE OF THE ALERT (which still counts 10 cycles: cycle 9); column drift is still false at once (cycle 0)
         const writes = world.db.writes().filter((w) => w.table === "keeper_runtime_config" && w.body && "basket_capable" in w.body).map((w) => [w.body.basket_capable, w.body.basket_capable_at])
         if (state === "unknown") assert.deepEqual(writes, [], "tables unknown: basket_capable is not written")
         else {
-          const falseAt = new Date(bootAt + 30_000 * alertAt).toISOString()
+          const falseAt = new Date(bootAt + (kind === "42703" ? 0 : BASKET_READ_FAILING_MS)).toISOString()
           assert.deepEqual(writes.filter((w) => w[0] === false), [[false, falseAt]], `basket_capable writes: ${JSON.stringify(writes)}`)
           assert.deepEqual(writes.at(-1), [false, falseAt])
         }
