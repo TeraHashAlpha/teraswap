@@ -236,6 +236,28 @@ describe('an exception is refused when it does not fit the row', () => {
     expect(refusal(input(i => { exceptionOf(i, 'cbXRP', 'underlyingFeed').value = 'SOL / USD' }), 'cbXRP'))
       .toBe(`directory entry "${SVR_PATH}" is "XRP / USD" of base asset "XRP", not the "SOL / USD" feed of SOL`)
   })
+
+  // [goal 160b, A119 S-3] An EXISTING row's feedAsset is held to the underlyingFeed exception by the batch itself (selectBatch:
+  // "row feedAsset ... does not match"). A119's mutant M11 removed that check and every test stayed green (plan.ts still refused the
+  // row later). The existing row here is the replayed cbXRP row switched off again (enabled false, action none, no batch label).
+  it('underlyingFeed, EXISTING row (A119 S-3): a row whose feedAsset is not the exception\'s asset is refused, with that reason', () => {
+    const existing = (patch: (row: RegistrationRow) => void, mutate?: (i: ApplyInput) => void) => input(i => {
+      i.config = applyBatch(input()).next as RegistrationConfig
+      const row = rowOf(i.config, 'cbXRP') as RegistrationRow & { batch?: string }
+      Object.assign(row, { enabled: false, action: 'none' })
+      delete row.batch
+      patch(row)
+      mutate?.(i)
+    }, ['cbXRP'])
+    // Positive control: the existing row WITH its feedAsset "XRP" passes the check and is switched on again.
+    const ok = applyBatch(existing(() => {}))
+    expect(ok.report.map(r => [r.symbol, r.status, r.reasons])).toEqual([['cbXRP', 'enable', []]])
+    expect(rowOf(ok.next as RegistrationConfig, 'cbXRP').feedAsset).toBe('XRP')
+    // The check: no feedAsset, another asset, or a feedAsset with no underlyingFeed exception.
+    expect(refusal(existing(row => { delete row.feedAsset }), 'cbXRP')).toBe('row feedAsset undefined does not match the underlyingFeed exception (XRP)')
+    expect(refusal(existing(row => { row.feedAsset = 'CBXRP' }), 'cbXRP')).toBe('row feedAsset CBXRP does not match the underlyingFeed exception (XRP)')
+    expect(refusal(existing(() => {}, dropException('cbXRP', 'underlyingFeed')), 'cbXRP')).toBe('row feedAsset XRP does not match the underlyingFeed exception (undefined)')
+  })
 })
 
 describe('EVERY symbol: the feed is never an address the directory lists as an SVR (secondary) proxy', () => {
@@ -347,6 +369,32 @@ describe('the exceptions list itself', () => {
   it('an entry whose row does not show its effect fails the tool', () => {
     const i = input(x => { exceptions(x).push({ ...exceptionOf(x, 'VVV', 'category'), symbol: 'MORPHO', token: rowOf(x.config, 'MORPHO').token, value: 'high' }) })
     expect(applyBatch(i).report[0].reasons).toEqual(['exception category for MORPHO on chain 8453: the row does not use it (dead)'])
+  })
+
+  // [goal 160b, A119 S-4; runbook §9 "When the directory drops or renames a field an exception names"] A LATER batch on Base reads
+  // the live directory again. cbXRP's row is already enabled (the replayed config); the later batch names VVV only (its row taken
+  // out, so it would be created again). If the directory no longer has the named entry under that path with an SVR proxy and the
+  // row's feed as its Standard proxy, the exception reads as dead and the WHOLE batch is refused, naming it: nothing is written.
+  it('a later batch after the directory renames the entry, drops its SVR proxy or moves its Standard proxy: refused whole (fails closed)', () => {
+    const DEAD = 'exception standardProxyOfSvrEntry for cbXRP on chain 8453: the row does not use it (dead)'
+    const later = (mutate?: (i: ApplyInput) => void) => input(i => {
+      i.config = applyBatch(input()).next as RegistrationConfig
+      baseRows(i.config).splice(baseRows(i.config).findIndex(r => r.symbol === 'VVV'), 1)
+      mutate?.(i)
+    }, ['VVV'])
+    // Positive control: the directory as recorded; the later batch creates VVV and cbXRP's exception is alive.
+    const ok = applyBatch(later())
+    expect(ok.report.map(r => [r.symbol, r.status, r.reasons])).toEqual([['VVV', 'create', []]])
+    expect(ok.next).not.toBeNull()
+    // Each directory change: VVV is refused with the dead exception as its only reason, and no config is produced.
+    const deadOnly = (mutate: (i: ApplyInput) => void) => {
+      const { next, report } = applyBatch(later(mutate))
+      expect(next).toBeNull()
+      return report.map(r => [r.symbol, r.status, r.reasons])
+    }
+    expect(deadOnly(i => { entry(i, SVR_PATH).path = 'xrp-usd-shared-svr-3' })).toEqual([['VVV', 'refused', [DEAD]]])
+    expect(deadOnly(i => { delete entry(i, SVR_PATH).secondaryProxyAddress })).toEqual([['VVV', 'refused', [DEAD]]])
+    expect(deadOnly(i => { entry(i, SVR_PATH).proxyAddress = entry(i, 'vvv-usd').proxyAddress })).toEqual([['VVV', 'refused', [DEAD]]])
   })
 
   it('THE OLD KIND ensSecondaryProxy IS REFUSED AS UNKNOWN: in round 1\'s own form, and as any entry', () => {

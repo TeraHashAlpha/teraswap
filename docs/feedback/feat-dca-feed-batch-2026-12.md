@@ -2,9 +2,15 @@
 Goal 160 (owner decision 2026-12-09): register VVV, cbXRP and SOL in the Base OrderExecutorV3 `0x686b…60a0`, each as a named
 exception of the batch tool. Specification: `teraswap-architect-pack/goals/160-details.md` (BINDING). Branch off origin/main `6b48d036`.
 
-## READ FIRST: IN EFFECT AT DEPLOY, BEFORE THE ON-CHAIN EXECUTE (VVV, cbXRP, SOL)
-Runbook §9.c merges (deploys) before the queue, so the mirror is live for at least the delay (172 800 s) and up to the 7-day grace while
-the executor does not know the three tokens. In that window:
+## READ FIRST: IN EFFECT FROM THE MERGE'S DEPLOY (VVV, cbXRP; SOL LEFT THE BATCH IN ROUND 2)
+> **Round 2 corrections (goal 160b, after A119).** The struck text is round 1's, kept as written. (a) SOL left the batch (owner decision
+> 2026-12-09): "the three" below now means VVV and cbXRP, and nothing below applies to SOL. (b) Runbook §9.c now says queue, execute and
+> verify from the branch, THEN merge (A119 S-2). Items 1 to 4 therefore start at the merge, after the execute, and the window of the
+> next paragraph no longer opens. (c) Item 4 is corrected in place: cbXRP is now on the Standard proxy. (d) §1's sentence that the two
+> proxies of a Shared SVR entry answer the same is corrected there (A119 S-1).
+
+~~Runbook §9.c merges (deploys) before the queue, so the mirror is live for at least the delay (172 800 s) and up to the 7-day grace while
+the executor does not know the three tokens. In that window:~~ **[Round 2]** With the §9.c order, from the merge's deploy:
 1. **SWAP (v1 + v2): A SWAP TOUCHING ONE OF THE THREE IS HARD-BLOCKED AT ANY SIZE WHILE ITS FEED CANNOT BE READ OR VERIFIED** (read
    failure, round older than 129 600 s, description or decimals mismatch; `price-gate.ts:62-64`, `useChainlinkPrice.ts:131, 151`). Today it
    passes with the "No Chainlink oracle" warning below $10 000. The same as batch 2026-11 for its seven.
@@ -15,10 +21,19 @@ the executor does not know the three tokens. In that window:
 3. **DCA CREATION (v1 + v2): THE SAME FEED FAILURE BLOCKS CREATING A DCA WITH ONE OF THE THREE, AND DEFILLAMA MAY NOT SUBSTITUTE**
    (`DCAPanel.tsx:533-549`, `ui/v2/dca/use-dca-form.ts:186-190`). From the deploy a cbXRP DCA's SIGNED minimum is priced on XRP / USD
    (fair value x (1 - 300 bps) by default, `types.ts:63`); before, on DefiLlama's cbXRP price.
-4. **LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP AND SOL BECOME TRIGGER FEEDS, JUDGED BY THE CONTRACT WITH 300 s
+4. ~~**LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP AND SOL BECOME TRIGGER FEEDS, JUDGED BY THE CONTRACT WITH 300 s
    STALENESS** (`TeraSwapOrderExecutorV3.sol:133, 1121-1125`; no Base feed has an `oracleConfigs` entry, batch 2026-11) **SO ON THESE 24 h FEEDS
    AN ORDER FILLS ONLY WITHIN 5 MIN OF A ROUND, AND A cbXRP TRIGGER FIRES ON XRP'S PRICE.** VVV never becomes one (owner answer 2: an 18-decimal
-   feed is not a trigger, `price-feed.ts`). Not cured by the execute either (`tokenUsdFeeds` is not `oracleConfigs`).
+   feed is not a trigger, `price-feed.ts`). Not cured by the execute either (`tokenUsdFeeds` is not `oracleConfigs`).~~
+   **[Round 2] LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP BECOMES A TRIGGER FEED, JUDGED BY THE CONTRACT WITH
+   300 s STALENESS** (`TeraSwapOrderExecutorV3.sol:133, 1121-1125`; no Base feed has an `oracleConfigs` entry) **SO A cbXRP ORDER CAN FILL
+   ONLY WHILE THE LATEST XRP / USD ROUND IS AT MOST 300 s OLD, AND IT FIRES ON XRP'S PRICE.** Through the Standard proxy the row now holds,
+   a round counts from the moment it lands, so the window is 0 s to 300 s after each round. Round 1 did not say this: through its SVR
+   proxy a public round showed only after the aggregator's 30 s cutoff, so the window was 30 s to 300 s. The window is not once a day:
+   XRP / USD rounds also land on price deviation, not only on the 86 400 s heartbeat. Rounds 4099 and 4100 landed 1 861 s apart on
+   2026-12-09 (Round 2, evidence 1). VVV never becomes a trigger feed (owner answer 2: an 18-decimal feed is not a trigger,
+   `price-feed.ts`). SOL left the batch. The execute does not cure this either (`tokenUsdFeeds` is not `oracleConfigs`). It starts at the
+   merge.
 
 **Order of operations that removes the window (items 1 and 3):** after the Auditor's 0C/0H, queue the three FROM THIS BRANCH
 (`plan.ts --chain base` on the branch prints the calldata of evidence 2), wait the delay, execute, run `verify.ts --chain base` on the branch,
@@ -26,6 +41,8 @@ and only then merge; redeploy the keeper after the merge. The reverse window (ex
 already `onchain-feed` (it reads the chain), the trust class counts the three as untrusted until the file names them (`trust-class.ts:16-18`),
 and the keeper reads them through `tokenUsdFeeds` with no redeploy. Items 2 and 4 come with the mirror whatever the order: no code fix here.
 For item 2, pricing cbXRP's swaps on its own `CBXRP / USD` feed would be a separate change, and that feed's directory category is `high`.
+**[Round 2]** This order is now runbook §9.c (A119 S-2), and it applies to two tokens (VVV, cbXRP). `plan.ts --chain base` on the branch
+prints round 2's calldata (Round 2, evidence 2).
 
 ## Checklist
 - [x] Commit 1: premise check per token (details §1), this file (`4a011150`)
@@ -60,7 +77,12 @@ Neither has a plain (ENS-named, no secondary) entry on Base: every SOL / USD and
 different aggregators (SOL: `0x4315…3243` and `0x57B8…4AD9`, answers 0.23 % apart), told apart by `svrDisplayLabel`:
 `-shared-svr` is **"Compound SVR"** (the details file's two addresses are its `proxyAddress`), `-shared-svr-2` is **"Shared SVR"** and its
 `secondaryProxyAddress` carries the pair's canonical ENS name (`sol-usd`, `xrp-usd`). In each entry `proxyAddress` and
-`secondaryProxyAddress` read the same aggregator (same answer and `updatedAt` at the block above; only the phase in `roundId` differs).
+`secondaryProxyAddress` read the same aggregator ~~(same answer and `updatedAt` at the block above; only the phase in `roundId` differs)~~.
+**[Round 2 correction, A119 S-1: the two proxies do NOT always answer the same.]** They read one aggregator, Chainlink's DualAggregator.
+Through its SVR (secondary) proxy, a public round shows only after `s_cutoffTime` (30 s), and for those 30 s that proxy still answers the
+previous round. At the round-1 block both proxies showed one round only because the latest round was more than 30 s old. Measured in
+round 2: `0x9f0C…6D34` (SVR) answered round 4099 at age 1 866 s while `0x281F…2e3b` (Standard) answered round 4100 at age 5 s, at the
+same block (Round 2, evidence 1).
 Precedent: Base WETH (phase 0, registered on-chain) uses `0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70`, the `secondaryProxyAddress` of
 `eth-usd-shared-svr-2` with `secondaryProxyEns` "eth-usd". The tool's `isPlainProxy` (`batch-lib.ts:75-79`) refuses every one of these.
 
@@ -276,6 +298,8 @@ like VVV.
   can be the basis. A swap-side price for cbXRP from its own `CBXRP / USD` feed (category `high`) would be a separate owner decision.
 - **Concern (carried from batch 2026-11, unchanged):** a trigger feed is judged at 300 s staleness unless `oracleConfigs[feed]` is set.
   On the 24 h SOL and XRP feeds, a Limit / TP fills only within 5 min of a round. The fix is `setOracleConfig` (ADR-019), outside this runbook.
+  **[Round 2]** The XRP feed only (SOL left the batch). On the Standard proxy the window is 0 s to 300 s after each round, and rounds also
+  land on price deviation (READ FIRST item 4).
 - **Tighter for every symbol:** a directory feed whose decimals are not 8 now needs a `feedDecimals` exception (section 2). It affects no
   enabled row.
 - **Edge:** the dead-exception check reads the directory only for the batch's own chain. An `ensSecondaryProxy` entry for another chain is
@@ -355,7 +379,141 @@ Specification: `teraswap-architect-pack/goals/160b-details.md` (BINDING), re-rea
 - [x] Commit 2 (`b18ae322`): SOL out (row, exception, mirror entry); `ensSecondaryProxy` removed; `standardProxyOfSvrEntry` for cbXRP
       only; fixture re-recorded. Alone it fails the provenance tests (7, in `batch-provenance` and `plan.pipe`): the committed cbXRP
       row is round 1's until commit 3 replays the batch. Every other targeted test passed on it.
-- [x] Commit 3: batch re-run at 19:09:10Z (VVV byte-identical, cbXRP on the Standard proxy), keeper mirror, heartbeat checker back to
-      main's code; `plan.ts --chain base` at 19:12:10Z = 2 register, 0 BLOCKED, 14 unchanged
-- [ ] Commit 4: S-2, S-3, S-4; READ FIRST item 4 and the false "same answer" sentence corrected
+- [x] Commit 3 (`8fa63bdf`): batch re-run at 19:09:10Z (VVV byte-identical, cbXRP on the Standard proxy), keeper mirror, heartbeat
+      checker back to main's code; `plan.ts --chain base` at 19:12:10Z = 2 register, 0 BLOCKED, 14 unchanged
+- [x] Commit 4: S-2 (runbook §9.c), S-3 (test), S-4 (runbook paragraph + test), a runbook test; READ FIRST, item 4 and §1's
+      "same answer" sentence corrected in place (round 1's words struck, not deleted)
 - [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22, load gate), result here, docs-only commit, push
+
+## R2.1 How the tool reads the aggregator's SVR proxy (details item 2)
+The DualAggregator keeps its SVR proxy as `address internal immutable i_secondaryProxy` (`DualAggregator.sol:476`, set in the constructor
+at `:121`, compared with `msg.sender` at `:559`). Source and ABI come from Sourcify for `0xfa9ebD1FC381C5Babb495BB53664ae9B6665E4E4`; the
+verified ABI has 49 functions and none returns that value. So the tool reads the runtime code. solc writes an address immutable at each
+use as `PUSH32` (`0x7f`) of the address left-padded with 12 zero bytes. Scratch probe, before the tool was written: Sourcify's
+`immutableReferences` for `0xfa9e…E4E4` put AST id 1829, the only address-typed immutable, at byte 12702 after a `0x7f`, holding
+`0x9f0C…6D34`, the entry's `secondaryProxyAddress`. The same holds for `sol-usd-shared-svr-2`: its SVR proxy is at the same offset.
+
+The calls, on each of the two RPCs (`https://mainnet.base.org`, `https://base-rpc.publicnode.com`), in `readSvrAggregator` (`lib.ts`):
+1. `eth_call` `aggregator()` (selector `0x245a7bfc`, computed) on the row's proxy, the entry's `proxyAddress`;
+2. `eth_call` `aggregator()` on the entry's `secondaryProxyAddress`;
+3. `eth_getCode` of the aggregator from call 1, and its keccak256.
+
+`svrAggregatorProblems` (`batch-lib.ts`) refuses unless all of these hold: there are two readings and neither failed; the RPCs agree on
+both aggregators and on the code hash; the two proxies have ONE aggregator; the recorded code hashes to that hash;
+`pushWordCount(code, SVR proxy) === 1` (the positive control: the immutable is found where it must be); and
+`pushWordCount(code, row's proxy) === 0` (the check itself). `pushWordCount` walks the opcodes and skips PUSH data, so an address that
+only appears inside other data is never counted (unit test `never reads PUSH data or an odd nibble as an instruction`). The live tool
+run of 19:09:10Z passed this on both RPCs. The fixture holds the code (23 186 B) under its hash, so replays and tests read no network.
+The three calls read each RPC's latest block and are not pinned to one block. A proxy re-pointed between the calls shows up as a
+disagreement and is refused (fails closed).
+
+**"Any address the directory labels SVR"** is read as any entry's `secondaryProxyAddress`, on this chain's directory, for every symbol.
+The entry label (`svrDisplayLabel`) cannot be the test, because the owner chose the Standard proxy of an entry labelled "Shared SVR".
+The Compound SVR entry's Standard proxy is a different entry and a different aggregator (`0x440A…344e`). The tool takes only the named
+entry's proxy, and a test shows it never takes that other one.
+
+## R2.2 Evidence 1: cbXRP, the Standard proxy beside the old SVR proxy (both RPCs)
+Entry `xrp-usd-shared-svr-2` ("Shared SVR"): Standard `0x281F1D237Fa1382d96f7A4fd190500D182042e3b`, SVR `0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34`
+(both 42 chars, from the directory). Through each proxy, `aggregator()` returns `0xfa9ebD1FC381C5Babb495BB53664ae9B6665E4E4`, the
+directory's `contractAddress`. The aggregator's code is 23 186 B, and it holds the SVR proxy once as PUSH32 and the Standard proxy never.
+A round id is `phase × 2^64 + round`: phase 1 through the Standard proxy, phase 3 through the SVR proxy.
+
+| RPC, block (UTC) | Standard `0x281F…`: description, dec, answer, round, age | SVR `0x9f0C…`: round, age | lags |
+|---|---|---|---|
+| mainnet.base.org 68260296 (18:53:54) | "XRP / USD", 8, 0.81720734, 4099, 1 471 s | 4099, 1 471 s | none (round > 30 s old) |
+| publicnode 68260330 (18:54:01) | "XRP / USD", 8, 0.81720734, 4099, 1 478 s | 4099, 1 478 s | none |
+| publicnode 68262271 (19:00:29) | 0.81154834, **4100, 5 s** | **4099, 1 866 s** | **SVR proxy** |
+| mainnet.base.org 68262302 (19:00:36) | 0.81154834, **4100, 12 s** | **4099, 1 873 s** | **SVR proxy** |
+| publicnode 68262328 (19:00:41) | 0.81154834, **4100, 17 s** | **4099, 1 878 s** | **SVR proxy** |
+
+The first two rows are the probe; the last three come from a sampler run 18:55:00Z to 19:00:46Z, 68 samples with 3 lag samples for XRP.
+Some block-pinned reads on mainnet.base.org answered "Requested resource not found" for a block just produced. Those samples were logged
+and skipped after viem's single transport retry (`retryCount: 1`). The sampler ended before the SVR proxy showed round 4100: catching up at 30 s is what the source says
+(`:541`, `:562`) and what A119 measured, not observed here. The fixture recording at 19:02:53Z (blocks 68262985 and 68262987) read the
+Standard proxy at "XRP / USD", 8, 0.81154834, `updatedAt` 1796842824 (149 s), equal on both RPCs, with both aggregator readings as
+above (code keccak256 `0x0bd5ed50207fee3f79b1d307bbfe81265729ebf159b7affe17dd29a591e83f48`, PUSH32 SVR 1 / Standard 0, recomputed with the
+tool's `pushWordCount`). The batch run (19:09:10Z) read age 170 s and `plan.ts` (19:12:10Z) read 0.80053220 at 375 s. Rounds 4099 and
+4100 landed 1 861 s apart.
+
+## R2.3 Evidence 2: `plan.ts --chain base` (19:12:10Z, exit 0) and cbXRP's queue call
+```
+== Base (8453) executor 0x686b4f812291F4De238E59ED00BA6dD6129e60a0 admin 0x9A387f681a7674F10d255f5b2651EBc4c672C73C (EOA, no external timelock) delay 172800s grace 604800s ==
+USDC     replace  0x7e86…2bc6B -> same   unchanged (skipped)
+AERO COMP EURC MORPHO USDT VIRTUAL YFI ZRO cbBTC cbETH AAVE LINK USDS   register, current == target   unchanged (skipped)
+VVV      register (unregistered) -> 0xaABc55Ca55D70B034e4daA2551A224239890282F   plan
+cbXRP    register (unregistered) -> 0x281F1D237Fa1382d96f7A4fd190500D182042e3b   plan
+summary: 2 register, 0 replace, 0 BLOCKED, 14 unchanged (skipped)
+```
+(The 13 unchanged register rows are condensed onto one line here. The full table, with every current and target feed, is in
+`plan.base.stderr.txt` in the scratchpad.) cbXRP's `queue.data` (266 chars) was decoded with viem against a signature read from the
+contract source text (`queueTokenUsdFeed(address,address,uint8,uint256)`, selector `0x05a1ce8a`). It is independent of `lib.ts`'s ABI:
+- token `0xcb585250f852C6c6bf90434AB21A00f02833a4af`, feed `0x281F1D237Fa1382d96f7A4fd190500D182042e3b`, tokenDecimals 6, maxStaleness
+  90000. All equal the config row, computed; there are no trailing bytes.
+- `to` equals the Base V3 row of `docs/DEPLOYMENTS.md`, `from` equals the admin `plan.ts` read, and `value` is 0.
+- The decoded feed is the entry's `proxyAddress` (true), not its `secondaryProxyAddress` (false). Round 1's feed (read from 8e4fa86d by
+  git) appears nowhere in the call.
+- Negative control: the same call checked against VVV's row mismatches on token, feed and tokenDecimals.
+
+## R2.4 Evidence 3: the config, computed (not by eye)
+Against 8e4fa86d (round 1):
+```
+chain 8453 row CHANGED cbXRP feed: "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34" -> "0x281F1D237Fa1382d96f7A4fd190500D182042e3b"
+chain 8453 row REMOVED SOL feed 0x975043adBb80fc32276CbF9Bbcfd4A601a12462D
+exception REMOVED 8453/cbXRP/ensSecondaryProxy value "xrp-usd"
+exception REMOVED 8453/SOL/ensSecondaryProxy value "sol-usd"
+exception ADDED 8453/cbXRP/standardProxyOfSvrEntry value "xrp-usd-shared-svr-2"
+top-level keys other than chains/exceptions identical: true | chain meta identical: true
+```
+Against origin/main 79ed6657:
+```
+chain 8453 row ADDED VVV feed 0xaABc55Ca55D70B034e4daA2551A224239890282F
+chain 8453 row ADDED cbXRP feed 0x281F1D237Fa1382d96f7A4fd190500D182042e3b
+exception ADDED 8453/VVV/category value "new"
+exception ADDED 8453/VVV/feedDecimals value 18
+exception ADDED 8453/cbXRP/underlyingFeed value "XRP / USD"
+exception ADDED 8453/cbXRP/standardProxyOfSvrEntry value "xrp-usd-shared-svr-2"
+top-level keys other than chains/exceptions identical: true | chain meta identical: true
+```
+VVV's row is byte-identical to 8e4fa86d's (computed). cbXRP's row differs only in `feed`. The order of kept rows is unchanged. The
+keeper mirror lines are generated from the rows and match them (computed). Round 1's cbXRP feed is not in the mirror, and neither is
+SOL's entry. `scripts/chainlink-heartbeats/lib.ts` and `src/lib/chains/price-age-agreement.test.ts` are byte-identical to origin/main again.
+
+## R2.5 Evidence 4: the REAL tool, refusing (live, public RPCs, a scratch worktree at `8fa63bdf`)
+The config was the fixture's `config.before.json`, and the 2026-12 fixture was moved aside in that worktree. With the fixture present
+and no 2026-12 row, the tool stops first, exit 2: `REFUSING (base): SENTINEL: batch provenance: fixture batch-2026-12: no row of chain 8453 carries batch 2026-12`.
+- **List empty (19:20:25Z), exit 1, nothing on stdout:** VVV `REFUSED: directory category "new" is not low or medium; directory feed
+  decimals 18 is not 8 (a feedDecimals exception is needed)`. cbXRP `REFUSED: the directory has no "cbXRP / USD" feed on this chain`.
+  Then `batch: at least one symbol was refused; no config produced (all or nothing)`.
+- **The old kind (19:20:35Z), round 1's own cbXRP entry read from 8e4fa86d by git, exit 1, nothing on stdout:** both symbols are refused
+  with `exception 4 (cbXRP ensSecondaryProxy): kind must be one of category, underlyingFeed, feedDecimals, standardProxyOfSvrEntry`.
+  cbXRP is also refused with `"XRP / USD": 0 plain proxies among 2 directory entries (need exactly 1; SVR and secondary proxies never qualify)`.
+
+## R2.6 Tests first (each against 8e4fa86d, in a scratch worktree)
+| Change | Test | Result on 8e4fa86d |
+|---|---|---|
+| Commit 2: new kind, old kind removed, SOL out | `batch-exceptions.test.ts` (rewritten), `chainlink-feeds.test.ts`, `price-feed.test.ts` | 39 of 93 fail. The 16 `batch-exceptions` tests that pass check things no change touched: 12 list shapes (bad date, extra key, two tokens for one symbol, ...), the empty and absent list (already as strict), a wrong token, and one fixture-only read of the named entry |
+| Commit 3: heartbeat checker back to main | `lib.test.ts` "a feed the directory lists only as an entry's SVR (secondary) proxy is ... unpublished" | With 8e4fa86d's `lib.ts` and round 2's config and slice, exactly this test fails (1 of 10). With 8e4fa86d's config as well, 4 fail |
+| Commit 3: keeper mirror | `price-sources.test.mjs` drift guard | 8e4fa86d's mirror against round 2's config: 2 fail, `token key set drifted` |
+| Commit 4: S-3 | `batch-exceptions.test.ts` "underlyingFeed, EXISTING row (A119 S-3)" | Fails on 8e4fa86d's `batch-lib.ts`. On the branch's code with M11 (`batch-lib.ts:306`, the check, deleted) exactly this test fails, and the other 147 of `scripts/dca-feeds/` pass, which is A119's finding |
+| Commit 4: S-4 | `batch-exceptions.test.ts` "a later batch after the directory renames the entry ..." | Fails on 8e4fa86d's `batch-lib.ts` |
+| Commit 4: S-2, S-4 runbook | `runbook.test.ts` (4 tests; S-4's refusal text comes from the code) | All 4 fail on 8e4fa86d's runbook |
+
+## R2.7 Findings (round 2)
+### Edge case
+- Through the Standard proxy, a round transmitted only by the SVR (auction) path shows from the NEXT block: in its own block the
+  Standard proxy answers the previous round (`DualAggregator.sol:569-573`, Sourcify source of `0xfa9e…E4E4`). That is one block, against 30 s the other way.
+- `s_cutoffTime` is storage, not code (`setCutoffTime`, `:489`). The 30 s figure is a measurement (A119), not a constant. It no longer
+  matters for cbXRP, but it still does for WETH (below).
+- Commit 2 alone fails the provenance tests, by design of A79 S-3 (its row is round 1's until commit 3 replays the batch). The PR is
+  meant to be squash-merged, so the merged state is commit 3 or later.
+### Interpretations (recorded, since the goal could be read another way)
+- Details item 3 asks for the heartbeat checker's EXPECTATION to change. The checker's code was also restored to main's, because its
+  only round-1 addition matched an SVR proxy, and that now contradicts the every-symbol rule. A test pins that an SVR-only feed is unpublished.
+- READ FIRST item 4 ("the trigger window") was corrected in both its subject (cbXRP only) and its window (0 s to 300 s on the Standard
+  proxy, against round 1's unstated 30 s to 300 s), and its start (the merge, in the §9.c order).
+### For the owner (changed nothing)
+- **Base WETH is registered on its SVR proxy.** Its config row (phase 0, `action: "none"`) has feed `0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70`.
+  The live directory lists that address only as the `secondaryProxyAddress` of `eth-usd-shared-svr-2` ("Shared SVR", Standard proxy
+  `0x50015f8b17fb2C290Dde41fDc246ed0dcEE93a8b`), computed. The aggregator `0x05c8…7bB0` holds it once as its SVR proxy (probe, both RPCs).
+  The same 30 s rule applies to it (A119 S-1). The goal names it as on its SVR proxy since phase 1; the config row says phase 0. Nothing
+  here proposes or makes a change to it. The every-symbol SVR rule applies only to rows the batch tool builds, and WETH is not one.

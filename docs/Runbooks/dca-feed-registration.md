@@ -132,15 +132,40 @@ for its label produces it byte for byte: `scripts/dca-feeds/__fixtures__/batch-<
 calling `batch.ts`'s own reads (`fetchDirectory`, `readFeedReading`, `readTokenDecimals`, and for a `standardProxyOfSvrEntry` row
 `readSvrAggregator`, whose aggregator code goes into `live.base.json` under `codes`), and the committed rows equal their replay.
 
+**When the directory drops or renames a field an exception names (A119 S-4).** A later batch on that chain reads the live directory again
+and re-checks every exception of the chain (`deadExceptionProblems`). A `standardProxyOfSvrEntry` exception names a directory entry by its
+`path`; if the entry is gone or renamed, no longer lists an SVR proxy, or no longer has the row's feed as its `proxyAddress`, the exception
+reads as dead and the tool refuses the WHOLE batch, every symbol with the reason
+`exception standardProxyOfSvrEntry for SYMBOL on chain N: the row does not use it (dead)`; nothing is written (it fails closed). The
+on-chain registration and `plan.ts` / `verify.ts` are unaffected: their replay reads the directory recorded with the batch. Do not edit the
+exception or the row by hand to get past it (A79 S-3). The owner reads the entry and decides, in the next batch's PR, with a reason the
+Auditor reads: a new path for the same proxies replaces the exception's `value`; a changed Standard proxy is a feed replacement (`plan.ts`
+shows `replace`, its own queue and delay); a pair that now has a plain proxy drops the exception and moves the row to that proxy (also a
+replace). The other kinds name row fields (`tier`, `decimals`, `description` / `feedAsset`), not directory fields.
+
 **b. Same PR, copied from the config and never typed:** the keeper mirror `contracts/order-engine/executor/price-sources.js` (its drift guard
 fails until it equals the enabled rows), the batch pin in `src/lib/chains/chainlink-feeds.test.ts`, and `BASE_SIGNABLE` in
-`src/lib/order-engine/price-feed.test.ts`. A row on a directory `secondaryProxyAddress` also needs its directory entry in the heartbeat slice
-`scripts/chainlink-heartbeats/__fixtures__/directory-2026-12-04.json`. A token with a preferred-direct feed (Base cbETH) is registered like any row but stays out of the
+`src/lib/order-engine/price-feed.test.ts`. Each new row's directory entry also goes into the heartbeat slice
+`scripts/chainlink-heartbeats/__fixtures__/directory-2026-12-04.json`; the heartbeat check matches a feed by its `proxyAddress` (or, for
+the one listed exception, its aggregator), never as an entry's SVR proxy. A token with a preferred-direct feed (Base cbETH) is registered like any row but stays out of the
 swap-side terminal map. Run `scripts/agent-verify.sh --codeql --keeper`.
 
-**c. Draft PR + Auditor (0C/0H) before merge.** The §7 mirror takes effect at DEPLOY, before the execute: from then an unreadable or stale
-feed hard-blocks swaps and DCA creation for that token, and the token becomes a Limit/TP trigger feed. The keeper reads its new entries only
-after it is redeployed (owner terminal).
+**c. Draft PR + Auditor (0C/0H), then queue, execute and verify FROM THE BRANCH, THEN merge (A119 S-2, goal 160b).** In this order:
+1. the Auditor's 0C/0H on the Draft PR;
+2. §1 `plan.ts` and §2 queue, run on the PR's branch (its config holds the batch rows, main's does not);
+3. §3 wait the delay, then §4 execute;
+4. §5 `verify.ts` on the branch: `PASS` for every batch row;
+5. THEN merge (it deploys), and redeploy the keeper (owner terminal);
+6. §6 product check.
 
-**d. Then §1–§6 for that chain.** `plan.ts` must show exactly the batch as `register` with status `plan`, zero `BLOCKED`, and every earlier
-row `unchanged (skipped)`; its last stderr line is the summary. `verify.ts` covers the batch rows after the execute.
+Why: the §7 mirror (`chainlink-feeds.ts`) and the keeper mirror (`price-sources.js`) take effect at the merge's deploy, not at the execute.
+Merged first, they are live for the 172 800 s delay at least, and up to the 7-day grace, while the executor does not know the tokens: from
+the deploy an unreadable or stale feed hard-blocks swaps and DCA creation for each token, and a token on an 8-decimal feed becomes a
+Limit/TP trigger feed; an action that then expires or is cancelled leaves main describing a registration that never happened. Executed
+first, the reverse window (registered, not merged) changes nothing users see: the DCA tier reads the chain, the trust class counts the tokens
+as untrusted until the file names them, and the keeper reads `tokenUsdFeeds` with no redeploy (batch 2026-12 FEEDBACK, READ FIRST). If the
+execute fails or the action expires, the PR is not merged and main has nothing to revert (§8).
+
+**d. What `plan.ts` and `verify.ts` must show (on the branch, step c).** `plan.ts` must show exactly the batch as `register` with status
+`plan`, zero `BLOCKED`, and every earlier row `unchanged (skipped)`; its last stderr line is the summary. `verify.ts` covers the batch rows
+after the execute.
