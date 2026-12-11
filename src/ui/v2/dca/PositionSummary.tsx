@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useOrderExecutions, type FillRow } from '@/hooks/useOrderExecutions'
-import { isPortfolioSupportedChain } from '@/lib/portfolio-chains'
+import { usePairPrices } from '@/lib/portfolio-prices-client'
 import { computePositionPnl, computePositionStats, type PositionPnl, type PositionStats } from '@/lib/dca/position-stats'
 import { fmtPct, fmtToken, fmtUsd } from '@/lib/format'
 import { statRange } from './positions-model'
@@ -23,8 +23,8 @@ export interface PositionStatsArgs {
 }
 
 /**
- * [B7] v1 DCAPositionStats' data path, unchanged: the fills (the parent's, else v1's `useOrderExecutions`), `computePositionStats`, one
- * `/api/portfolio/prices` read for the pair when something was filled on a portfolio-priced chain, `computePositionPnl`. The P&L is the
+ * [B7] v1 DCAPositionStats' data path, unchanged: the fills (the parent's, else v1's `useOrderExecutions`), `computePositionStats`, the
+ * pair's prices from the shared read (`usePairPrices`) when something was filled on a portfolio-priced chain, `computePositionPnl`. The P&L is the
  * lib's number — the UI computes nothing of its own (owner rule). Returned for the render and for the equality test.
  */
 export function usePositionStats(a: PositionStatsArgs): { stats: PositionStats; pnl: PositionPnl | null } {
@@ -35,25 +35,7 @@ export function usePositionStats(a: PositionStatsArgs): { stats: PositionStats; 
     [rows, a.dcaTotal, a.tokenInDecimals, a.tokenOutDecimals],
   )
 
-  const [prices, setPrices] = useState<{ in: number | null; out: number | null }>({ in: null, out: null })
-  const { tokenIn, tokenOut, chainId } = a
-  useEffect(() => {
-    if (stats.fillsExecuted === 0 || !tokenIn || !tokenOut || !isPortfolioSupportedChain(chainId)) return
-    let cancelled = false
-    fetch(`/api/portfolio/prices?tokens=${tokenIn},${tokenOut}&chainId=${chainId}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (cancelled || !j?.prices) return
-        setPrices({ in: j.prices[tokenIn.toLowerCase()] ?? null, out: j.prices[tokenOut.toLowerCase()] ?? null })
-      })
-      .catch(() => {
-        /* best-effort, as v1: no P&L is fine, the realized stats still render */
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [stats.fillsExecuted, tokenIn, tokenOut, chainId])
-
+  const prices = usePairPrices(a.chainId, a.tokenIn, a.tokenOut, stats.fillsExecuted)
   const pnl = useMemo(() => computePositionPnl(stats, { priceIn: prices.in, priceOut: prices.out }), [stats, prices])
   return { stats, pnl }
 }
