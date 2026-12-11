@@ -28,6 +28,15 @@
 // starts { last: null, entry: null }: it has no previous price, its variation counts as 0, and when no leg has one
 // the ties give tick 0's first chunk to leg 0, which is what that mode relies on.
 //
+// The peg (goal 162 A, owner decision 2026-12-11, spec §4a): `peg` is what the stable leg should be worth in USD when that
+// is not 1 (EURC: one euro). The band is tested against it; every other rule and the state keep the price in USD. With no
+// peg the division is by 1, which is exact, so every vector replays bit for bit.
+//
+// A stopped leg (goal 162 C, owner decision 2026-12-11, spec §4): `stopped: true` on a leg says its order can no longer
+// run (the coordinator reads that from the order row at every decision). It is not eligible, its reason is `stopped`, and
+// it leaves the calendar: M and the done count are the other legs'. Its state goes on as any leg's, so a leg that comes
+// back is an ordinary leg again. With no stopped leg nothing changes: every vector replays bit for bit.
+//
 // Invalid input throws (TypeError: wrong type or shape; RangeError: a value out of range). A throw means "decide
 // nothing, execute nothing", never a default.
 
@@ -56,11 +65,12 @@ export const IDLE_REASONS = Object.freeze({
 })
 
 /** Why one leg did or did not buy at a tick (`perLeg[i].reason`). The first match wins, in this order: picked (at
- *  least one chunk); complete (done = n); no_price; band (the stable leg, out of band); rule9 (protected and still
+ *  least one chunk); stopped (its order can no longer run: goal 162 C); complete (done = n); no_price; band (the stable leg, out of band); rule9 (protected and still
  *  blocking); cooldown (eligible, first in the rule 4 order, sent to the back of the line by rule 5 and not picked);
  *  not_due (eligible and not picked for any other reason: nothing was due, or the chunks due went to legs ahead). */
 export const LEG_REASONS = Object.freeze({
   PICKED: "picked",
+  STOPPED: "stopped",
   COMPLETE: "complete",
   NO_PRICE: "no_price",
   BAND: "band",
@@ -224,10 +234,13 @@ function readParams(params) {
 function readLegs(legs, tick) {
   return arrayOf("legs", legs, LEGS, "", (leg, i) => {
     if (leg === null || typeof leg !== "object") fail(TypeError, `legs[${i}] must be an object`)
-    const { n, done, last, entry } = leg
+    const { n, done, last, entry, stopped = false } = leg
     integerIn(`legs[${i}].n`, n, 1, MAX_CYCLES)
     integerIn(`legs[${i}].done`, done, 0, MAX_CYCLES)
     if (done > n) fail(RangeError, `legs[${i}].done is ${done}, above n ${n}`)
+    if (typeof stopped !== "boolean") fail(TypeError, `legs[${i}].stopped must be true, false or absent, got ${show(stopped)}`)
+    // Stopped means chunks left and an order that cannot run them: a complete leg is complete, whatever its order says.
+    if (stopped && done === n) fail(RangeError, `legs[${i}] is complete and stopped; a stopped leg has chunks left`)
     priceOrNull(`legs[${i}].last`, last)
     priceOrNull(`legs[${i}].entry`, entry)
     // `last` alone is the reference (or a leg that has not had a price at a tick yet). `entry` alone cannot happen:
@@ -238,7 +251,7 @@ function readLegs(legs, tick) {
     if (entry !== null && tick === 0) {
       fail(RangeError, `legs[${i}].entry must be null at tick 0: the reference goes in last, and entry is the leg's first tick with a price`)
     }
-    return { n, done, last, entry }
+    return { n, done, last, entry, stopped }
   })
 }
 
@@ -258,6 +271,13 @@ function readBandAdd(bandAdd, stableLeg) {
   return bandAdd
 }
 
+/** The peg's price in USD, or null when there is none (undefined or null: the stable leg's peg is the dollar). */
+function readPeg(peg) {
+  if (peg === undefined || peg === null) return null
+  positiveFinite("peg", peg)
+  return peg
+}
+
 /**
  * Decide one tick of one basket (spec §4, §4a). Never mutates its input.
  *
@@ -266,11 +286,12 @@ function readBandAdd(bandAdd, stableLeg) {
  *   N; rule 9 mode and threshold (0.25 = 25%); the stable leg and its band (required with a stable leg), or null
  * @param {number} input.tick t, 0 … N + 2; tick 0 is the first tick that may buy (one cycle after creation in the
  *   default mode, at creation in "buy the first one now" mode)
- * @param {Array<{ n: number, done: number, last: number|null, entry: number|null }>} input.legs
+ * @param {Array<{ n: number, done: number, last: number|null, entry: number|null, stopped?: boolean }>} input.legs
  *   n = the order's dcaTotal; done = chunks EXECUTED (order row); last = the leg's previous price: the REFERENCE
  *   recorded at creation until the leg has had a price at a tick, then its decision price at its previous tick with a
  *   price; null = no previous price at all (no reference); entry = rule 9's base, the leg's decision price at its
- *   first TICK with a price; null before that, so always null at tick 0. The reference never sets entry
+ *   first TICK with a price; null before that, so always null at tick 0. The reference never sets entry;
+ *   stopped = true: chunks left and an order that can no longer run them (absent or false: an ordinary leg)
  * @param {0|1|2|null} input.cooldown the leg PICKED for the first chunk of the previous tick, whether or not that
  *   chunk executed (null if that tick picked nothing, or was missed)
  * @param {Array<number|null>} input.prices the decision price per leg; null = no usable price. A volatile leg: its
@@ -278,10 +299,12 @@ function readBandAdd(bandAdd, stableLeg) {
  *   that feed is within its maxStaleness, with bandAdd = the feed's deviation threshold; otherwise the quorum price,
  *   with bandAdd = 0
  * @param {number} [input.bandAdd] the other half of that pair; required with a stable leg (spec §4a)
+ * @param {number|null} [input.peg] what the stable leg is pegged to, in USD (spec §4a); absent = 1. Used by the band test
+ *   only: |price ÷ peg − 1| + bandAdd > band is out of band
  * @returns {{
  *   picks: Array<{ leg: number, kind: "select"|"catchup", slot: 1|2 }>,
  *   idleReason: string|null,
- *   perLeg: Array<{ variation: number|null, protected: boolean, inBand: boolean|null, reason: string }>,
+ *   perLeg: Array<{ variation: number|null, protected: boolean, inBand: boolean|null, reason: string, peg?: number }>,
  *   next: { legs: Array<{ n: number, done: number, last: number|null, entry: number|null }>, cooldown: number|null },
  * }} picks in decision order; slot 1 = the leg's first chunk of the tick (first slot), 2 = its second (+ T ÷ 2);
  *   idleReason (one of IDLE_REASONS) only when nothing was picked.
@@ -289,19 +312,21 @@ function readBandAdd(bandAdd, stableLeg) {
  *   variation = price ÷ last − 1, unrounded (null: no price, or no previous price, where the leg ranks as 0);
  *   protected = price ≤ entry × (1 − threshold), false without a price, reported in the soft window too, where it
  *   no longer blocks; inBand = the stable leg's band verdict (null for the other legs and when it has no price);
- *   reason = one of LEG_REASONS.
+ *   reason = one of LEG_REASONS; peg = the peg the band was tested against, on the stable leg's entry and only when
+ *   one was given.
  *   next.legs keeps n and done as given (done comes from the orders) and updates last and entry; next.cooldown is
  *   the first PICKED leg (picks[0].leg), null when nothing was picked
  */
 export function decideTick(input) {
   if (input === null || typeof input !== "object") fail(TypeError, "decideTick needs an object")
-  const { params, tick, legs, cooldown, prices, bandAdd } = input
+  const { params, tick, legs, cooldown, prices, bandAdd, peg: givenPeg } = input
   const { cycles: N, mode, threshold, stableLeg: s, band } = readParams(params)
   integerIn("tick", tick, 0, N + GRACE_TICKS - 1)
   const state = readLegs(legs, tick)
   if (cooldown !== null) integerIn("cooldown", cooldown, 0, LEGS - 1)
   const px = readPrices(prices)
   const add = readBandAdd(bandAdd, s)
+  const peg = readPeg(givenPeg)
 
   // §4.1-4.4: price, variation, protection, eligibility. A leg's first tick with a price sets its entry before the
   // protection check. The variation is against `last`: the reference at the leg's first tick, null (ranked as 0)
@@ -318,8 +343,9 @@ export function decideTick(input) {
   })
   const isProtected = state.map((_, i) => usable[i] && px[i] <= entry[i] * (1 - threshold))
   const softWindow = mode === "soft" && tick >= N - kSoft(N)
-  const outOfBand = s !== null && usable[s] && Math.abs(px[s] - 1) + add > band
+  const outOfBand = s !== null && usable[s] && Math.abs(px[s] / (peg ?? 1) - 1) + add > band
   const whyNot = (i) => {
+    if (state[i].stopped) return LEG_REASONS.STOPPED
     if (state[i].done >= state[i].n) return IDLE_REASONS.COMPLETE
     if (!usable[i]) return IDLE_REASONS.NO_PRICE
     if (outOfBand && i === s) return IDLE_REASONS.BAND
@@ -328,9 +354,10 @@ export function decideTick(input) {
   }
   const eligible = LEG_INDEXES.filter((i) => whyNot(i) === null)
 
-  // §4.5: the calendar counts executed chunks.
-  const total = state.reduce((sum, leg) => sum + leg.n, 0)
-  const executed = state.reduce((sum, leg) => sum + leg.done, 0)
+  // §4.5: the calendar counts executed chunks, over the legs that are not stopped.
+  const live = state.filter((leg) => !leg.stopped)
+  const total = live.reduce((sum, leg) => sum + leg.n, 0)
+  const executed = live.reduce((sum, leg) => sum + leg.done, 0)
   const dueTotal = tick >= N - 1 ? total : Math.min(total, Math.ceil((total * (tick + 1)) / N - 1e-9))
   const due = dueTotal - executed
 
@@ -370,7 +397,7 @@ export function decideTick(input) {
     if (due <= 0) {
       idleReason = executed < total ? IDLE_REASONS.CALENDAR : IDLE_REASONS.COMPLETE
     } else {
-      const reasons = LEG_INDEXES.filter((i) => state[i].done < state[i].n).map(whyNot)
+      const reasons = LEG_INDEXES.filter((i) => !state[i].stopped && state[i].done < state[i].n).map(whyNot)
       idleReason =
         reasons.length === 0
           ? IDLE_REASONS.COMPLETE
@@ -379,7 +406,7 @@ export function decideTick(input) {
     }
   }
 
-  // Why each leg did or did not buy (LEG_REASONS). whyNot's four codes are the same strings in both tables.
+  // Why each leg did or did not buy (LEG_REASONS). whyNot's codes other than `stopped` are the same strings in both tables.
   const reasonOf = (i) => {
     if (taken[i] > 0) return LEG_REASONS.PICKED
     return whyNot(i) ?? (i === displaced ? LEG_REASONS.COOLDOWN : LEG_REASONS.NOT_DUE)
@@ -397,6 +424,7 @@ export function decideTick(input) {
       protected: isProtected[i],
       inBand: i === s && usable[i] ? !outOfBand : null,
       reason: reasonOf(i),
+      ...(i === s && peg !== null ? { peg } : {}),
     })),
     next: {
       // §4.9: last = this tick's price for every leg that had one; done is the caller's to refresh from the orders.

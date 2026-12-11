@@ -6,7 +6,7 @@
 
 ## 1. Product, in the user's words
 
-"Pick three tokens and a split. Each cycle we buy the one that did worst since the previous cycle: the one that fell most or, when all rose, the one that rose least. At the end, the split is exactly the one you chose."
+"Pick three tokens and a split. Each cycle we buy the one that did worst since the previous cycle: the one that fell most or, when all rose, the one that rose least. At the end, the split is the one you chose, unless a token can no longer be bought."
 
 Copy rules (binding): the split you ask for is fulfilled; about one purchase per cycle; protections. Never "buys at the best time", never "cheaper", never a risk-profile name for a split. History is never a promise.
 
@@ -16,8 +16,8 @@ Copy rules (binding): the split you ask for is fulfilled; about one purchase per
 |---|---|
 | Chain | Base (8453) |
 | Token sold | USDC |
-| Legs | exactly 3, different, each registered in `tokenUsdFeeds` on the Base executor (read on-chain 2026-11-13): WETH, cbBTC, VIRTUAL, COMP, and one stable leg at most, USDT or DAI. Read from the executor feed registry, never a typed list |
-| Stable leg | owner decision 2026-11-13: phase 1 must offer one (a user may want only ETH, cbBTC and a stable). Peg band of §4a applies |
+| Legs | exactly 3, different, each registered in `tokenUsdFeeds` on the Base executor (read on-chain 2026-11-13): WETH, cbBTC, VIRTUAL, COMP, and one stable leg at most: USDT, DAI, USDS or EURC (owner, 2026-12-11). Read from the executor feed registry, never a typed list |
+| Stable leg | owner decision 2026-11-13: phase 1 must offer one (a user may want only ETH, cbBTC and a stable). Peg band of §4a applies; EURC is pegged to the euro and its band is tested against EUR/USD |
 | Token list copy | the interface says plainly which tokens are available today, and: "New tokens are added every month." (owner, 2026-11-13) |
 | Splits | 25-25-50, 40-40-20, 33-33-33, 30-30-40 (shown as numbers) |
 | Cadence `T` | daily, every 3 days, weekly |
@@ -26,7 +26,7 @@ Copy rules (binding): the split you ask for is fulfilled; about one purchase per
 | Rule 9 | per leg, threshold 25% by default, user-configurable; soft mode by default; rigid mode behind a warning with real numbers |
 | Fee | 0.1% per purchase, charged by the contract as today |
 
-Out of phase 1: EURC (euro peg, the band is defined against 1 USD), AERO and other tokens with no registered feed, Arbitrum, mainnet.
+Out of phase 1: AERO and other tokens with no registered feed, Arbitrum, mainnet.
 
 ## 3. The three signed orders
 
@@ -53,16 +53,16 @@ State per leg: `done_i` (chunks executed, from the order row), `last_i` (decisio
 
 At tick `t`:
 
-1. **Price `P_i`**: the ADR-024 resolved price of the leg (Chainlink no older than 600 s, else the quorum). No usable price: the leg is out of this tick ("no price").
+1. **Price `P_i`**: the ADR-024 resolved price of the leg (Chainlink, else the quorum). For a basket decision each source's quote may be up to 3 600 s old (owner, 2026-12-11; one constant, `BASKET_DECISION_MAX_AGE_SEC`): the decision only chooses which leg buys. The purchase itself is priced and floored by the ordinary path at execution time, whose own limit (600 s by default) does not change. No usable price: the leg is out of this tick ("no price").
 2. **Variation** `v_i = P_i ÷ last_i − 1`. At the first tick `last_i` is the reference price. Only a leg with no previous price at all has `v_i = 0`.
 3. **Protected (rule 9)**: `P_i ≤ entry_i × (1 − threshold)`. In soft mode protection stops blocking when `t ≥ N − k_soft` and in grace cycles; in rigid mode it always blocks. `k_soft = max(1, ceil(N ÷ 4))`, no cap (analyst v3.2, 855 428 positions per candidate: 0 incomplete positions; the earlier fixed 10 never blocked a basket of 10 cycles or fewer, and any cap at 10 left long baskets incomplete). One exported function; the interface shows the order's K.
-4. **Eligible**: not complete (`done_i < n_i`), has a price, not blocked by rule 9, and for the stable leg inside the band (§4a).
-5. **Due**: `due_total = M` if `t ≥ N − 1`, else `min(M, ceil(M × (t + 1) ÷ N))`, with `M = Σ n_i`; `due = due_total − Σ done_i`.
+4. **Eligible**: not complete (`done_i < n_i`), not stopped (S-2 below), has a price, not blocked by rule 9, and for the stable leg inside the band (§4a).
+5. **Due**: `due_total = M` if `t ≥ N − 1`, else `min(M, ceil(M × (t + 1) ÷ N))`, with `M = Σ n_i`; `due = due_total − Σ done_i`. Both sums are over the legs that are not stopped (owner, 2026-12-11).
 6. **First chunk (rule 4)**: the eligible leg with the lowest `v_i` (signed minimum); tie: the leg furthest behind its own count (`(n_i − done_i) ÷ n_i`, highest first). **Rule 5**: if that leg is `cooldown` and another leg is eligible, `cooldown` goes to the back of the line.
 7. **Catch-up**: while fewer than `due` chunks are picked, add the eligible leg furthest behind its own count (tie: lowest `v_i`), never more than 2 chunks of one leg in the tick and never beyond `n_i`.
 8. **Execution**: each leg's first chunk of the tick is submitted in the first slot; a second chunk of the same leg in the `+ T ÷ 2` slot (the contract refuses it earlier).
 9. After the tick: `cooldown` = the leg picked for the first chunk (none if nothing was picked); `last_i = P_i` for every leg that had a price.
-10. A tick with no purchase records why, in this priority: calendar (nothing due), all complete, no price, rule 9, rule 5.
+10. A tick with no purchase records why, in this priority: calendar (nothing due), all complete (every leg complete or stopped), no price, rule 9, rule 5.
 
 **Rules for the wiring (from the audit of the selection module, 2026-11-16).**
 - Decide each (basket, tick) exactly once and store the decision and the next state before sending anything; the second slot executes the stored decision and never decides again.
@@ -70,7 +70,7 @@ At tick `t`:
 - Do not decide tick `t + 1` while tick `t` still has unresolved transactions.
 - `last_i`, `entry_i` and `cooldown` are derived from the journal rows, `done_i` from the order rows; no second mutable copy. Decision prices are stored as double precision, never rounded.
 - The selection module itself returns each leg's variation, protected flag and reason; the wiring journals those values and never recomputes them.
-- Stable leg: its decision price and `bandAdd` come as a pair (own feed within `maxStaleness` with the feed's deviation threshold added, else the quorum price with nothing added).
+- Stable leg: its decision price and `bandAdd` come as a pair (own feed within `maxStaleness` with the feed's deviation threshold added, else the quorum price with nothing added); a leg with a peg feed brings its peg too (§4a).
 - Known edges, both harmless and reported: a price exactly on the band edge may count as out of band; a price exactly on the rule 9 threshold, to the last digit, may count as not protected.
 - A basket needs a minimum capital so that no leg's amount is zero.
 
@@ -87,10 +87,10 @@ At tick `t`:
 - The journal stores, per leg, the decision price (double precision), its source, `bandAdd`, and the selection module's per-leg output exactly as returned ("paused" is reason `rule9`; a null variation means no previous price, not 0).
 - Fail closed: a missing or unreadable basket row, a leg order that does not match the basket (token, `n`, owner, chain), or an error thrown by the selection module means nothing executes for that basket in that poll, with a recorded reason. It never falls back to the ordinary DCA path.
 - `'now'` mode delivers the user's token first only if leg 0 has a price at tick 0 and, when it is the stable leg, is inside its band: the API refuses to create such a basket otherwise. The API also enforces a minimum protection threshold above 0 and a minimum capital.
-- Status: `completed` when every leg is complete; `expired` after the last grace tick.
+- Status: `completed` when every leg is complete; `expired` after the last grace tick (a basket with a stopped leg stays `active` until then and is never `completed`).
 - Added after the audit of 2026-11-16 (blocked, 0C/3H), binding:
   - **The clock is read again after every wait and before the journal write.** A tick or a reference row is written only if that second reading is still before the deadline; `decided_at` is that reading; a pick is returned only if its tick is still the current one. A read that straddles the deadline ends as a missed tick.
-  - **A leg must be executable.** If a leg with chunks left is not `active` or `executing`, or its signed `expiry` has passed, the whole basket is refused for that poll (no decision, no pick, a reason). A cancelled, expired or failed leg is never returned as executable.
+  - **A leg must be executable (S-2); a stopped leg does not block the others (owner, 2026-12-11).** A leg with chunks left whose order is `cancelled`, `expired` or `failed` is STOPPED: never picked, never returned as executable, out of the calendar (step 5), and the other two legs go on. It is read from the order rows at every decision and never stored: a leg whose order is active again is bought again. The whole basket is still refused for that poll (no decision, no pick, a reason) when a leg's status is outside the schema's list, is `executed` with chunks left, or its signed `expiry` has come while its row says `active` or `executing`.
   - **The coordinator is told its chain.** It refuses, before any read or write, a basket whose `chain_id` is not the keeper's, and passes the chain to the price resolver.
   - **Every injected call has a time limit**, stated in the coordinator's contract and enforced by the wiring; a call that does not answer in time is a price or store error with a reason, never a silent stall of the keeper loop.
   - The reference row is refused when first sight is earlier than `t0` by more than a small clock skew. The wiring's clock never steps back.
@@ -100,7 +100,9 @@ A chunk that was picked and did not execute (no route, floor, revert, infra) sta
 
 ### 4a. Peg band (stable leg only)
 
-Band 1% by default; the user may widen it up to 10% without a warning; above 10% one warning, read from `results/v31/aviso_banda.csv` (three wording rules, D = 2 137 days); if the user refuses, the basket is not created (server error, not only interface). The stable's own USD feed is accepted up to its `maxStaleness`; the leg is out of band when `|p − 1| + feed deviation threshold > band`; otherwise the quorum price decides; no price, the leg skips the tick. USDT/USD and DAI/USD on Base: deviation threshold 0.3%, heartbeat 86 400 s, `maxStaleness` 90 000 s, the same as USDC/USD (analyst v3.2, confirmed against the directory and on-chain); the code reads them from the feed config, never a typed constant. The token sold never pauses. An out-of-band tick records "band" as the reason, after "no price" and before rule 9.
+Band 1% by default; the user may widen it up to 10% without a warning; above 10% one warning, read from `results/v31/aviso_banda.csv` (three wording rules, D = 2 137 days); if the user refuses, the basket is not created (server error, not only interface). The stable's own USD feed is accepted up to its `maxStaleness`; the leg is out of band when `|p ÷ peg − 1| + deviation > band`, where `deviation` is the feed's own deviation threshold and `peg` is 1 for a dollar stable; otherwise the quorum price decides (no deviation of its own added); no price, the leg skips the tick. USDT/USD and DAI/USD on Base: deviation threshold 0.3%, heartbeat 86 400 s, `maxStaleness` 90 000 s, the same as USDC/USD (analyst v3.2, confirmed against the directory and on-chain); the code reads them from the feed config, never a typed constant. USDS/USD: 0.5%, EURC/USD: 0.3%, each with the same heartbeat and `maxStaleness` (directory and on-chain, 2026-12-11). The token sold never pauses. An out-of-band tick records "band" as the reason, after "no price" and before rule 9.
+
+**The peg (owner, 2026-12-11).** USDT, DAI and USDS are pegged to the dollar, EURC to the euro. EURC's `peg` is the price of the Chainlink EUR/USD feed on Base (deviation threshold 0.1%, heartbeat 3 600 s), accepted up to 7 200 s old (its heartbeat + 3 600 s); its deviation threshold is added to the leg's own in the band test. No usable peg price, for any reason: the leg has no price this tick, and it is never tested against 1. Variation, rule 9 and every stored price stay in USD; the journal's entry for the leg carries the `peg` it was tested against.
 
 **Reference and acceptance.** The rules above are `engine_discrete.run_discrete` with `L = 2`, `rule = 'hamilton'` and `k_soft = max(1, ceil(N ÷ 4))`. The implementation is a pure module with no I/O. Its test suite replays test vectors exported from the Python engine (the 4 splits × 3 cadences, one strong-fall scenario, one no-price scenario, one rigid-mode scenario, one stable-out-of-band scenario, one restart mid-basket) and must match pick for pick. In soft mode the vectors must show deviation 0.00 pp on completed baskets; rigid-mode vectors show unbought chunks and are asserted as such, not as failures. Until this suite is green in the repo, the sentence "the split you ask for is fulfilled" does not appear in the product.
 
@@ -130,7 +132,7 @@ No visitor data beyond what the orders already hold. Row-level security as for `
 ## 8. Later (specified, not built in phase 1)
 
 - **More tokens, monthly batch (owner, 2026-11-13)**: the repo keeps a list of candidates (weekly job, read-only); once a month the owner chooses, a PR enables the rows and an Auditor reads it, and the owner sends the two admin transactions per token from `docs/Runbooks/dca-feed-registration.md` (queue, 48 h, execute within 7 days). A registered token appears as a possible leg by itself, because the leg list is read from the executor. Batch 1 (Base, owner 2026-11-13): MORPHO, AAVE, LINK, USDS, AERO, cbETH, ZRO, YFI. wstETH cannot be registered today: Chainlink has only WSTETH / ETH on Base and the executor needs a USD feed.
-- **EURC** as a leg: needs a band defined against EUR/USD.
+- **EURC** as a leg: no longer later work, a stable leg of phase 1 since 2026-12-11 (§2, §4a).
 - **Arbitrum.**
 
 ## 9. Interface (v1 and v2 together)

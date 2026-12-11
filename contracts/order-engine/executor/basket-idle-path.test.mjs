@@ -63,7 +63,9 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
     assert.equal(world.db.tables.baskets[0].status, "completed")
     assert.deepEqual(world.db.tables.basket_ticks, [], "nothing decided")
     assert.deepEqual(rpc, rpcControl, "the same RPC as the chain without the basket: no price was asked")
-    assert.match(world.lastLine("scan "), / baskets=1 decided=0 picks=0 blocked=0 held=0 basket_read_errors=0$/)
+    // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
+    // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT), BETWEEN `held` AND `basket_read_errors`; HERE AND BELOW.
+    assert.match(world.lastLine("scan "), / baskets=1 decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=0$/)
   })
 
   test("past its end with legs that did not finish (expired rows): the basket is expired in that cycle", async () => {
@@ -125,7 +127,7 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
         per[name][c] = {
           requests: w.db.requests.slice(mark.req).map((r) => `${r.method} ${r.table}${r.search}`),
           rpc: rpc[name].slice(mark.rpc),
-          logs: w.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ basket_read_errors=\d+$/, "")),
+          logs: w.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/, "")),
           telegram: w.telegram.slice(mark.tg).map((m) => m.replace(/^Time: .*$/m, "Time: (wall clock)")),
         }
       }
@@ -146,7 +148,7 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
         assert.deepEqual(w.logs, m.logs, `cycle ${c}: lines (the scan line up to its basket tail)`)
         assert.deepEqual(w.telegram, m.telegram, `cycle ${c}: alerts`)
       }
-      assert.match(runs.present.lastLine("scan "), / baskets=0 decided=0 picks=0 blocked=0 held=0 basket_read_errors=0$/)
+      assert.match(runs.present.lastLine("scan "), / baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=0$/)
     }
   })
 
@@ -154,7 +156,7 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
     const { world } = await idleWorld()
     world.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
     for (let c = 0; c < 10; c++) await world.cycle()
-    assert.match(world.lastLine("scan "), / baskets=0\? decided=0 picks=0 blocked=0 held=0 basket_read_errors=1$/)
+    assert.match(world.lastLine("scan "), / baskets=0\? decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=1$/)
     assert.equal(world.telegram.filter((t) => t.includes("Ops issue: basket-read-failing")).length, 1)
   })
 })

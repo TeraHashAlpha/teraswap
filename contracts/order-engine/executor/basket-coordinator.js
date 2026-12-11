@@ -30,7 +30,8 @@
 //   In flight        no decision while a transaction of this basket is in flight, and a leg in flight is not offered.
 //   Journal          per leg the decision price as a double, its source, the stable leg's bandAdd, and the module's
 //                    perLeg, picks and next exactly as returned.
-//   Stable pair      the stable leg's price and bandAdd come together from resolvePrice (SPEC §4a) or not at all.
+//   Stable pair      the stable leg's price and bandAdd come together from resolvePrice (SPEC §4a) or not at all; a
+//                    pegged one (EURC, goal 162 A) brings its peg too, which the module stores in the leg's perLeg entry.
 //   Fail closed      a missing or unreadable basket row, a leg order that does not match the basket, an unreadable
 //                    journal, a price that cannot be read, an error thrown by the selection module, a failed write:
 //                    nothing executes for this basket in this poll, and the result says why. It never falls back to
@@ -43,9 +44,15 @@
 //                    write (a pick is returned only while its tick is still the current one). Readings within one
 //                    call never go back; one that does refuses the call. A read that straddles a deadline ends as a
 //                    missed tick, for a tick and for the reference row alike.
-//   Leg (S-2)        a leg with chunks left whose order is not 'active' or 'executing', or whose signed expiry has
-//                    come, refuses the whole basket for the poll: no decision, no pick, a reason. Checked at every
-//                    reading of the clock.
+//   Leg (S-2)        a leg with chunks left must be able to execute, or be STOPPED (next line); anything else refuses the
+//                    whole basket for the poll: no decision, no pick, a reason. Checked at every reading of the clock.
+//   Stopped (162 C)  owner, 2026-12-11: a leg with chunks left whose order is 'cancelled', 'expired' or 'failed' no longer
+//                    blocks the other two. It is never picked, a pick stored before it stopped is never returned, and it
+//                    leaves the calendar (decideTick `stopped`). Read from the order rows at every decision and never
+//                    stored as a state: active again, the leg is live again. Still a refusal: a status outside the
+//                    schema's list, 'executed' with chunks left, a signed expiry that has come while the row says active
+//                    or executing. With every leg complete or stopped a tick needs no price: it is idle, `complete`. The
+//                    basket's status rules do not change: such a basket ends 'expired' after its last grace tick.
 //   Chain (S-3)      deps.chainId is the keeper's chain and is required. A basket of another chain is refused before
 //                    anything is read or written, and every price request carries the chain.
 //   Time limits (S-4) every injected call has one (CALL_TIME_LIMITS_MS). The wiring enforces it; a call it timed out
@@ -110,6 +117,7 @@ export const COORDINATOR_REASONS = Object.freeze({
   TICK_IDLE: "tick_idle",
   SLOT_NOT_REACHED: "slot_not_reached",
   PICKS_EXECUTED: "picks_executed",
+  LEG_STOPPED: "leg_stopped",
 })
 const R = COORDINATOR_REASONS
 
@@ -162,6 +170,14 @@ export const REFERENCE_CLOCK_SKEW_S = 60
 
 /** `orders.status` with which a leg that still has chunks to buy may be decided on and executed (S-2). */
 export const EXECUTABLE_LEG_STATUSES = Object.freeze(["active", "executing"])
+/**
+ * [goal 162 C] `orders.status` of a STOPPED leg, when it still has chunks to buy: its order can no longer run. No write of
+ * the keeper or the API takes an order out of one of these on purpose, but the coordinator does not rely on that: it
+ * reads the row at every decision.
+ */
+export const STOPPED_LEG_STATUSES = Object.freeze(["cancelled", "expired", "failed"])
+/** Is this leg stopped: chunks left (`done` < `n`) and one of STOPPED_LEG_STATUSES. */
+export const isStoppedLeg = ({ status, done, n }) => done < n && STOPPED_LEG_STATUSES.includes(status)
 /** Every `orders.status` the schema allows (schema.sql CHECK). Only these are echoed in a detail. */
 const ORDER_STATUSES = Object.freeze(["active", "executing", "executed", "cancelled", "expired", "failed"])
 
@@ -340,7 +356,7 @@ function readBasket(row) {
  * router, routerDataHash, nonce, condition, targetPrice, priceFeed). Nor is `order_hash` recomputed from the signed
  * fields: the hash is taken from the row as given, so the API must compute it on the server (finding S-5, an API goal).
  * The row's own `expiry` column is not read either; the signed one is.
- * @returns {Array<{ id: string, done: number, status: string, expiry: number }>} by leg index
+ * @returns {Array<{ id: string, done: number, status: string, expiry: number, stopped: boolean }>} by leg index
  */
 function readOrders(basket, rows) {
   const bad = (what) => refuse(R.ORDERS_MISMATCH, what)
@@ -373,7 +389,8 @@ function readOrders(basket, rows) {
     if (uintOf(signed.dcaTotal) !== leg.n) no("order_data.dcaTotal")
     // The signed expiry (uint256, kept as text): read only to refuse a leg whose expiry has come (S-2).
     const expiry = uintOf(signed.expiry) ?? bad(`leg ${i}: order_data.expiry is not a unix time`)
-    return { id: row.id, done: row.dca_executed, status: row.status, expiry }
+    const stopped = isStoppedLeg({ status: row.status, done: row.dca_executed, n: leg.n })
+    return { id: row.id, done: row.dca_executed, status: row.status, expiry, stopped }
   })
   if (new Set(orders.map((order) => order.id)).size !== 3) bad("two order rows with the same id")
   return orders
@@ -382,13 +399,14 @@ function readOrders(basket, rows) {
 /**
  * S-2: a leg that still has chunks to buy must be able to execute: its order 'active' (or 'executing', a transaction
  * in flight) and its signed expiry not yet come. Otherwise the whole basket is refused for this poll: no decision, no
- * pick, a reason. A complete leg is not looked at: whatever its status, it has nothing left to execute.
+ * pick, a reason. Two kinds of leg are not looked at: a complete one (whatever its status, it has nothing left to
+ * execute) and a stopped one (goal 162 C: it is out of the basket's decisions, so its expiry says nothing either).
  * "Come" is `now >= expiry`: a transaction sent in the expiry second is mined after it, and the contract refuses
  * `block.timestamp > expiry`.
  */
 function checkLegsExecutable(basket, orders, now) {
   orders.forEach((order, i) => {
-    if (order.done >= basket.legs[i].n) return
+    if (order.done >= basket.legs[i].n || order.stopped) return
     if (!EXECUTABLE_LEG_STATUSES.includes(order.status)) {
       const status = ORDER_STATUSES.includes(order.status) ? `'${order.status}'` : "in a status this keeper does not know"
       refuse(R.LEG_NOT_EXECUTABLE, `leg ${i} has chunks left and its order is ${status}`)
@@ -483,7 +501,7 @@ async function readJournal(basket, db) {
 
 // ------------------------------------------------------------------------------------------------ prices
 /**
- * The decision price of each leg, with its source, and the stable leg's bandAdd. A leg with no usable price is
+ * The decision price of each leg, with its source, and the stable leg's bandAdd and peg. A leg with no usable price is
  * { price: null }; that is a normal answer ("no price", the leg is out of this tick). A resolver that throws, or
  * returns anything else, is not: nothing is decided in this poll.
  */
@@ -500,6 +518,7 @@ async function resolvePrices(basket, resolvePrice, chainId) {
   const prices = []
   const sources = []
   let bandAdd = null
+  let peg = null
   answers.forEach((answer, i) => {
     if (answer === null || (isObject(answer) && answer.price === null)) {
       prices[i] = null
@@ -514,11 +533,16 @@ async function resolvePrices(basket, resolvePrice, chainId) {
         bad(`leg ${i}: the stable leg's price came without its bandAdd`)
       }
       bandAdd = answer.bandAdd
+      // [goal 162 A] No `peg` key: the leg's peg is the dollar. A peg that is there and is no price is never read as 1.
+      if (answer.peg !== undefined) {
+        if (!isPrice(answer.peg)) bad(`leg ${i}: the stable leg's peg is not a positive finite number`)
+        peg = answer.peg
+      }
     }
     prices[i] = answer.price
     sources[i] = answer.source
   })
-  return { prices, sources, bandAdd }
+  return { prices, sources, bandAdd, peg }
 }
 
 function journalRow(basket, tick, now, { prices, sources, bandAdd }, decision) {
@@ -560,6 +584,7 @@ async function writeTick(basket, row, db) {
  *   entry     the first TICK row with a price for that leg; the reference row never counts
  *   cooldown  the stored next-cooldown of tick - 1; none when that tick has no row (it was missed) or is the reference
  *   done      the order row's executed count
+ *   stopped   the order row's status says the leg can no longer run (goal 162 C); the key is there only then
  */
 function rebuildState(basket, rows, orders, tick) {
   const before = [...rows.values()].filter((row) => row.tick < tick).sort((a, b) => a.tick - b.tick)
@@ -572,11 +597,15 @@ function rebuildState(basket, rows, orders, tick) {
       last = price
       if (entry === null && row.tick !== REFERENCE_TICK) entry = price
     }
-    return { n: basket.legs[i].n, done: orders[i].done, last, entry }
+    return { n: basket.legs[i].n, done: orders[i].done, last, entry, ...(orders[i].stopped ? { stopped: true } : {}) }
   })
   const previous = tick > 0 ? rows.get(tick - 1) : undefined
   return { legs, cooldown: previous === undefined ? null : previous.cooldown }
 }
+
+/** [goal 162 C] Does any leg still buy: chunks left, and not stopped. With none, a decision needs no price. */
+const anyLegLive = (basket, orders) => LEG_INDEXES.some((i) => orders[i].done < basket.legs[i].n && !orders[i].stopped)
+const NO_PRICES = Object.freeze({ prices: [null, null, null], sources: [null, null, null], bandAdd: null, peg: null })
 
 /**
  * Decide `tick` (it has no row), store the decision and return the row as stored. `observe` reads the clock (S-1):
@@ -585,7 +614,9 @@ function rebuildState(basket, rows, orders, tick) {
  */
 async function decideAndStore(basket, rows, orders, tick, observe, deps, wrote) {
   const state = rebuildState(basket, rows, orders, tick)
-  const resolved = await resolvePrices(basket, deps.resolvePrice, deps.chainId)
+  // With every leg complete or stopped the tick is idle, `complete`, whatever the prices: none is asked (such a basket has
+  // no active order, and the keeper asks no price on a chain without one).
+  const resolved = anyLegLive(basket, orders) ? await resolvePrices(basket, deps.resolvePrice, deps.chainId) : NO_PRICES
   const now = observe()
   if (now >= basket.timeline.decisionDeadline(tick)) {
     refuse(R.TICK_MISSED, `the prices of tick ${tick} came at or after its time + T / 2: it is missed, the next tick catches up`)
@@ -601,6 +632,7 @@ async function decideAndStore(basket, rows, orders, tick, observe, deps, wrote) 
       prices: resolved.prices,
       // The module wants a number whenever there is a stable leg; with no stable price there is nothing to add.
       bandAdd: basket.stableLeg === null ? undefined : (resolved.bandAdd ?? 0),
+      peg: resolved.peg,
     })
   } catch (err) {
     // The module's own messages are built from field names and numbers; anything else gives only its name.
@@ -617,7 +649,8 @@ async function decideAndStore(basket, rows, orders, tick, observe, deps, wrote) 
 /**
  * The picks of the current tick's row that may execute now. Per leg, the chunks executed since the decision (the
  * order row's done against the done stored in the row) have used up its first slots; the next one is offered once
- * its slot time has come, unless the leg has a transaction in flight.
+ * its slot time has come, unless the leg has a transaction in flight. A stopped leg's picks are never offered
+ * (goal 162 C), whatever the row says.
  */
 function executablePicks(basket, row, orders, inFlight, now) {
   // An executed count never goes down. If an order row shows fewer chunks than the journal saw when it decided this
@@ -631,11 +664,14 @@ function executablePicks(basket, row, orders, inFlight, now) {
   const offered = new Set()
   let waitingForFlight = false
   let waitingForSlot = false
+  let onStoppedLeg = false
   for (const pick of row.picks) {
     const executedSince = orders[pick.leg].done - row.doneAtDecision[pick.leg]
     if (pick.slot <= executedSince || offered.has(pick.leg)) continue
     offered.add(pick.leg) // only the leg's next outstanding slot, whatever happens to it below
-    if (inFlight.has(pick.leg)) {
+    if (orders[pick.leg].stopped) {
+      onStoppedLeg = true
+    } else if (inFlight.has(pick.leg)) {
       waitingForFlight = true
     } else if (now < basket.timeline.slotTime(row.tick, pick.slot)) {
       waitingForSlot = true
@@ -647,6 +683,7 @@ function executablePicks(basket, row, orders, inFlight, now) {
   if (row.picks.length === 0) return { picks, reason: R.TICK_IDLE, detail: `tick ${row.tick} picked nothing: ${row.idleReason}` }
   if (waitingForFlight) return { picks, reason: R.IN_FLIGHT, detail: `tick ${row.tick}: a picked leg has a transaction in flight` }
   if (waitingForSlot) return { picks, reason: R.SLOT_NOT_REACHED, detail: `tick ${row.tick}: the second slot is at + T / 2` }
+  if (onStoppedLeg) return { picks, reason: R.LEG_STOPPED, detail: `tick ${row.tick}: the picks left are on a stopped leg` }
   return { picks, reason: R.PICKS_EXECUTED, detail: `tick ${row.tick}: every pick has executed` }
 }
 
@@ -690,12 +727,13 @@ async function writeStatus(basket, status, db, wrote) {
  *   only once the database has confirmed it; rejects otherwise, a duplicate (basket_id, tick) included
  * @param {(basketId: string, status: "completed"|"expired") => Promise<boolean>} deps.db.setBasketStatus resolves
  *   `true` once stored (it should only move an 'active' basket); anything else is a failure
- * @param {(token: string, hint: { stable: boolean, chainId: number }) => Promise<null | { price: number|null, source?: string, bandAdd?: number }>} deps.resolvePrice
+ * @param {(token: string, hint: { stable: boolean, chainId: number }) => Promise<null | { price: number|null, source?: string, bandAdd?: number, peg?: number }>} deps.resolvePrice
  *   the decision price of one leg token (lowercase address) on `hint.chainId`, the keeper's chain (a resolver for
  *   another chain must refuse). null or { price: null } = no usable price. Otherwise a
  *   positive finite price and a short source label. For the stable leg (`hint.stable`) the price comes PAIRED with
  *   bandAdd (SPEC §4a): its own USD feed while within its maxStaleness, with bandAdd = the feed's deviation
- *   threshold; otherwise the quorum price, with bandAdd = 0
+ *   threshold; otherwise the quorum price, with bandAdd = 0. A stable leg pegged to something other than the dollar also
+ *   brings `peg`, that thing's price in USD (goal 162 A); no `peg` = 1
  * @returns {Promise<{
  *   basketId: string|null,
  *   tick: number|null,
@@ -796,6 +834,8 @@ export async function coordinateBasket(input, deps) {
       if (now < basket.t0 - REFERENCE_CLOCK_SKEW_S) {
         return result([], R.BEFORE_FIRST_TICK, `the first tick has not come; no reference row more than ${REFERENCE_CLOCK_SKEW_S} s before t0`)
       }
+      // [goal 162 C] Every leg stopped (or complete): no leg needs a reference, so no price is asked and no row written.
+      if (!anyLegLive(basket, orders)) return result([], R.BEFORE_FIRST_TICK, "the first tick has not come; no leg can buy, so no reference is recorded")
       const resolved = await resolvePrices(basket, deps.resolvePrice, chainId)
       // S-1: the reference row is written only if the clock, read again once the prices are in, is still before
       // t0 + T / 2. Seen later, it never gets one (the first tick then runs with last null), like a late first sight.

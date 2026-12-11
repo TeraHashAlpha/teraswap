@@ -93,11 +93,13 @@ export function formatScanLine(s, baskets = null) {
   const n = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.trunc(Number(v))) : 0)
   // [goal 158b §2, A118 S-3] `baskets=N?`: the last good count, this cycle had no good basket read of its own (`fresh`
   // false); `held`: rows kept out of the scan as legs; `basket_read_errors`: failed basket or journal reads this cycle.
+  // [goal 162 C] `stopped`: legs of the active baskets with chunks left whose order is cancelled, expired or failed (0 in a
+  // cycle that did not read the leg rows).
   const tail =
     baskets === null || baskets === undefined
       ? ""
       : ` baskets=${n(baskets.baskets)}${baskets.fresh === false ? "?" : ""} decided=${n(baskets.decided)} picks=${n(baskets.picks)} blocked=${n(baskets.blocked)}` +
-        ` held=${n(baskets.held)} basket_read_errors=${n(baskets.basketReadErrors)}` +
+        ` held=${n(baskets.held)} stopped=${n(baskets.stopped)} basket_read_errors=${n(baskets.basketReadErrors)}` +
         // [goal 158c §2, A118b R2-3] the basket step reached its deadline this cycle (absent otherwise)
         (baskets.deadline === 1 ? " basket_deadline=1" : "")
   return (

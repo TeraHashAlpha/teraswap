@@ -21,6 +21,11 @@
 //
 // [goal 158] Split DCA wired into the keeper: ids B1 to B6 are the six faults goal 158's details F.6 name; B7 on are
 // at least one per commit of that change (the commit is in each `what`).
+//
+// [goal 162] The Split DCA owner decisions and audit A118c R3-1: ids D1 to D7 are the seven faults that goal names, in
+// its order; D8 and D9 plant the same decisions' other half (a stored pick of a stopped leg; the refresh of a slow step).
+// [goal 162 round 2, audit A121] D10 to D15 are S-1's lines: the reference branch of isDue, then each member of STILL_DUE
+// removed in turn; D16 is S-5's other line (the journal read of the cycle not kept for isDue). S-5's :181 is D12.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -285,7 +290,7 @@ const MUTANTS = [
     edits: [["const baskets = basketTables.active() ? (basketStatsNow", "const baskets = true ? (basketStatsNow"]],
     tests: ["basket-visibility.test.mjs"] },
   { id: "B18", what: "158 commit 5 no journal read again before the no-pick alert (a pick stored and filled by another process alerts)", file: "basket-wiring.js",
-    edits: [["      const again = await db.readJournals([basket.id])\n      picks = picksOf(again.get(basket.id) ?? [])", ""]],
+    edits: [["      const again = await db.readJournals([basket.id])\n      if (late()) return // [goal 158c §2] answered after the step's deadline: the step has returned; checked next cycle\n      picks = picksOf(again.get(basket.id) ?? [])", ""]],
     tests: ["basket-visibility.test.mjs"] },
   { id: "B19", what: "158 commit 5 basket-leg-without-pick held back by the ops-alert cooldown", file: "alert.js",
     edits: [['"long-cycle", "basket-leg-without-pick"]', '"long-cycle"]']],
@@ -342,6 +347,61 @@ const MUTANTS = [
   { id: "C6c", what: "158b S-5 tables missing at boot: the capability's second line restored", file: "basket-capability.js",
     edits: [["      if (state === \"missing\" || state === \"off\") return\n", "      if (state === \"missing\" || state === \"off\") return log(`  baskets: basket_capable NOT published on chain ${chainId} (the basket tables are ${state})`)\n"]],
     tests: ["basket-idle-path.test.mjs", "basket-visibility.test.mjs"] },
+  // ── goal 162: three owner decisions and audit A118c R3-1 ──
+  { id: "D1", what: "162 A the band tested against 1 for EURC", file: "basket-scheduler.js",
+    edits: [["Math.abs(px[s] / (peg ?? 1) - 1) + add > band", "Math.abs(px[s] / 1 - 1) + add > band"]],
+    tests: ["basket-peg.test.mjs", "basket-scheduler.test.mjs"] },
+  { id: "D2", what: "162 A bandAdd without the peg's own deviation", file: "basket-prices.js",
+    edits: [["{ ...answer, bandAdd: answer.bandAdd + pegged.bandAdd, peg: pegged.peg }", "{ ...answer, peg: pegged.peg }"]],
+    tests: ["basket-peg.test.mjs", "basket-prices.test.mjs"] },
+  { id: "D3", what: "162 B the decision's 3 600 s leaking into the ordinary quote context", file: "price-sources.js",
+    edits: [["const maxAgeSec = givenMaxAgeSec ?? getMaxPriceAgeSec(env)", "const maxAgeSec = givenMaxAgeSec ?? 3_600"]],
+    tests: ["basket-decision-age.test.mjs", "price-sources.test.mjs"] },
+  { id: "D4", what: "162 C a stopped leg picked", file: "basket-scheduler.js",
+    edits: [["    if (state[i].stopped) return LEG_REASONS.STOPPED\n", ""]],
+    tests: ["basket-scheduler.test.mjs", "basket-coordinator.property.test.mjs", "basket-stopped-leg.test.mjs"] },
+  { id: "D5", what: "162 C a stopped leg still counted in the calendar", file: "basket-scheduler.js",
+    edits: [["const live = state.filter((leg) => !leg.stopped)", "const live = state"]],
+    tests: ["basket-scheduler.test.mjs", "basket-coordinator.property.test.mjs"] },
+  { id: "D6", what: "162 C a stopped leg refusing the basket", file: "basket-coordinator.js",
+    edits: [["if (order.done >= basket.legs[i].n || order.stopped) return", "if (order.done >= basket.legs[i].n) return"]],
+    tests: ["basket-coordinator.test.mjs", "basket-coordinator.property.test.mjs", "basket-stopped-leg.test.mjs"] },
+  { id: "D7", what: "162 D the R3-1 clock replaced by a count (11 hits: the same as 5 minutes at one cycle every 30 s)", file: "basket-wiring.js",
+    edits: [
+      ["  let slowLast = null\n", "  let slowLast = null\n  let slowHits = 0\n"],
+      ["slowSince !== null && slowLast - slowSince >= BASKET_STEP_SLOW_MS", "slowSince !== null && slowHits >= 11"],
+      ["      slowLast = null\n      slowAlerted = false\n", "      slowLast = null\n      slowAlerted = false\n      slowHits = 0\n"],
+      ["    slowLast = nowMs\n", "    slowLast = nowMs\n    slowHits++\n"],
+    ],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D8", what: "162 C a pick stored before its leg stopped is still offered", file: "basket-coordinator.js",
+    edits: [["    if (orders[pick.leg].stopped) {", "    if (false) {"]],
+    tests: ["basket-coordinator.test.mjs", "basket-coordinator.property.test.mjs"] },
+  { id: "D9", what: "162 D basket_capable refreshed while the basket step is slow", file: "basket-capability.js",
+    edits: [["return !stepSlow && lastRead !== null", "return lastRead !== null"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  // ── goal 162 round 2: audit A121 S-1 and S-5 ──
+  { id: "D10", what: "162 D (A121 S-1) a basket in `reference` mode before its first tick never due", file: "basket-wiring.js",
+    edits: [["tick === null ? timeline.referenceDeadline !== null && now < timeline.referenceDeadline :", "tick === null ? false :"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D11", what: "162 D (A121 S-1) STILL_DUE without the step's deadline", file: "basket-wiring.js",
+    edits: [["const STILL_DUE = new Set([\n  WIRING_REASONS.STEP_DEADLINE,\n", "const STILL_DUE = new Set([\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D12", what: "162 D (A121 S-1, S-5 :181) STILL_DUE without db_trouble", file: "basket-wiring.js",
+    edits: [["  WIRING_REASONS.DB_TROUBLE,\n  COORDINATOR_REASONS.PRICE_ERROR,\n", "  COORDINATOR_REASONS.PRICE_ERROR,\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D13", what: "162 D (A121 S-1) STILL_DUE without price_error", file: "basket-wiring.js",
+    edits: [["  COORDINATOR_REASONS.PRICE_ERROR,\n  COORDINATOR_REASONS.JOURNAL_UNREADABLE,\n", "  COORDINATOR_REASONS.JOURNAL_UNREADABLE,\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D14", what: "162 D (A121 S-1) STILL_DUE without journal_unreadable", file: "basket-wiring.js",
+    edits: [["  COORDINATOR_REASONS.JOURNAL_UNREADABLE,\n  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,\n", "  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D15", what: "162 D (A121 S-1) STILL_DUE without journal_write_failed", file: "basket-wiring.js",
+    edits: [["  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,\n])", "])"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D16", what: "162 D (A121 S-5 :493) the cycle's journal read not kept for isDue (every open tick read as due)", file: "basket-wiring.js",
+    edits: [["      seen.journals = journals\n", ""]],
+    tests: ["basket-step-slow.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
