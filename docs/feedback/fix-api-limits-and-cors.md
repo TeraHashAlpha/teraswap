@@ -586,3 +586,7 @@ https://github.com/TeraHashAlpha/teraswap/compare/main...fix/api-limits-and-cors
   the client does with it is the real client's behaviour (`@upstash/redis` 1.41.0).
 - That no other module's log line can carry a limiter key: item 3 says some can.
 - The keeper suite (no keeper file changed).
+
+## Merge of origin/main (goal 144d)
+- Merge `c86ac15a9cb6528f5eb8d4a5eab60cc6c6e522d3` (signed, ordinary merge of origin/main `cb0b8638`, PR #769; no conflict, no state block touched). Node `v22.23.5`. Audited-code diff since `d72e676b` (`src contracts scripts e2e`): only `scripts/ci-apt-and-timeouts.test.mjs` (PR #769).
+- `scripts/agent-verify.sh` once on `c86ac15a9cb6528f5eb8d4a5eab60cc6c6e522d3` (load gate passed at 9.18): suite 13053/0 (625 files), lint-delta +0/+0, tsc 0, build ok, v1-css ok, v1v2-parity 126/0, rpc-budget 36/0; RESULT PASS.
