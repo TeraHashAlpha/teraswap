@@ -580,6 +580,6 @@ in round 2, so there is no merge commit in this round.
 - [x] Premise: `owner()` on two RPCs (R3.1)
 - [x] Commit 1: cbXRP out (row, two exceptions, keeper mirror, heartbeat slice); VVV byte-identical; READ FIRST struck in place
 - [x] Commit 2, R2-1: a feed proxy whose `owner()` has no code is refused, for every row, with no exception kind
-- [ ] Commit 3, R2-3: `plan.ts` and `verify.ts` re-read and print `aggregator()` and `owner()`; runbook §9.c
+- [x] Commit 3, R2-3: `plan.ts` and `verify.ts` re-read and print `aggregator()` and `owner()`; runbook §9.c
 - [ ] Commit 4, R2-2: a test that expects the "row feed is not the Standard proxy" refusal itself
 - [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit, evidence 1 to 4 here, docs-only commit, push

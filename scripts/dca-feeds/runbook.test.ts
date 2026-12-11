@@ -31,6 +31,21 @@ describe('runbook §9.c: execute, verify, THEN merge (A119 S-2)', () => {
     expect(c).toMatch(/Why: .*take effect at the merge's deploy, not at the execute/s)
   })
 
+  // [goal 160c, A119b R2-3]
+  it('plan.ts runs again immediately before the queue AND immediately before the execute, and any BLOCKED stops', () => {
+    const c = step('c', 'd')
+    const list = c.slice(c.indexOf('In this order:'), c.indexOf('Why:'))
+    const at = (s: string, from = 0) => list.indexOf(s, from)
+    const beforeQueue = at('`plan.ts` immediately before the queue')
+    const queue = at('§2 queue')
+    const beforeExecute = at('`plan.ts` again immediately before the execute')
+    const execute = at('§4 execute')
+    expect([beforeQueue, queue, beforeExecute, execute].every(n => n > 0)).toBe(true)
+    expect([beforeQueue, queue, beforeExecute, execute]).toEqual([beforeQueue, queue, beforeExecute, execute].slice().sort((a, b) => a - b))
+    expect(list.split('STOP on any `BLOCKED`').length - 1).toBe(2) // once for each run
+    expect(c).toMatch(/prints\s+`aggregator\(\)` and `owner\(\)` of every row's feed proxy/)
+  })
+
   it('the round-1 instruction to merge before the queue is gone', () => {
     expect(RUNBOOK).not.toContain('**c. Draft PR + Auditor (0C/0H) before merge.**')
     expect(RUNBOOK).not.toContain('takes effect at DEPLOY, before the execute')

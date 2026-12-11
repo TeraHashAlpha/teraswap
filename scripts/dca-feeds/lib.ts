@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import config from '../../src/config/dca-feed-registrations.json' with { type: 'json' }
 // [feat/dca-feed-batch-2026-12] The batch rules (exceptions, replay) live in ONE place; lib.ts only applies them.
 // @ts-expect-error TS5097 - Node's native type stripping requires the .ts extension; tsc is noEmit here
-import { BATCH_RE, isReplayedRow, provenanceProblems, replayFixtures, rowExceptionProblems } from './batch-lib.ts'
+import { BATCH_RE, feedProxyProblems, isReplayedRow, provenanceProblems, replayFixtures, rowExceptionProblems } from './batch-lib.ts'
 // type-only: erased before Node resolves it
 import type { BatchFixture, ProxyReading, ReadFailure, RegistrationConfig, RegistrationRow } from './batch-lib.ts'
 
@@ -170,6 +170,32 @@ export async function readFeedProxy(client: any, feed: string): Promise<ProxyRea
     return { aggregator: String(aggregator), owner: String(owner), ownerCodeSize: (code.length - 2) / 2, ownerCodeHead: code.slice(0, 8) }
   } catch (e) {
     return { error: (e as Error).message.split('\n')[0] }
+  }
+}
+
+export interface ProxyCheck {
+  /** One reading per RPC, in RPC order. */
+  readings: Array<ProxyReading | ReadFailure>
+  /** Why the row may not stand (`feedProxyProblems`); empty = the owner is a contract and the RPCs agree. */
+  reasons: string[]
+  /** What plan.ts and verify.ts print beside the row: one value when every RPC gives it, else one per RPC. */
+  aggregator: string
+  owner: string
+}
+/**
+ * [goal 160c, A119b R2-3] plan.ts / verify.ts: re-read `aggregator()` and `owner()` of a row's feed proxy on EVERY RPC, now, and apply the
+ * owner rule. The batch run read them once; the proxy can be re-pointed or handed over between the batch, the queue and the execute.
+ */
+export async function checkFeedProxy(clients: any[], feed: string): Promise<ProxyCheck> {
+  const readings = await Promise.all(clients.map(c => readFeedProxy(c, feed)))
+  const shown = (text: (r: ProxyReading) => string) => {
+    const each = readings.map(r => ('error' in r ? 'read failed' : text(r)))
+    return each.every(t => t === each[0]) ? each[0] : each.map((t, i) => `RPC ${i + 1} ${t}`).join(', ')
+  }
+  return {
+    readings, reasons: feedProxyProblems(feed, readings),
+    aggregator: shown(r => r.aggregator),
+    owner: shown(r => `${r.owner} (${r.ownerCodeSize > 0 ? `${r.ownerCodeSize} B` : 'NO CODE'})`),
   }
 }
 

@@ -28,7 +28,10 @@ phase-0 control row, e.g. Base WETH, must read back registered/equal/live).
 node --no-warnings scripts/dca-feeds/plan.ts --chain base > plan-base.json    # diff table on stderr, calldata JSON on stdout
 ```
 Review the table: `current → target`; `unchanged (skipped)` rows emit nothing; any `BLOCKED` row (live-check failure: description not `… / USD`,
-decimals mismatch, answer ≤ 0, age > 2× heartbeat, or age ≥ 86400 s) exits 1 and gets **no calldata**. Re-run `plan.ts` right before queueing.
+decimals mismatch, answer ≤ 0, age > 2× heartbeat, or age ≥ 86400 s; or the feed proxy's `owner()` is not a contract, or the two RPCs disagree on
+its `aggregator()` or `owner()`, §9.a) exits 1 and gets **no calldata**; its reasons are printed under the table. The last two columns are
+`aggregator()` and `owner()` of each row's feed proxy, read on both RPCs at that run. Run `plan.ts` again right before queueing AND right before
+executing (§9.c).
 
 ## 2. Queue (owner wallet, admin EOA) — one tx per token
 For each item in `plan-base.json`, send `queue.data` to `queue.to` from the admin. Example (Foundry):
@@ -53,7 +56,8 @@ Known revert: execute requires the feed's `updatedAt` to be < 86400 s old *at th
 ```
 node --no-warnings scripts/dca-feeds/verify.ts --chain base
 ```
-Prints `PASS`/`FAIL` per token (on-chain `tokenUsdFeeds` == config on two RPCs, token `decimals()`, live feed). Exit 1 on any FAIL.
+Prints `PASS`/`FAIL` per token (on-chain `tokenUsdFeeds` == config on two RPCs, token `decimals()`, live feed, and the feed proxy's `aggregator()`
+and `owner()`, printed beside the row and held to §9.a's owner rule). Exit 1 on any FAIL.
 
 ## 6. Product check
 On the chain just finished, open the DCA panel with a phase-1 pair (e.g. Base WETH → USDT): the pair must classify `onchain-feed` (no consent
@@ -161,11 +165,19 @@ swap-side terminal map. Run `scripts/agent-verify.sh --codeql --keeper`.
 
 **c. Draft PR + Auditor (0C/0H), then queue, execute and verify FROM THE BRANCH, THEN merge (A119 S-2, goal 160b).** In this order:
 1. the Auditor's 0C/0H on the Draft PR;
-2. §1 `plan.ts` and §2 queue, run on the PR's branch (its config holds the batch rows, main's does not);
-3. §3 wait the delay, then §4 execute;
-4. §5 `verify.ts` on the branch: `PASS` for every batch row;
-5. THEN merge (it deploys), and redeploy the keeper (owner terminal);
-6. §6 product check.
+2. §1 `plan.ts` immediately before the queue, run on the PR's branch (its config holds the batch rows, main's does not): STOP on any `BLOCKED`;
+3. §2 queue, with the calldata of that run;
+4. §3 wait the delay;
+5. `plan.ts` again immediately before the execute, on the branch: STOP on any `BLOCKED` (do not execute; cancel the queued action, §8, or let
+   it expire, and report);
+6. §4 execute;
+7. §5 `verify.ts` on the branch: `PASS` for every batch row;
+8. THEN merge (it deploys), and redeploy the keeper (owner terminal);
+9. §6 product check.
+
+Why `plan.ts` twice (A119b R2-3): the batch run reads the feed proxy once, and whoever owns the proxy can re-point it or hand it over at any
+moment of the 48 h that follow. Each run re-reads the chain and prints `aggregator()` and `owner()` of every row's feed proxy on both RPCs. An
+aggregator that is not the one printed at the queue, under an owner that is a contract, is not `BLOCKED`: it is printed so that you see it.
 
 Why: the §7 mirror (`chainlink-feeds.ts`) and the keeper mirror (`price-sources.js`) take effect at the merge's deploy, not at the execute.
 Merged first, they are live for the 172 800 s delay at least, and up to the 7-day grace, while the executor does not know the tokens: from
