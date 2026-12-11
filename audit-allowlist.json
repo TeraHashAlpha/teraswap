@@ -22,6 +22,8 @@
     "glob (GHSA-3g3m-2fjr-6pw4) removed 2026-12-07: the advisory now lists 13.0.7 (published 2026-11-06) as the fix in the 13.x line; pinned via `overrides`, no major bump. glob stays in npm audit as moderate for GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g (fix 14.0.6, major only), which the gate does not block.",
     "minimatch (GHSA-g3hv-75wg-m249) removed 2026-12-08: of its two minimatch@10.2.5 paths, glob@13.0.7 left with @sentry/nextjs (removed, chore/remove-sentry-package) and typescript-eslint moved 8.59.1 -> 8.74.0 (published 2026-11-23, inside eslint-config-next's ^8.56.0, lockfile only), whose typescript-estree takes minimatch ^11.0.1 (11.0.10, published 2026-11-30). No override, no major bump; lint 0 errors / 87 warnings before and after.",
     "zod (GHSA-mrhx-c7xc-m3w5) renewed 2026-12-11 to expires 2027-01-21 (owner decision of 2026-12-11: renew 30 days when no fix can be installed): no 3.x patch exists, no @reown/appkit-wallet release leaves zod 3.22.4 and wagmi 3 is forbidden; @coinbase/cdp-sdk 1.64.0 would fix the 3.25.76 copy alone and the advisory would stay.",
+    "uuid (GHSA-w5hq-g745-h8pq) removed 2026-12-11: expired 2026-12-06 and unused, the advisory is moderate in the root audit (the gate blocks only high/critical); the gate result is identical without the entry (0 blocking before and after).",
+    "elliptic (GHSA-848j-6mx2-7j84) removed 2026-12-11: expired 2026-12-06 and unused, absent from the root audit; in the contracts/order-engine lockfile (not audited by the gate) it is low, which the gate does not block; the gate result is identical without the entry.",
     "EXPIRY IS ENFORCED by scripts/audit-gate.mjs: an entry whose `expires` (YYYY-MM-DD) is in the past stops allowlisting and",
     "the advisory blocks (`EXPIRED allowlist entry ...`). An entry with no `expires` is INVALID and blocks, unless it is explicitly",
     "`noPatch: true` with a `reviewDate` (YYYY-MM-DD) that is not yet past. Renewal needs Architect review."
@@ -35,24 +37,6 @@
       "added": "2026-10-23",
       "expires": "2027-01-21",
       "reason": "Renewed 2026-12-11 (owner decision of 2026-12-11: renew 30 days when no fix can be installed). Two transitive 3.x copies, 3.25.76 under @coinbase/cdp-sdk (^3.25.76) and 3.22.4 under @reown/appkit-wallet (exact), and no patched 3.x release: the advisory's only patched version is 4.6.6 and the last 3.x is 3.25.76 (2025-07-08). Re-measured 2026-12-11. Copy 3.22.4 has no fix at all: every @reown/appkit-wallet release from 1.7.0 to 2.0.0 depends on zod 3.22.4, and wagmi 2.19.5 (the last 2.x) pins @wagmi/connectors 6.2.0, @walletconnect/ethereum-provider 2.21.1, @reown/appkit 1.7.8 and @reown/appkit-wallet 1.7.8 exactly; npm audit's fix is wagmi 3.7.12, which this repo forbids. Copy 3.25.76 has an aged in-range fix, @coinbase/cdp-sdk 1.64.0 (zod ^4.6.7, published 2026-12-02), but it needs an overrides pin, changes 52 lockfile entries (@solana/kit 5 -> 8 among them), and the advisory stays through the other copy, so it is not applied. Reachability on `npm run build` (254 browser files, 757 server files, 68 nft files): 0 zod 3.x or 4.x markers in the browser or server output, and 0 nft files name cdp-sdk, appkit-wallet or zod; 3.22.4 has no handleArrayResult, the function the advisory names; 3.25.76 has it only in its v4 subtree and cdp-sdk imports bare \"zod\", the v3 API (docs/feedback/chore-dependency-exceptions-2026-12.md). The advisory is an uncontrolled-memory bug for an array schema with no length cap parsing an oversized array. Delete on a 3.x patch or when wagmi 3 is allowed."
-    },
-    {
-      "id": "GHSA-w5hq-g745-h8pq",
-      "package": "uuid",
-      "vulnerableRange": "<11.1.1 (9.0.1 via @metamask/utils, 8.3.2 via @metamask/sdk, 7.0.3 via xcode)",
-      "fixedIn": "11.1.1 (major for all copies; advisory lists no 8.x/9.x fix)",
-      "added": "2026-11-06",
-      "expires": "2026-12-06",
-      "reason": "Moderate, runtime via wallet connectors. Only fix is a major bump that @metamask/utils@9 (^9.0.1), @metamask/sdk (^8.3.2) and xcode (^7.0.3) cannot take. Bug is missing buffer bounds check when buf is passed to v3/v5/v6. Reachability measured 2026-11-14 (docs/feedback/chore-dependabot-alerts-2026-11.md, evidence 3): the three copies are called only as v4() and validate() by @metamask/utils, @metamask/sdk, @metamask/sdk-communication-layer and xcode; 0 references to v3/v5/v6, and the bundled MetaMask chunk has no v3/v5 code, so the buf path is not reachable. Owner decision. Delete when fixed."
-    },
-    {
-      "id": "GHSA-848j-6mx2-7j84",
-      "package": "elliptic",
-      "vulnerableRange": "<=6.6.1 (keeper, dev via @ethersproject/signing-key ← hardhat-verify)",
-      "fixedIn": "none",
-      "added": "2026-11-06",
-      "expires": "2026-12-06",
-      "reason": "Low, dev-only (hardhat tooling under contracts/order-engine; not in the executor runtime). No upstream patch exists. Re-check on the 2026-12-06 expiry; delete if a fix lands or the @ethersproject chain is removed."
     }
   ]
 }
