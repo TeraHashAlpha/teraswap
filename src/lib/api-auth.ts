@@ -94,6 +94,11 @@ export function hashApiKey(plaintext: string): string {
   return createHash('sha256').update(plaintext).digest('hex')
 }
 
+/** The key this request presents, trimmed; '' when there is none. Also what the failed-key gate hashes (route-limits.ts). */
+export function presentedApiKey(req: NextRequest): string {
+  return req.headers.get(HEADER_NAME)?.trim() ?? ''
+}
+
 function rateLimitHeadersFromResult(
   limit: number,
   remaining: number,
@@ -153,7 +158,7 @@ function bumpUsage(keyId: string): void {
  *     is dark, but we also don't make the client rotate keys)
  */
 export async function verifyApiKey(req: NextRequest): Promise<ApiAuthResult> {
-  const raw = req.headers.get(HEADER_NAME)?.trim() ?? ''
+  const raw = presentedApiKey(req)
   if (!raw) {
     return {
       ok: false,

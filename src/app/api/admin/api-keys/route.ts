@@ -28,6 +28,7 @@ import { getSupabase } from '@/lib/supabase'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { limitAdminClient } from '@/lib/route-limits'
 import { hashApiKey } from '@/lib/api-auth'
+import { forgetValidKey } from '@/lib/known-valid-keys'
 import { API_KEY_TIERS, isApiKeyTier, type ApiKeyTier } from '@/lib/constants'
 
 export const dynamic = 'force-dynamic'
@@ -276,7 +277,7 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
       .from('api_keys')
       .update({ is_active: false })
       .eq('id', id)
-      .select('id, is_active')
+      .select('id, key_hash, is_active')
       .maybeSingle()
 
     if (error) {
@@ -286,6 +287,10 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
     if (!data) {
       return NextResponse.json({ error: 'API key not found.' }, { status: 404 })
     }
+
+    // [goal 144b §1] /api/v1 refuses the key from its next lookup; this drops its known-valid record (failed-key gate only).
+    // The hash stays here: the answer carries the id and the state, as before.
+    await forgetValidKey(data.key_hash)
 
     return NextResponse.json({ ok: true, id: data.id, isActive: data.is_active })
   } catch (err) {

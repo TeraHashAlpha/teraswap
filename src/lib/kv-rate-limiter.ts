@@ -269,6 +269,20 @@ export async function checkRateLimit(
  */
 export const RATE_LIMIT_GATE_TIMEOUT_MS = 1_000
 
+/** What the KV answered, or null when it failed or did not answer within `timeoutMs`. Never rejects. */
+export async function answerWithin<T>(call: () => Promise<T>, timeoutMs: number = RATE_LIMIT_GATE_TIMEOUT_MS): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs)
+  })
+  const answer = (async () => call())().catch(() => null)
+  try {
+    return await Promise.race([answer, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * {@link checkRateLimit} with a deadline. When the KV call has not answered within `timeoutMs`, the request is
  * decided by the SAME in-memory fallback the catch path uses (50% of the limit, per instance) — so a hung Redis

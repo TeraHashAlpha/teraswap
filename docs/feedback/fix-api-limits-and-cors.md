@@ -188,3 +188,31 @@ daily-health-report.yml, the e2e rigs reused (live-order-fills, third-party-host
 | /api/v1/quote | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
 | /api/v1/swap | OPTIONS | exempt: CORS preflight: static headers, no I/O | |
 | /api/v1/swap | POST | verifyApiKeyLimited(req) | 30 / 60000 ms (v1-failed-key) |
+
+# Round 2 (goal 144b, after audit A120: blocked 0C/1H) **Auditor required**
+
+Base: `e76731e3`. origin/main has not moved since round 1's merge (`79ed6657`), so there is no merge commit in this round.
+Spec: `goals/144b-details.md` (binding).
+
+## Checklist (round 2)
+- [x] S-1: a key that authenticated in the last 24 hours never meets the failed-key gate
+- [ ] S-2: the attempt is reserved before the lookup, released when the key is valid
+- [ ] S-3: the three wallet routes get two levels (client, client and wallet)
+- [ ] S-4, S-5: every exemption has a reason and matches a handler; src/app/api/CLAUDE.md names the owner's exception
+- [ ] mutants; one verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
+
+## Feedback: S-1 notes
+- `src/lib/known-valid-keys.ts`: `apikey-ok:<SHA-256 of the key>` in the KV, its value the record's expiry and nothing else, and a
+  1,000-entry in-process cache in front. `verifyApiKeyLimited` skips the gate for such a key; the api_keys lookup still runs.
+- **How long a record lasts: 48 hours, renewed when less than 24 are left**, not 24. A 24-hour record written at most once a day breaks
+  the rule it serves: a key used at hour 0 and hour 23 has no record at hour 25, and from a client whose allowance a stranger keeps spent
+  it gets S-1's 429 again, once a day. With 48/24 every authentication leaves at least 24 hours of record and the cost stays at one write
+  a day. Side effect: a key last used 24 to 48 hours ago also skips the gate (it is looked up as always). Pinned by "the 24 hours count
+  from the last time the key authenticated" and "a key used every hour for ten days is written at most once a day".
+- A known key the lookup refuses (revoked, expired) is charged one failed lookup, as every failed key is, and its record is deleted.
+- A per-key 429 (the key's own tier limit) is a valid key: it is recorded, and never charged to the gate.
+- DELETE /api/admin/api-keys now selects `key_hash` too, to delete the record; the answer is unchanged (pinned).
+- Accepted by the Architect (goal 144b §1): a key not seen in that time, from a client whose allowance is spent, gets the 429 until
+  the window passes. Pinned by "a key never seen in the last days meets the gate".
+- Existing tests: the `@/lib/api-auth` mock of v1/quote and v1/swap `route.test.ts` is partial now (the gate also reads and hashes the
+  key). No assertion changed. `fake-kv.ts` gains `del`, `multi`, `stored()` and an opt-in `interleavePipelines`.

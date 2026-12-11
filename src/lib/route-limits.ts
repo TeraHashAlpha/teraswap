@@ -18,11 +18,13 @@
  * webhook delivery. Their routes (monitor/tick, telegram/webhook) check the secret FIRST and charge `admin:` only for a
  * request that fails it ({@link refuseFailedSecret}): a correct secret is never refused.
  *
- * /api/v1/* (owner, 2026-12-09): the key lookup is gated by the client's FAILED lookups only ({@link verifyApiKeyLimited}).
+ * /api/v1/* (owner, 2026-12-09): the key lookup is gated by the client's FAILED lookups only, and a key that authenticated in
+ * the last 24 hours never sees a 429 from that gate ({@link verifyApiKeyLimited}).
  */
 import { NextResponse } from 'next/server'
-import { verifyApiKey, type ApiAuthResult } from './api-auth'
+import { hashApiKey, presentedApiKey, verifyApiKey, type ApiAuthResult } from './api-auth'
 import { clientIpKey } from './client-ip-key'
+import { forgetValidKey, isKnownValidKey, rememberValidKey } from './known-valid-keys'
 import { checkRateLimitWithin, peekRateLimitWithin } from './kv-rate-limiter'
 
 export interface RouteLimit {
@@ -112,19 +114,34 @@ const V1_FAILED_KEY_ERROR = 'Too many failed API key attempts. Retry in a minute
  * [goal 144 §1, owner 2026-12-09: "failed lookups only"] verifyApiKey behind a per-client gate. Before the lookup: when this
  * client's `v1-failed-key:` bucket already holds its limit, 429 without touching the database. After it: a request whose
  * key failed (401: missing, unknown, revoked, expired) is charged one unit. A valid key, a per-key 429 and a 503 are never
- * charged, so a working integration is never limited by this gate.
+ * charged.
+ *
+ * [goal 144b §1 / A120 S-1] The owner's rule: a key that authenticated in the last 24 hours never sees a 429 from the
+ * failed-key gate. Such a key (known-valid-keys.ts) skips the gate, because the client's address may be one it shares with
+ * strangers; its lookup still runs, so a revoked key is refused at once. A key not seen in that time, from a client whose
+ * allowance is spent, gets the 429 until the window passes (accepted by the Architect): the gate exists to bound the
+ * lookups of unknown keys, and only a lookup can tell a valid key never seen from an invented one.
  */
 export async function verifyApiKeyLimited(req: Parameters<typeof verifyApiKey>[0]): Promise<ApiAuthResult> {
   const cfg = ROUTE_LIMITS['v1-failed-key']
-  const key = `v1-failed-key:${clientIpKey(req)}`
-  const gate = await peekRateLimitWithin(key, cfg.limit, cfg.windowMs)
-  if (!gate.allowed) {
-    const res = tooManyRequests(cfg, gate.resetAt)
-    const rateLimitHeaders: Record<string, string> = {}
-    for (const name of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) rateLimitHeaders[name] = res.headers.get(name) ?? ''
-    return { ok: false, status: 429, error: V1_FAILED_KEY_ERROR, rateLimitHeaders }
+  const bucket = `v1-failed-key:${clientIpKey(req)}`
+  const presented = presentedApiKey(req)
+  const keyHash = presented ? hashApiKey(presented) : null
+  const known = keyHash !== null && (await isKnownValidKey(keyHash))
+  if (!known) {
+    const gate = await peekRateLimitWithin(bucket, cfg.limit, cfg.windowMs)
+    if (!gate.allowed) {
+      const res = tooManyRequests(cfg, gate.resetAt)
+      const rateLimitHeaders: Record<string, string> = {}
+      for (const name of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) rateLimitHeaders[name] = res.headers.get(name) ?? ''
+      return { ok: false, status: 429, error: V1_FAILED_KEY_ERROR, rateLimitHeaders }
+    }
   }
   const auth = await verifyApiKey(req)
-  if (!auth.ok && auth.status === 401) await checkRateLimitWithin(key, cfg.limit, cfg.windowMs)
+  if (!auth.ok && auth.status === 401) {
+    await Promise.all([checkRateLimitWithin(bucket, cfg.limit, cfg.windowMs), known ? forgetValidKey(keyHash) : null])
+  } else if (keyHash !== null && (auth.ok || auth.status === 429)) {
+    await rememberValidKey(keyHash) // a per-key 429 is a valid key over its own tier limit
+  }
   return auth
 }
