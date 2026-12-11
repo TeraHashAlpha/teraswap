@@ -63,3 +63,54 @@ https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-keeper-o
 
 **NOT verified:** a real PostgreSQL (none installed: the idle row with no prices was checked against the migration's constraints
 by reading); the fork test (no `BASE_FORK_RPC_URL`); a weekend on which EUR / USD really stops; production (never called); CI.
+
+## Round 2 (audit A121: S-1 and S-5; tests only)
+A121 blocked round 1 at 0C/1H on S-1, a missing test; the code is correct. This round changes the test file and the mutation
+tool's list only. Read beyond the goal's list: `basket-coordinator.js` (`basketTimeline` :258, `coordinateBasket` :748,
+`readTickRow` :440, `readJournal` :485, `writeTick` :568, the call limits :156), `basket-db.js` (`withTimeLimit` :65,
+`readJournals` :240, `insertTick` :330, `setBasketStatus` :365), `basket-capability.js` :91-210, `scan-housekeeping.js:101`,
+`executor.js:455-465`, the `basket_ticks` constraints (migration `20261116120000`), the fixtures, `adr028-mutants.mjs`.
+
+**Tests** (`basket-step-slow.test.mjs`, new describe at :325, the shipped cycle with its timers faked; T1 to T4 and the :181
+test hold the limits of the existing `now` test at :267: the alert at 5:00, the last refresh then, the stamp past 5 minutes one
+cycle after 10:00, `true` with the first decision)
+- T1 :463 (30 s and 75 s): 20 baskets in the default mode first seen 100 s after t0, reads of 8 s.
+- T2 :470 (30 s, 75 s): the same at tick 0, with the reference rows the keeper stored.
+- T3 :476 (30 s, 75 s): reads of 8 s and refused journal inserts (503), mixed.
+- T4 :488: `journal_unreadable` in that mix. Through the wiring it comes only from a stored row the coordinator refuses
+  (readTicks answers from the cycle's own journal read): tick 0 rows in another version's shape (a rollback), which the
+  table's constraints admit.
+- T5 not added: removing `price_error` is killed by the existing test at :158 (the run below).
+
+**Mutants.** Before: the whole keeper suite at fd2e4e9c (3 239 tests). After: D10 to D16 in `adr028-mutants.mjs`, 7 of 7 killed.
+
+| Mutant | Before | Killed by |
+|---|---|---|
+| D10 :330 the reference branch read as `false` | survived | T1 (both cadences), the :181 test |
+| D11 :180 without `basket_step_deadline` | killed (15) | 23 tests, among them :79, :267, T1 to T4 |
+| D12 :181 without `db_trouble_this_cycle` | survived | the :181 test (:514) |
+| D13 :182 without `price_error` | killed (1) | :158, existing |
+| D14 :183 without `journal_unreadable` | survived | T4 |
+| D15 :184 without `journal_write_failed` | survived | T3 (both cadences) |
+| D16 :493 `seen.journals = journals` removed | survived | the :493 test (:528) |
+
+**S-5.** :181: a test must show a cycle inside the deadline, nothing decided, every due basket waiting on `db_trouble`, and the
+run standing. Only a timed-out status write can come first (its own reason, `status_write_failed`, is not in STILL_DUE). That is
+realistic: the oldest basket comes first in the read (created_at ascending) and finishes first, and writes timing out while
+reads answer is A121's own S-3 shape. Added (:514). :493: a test must show a step at its deadline after the journal answered,
+every tick already decided: nothing due, no alert, the refresh going on. Realistic: reads of 6 s while the tick is decided.
+Added (:528). S-2, S-3 and S-4 are untouched.
+
+**Verification.** New tests 9 of 9, keeper suite 3 248 passed, 0 failed, 2 skipped (env-gated) on Node `v22.23.5` and on
+`v20.20.2`. Load gate (`$2+0 < 10`): `{ 15.66 3 3 }` printed WAIT field2=15.66, `{ 9.5 3 3 }` GO field2=9.5; at the start GO
+field2=2.50, then 2.17 after 30 s. ONE run of `scripts/agent-verify.sh --keeper` on eee54424, `node -v` `v22.23.5` first on
+PATH, 21:18 to 21:26 UTC: **RESULT: PASS** (suite 12 836 passed, 0 failed; lint-delta +0; tsc, build, v1-css, v1v2-parity,
+rpc-budget PASS; keeper 3 248 passed, 0 failed on Node 20 and 22; CodeQL not asked). No red, no other run. Its base was
+origin/main 1f340574, not merged (the goal says so). SHAs: tests eee54424, this docs commit after it. `git diff --stat f26e7c8b HEAD`:
+```
+ contracts/order-engine/executor/adr028-mutants.mjs |  24 +++
+ .../executor/basket-step-slow.test.mjs             | 240 +++++++++++++++++++++
+ ...at-split-dca-keeper-owner-decisions.evidence.md | 227 +++++++++++++++++++  (round 1's docs commit fd2e4e9c)
+ .../feat-split-dca-keeper-owner-decisions.md       | 109 +++++++++-
+ 4 files changed, 596 insertions(+), 4 deletions(-)
+```
