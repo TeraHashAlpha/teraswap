@@ -14,6 +14,10 @@
  * Each layer's checker is first shown to FAIL on a `*` select, so the guard cannot pass vacuously. [A87 S-5]
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -115,7 +119,7 @@ describe('guard, layer 1: every read path, without and with a read signature, se
     await STATS(get(`/api/orders/stats?wallet=${WALLET}`))
     await STATS(get('/api/orders/stats'))
     await HISTORY(get(`/api/history?wallet=${WALLET}`))
-    await ANALYTICS()
+    await ANALYTICS(new Request('http://localhost/api/analytics'))
 
     const touchingOrders = db.selects.filter(reachesOrders)
     // Not vacuous: list, by-id x6, executions x6, stats x12 and the analytics embed all reached `orders`.
@@ -144,7 +148,7 @@ describe('guard, layer 1: every read path, without and with a read signature, se
     }
     await STATS(get(`/api/orders/stats?wallet=${WALLET}`, auth))
     const history = await (await HISTORY(get(`/api/history?wallet=${WALLET}`, auth))).json()
-    await ANALYTICS()
+    await ANALYTICS(new Request('http://localhost/api/analytics'))
 
     // Not vacuous: the read signature was accepted (no 401), and the fills path (orders!inner embed) ran.
     expect(listStatuses).toEqual(shapes.map(() => 200))

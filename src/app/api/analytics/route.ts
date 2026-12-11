@@ -4,6 +4,7 @@ import { NATIVE_ETH } from '@/lib/constants'
 import { PUBLIC_ORDER_STATUSES } from '@/lib/order-engine/read-auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { errorDetailForLog } from '@/lib/sanitize-error'
+import { limitClient } from '@/lib/route-limits'
 
 /**
  * GET /api/analytics
@@ -15,7 +16,10 @@ import { errorDetailForLog } from '@/lib/sanitize-error'
  * This replaces the broken client-side analytics-tracker approach
  * which tried to use localStorage + a non-existent `trade_events` table.
  */
-export async function GET() {
+export async function GET(req: Request) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before any database read.
+  const limited = await limitClient(req, 'analytics')
+  if (limited) return limited
   const supabase = getSupabase()
 
   if (!supabase) {

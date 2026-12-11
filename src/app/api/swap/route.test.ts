@@ -219,6 +219,44 @@ describe('POST /api/swap — V2 request body too large [P127]', () => {
     expect(body.error).toContain('too large')
     expect(mockFetchSwapFromSource).not.toHaveBeenCalled()
   })
+
+  // [goal 144 §6 / A117] A chunked body declares no Content-Length: the header check alone read it whole. Fails on origin/main.
+  const chunked = (text: string, chunkBytes = 1_000) => {
+    const bytes = new TextEncoder().encode(text)
+    const pulled = { bytes: 0 }
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled.bytes >= bytes.length) return controller.close()
+        const chunk = bytes.subarray(pulled.bytes, pulled.bytes + chunkBytes)
+        pulled.bytes += chunk.length
+        controller.enqueue(chunk)
+      },
+    })
+    const req = new NextRequest('http://localhost/api/swap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stream,
+      duplex: 'half',
+    } as ConstructorParameters<typeof NextRequest>[1] & { duplex: 'half' })
+    expect(req.headers.get('content-length'), 'a chunked request declares no length').toBeNull()
+    return { req, pulled }
+  }
+
+  it('returns 413 for an over-cap CHUNKED body with no Content-Length, without reading it whole', async () => {
+    const padding = 'x'.repeat(1_000_000) // 100 times the 10 KB cap
+    const { req, pulled } = chunked(JSON.stringify({ source: '1inch', ...VALID_BASE, padding }))
+    const res = await POST(req)
+    expect(res.status).toBe(413)
+    expect((await res.json()).error).toContain('too large')
+    expect(mockFetchSwapFromSource).not.toHaveBeenCalled()
+    expect(pulled.bytes, 'stopped near the cap').toBeLessThan(100_000)
+  })
+
+  it('still reads an under-cap chunked body (an allowed request is answered as before)', async () => {
+    const res = await POST(chunked(JSON.stringify({ source: '1inch', ...VALID_BASE }), 64).req)
+    expect(res.status).not.toBe(413)
+    expect(mockFetchSwapFromSource).toHaveBeenCalled()
+  })
 })
 
 describe('POST /api/swap — V3 missing required fields [P127]', () => {

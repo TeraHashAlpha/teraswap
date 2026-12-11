@@ -10,6 +10,10 @@
  * is a test of the chain-awareness that had no test (A103), proved by the mutant that looks a router up on chain 1.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 
 const state = vi.hoisted(() => {
@@ -96,8 +100,8 @@ const claimsOf = (wallet: string) => rows().filter((r) => r.wallet === wallet &&
 /** What the public reads: /api/stats totalSwaps and /api/analytics all-time volume and trade count (flag off). */
 async function publicCounts() {
   fakeUpstash.reset()
-  const stats = (await (await statsGet()).json()) as { totalSwaps?: number }
-  const analytics = (await (await analyticsGet()).json()) as { dashboard: { allTime: { totalVolume: number; tradeCount: number } } }
+  const stats = (await (await statsGet(new Request('http://localhost/api/stats'))).json()) as { totalSwaps?: number }
+  const analytics = (await (await analyticsGet(new Request('http://localhost/api/analytics'))).json()) as { dashboard: { allTime: { totalVolume: number; tradeCount: number } } }
   return { totalSwaps: stats.totalSwaps ?? 0, volume: analytics.dashboard.allTime.totalVolume, trades: analytics.dashboard.allTime.tradeCount }
 }
 

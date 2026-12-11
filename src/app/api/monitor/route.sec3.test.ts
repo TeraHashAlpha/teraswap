@@ -13,6 +13,10 @@
  * as "true", "\"x\"" and " 7" that only the raw client can hand back to SREM unchanged.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (admin-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 vi.mock('@/lib/kv', async () => {
   const { fakeUpstash } = await import('@/test-utils/fake-upstash-kv')
   return { kv: fakeUpstash.kv, kvRaw: fakeUpstash.kvRaw }

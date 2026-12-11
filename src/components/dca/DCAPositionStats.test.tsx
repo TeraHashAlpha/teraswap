@@ -8,8 +8,9 @@
  * does not for a chain outside the set.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import DCAPositionStats from './DCAPositionStats'
+import { _resetPortfolioPricesClient } from '@/lib/portfolio-prices-client'
 import type { FillRow } from '@/hooks/useOrderExecutions'
 
 const FILLS: FillRow[] = [
@@ -24,8 +25,8 @@ const FILLS: FillRow[] = [
   },
 ]
 
-function renderStats(chainId: number) {
-  return render(
+async function renderStats(chainId: number) {
+  render(
     <DCAPositionStats
       orderId="order-1"
       wallet="0x1111111111111111111111111111111111111111"
@@ -40,9 +41,12 @@ function renderStats(chainId: number) {
       fills={FILLS}
     />,
   )
+  // The request goes out when the tick ends: the cards of a page share it (portfolio-prices-client.ts).
+  await act(async () => {})
 }
 
 beforeEach(() => {
+  _resetPortfolioPricesClient()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ prices: {} }) }))
 })
 
@@ -51,14 +55,14 @@ afterEach(() => {
 })
 
 describe('DCAPositionStats: portfolio chain eligibility', () => {
-  it('fetches spot prices for chainId=42161 (Arbitrum One is now portfolio-supported)', () => {
-    renderStats(42161)
+  it('fetches spot prices for chainId=42161 (Arbitrum One is now portfolio-supported)', async () => {
+    await renderStats(42161)
     expect(fetch).toHaveBeenCalledTimes(1)
     expect((fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0]).toContain('chainId=42161')
   })
 
-  it('does not fetch spot prices for an unsupported chain (e.g. Optimism, 10)', () => {
-    renderStats(10)
+  it('does not fetch spot prices for an unsupported chain (e.g. Optimism, 10)', async () => {
+    await renderStats(10)
     expect(fetch).not.toHaveBeenCalled()
   })
 })

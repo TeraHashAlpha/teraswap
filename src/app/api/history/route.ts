@@ -6,14 +6,14 @@ import {
   ORDERS_READ_HEADER_ISSUED,
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
-import { checkRateLimit } from '@/lib/kv-rate-limiter'
+import { limitClientAndWallet } from '@/lib/route-limits'
 import { isMissingClaimColumn, isSwapClaimRow, withoutClaimRows, withoutPrivateSwapColumns } from '@/lib/swap-log/private-columns'
 
-// [CHORE-API-HARDENING-2 / P3d] Per-wallet rate limit — this route had NONE,
+// [CHORE-API-HARDENING-2 / P3d] Rate limit (per client and wallet since goal 144b §3; it was per wallet) — this route had NONE,
 // unlike its /api/orders and /api/analytics/export siblings. Generous enough for
 // normal polling (a wallet history view re-fetches occasionally), tight enough to
 // bound scripted enumeration of arbitrary wallets.
-const HISTORY_RATE_LIMIT = { limit: 30, windowMs: 60_000 } // 30 req/min per wallet
+const HISTORY_RATE_LIMIT = { limit: 30, windowMs: 60_000 } // 30 req/min per client and wallet; 5 times that per client
 
 // [CHORE-API-HARDENING-2 / P3d] Cap how deep a caller can page. An OFFSET scan is
 // O(offset) in Postgres regardless of index, so an unbounded offset is a DB-load
@@ -61,19 +61,18 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  // [CHORE-API-HARDENING-2 / P3d] Per-wallet rate limit — this endpoint had none,
-  // letting a caller enumerate arbitrary wallets and page unbounded. Fail-open on
-  // a KV error/timeout (read-only price/history info, same posture as the
-  // sibling read routes) — checkRateLimit itself fails open on KV errors.
-  const rateCheck = await checkRateLimit(`history:${wallet}`, HISTORY_RATE_LIMIT.limit, HISTORY_RATE_LIMIT.windowMs)
-  if (!rateCheck.allowed) {
+  // [CHORE-API-HARDENING-2 / P3d] This endpoint had no limit, letting a caller enumerate arbitrary wallets and page unbounded.
+  // [goal 144 §2 / A85 SEC-6, goal 144b §3 / A120 S-3] Per client AND wallet at this number, and per client at five times it
+  // (route-limits.ts): never by the wallet alone, which anyone can name.
+  const refused = await limitClientAndWallet(req, 'history', wallet, HISTORY_RATE_LIMIT)
+  if (refused) {
     return NextResponse.json(
       { error: 'Rate limit exceeded. Try again in a minute.' },
       {
         status: 429,
         headers: {
           'X-RateLimit-Remaining': '0',
-          'X-RateLimit-Reset': String(rateCheck.resetAt),
+          'X-RateLimit-Reset': String(refused.resetAt),
         },
       },
     )

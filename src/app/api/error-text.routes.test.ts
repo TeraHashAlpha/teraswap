@@ -11,6 +11,10 @@
  * (orders-server-order-hash.test.ts, orders-cancel.test.ts), whose harnesses sign real orders.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import { randomUUID } from 'node:crypto'
 import type { Row } from '@/test-utils/fake-postgrest'
@@ -190,7 +194,7 @@ describe('the other routes answer a fixed text (goal 143 §2)', () => {
   })
 
   it('GET /api/analytics: a failed read is still a 200 with an empty dashboard, and a fixed `error`', async () => {
-    const [status, body] = await answer(await analytics.GET())
+    const [status, body] = await answer(await analytics.GET(new Request('http://localhost/api/analytics')))
     expect(status).toBe(200)
     expect(body).toMatchObject({ enabled: true, error: 'Could not read swaps.' })
     expect(body.dashboard).toBeTruthy()

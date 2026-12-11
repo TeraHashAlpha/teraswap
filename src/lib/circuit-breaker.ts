@@ -22,6 +22,7 @@
 
 import { kv } from '@/lib/kv'
 import { emitTransitionAlert } from './alert-wrapper'
+import { errorNameForLog } from './sanitize-error'
 import type { SourceStatus } from './source-state-machine'
 
 // ── Types ────────────────────────────────────────────────
@@ -256,7 +257,9 @@ export async function isSystemHalted(): Promise<boolean> {
     const halt = await kv.get<CircuitBreakerHalt>(HALT_KEY)
     return halt != null
   } catch (err) {
-    console.warn('[CIRCUIT-BREAKER] Halt check KV read failed (allowing traffic):', err instanceof Error ? err.message : err)
+    // [goal 144c §2] The name only: the KV client sends the reads of one tick together, so the error's text holds their keys too
+    // (on /api/v1, `apikey-ok:<hash>` of another request).
+    console.warn('[CIRCUIT-BREAKER] Halt check KV read failed (allowing traffic):', errorNameForLog(err))
     return false
   }
 }

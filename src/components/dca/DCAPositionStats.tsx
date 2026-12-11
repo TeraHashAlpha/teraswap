@@ -13,9 +13,9 @@
  *
  * Non-alarmist by design: a loss is a calm neutral cue, never a red alert.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useOrderExecutions, type FillRow } from '@/hooks/useOrderExecutions'
-import { isPortfolioSupportedChain } from '@/lib/portfolio-chains'
+import { usePairPrices } from '@/lib/portfolio-prices-client'
 import { fmtToken, fmtUsd, fmtPct } from '@/lib/format'
 import {
   computePositionStats,
@@ -89,28 +89,9 @@ export default function DCAPositionStats({
     [rows, dcaTotal, tokenInDecimals, tokenOutDecimals],
   )
 
-  // P&L vs spot — one price fetch for the pair, only when there's something to
-  // value and the chain is portfolio-priceable. Never blocks the realized stats.
-  const [prices, setPrices] = useState<{ in: number | null; out: number | null }>({ in: null, out: null })
-  useEffect(() => {
-    if (stats.fillsExecuted === 0 || !tokenIn || !tokenOut || !isPortfolioSupportedChain(chainId)) return
-    let cancelled = false
-    fetch(`/api/portfolio/prices?tokens=${tokenIn},${tokenOut}&chainId=${chainId}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (cancelled || !j?.prices) return
-        setPrices({
-          in: j.prices[tokenIn.toLowerCase()] ?? null,
-          out: j.prices[tokenOut.toLowerCase()] ?? null,
-        })
-      })
-      .catch(() => {
-        /* best-effort — no P&L is fine, stats still render */
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [stats.fillsExecuted, tokenIn, tokenOut, chainId])
+  // P&L vs spot — the pair's prices, through the read every card on the page shares (one request per chain, not one per card). Asked only
+  // when there's something to value and the chain is portfolio-priceable. Best-effort: never blocks the realized stats.
+  const prices = usePairPrices(chainId, tokenIn, tokenOut, stats.fillsExecuted)
 
   const pnl: PositionPnl | null = useMemo(
     () => computePositionPnl(stats, { priceIn: prices.in, priceOut: prices.out }),

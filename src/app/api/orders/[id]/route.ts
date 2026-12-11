@@ -17,6 +17,7 @@ import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 import { withOrderReadColumns, type OrderReadRow } from '../order-read-columns'
 import { withOrdersReadCacheControl } from '../read-cache'
+import { limitClient } from '@/lib/route-limits'
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
 const SIGNATURE_RE = /^0x[0-9a-fA-F]+$/
@@ -33,6 +34,9 @@ export async function GET(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before any database read (the 429 carries the read's Cache-Control too).
+  const limited = await limitClient(req, 'order-read')
+  if (limited) return withOrdersReadCacheControl(limited)
   return withOrdersReadCacheControl(await readOrder(req, ctx))
 }
 
@@ -92,6 +96,9 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before the body, the signature check or the database.
+  const limited = await limitClient(req, 'order-cancel')
+  if (limited) return limited
   const { id } = await params
   // [W6-L-01] Oversized body → 413 before any read.
   const tooLarge = bodySizeGuard(req)

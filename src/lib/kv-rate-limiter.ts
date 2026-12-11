@@ -23,6 +23,7 @@
 
 import { kv } from '@/lib/kv'
 import { forLog } from '@/lib/log-sanitize'
+import { errorNameForLog } from '@/lib/sanitize-error'
 
 export const SWAP_RATE_LIMIT = { limit: 20, windowMs: 60_000 }
 export const QUOTE_RATE_LIMIT = { limit: 30, windowMs: 60_000 }
@@ -128,6 +129,15 @@ function cleanupFallbackMap(windowMs: number): void {
 }
 
 /**
+ * [goal 144c §2 / A120b R2-1] What a log line says of a bucket: its name, the text of the code before the first `:` (`history`,
+ * `api`). Never the rest of the key, which tells one client, wallet or API key from another.
+ */
+function bucketName(key: string): string {
+  const end = key.indexOf(':')
+  return end > 0 ? forLog(key.slice(0, end)) : 'an unnamed bucket'
+}
+
+/**
  * In-memory fallback rate limiter — invoked from the KV catch block.
  * Enforces ceil(limit / 2) per (key, window) using process-local state.
  */
@@ -157,12 +167,13 @@ function fallbackRateLimit(
     cleanupFallbackMap(windowMs)
   }
 
+  const bucket = bucketName(key)
   if (entry.count > fallbackLimit) {
-    console.warn(`[RATE-LIMIT] KV unavailable, in-memory fallback BLOCKED request for ${forLog(key)}`)
+    console.warn(`[RATE-LIMIT] KV unavailable, in-memory fallback BLOCKED request for ${bucket}`)
     return { allowed: false, remaining: 0, resetAt: entry.windowStart + windowMs }
   }
 
-  console.warn(`[RATE-LIMIT] KV unavailable, using in-memory fallback for ${forLog(key)}: ${entry.count}/${fallbackLimit}`)
+  console.warn(`[RATE-LIMIT] KV unavailable, using in-memory fallback for ${bucket}: ${entry.count}/${fallbackLimit}`)
   return {
     allowed: true,
     remaining: fallbackLimit - entry.count,
@@ -244,12 +255,10 @@ export async function checkRateLimit(
       resetAt: now + windowMs,
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-
-    // First failure per outage: log at error level so alerting picks it up
+    // First failure per outage: log at error level so alerting picks it up. The error's name only: its message holds the key.
     if (!kvFailureAlerted) {
       console.error(
-        `[RATE-LIMIT] KV UNAVAILABLE — switched to in-memory fallback. Rate limits reduced to 50%. error=${message}`,
+        `[RATE-LIMIT] KV UNAVAILABLE — switched to in-memory fallback. Rate limits reduced to 50%. error=${errorNameForLog(err)}`,
       )
       kvFailureAlerted = true
     }
@@ -268,6 +277,20 @@ export async function checkRateLimit(
  * (measured by the A76 audit) before checkRateLimit's catch path runs — added to EVERY proxied call.
  */
 export const RATE_LIMIT_GATE_TIMEOUT_MS = 1_000
+
+/** What the KV answered, or null when it failed or did not answer within `timeoutMs`. Never rejects. */
+export async function answerWithin<T>(call: () => Promise<T>, timeoutMs: number = RATE_LIMIT_GATE_TIMEOUT_MS): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs)
+  })
+  const answer = (async () => call())().catch(() => null)
+  try {
+    return await Promise.race([answer, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /**
  * {@link checkRateLimit} with a deadline. When the KV call has not answered within `timeoutMs`, the request is
@@ -300,6 +323,69 @@ export async function checkRateLimitWithin(
   }
   const units = Number.isFinite(cost) && cost >= 1 ? Math.floor(cost) : 1
   return fallbackRateLimit(key, limit, windowMs, units)
+}
+
+/** A slot of a window, taken before the work it pays for. */
+export interface RateLimitReservation extends RateLimitResult {
+  /** Give the slot back (a refused attempt holds none). Waits for the KV at most as long as the reservation did; never rejects. */
+  release: () => Promise<void>
+}
+
+/**
+ * [goal 144b §2 / A120 S-2] Take one slot of `key`'s window BEFORE the work it pays for, for a limit that only some requests
+ * pay: the caller releases the slot when the request turns out not to be one of them (the /api/v1 failed-key gate in
+ * route-limits.ts releases it for a valid key). Counting first and charging after the work let requests sent together all
+ * pass on the same count.
+ *
+ * Check and record are one round trip and one TRANSACTION: between the commands of an Upstash pipeline, commands of other
+ * clients can run, so two attempts could both be counted as the last one allowed. Same deadline and same in-memory fallback
+ * as {@link checkRateLimitWithin}.
+ */
+export async function reserveRateLimitWithin(
+  key: string,
+  limit: number,
+  windowMs: number,
+  timeoutMs: number = RATE_LIMIT_GATE_TIMEOUT_MS,
+): Promise<RateLimitReservation> {
+  const redisKey = `ratelimit:${key}`
+  const now = Date.now()
+  const member = `${now}:${Math.random().toString(36).slice(2, 8)}`
+  const recorded = (async (): Promise<RateLimitResult> => {
+    const transaction = kv.multi()
+    transaction.zremrangebyscore(redisKey, 0, now - windowMs)
+    transaction.zcard(redisKey)
+    transaction.zadd(redisKey, { score: now, member })
+    transaction.expire(redisKey, Math.ceil(windowMs / 1000))
+    const results = await transaction.exec()
+    const taken = (results[1] as number) ?? 0 // before this attempt
+    if (taken < limit) return { allowed: true, remaining: limit - taken - 1, resetAt: now + windowMs }
+    await kv.zrem(redisKey, member).catch(() => {})
+    const oldest = await kv.zrange(redisKey, 0, 0, { withScores: true }).catch(() => [])
+    return { allowed: false, remaining: 0, resetAt: (oldest.length >= 2 ? Number(oldest[1]) : now) + windowMs }
+  })()
+  const answered = await answerWithin(() => recorded, timeoutMs)
+  if (answered !== null) {
+    return {
+      ...answered,
+      release: async () => {
+        if (answered.allowed) await answerWithin(() => kv.zrem(redisKey, member), timeoutMs)
+      },
+    }
+  }
+
+  const decided = fallbackRateLimit(key, limit, windowMs, 1)
+  let held = decided.allowed
+  return {
+    ...decided,
+    release: async () => {
+      if (!held) return
+      held = false
+      const entry = fallbackMap.get(key)
+      if (entry && entry.windowStart + windowMs === decided.resetAt) entry.count -= 1
+      // A KV that was only late has recorded the attempt, or will: take that back as well, without waiting for it.
+      void recorded.then(() => kv.zrem(redisKey, member)).catch(() => {})
+    },
+  }
 }
 
 // ── Test-only exports ───────────────────────────────────

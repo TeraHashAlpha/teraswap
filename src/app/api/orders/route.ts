@@ -39,6 +39,7 @@ import {
 } from '@/lib/order-engine/order-ceilings'
 import { withOrderReadColumns } from './order-read-columns'
 import { withOrdersReadCacheControl } from './read-cache'
+import { limitClient } from '@/lib/route-limits'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
 import { checkRateLimitWithin, ORDER_CREATE_RATE_LIMIT } from '@/lib/kv-rate-limiter'
 import { bodySizeGuard, clientIp, readJsonObject } from '@/lib/body-limit'
@@ -1037,6 +1038,9 @@ export async function POST(req: NextRequest) {
 // ── GET — List user's orders ───────────────────────────────
 // [A97 S-7] Every answer, 4xx included: Cache-Control: private, no-store (read-cache.ts).
 export async function GET(req: NextRequest) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before any database read (the 429 carries the read's Cache-Control too).
+  const limited = await limitClient(req, 'orders-read')
+  if (limited) return withOrdersReadCacheControl(limited)
   return withOrdersReadCacheControl(await listOrders(req))
 }
 
