@@ -4,16 +4,16 @@ Scoped to `src/app/api/`. Root rules in `/CLAUDE.md` still apply. The worked exa
 everything below is `src/app/api/rpc/route.ts`; its header (`:13-56`) says why each guard exists.
 
 ## Rate limiting
-- New and touched routes limit with `checkRateLimitWithin(key, limit, windowMs, cost?)` (`src/lib/kv-rate-limiter.ts:292-317`). It waits at
-  most `RATE_LIMIT_GATE_TIMEOUT_MS` = 1 s (`:270`), then decides by the in-memory fallback: "degraded, never unlimited" (`:289`). Used today by
+- New and touched routes limit with `checkRateLimitWithin(key, limit, windowMs, cost?)` (`src/lib/kv-rate-limiter.ts:295-320`). It waits at
+  most `RATE_LIMIT_GATE_TIMEOUT_MS` = 1 s (`:273`), then decides by the in-memory fallback: "degraded, never unlimited" (`:292`). Used today by
   `/api/quote`, `/api/rpc`, `/api/fiat/eur-usd`, `src/lib/cow-proxy.ts` and the four log routes (`log-event`, `log-quote`, `log-swap`, `log-activity`; `log-routes.limiter.test.ts`, `log-routes.hung-kv.test.ts`, `log-swap/route.slow-kv.test.ts`).
 - The fallback is per instance, not global. Every request that outlives the gate (Redis hung, slow or erroring) is charged to an in-memory counter that
-  allows `ceil(limit / 2)` per key per window in that one process (`fallbackRateLimit`, `kv-rate-limiter.ts:134-171`); a late Redis answer or error is
-  not charged again (`:257-259`). So the ceiling is `ceil(limit / 2)` × the warm instances serving the key, not half the limit overall: the log routes
+  allows `ceil(limit / 2)` per key per window in that one process (`fallbackRateLimit`, `kv-rate-limiter.ts:134-174`); a late Redis answer or error is
+  not charged again (`:260-262`). So the ceiling is `ceil(limit / 2)` × the warm instances serving the key, not half the limit overall: the log routes
   (limit 120, `:46`) pass 60 a minute per instance, and three instances pass 180, more than the 120 Redis would allow. Each such request also waits the full 1 s.
   Pinned for `log-swap` by `log-swap/route.slow-kv.test.ts`.
 - Not yet universal: 14 call sites in `src/app/api` (18 in `src/`, counted 2026-11-16 with `grep -rnE "\bcheckRateLimit\(" src`, tests and `kv-rate-limiter.ts` excluded)
-  still call plain `checkRateLimit`, which on a hung Redis waited ~4.3 s per request (measured by the A76 audit, `kv-rate-limiter.ts:267-269`). Do not copy that pattern into a new route.
+  still call plain `checkRateLimit`, which on a hung Redis waited ~4.3 s per request (measured by the A76 audit, `kv-rate-limiter.ts:270-272`). Do not copy that pattern into a new route.
 - Every KV/Redis wait in a request path has a deadline: `checkRateLimitWithin`, or `withTimeout` (`src/lib/adapters/shared`) as the quote
   route's kill-switch read does. Pinned for quote by `src/app/api/quote/route.hung-kv.test.ts` and `route.limiter.test.ts`.
 - Cost per JSON-RPC call, not per HTTP request: `rpcRateLimitUnits` (`rpc/route.ts:103-108`, `rpc/route.rate-units.test.ts`).
@@ -48,7 +48,7 @@ everything below is `src/app/api/rpc/route.ts`; its header (`:13-56`) says why e
 ## Gates fail closed
 - Body cap first: `bodySizeGuard(req, max)` → 413 (`rpc/route.ts:84-86`; CI job `api-hardening-guard`, `ci.yml:345-364`).
 - Unknown chain → 400 (`rpc/route.ts:155-161`). Method not on the chain's read allow-list → 403 and nothing is forwarded (`:189-196`).
-  A KV outage degrades the limiter, it never lifts it (`kv-rate-limiter.ts:246-261`).
+  A KV outage degrades the limiter, it never lifts it (`kv-rate-limiter.ts:249-264`).
 - One documented exception: the chain-identity guard blocks only a proven `mismatch`; an unreachable upstream falls through, because an
   outage proves nothing about identity (`rpc/route.ts:206-208`). Do not change that direction without the owner.
 

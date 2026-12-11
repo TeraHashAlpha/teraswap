@@ -100,6 +100,28 @@ describe('two people behind one address do not share one allowance (A120 S-3)', 
     })
   }
 
+  // With Redis down the fallback logs the bucket of every request: a client's token beside each wallet it names would say, in
+  // the function logs, which wallets one person uses.
+  it('Redis down: the limit still counts per wallet, and no log line carries one', async () => {
+    const pipeline = vi.spyOn(h.fake!.kv, 'pipeline').mockImplementation(() => { throw new Error('KV down') })
+    const printed = [vi.mocked(console.warn), vi.mocked(console.error)]
+    for (const spy of printed) spy.mockClear()
+    try {
+      for (const { own, name, call } of ROUTES) {
+        const half = Math.ceil(own / 2)
+        const spent: number[] = []
+        for (let i = 0; i <= half; i++) spent.push((await call(SHARED_IP, VICTIM)).status)
+        expect(spent, name).toEqual([...ok(half), 429])
+        expect((await call(SHARED_IP, walletNo(7))).status, name).toBe(200)
+      }
+    } finally {
+      pipeline.mockRestore()
+    }
+    const lines = printed.flatMap((spy) => spy.mock.calls.map((args) => args.join(' ')))
+    for (const { name } of ROUTES) expect(lines.filter((l) => new RegExp(`${name}:[0-9a-f]{32}:<wallet>`).test(l)).length, name).toBeGreaterThan(0)
+    expect(lines.filter((l) => /[0-9a-f]{40}/i.test(l))).toEqual([])
+  })
+
   it('/api/history: one wallet is one bucket however it is written (no 0x, capitals)', async () => {
     const [{ own, call }] = ROUTES
     const bare = VICTIM.slice(2)

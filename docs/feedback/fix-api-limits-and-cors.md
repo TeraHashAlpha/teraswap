@@ -257,3 +257,12 @@ Spec: `goals/144b-details.md` (binding).
 - S-5: `src/app/api/CLAUDE.md` names `monitor/tick` and `telegram/webhook` as the exception, the 24-hour rule of `/api/v1` and the two
   levels of the wallet routes. The sweep pins the first two: the handlers that call `refuseFailedSecret` are exactly those two routes.
 - The guide's line references to `kv-rate-limiter.ts` were already 12 lines out on origin/main; refreshed, no text changed.
+
+## Feedback: the wallet in the limiter's keys (after S-3)
+- **Security concern found while implementing, fixed for the logs.** With Redis down, `fallbackRateLimit` prints the key of every request. The
+  second level's key holds the client's token and the wallet, so the function logs would have listed the wallets one client asks
+  about. The line now prints `<wallet>` (`kv-rate-limiter.ts`, `fallbackRateLimit`); test "Redis down: the limit still counts per
+  wallet, and no log line carries one" (`wallet-bucket.routes.test.ts`), red before the fix.
+- **For the owner, not changed:** in Redis the key is the one the details file gives, `<route>:<client>:<wallet>`, for one window (a minute; an
+  hour for export) after the last request. Whoever can read Redis sees the pair for that long; the client part is the daily HMAC, never an
+  address. A keyed hash of the wallet in that place would limit identically.
