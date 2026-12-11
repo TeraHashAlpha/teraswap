@@ -475,15 +475,18 @@ jobs:
           cache: "npm"
       # [ci/apt-source-and-job-timeouts] Same script as the anchored step in e2e.yml (anchors do not cross files):
       # `apt-get update` fails the job when a source the runner image ships, and this repo does not use, answers 403.
-      - name: Prepare apt (drop unused third-party sources)
+      - name: Prepare apt (drop unused third-party sources, bound waits)
         run: |
           sudo find /etc/apt/sources.list.d ! -type d -exec grep -q 'packages\.microsoft\.com' {} \; -print -delete
+          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99-ci-bounded-waits >/dev/null
       # FIX-GROK-GUARD-CLAIMS: ubuntu-latest has no zsh preinstalled — without this,
       # scripts/grok-guard.test.mjs's zsh leg either crashes (spawnSync ENOENT) or, if the test
       # is written to tolerate that, silently stops proving the guard works under the repo
       # owner's actual macOS shell. Install it so that leg genuinely runs in CI.
       - name: Install zsh (scripts/grok-guard.test.mjs needs a real zsh leg)
-        run: sudo apt-get update && sudo apt-get install -y zsh
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y zsh
       - run: npm ci
       - name: Full test suite + coverage floor
         run: |
