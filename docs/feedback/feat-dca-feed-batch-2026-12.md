@@ -782,7 +782,64 @@ one text, then this one.
 
 - [x] R3-1 (M): the two tests compare only the 2026-12 rows and VVV's exceptions; counts derived from the config
 - [x] R3-2, R3-3 (L): runbook §9
-- [ ] Evidence 1: the three proofs
-- [ ] Evidence 2: `git diff --stat` against 887e39d5
+- [x] Evidence 1: the three proofs
+- [x] Evidence 2: `git diff --stat` against 887e39d5
 - [ ] Evidence 3: verify, `node -v`, SHAs, compare link
+
+## R4.1 Evidence 1: the three proofs
+Scratch copies (`git archive HEAD`, outside the repo), Node v22.23.5, `npx vitest run scripts/dca-feeds/`. The tracked config was never edited.
+
+**Proof 1, a candidate row appended: green.** The real weekly script, `candidates.ts --chain base --write-config` (read-only: directory GET and
+`eth_call`), run 2026-12-11, appended exactly one row, `RLUSD` (disabled, 18-decimal feed).
+```
+887e39d5 tests:  Test Files 1 failed | 7 passed (8)   Tests 1 failed | 174 passed (175)
+   x batch-exceptions.test.ts > its fixture creates exactly one row, VVV, and equals the committed config byte for byte
+0abd8db4 tests:  Test Files 8 passed (8)              Tests 175 passed (175)
+```
+**Proof 2, a later batch recorded in a scratch fixture: green.** A SYNTHETIC offline recording, `__fixtures__/batch-2027-01`, that switches on the
+existing disabled `WELL` row through the real `applyBatch` (`WELL:enable`, no reason): the row's own feed, VVV's recorded owner, an invented
+aggregator, answer and date. It is not a live reading of WELL.
+```
+887e39d5 tests:  Test Files 2 failed | 6 passed (8)   Tests 4 failed | 171 passed (175)
+   x batch-exceptions.test.ts > its fixture creates exactly one row, VVV, and equals the committed config byte for byte
+   x plan-verify.proxy.test.ts > exactly ONE register (VVV), zero BLOCKED, fourteen unchanged; exit 0
+   x plan-verify.proxy.test.ts > prints aggregator() and owner(), ... beside every row
+   x plan-verify.proxy.test.ts > VVV: the owner has no code, named in the problem and in the table
+0abd8db4 tests:  Test Files 8 passed (8)              Tests 175 passed (175)
+```
+**Proof 3, hand edits: red.** One edit at a time on the config of `0abd8db4`, rewritten with `serializeConfig` so the format check is not what
+fails. "This test" is `its fixture creates exactly one row, VVV; the COMMITTED config carries that row and VVV's exceptions as the replay has them`.
+Control without an edit: the two changed files, 68/68.
+
+| # | edit | this test | failed in `scripts/dca-feeds/` (of 175) |
+|---|---|---|---|
+| M1 | VVV row, `maxStaleness` + 1 | red | 17 |
+| M2 | VVV row, another feed address | red | 17 |
+| M3 | VVV row, same values, key order changed | red | 17 |
+| M4 | VVV row, batch label removed | red | 17 |
+| M5 | VVV row, `enabled: false` | red | 16 |
+| M6 | VVV `category` exception, reason edited | red | 1 (only this test) |
+| M7 | VVV `category` exception, token changed | red | 11 |
+| M8 | VVV `feedDecimals` exception removed | red | 11 |
+| M9 | a third VVV exception added | red | 1 (only this test) |
+| M10 | label `2026-12` added to Arbitrum's ARB row | red | 16 |
+
+**Also changed in `plan-verify.proxy.test.ts`:** `not.toContain('cbXRP')` turned red once any later batch added cbXRP, which the runbook says may
+happen. It is now "the rows labelled 2026-12 are VVV alone", and the printed symbols must equal the config-derived list, in order (stronger than
+the old count of 15).
+
+## R4.2 Findings (round 4)
+### Concern
+- **A hand edit to a row with NO batch label is no longer caught by any test.** M11, USDC `maxStaleness` + 1: `scripts/dca-feeds/` 175/175;
+  `npx vitest run src/ scripts/` fails the same 4 files with and without the edit (the copy has no `.git` and no build); the keeper suite is 3151
+  pass, 0 fail. The 887e39d5 test caught it only because it compared the whole file; `origin/main` has no such compare (it holds the 2026-11
+  rows only; M12, an AAVE edit, is still red). `plan.ts` would show it as `replace` and `verify.ts` as `FAIL` against the chain. Not fixed: the
+  goal limits the compare to 2026-12. A guard would need its own recorded baseline for the unlabelled rows.
+- **`plan.ts`'s own header comment still says "Every row's feed proxy is re-read"** (line 12). It is not a test, so this round does not touch it.
+- **The runbook keeps the words "every row's feed proxy".** `runbook.test.ts:46` pins them and is outside this round. The same sentence now bounds
+  them ("IN ITS SCOPE, which is not every row of the config") and the next names what is left out.
+- **§1 of the runbook** ("`aggregator()` and `owner()` of each row's feed proxy", of the table's rows) was left: the goal names §9.
+- **Batch 2026-12 was queued before this step 2 existed.** Unless that run's table was kept, the execute run is compared with the reading in §9.c
+  (`aggregator()` only). Live `plan.ts --chain base` on 2026-12-11 read the same aggregator for VVV, owner the contract of the other rows, VVV
+  still unregistered, 1 register, 0 BLOCKED.
 
