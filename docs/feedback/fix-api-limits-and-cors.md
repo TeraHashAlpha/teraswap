@@ -389,3 +389,25 @@ https://github.com/TeraHashAlpha/teraswap/compare/main...fix/api-limits-and-cors
 - That another zone's Worker arrives from `2a06:98c0:3600::103` is Cloudflare's documentation; the tests set that address in the header.
 - The new KV cost is counted in commands, not measured in time or in the Upstash bill.
 - CI on this branch (the owner reads it), and the keeper suite (no keeper file changed).
+
+# Round 3 (goal 144c, after re-check A120b: blocked 0C/2H) **Auditor required**
+
+Base: `f9ed8853`. origin/main has not moved (`79ed6657`), so there is no merge commit in this round either.
+Spec: `goals/144c-details.md` (binding).
+
+## Checklist (round 3)
+- [x] R2-1, R2-2: the per-wallet level's key holds the wallet's keyed one-way hash, never the wallet
+- [ ] R2-1: no limiter log line prints an error's message or a key
+- [ ] R2-3: the client's slot is given back when the wallet's level refuses
+- [ ] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
+- [ ] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
+- [ ] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
+
+## Feedback: R2-1 and R2-2, the key
+- The key is `<route>:<client token>:<wallet's tag>`; the tag is `hashClientIp` of the lower-case wallet: same secret, same daily salt.
+- `src/lib/limiter-key.guard.test.ts` reads every limiter call under `src/` (TypeScript AST) and follows each part of its key to where it
+  comes from: text of the code or a one-way hash, else it fails. On `f9ed8853` it names one key, the per-wallet level's, and no other route's.
+- CHANGED EXPECTATIONS, the two the details name: `history/route.test.ts` (second key) and `wallet-bucket.routes.test.ts` (the Redis-down line).
+- **Midnight UTC (accepted):** the tag changes with the salt, as the client's token already did, so every allowance starts again at 00:00 UTC.
+  On export someone can download 5 times just before midnight and 5 just after: at most one extra hour's window a day, for the address (25) as
+  for the wallet (5). The client's token alone already did this in round 2. Pinned by "the salt changes at midnight UTC, and so does the tag".

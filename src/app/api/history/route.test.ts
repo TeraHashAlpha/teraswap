@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
-import { clientIpKey } from '@/lib/client-ip-key'
+import { clientIpKey, hashClientIp } from '@/lib/client-ip-key'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
   buildOrdersReadTypedData,
@@ -279,9 +279,10 @@ describe('GET /api/history — rate limit + offset cap (P3d)', () => {
     const res = await GET(req)
     expect(res.status).toBe(429)
     expect(res.headers.get('X-RateLimit-Reset')).toBe('123456')
+    // CHANGED EXPECTATION (goal 144c §1 / A120b R2-1): THE WALLET IS IN THE KEY AS ITS KEYED HASH, NO LONGER IN CLEAR.
     expect(checkRateLimitMock.mock.calls).toEqual([
       [`history:${clientIpKey(req)}`, 150, 60_000],
-      [`history:${clientIpKey(req)}:${WALLET.toLowerCase()}`, 30, 60_000],
+      [`history:${clientIpKey(req)}:${hashClientIp(WALLET.toLowerCase())}`, 30, 60_000],
     ])
   })
 

@@ -284,7 +284,7 @@ describe('every API route handler is limited per client (A85 SEC-6, A110 P-12)',
           const [, route, cfg] = /'([\w-]+)', \w+, (\w+)\)$/.exec(l)!
           const [limit, windowMs] = ['limit', 'windowMs'].map((prop) => constProp(h.source, cfg, prop))
           out.add(`5 x ${limit} / ${windowMs} ms (${route}:<client>)`)
-          out.add(`${limit} / ${windowMs} ms (${route}:<client>:<wallet>)`)
+          out.add(`${limit} / ${windowMs} ms (${route}:<client>:<wallet's hash>)`)
         }
       }
       for (const raw of h.rawLimits) {

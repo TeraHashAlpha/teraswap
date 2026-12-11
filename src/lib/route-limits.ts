@@ -3,8 +3,8 @@
  *
  * Every bucket is `<name>:<clientIpKey(req)>`: the keyed hash of the TRUSTED client IP (client-ip-key.ts), never a wallet,
  * an order id or anything else the caller writes in the request. A caller who names a victim's wallet fills only their own
- * bucket. The three routes that read one wallet add it to the client's key, never instead of it
- * ({@link limitClientAndWallet}). Each check is checkRateLimitWithin: Redis is waited for 1 s at most, then the in-memory fallback decides
+ * bucket. The three routes that read one wallet add its keyed hash to the client's key, never instead of it
+ * ({@link limitClientAndWallet}). Nothing in a key is in clear (src/lib/limiter-key.guard.test.ts). Each check is checkRateLimitWithin: Redis is waited for 1 s at most, then the in-memory fallback decides
  * (ceil(limit / 2) per instance: degraded, never unlimited).
  *
  * The numbers. Each limit is at least 3 times the official client's peak for that route, measured with two tabs of one
@@ -24,7 +24,7 @@
  */
 import { NextResponse } from 'next/server'
 import { presentedKeyHash, verifyApiKey, type ApiAuthResult } from './api-auth'
-import { clientIpKey } from './client-ip-key'
+import { clientIpKey, hashClientIp } from './client-ip-key'
 import { forgetValidKey, isKnownValidKey, rememberValidKey } from './known-valid-keys'
 import { checkRateLimitWithin, reserveRateLimitWithin } from './kv-rate-limiter'
 
@@ -105,8 +105,12 @@ const WALLETS_PER_CLIENT = 5
  *
  * Two levels, because people share addresses (a carrier's NAT, one IPv6 /64), and both must allow the request:
  *  - `<route>:<client>`, five times the route's limit;
- *  - `<route>:<client>:<wallet>`, the route's limit. Not consulted, so not charged, when the first refuses.
+ *  - `<route>:<client>:<wallet's tag>`, the route's limit. Not consulted, so not charged, when the first refuses.
  * The wallet alone is never a key: anyone can name a victim's, and would spend the victim's allowance (A85 SEC-6).
+ *
+ * [goal 144c §1 / A120b R2-1, R2-2] The tag is the wallet's keyed hash, made as the client's token is (client-ip-key.ts): a key
+ * that held the wallet beside the token said, to whoever reads Redis or a log, which wallets one client uses. Like the token,
+ * it changes at 00:00 UTC, so an allowance starts again then: at most one extra window a day, an hour's worth on export.
  */
 export async function limitClientAndWallet(req: Request, route: string, wallet: string, own: RouteLimit): Promise<{ limit: number; resetAt: number } | null> {
   const client = `${route}:${clientIpKey(req)}`
@@ -114,7 +118,8 @@ export async function limitClientAndWallet(req: Request, route: string, wallet: 
   const byClient = await checkRateLimitWithin(client, clientLimit, own.windowMs)
   if (!byClient.allowed) return { limit: clientLimit, resetAt: byClient.resetAt }
   // One bucket per wallet however it is written: /api/history accepts it in capitals and without the 0x.
-  const byWallet = await checkRateLimitWithin(`${client}:0x${wallet.toLowerCase().replace('0x', '')}`, own.limit, own.windowMs)
+  const walletTag = hashClientIp(`0x${wallet.toLowerCase().replace('0x', '')}`)
+  const byWallet = await checkRateLimitWithin(`${client}:${walletTag}`, own.limit, own.windowMs)
   return byWallet.allowed ? null : { limit: own.limit, resetAt: byWallet.resetAt }
 }
 

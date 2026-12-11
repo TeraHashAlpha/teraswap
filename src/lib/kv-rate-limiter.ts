@@ -157,9 +157,7 @@ function fallbackRateLimit(
     cleanupFallbackMap(windowMs)
   }
 
-  // A wallet route's bucket ends in the wallet (limitClientAndWallet): beside the client's token it would tell the logs which
-  // wallets one person uses.
-  const bucket = forLog(key.replace(/:0x[0-9a-f]{40}$/i, ':<wallet>'))
+  const bucket = forLog(key)
   if (entry.count > fallbackLimit) {
     console.warn(`[RATE-LIMIT] KV unavailable, in-memory fallback BLOCKED request for ${bucket}`)
     return { allowed: false, remaining: 0, resetAt: entry.windowStart + windowMs }

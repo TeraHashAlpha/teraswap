@@ -80,6 +80,8 @@ export function createFakeKv() {
     stored(prefix: string): Array<[string, unknown]> {
       return [...strings].filter(([key, hit]) => key.startsWith(prefix) && hit.expiresAt > Date.now()).map(([key, hit]) => [key, hit.value])
     },
+    /** The keys of every limiter bucket with something in it. */
+    buckets: (): string[] => [...zsets].filter(([, set]) => set.size > 0).map(([key]) => key),
     /** Units currently inside the window of every bucket whose key starts with `ratelimit:<prefix>:`. */
     units(prefix: string): number {
       let total = 0

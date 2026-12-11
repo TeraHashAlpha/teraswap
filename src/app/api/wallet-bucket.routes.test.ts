@@ -8,11 +8,15 @@
  * allowance (for an hour on export). Now two levels, both required: the client, at five times the route's number, and the
  * client AND wallet, at the route's number. The wallet alone is still never a key.
  *
+ * [goal 144c §1 / A120b R2-1, R2-2] The wallet is in that second key as a keyed one-way hash, made as the client's token is.
+ *
  * Real route handlers, the real limiter (kv-rate-limiter.ts) over an in-memory sorted-set KV, a database with no rows (never a
  * 429 unless the limiter says so). Both properties fail on origin/main.
  */
 import { NextRequest } from 'next/server'
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PRIVACY_IP_STORAGE_NOTE } from '@/config/product-claims'
+import { hashClientIp } from '@/lib/client-ip-key'
 
 const h = vi.hoisted(() => ({ fake: null as null | ReturnType<typeof import('@/test-utils/fake-kv').createFakeKv> }))
 vi.mock('@/lib/kv', async () => {
@@ -118,7 +122,9 @@ describe('two people behind one address do not share one allowance (A120 S-3)', 
       pipeline.mockRestore()
     }
     const lines = printed.flatMap((spy) => spy.mock.calls.map((args) => args.join(' ')))
-    for (const { name } of ROUTES) expect(lines.filter((l) => new RegExp(`${name}:[0-9a-f]{32}:<wallet>`).test(l)).length, name).toBeGreaterThan(0)
+    // CHANGED EXPECTATION (goal 144c §1 / A120b R2-1): THE KEY HOLDS THE WALLET'S KEYED HASH, SO THE LINE HAS NO WALLET TO HIDE. IT
+    // WAS `:<wallet>`, WRITTEN OVER THE ADDRESS THE KEY USED TO HOLD.
+    for (const { name } of ROUTES) expect(lines.filter((l) => new RegExp(`${name}:[0-9a-f]{32}:[0-9a-f]{32}`).test(l)).length, name).toBeGreaterThan(0)
     expect(lines.filter((l) => /[0-9a-f]{40}/i.test(l))).toEqual([])
   })
 
@@ -128,5 +134,32 @@ describe('two people behind one address do not share one allowance (A120 S-3)', 
     const spellings = [VICTIM, bare, bare.toUpperCase(), `0x${bare.toUpperCase()}`]
     for (let i = 0; i < own; i++) expect((await call(SHARED_IP, spellings[i % 4])).status).toBe(200)
     for (const spelling of spellings) expect((await call(SHARED_IP, spelling)).status, spelling).toBe(429)
+  })
+})
+
+describe('the limiter sees a one-way hash of the wallet, never the wallet (A120b R2-1, R2-2)', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('every key the wallet routes leave in Redis is the route, the client\'s token and the wallet\'s tag', async () => {
+    expect(PRIVACY_IP_STORAGE_NOTE, 'what the privacy page, Docs and Help say').toContain('our rate limiter only ever sees a one-way hash')
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-11T10:00:00Z') })
+    for (const { call } of ROUTES) expect((await call(VICTIM_IP, VICTIM)).status).toBe(200)
+    const [client, tag] = [hashClientIp(VICTIM_IP), hashClientIp(VICTIM)]
+    expect(h.fake!.buckets().sort()).toEqual(ROUTES.flatMap(({ name }) => [`ratelimit:${name}:${client}`, `ratelimit:${name}:${client}:${tag}`]).sort())
+    for (const key of h.fake!.buckets()) {
+      expect(key).toMatch(/^ratelimit:[a-z-]+(:[0-9a-f]{32}){1,2}$/)
+      expect(key).not.toContain(VICTIM.slice(2))
+    }
+  })
+
+  it('the salt changes at midnight UTC, and so does the tag: an hour-long export allowance starts again then (accepted)', async () => {
+    const [, , { own, call }] = ROUTES
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-11T23:50:00Z') })
+    for (let i = 0; i < own; i++) expect((await call(VICTIM_IP, VICTIM)).status).toBe(200)
+    expect((await call(VICTIM_IP, VICTIM)).status).toBe(429)
+    vi.setSystemTime(Date.parse('2026-12-11T23:59:59Z'))
+    expect((await call(VICTIM_IP, VICTIM)).status).toBe(429)
+    vi.setSystemTime(Date.parse('2026-12-12T00:00:01Z'))
+    expect((await call(VICTIM_IP, VICTIM)).status).toBe(200)
   })
 })

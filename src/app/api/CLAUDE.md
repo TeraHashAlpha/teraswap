@@ -30,8 +30,10 @@ everything below is `src/app/api/rpc/route.ts`; its header (`:13-56`) says why e
   wallet at that number, because people share addresses. The wallet alone is never a key: anyone can name a victim's.
 
 ## Keys and logs
-- A per-client bucket name comes from `clientIpKey(req)` (`src/lib/client-ip-key.ts:115-117`) or `clientIp(req)`, which returns the same hash
-  (`src/lib/body-limit.ts:27-29`). Never put `trustedClientIp(req)` or a raw address in a key, a stored row or a log line (`client-ip-key.ts:110-114`).
+- No limiter key holds a wallet, an address or an API key in clear, only a one-way hash (`clientIpKey`, `hashClientIp`, the API key's SHA-256): the
+  privacy page says so. `src/lib/limiter-key.guard.test.ts` reads every limiter call in `src/` and fails on anything else.
+- A per-client bucket name comes from `clientIpKey(req)` (`src/lib/client-ip-key.ts:118-120`) or `clientIp(req)`, which returns the same hash
+  (`src/lib/body-limit.ts:27-29`). Never put `trustedClientIp(req)` or a raw address in a key, a stored row or a log line (`client-ip-key.ts:113-117`).
 - The hash is HMAC-SHA256 under a daily key derived from `RATE_LIMIT_SALT` (32+ chars, server env — `client-ip-key.ts:8-14, 39-41`); IPv6
   clients are keyed by their /64 (`:26-31`). Trust of the underlying IP: `src/lib/trusted-ip.ts`, pinned by CI job `client-ip-trust-guard`
   (`ci.yml:304-322`).

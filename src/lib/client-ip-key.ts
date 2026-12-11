@@ -79,7 +79,10 @@ function dailyKey(now: number): Buffer {
   return key
 }
 
-/** Keyed hash of an IP (or of the `'unknown'` placeholder) for the UTC day containing `now`. */
+/**
+ * Keyed hash of an IP (or of the `'unknown'` placeholder) for the UTC day containing `now`. [goal 144c §1] Also of a wallet, for
+ * the per-wallet level of the wallet routes (limitClientAndWallet, route-limits.ts): the same salt, the same daily change.
+ */
 export function hashClientIp(ip: string, now: number = Date.now()): string {
   return createHmac('sha256', dailyKey(now)).update(ip).digest('hex').slice(0, CLIENT_IP_KEY_LENGTH)
 }
