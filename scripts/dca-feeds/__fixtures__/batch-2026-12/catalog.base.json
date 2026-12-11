@@ -1,0 +1,51 @@
+[
+  {
+    "address": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+    "symbol": "VVV",
+    "decimals": 18,
+    "category": "Other",
+    "verified": true
+  },
+  {
+    "address": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+    "symbol": "cbXRP",
+    "decimals": 6,
+    "category": "Other",
+    "verified": true
+  },
+  {
+    "address": "0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82",
+    "symbol": "SOL",
+    "decimals": 9,
+    "category": "Other",
+    "verified": true
+  },
+  {
+    "address": "0x9B8Df6E244526ab5F6e6400d331DB28C8fdDdb55",
+    "symbol": "uSOL",
+    "decimals": 18,
+    "category": "Other",
+    "verified": true
+  },
+  {
+    "address": "0x63706e401c06ac8513145b7687A14804d17f814b",
+    "symbol": "AAVE",
+    "decimals": 18,
+    "category": "Other",
+    "verified": true
+  },
+  {
+    "address": "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196",
+    "symbol": "LINK",
+    "decimals": 18,
+    "category": "Other",
+    "verified": true
+  },
+  {
+    "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "symbol": "USDC",
+    "decimals": 6,
+    "category": "Stablecoin",
+    "verified": true
+  }
+]

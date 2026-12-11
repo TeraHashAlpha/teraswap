@@ -447,6 +447,22 @@
           "enabled": false,
           "action": "none",
           "source": "chainlink-directory 2026-11-14"
+        },
+        {
+          "symbol": "VVV",
+          "token": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+          "feed": "0xaABc55Ca55D70B034e4daA2551A224239890282F",
+          "description": "VVV / USD",
+          "decimals": 18,
+          "tokenDecimals": 18,
+          "heartbeat": 86400,
+          "maxStaleness": 90000,
+          "tier": "new",
+          "phase": 2,
+          "enabled": true,
+          "action": "register",
+          "source": "chainlink-directory 2026-12-09",
+          "batch": "2026-12"
         }
       ]
     },
@@ -965,5 +981,27 @@
         }
       ]
     }
-  }
+  },
+  "exceptions": [
+    {
+      "chain": 8453,
+      "symbol": "VVV",
+      "token": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+      "kind": "category",
+      "value": "new",
+      "reason": "Owner decision 2026-12-09 (goal 160): Split DCA opens with VVV. Chainlink lists VVV / USD in category \"new\"; the batch otherwise takes low or medium only.",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    },
+    {
+      "chain": 8453,
+      "symbol": "VVV",
+      "token": "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+      "kind": "feedDecimals",
+      "value": 18,
+      "reason": "VVV / USD answers with 18 decimals. The executor stores feedDecimals and accepts 8 or 18; the app keeps a feed whose decimals are not 8 out of Limit and SL/TP triggers (owner answer 2026-12-09).",
+      "decidedBy": "owner",
+      "decidedOn": "2026-12-09"
+    }
+  ]
 }

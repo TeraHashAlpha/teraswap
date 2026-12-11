@@ -45,7 +45,7 @@ const configText = readFileSync(CONFIG_PATH, 'utf8')
 if (configText.trim() === '') usage('the config file is EMPTY. Restore it (git checkout -- src/config/dca-feed-registrations.json); never redirect stdout onto it.')
 // Loaded only after the guard above: lib.ts imports the config JSON statically.
 // @ts-expect-error TS5097 - Node's native type stripping requires the .ts extension; tsc is noEmit here
-const { CHAINS, SentinelError, buildContext, readFeedReading, readOnchain, readTokenDecimals } = await import('./lib.ts')
+const { CHAINS, SentinelError, buildContext, readFeedProxy, readFeedReading, readOnchain, readTokenDecimals } = await import('./lib.ts')
 // @ts-expect-error TS5097 - same
 const { selectCandidates, classify, sortRows, summarize, addCandidates, serializeConfig, textTable, markdownTable } = await import('./candidates-lib.ts')
 // @ts-expect-error TS5097 - same
@@ -69,7 +69,8 @@ const catalog = JSON.parse(readFileSync(resolve(root, `src/config/generated/toke
 
 // Chain reads only for the rows the directory, the catalog and the config already allow.
 const { selected, skipped } = selectCandidates({ config, chainId: chain.id, directory, catalog })
-const live: CandidateLive = { now: Math.floor(Date.now() / 1000), feeds: {}, tokenDecimals: {}, registered: {} }
+const proxies: NonNullable<CandidateLive['proxies']> = {}
+const live: CandidateLive = { now: Math.floor(Date.now() / 1000), feeds: {}, tokenDecimals: {}, registered: {}, proxies }
 const errorOf = (e: unknown) => ({ error: (e as Error).message.split('\n')[0] })
 const todo = selected.filter(s => s.candidate)
 let next = 0
@@ -79,6 +80,7 @@ await Promise.all(Array.from({ length: 3 }, async () => { // three rows at a tim
     if (!s?.candidate) return
     const { feed, token } = s.candidate
     live.feeds[feed.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) => readFeedReading(c, feed)))
+    proxies[feed.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) => readFeedProxy(c, feed)))
     live.tokenDecimals[token.toLowerCase()] = await readTokenDecimals(ctx.clients[0], token).catch(errorOf)
     live.registered[token.toLowerCase()] = await Promise.all(ctx.clients.map((c: unknown) =>
       readOnchain(c, ctx.executor, token).then((o: { registered: boolean; feed: string }) => ({ registered: o.registered, feed: o.feed })).catch(errorOf)))

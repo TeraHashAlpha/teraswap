@@ -2,11 +2,13 @@
  * [FEAT-DCA-FEED-REGISTRATION-PHASE1] READ-ONLY post-execution check: re-read `tokenUsdFeeds` for every enabled
  * phase-1 row (and the phase-0 controls) and print PASS/FAIL per token. Reads on TWO independent RPCs and
  * requires them to agree. Exit 1 on any FAIL.
+ * [goal 160c, A119b R2-3] It also re-reads `aggregator()` and `owner()` of each row's feed proxy on both RPCs and prints them beside the
+ * row; an owner that is not a contract, a failed read or two RPCs that disagree is a FAIL.
  *
  *   node scripts/dca-feeds/verify.ts [--chain base|arbitrum]
  */
 // @ts-expect-error TS5097 - Node's native type stripping requires the .ts extension; tsc is noEmit here
-import { SentinelError, buildContext, parseArgs, readOnchain, readTokenDecimals, checkFeedLive, eq, inPlanScope } from './lib.ts'
+import { SentinelError, buildContext, parseArgs, readOnchain, readTokenDecimals, checkFeedLive, checkFeedProxy, eq, inPlanScope } from './lib.ts'
 
 const { chains } = parseArgs(process.argv.slice(2))
 let failed = false
@@ -19,7 +21,7 @@ for (const key of chains) {
   const { chain, executor, clients, rows, controls } = ctx
   console.log(`\n== ${chain.name} (${chain.id}) executor ${executor} ==`)
   for (const c of controls) console.log(`control  ${c.result.padEnd(16)} ${c.control}`)
-  for (const r of rows.filter(x => (x.enabled && x.phase === 0) || inPlanScope(x))) { // phase-0 controls, phase-1 rows, monthly-batch rows
+  for (const r of rows.filter(x => (x.enabled && x.phase === 0) || inPlanScope(chain.id)(x))) { // phase-0 controls, phase-1 rows, monthly-batch rows
     const reasons: string[] = []
     const reads = await Promise.all(clients.map(c => readOnchain(c, executor, r.token).catch(() => null)))
     const [a, b] = reads
@@ -36,9 +38,11 @@ for (const key of chains) {
       const live = await checkFeedLive(clients[0], r.feed, r)
       if (!live.ok) reasons.push(...live.reasons)
     }
+    const proxy = await checkFeedProxy(clients, r.feed)
+    reasons.push(...proxy.reasons)
     const fatal = reasons.filter(x => !x.endsWith('(warning)'))
     if (fatal.length) failed = true
-    console.log(`${fatal.length ? 'FAIL' : 'PASS'}  ${r.symbol.padEnd(8)} ${fatal.length ? fatal.join('; ') : ''}${reasons.length > fatal.length ? ' [secondary RPC unavailable]' : ''}`)
+    console.log(`${fatal.length ? 'FAIL' : 'PASS'}  ${r.symbol.padEnd(8)} aggregator ${proxy.aggregator} owner ${proxy.owner}${fatal.length ? `  ${fatal.join('; ')}` : ''}${reasons.length > fatal.length ? ' [secondary RPC unavailable]' : ''}`)
   }
 }
 process.exit(failed ? 1 : 0)
