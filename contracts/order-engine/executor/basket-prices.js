@@ -4,7 +4,10 @@
 //   An ordinary leg   the ADR-024 quorum of the keeper's three sources (Chainlink, DefiLlama, CoinGecko: the cycle
 //                     quote context of price-sources.js) through resolveFloorPrice("out"), exactly as a DCA order's
 //                     floor gets its price. ONLY a quorum decides: a single source or no source is "no price" (the
-//                     leg skips the tick, SPEC §4), never a fallback.
+//                     leg skips the tick, SPEC §4), never a fallback. A quote counts up to BASKET_DECISION_MAX_AGE_SEC
+//                     old (goal 162 B, owner decision 2026-12-11): the decision only chooses WHICH leg buys. What a fill
+//                     may cost is checked later by the ordinary path, with its own quotes and its own limit
+//                     (MAX_PRICE_AGE_SEC), which this module does not touch.
 //   The stable leg    (SPEC §4a) its own USD feed, accepted up to the feed's maxStaleness, PAIRED with bandAdd = the
 //                     feed's deviation threshold. The feed and maxStaleness are read on-chain from the V3 executor's
 //                     tokenUsdFeeds; the deviation threshold from the keeper's feed table (CHAINLINK_USD_FEED_BY_CHAIN,
@@ -28,6 +31,9 @@ import { resolveFloorPrice } from "./order-floor.js"
 
 /** The V3 contract's MAX_STALENESS (TeraSwapOrderExecutorV3.sol): the staleness of a feed registered with 0. */
 export const CONTRACT_MAX_STALENESS_S = 300
+/** [goal 162 B] The oldest source quote a basket DECISION accepts, in seconds. A constant, not an env var; nothing but this
+ *  module's quote context uses it. The stable leg's own feed keeps its registered maxStaleness. */
+export const BASKET_DECISION_MAX_AGE_SEC = 3_600
 export const OWN_FEED_SOURCE = "chainlink-own-feed"
 /** [goal 162 A] A peg feed's largest age is its heartbeat plus this (the registrations' own convention), in seconds. */
 export const PEG_MAX_AGE_MARGIN_S = 3_600
@@ -108,7 +114,7 @@ export async function readPegFeed({ token, chainId, publicClient, nowSec, feedTa
  *   context is left exactly as it was).
  */
 export function createBasketPriceResolver({ chainId, publicClient, v3Address, ethUsdFeed = null, tokens = [], nowSec = () => Math.floor(Date.now() / 1000), quoteContext = null, feedTable = CHAINLINK_USD_FEED_BY_CHAIN }) {
-  const ctx = quoteContext ?? createCycleQuoteContext({ chainId, publicClient, v3Address, ethUsdFeed, now: nowSec })
+  const ctx = quoteContext ?? createCycleQuoteContext({ chainId, publicClient, v3Address, ethUsdFeed, now: nowSec, maxAgeSec: BASKET_DECISION_MAX_AGE_SEC })
   ctx.registerTokens(tokens)
   const memo = new Map()
 

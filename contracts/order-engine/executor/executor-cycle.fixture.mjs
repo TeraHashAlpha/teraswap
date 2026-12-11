@@ -497,6 +497,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     balance: 10n ** 18n,
     gasPrice: 1_000_000n, // 0.001 gwei: Base's NORMAL tier
     feedPrices: new Map([[USDC_FEED, 1], [WETH_FEED, 3000]]), // USD answer of each Chainlink feed
+    priceAgeSec: 0, // [goal 162 B] how old every Chainlink round is, in seconds
     block: 1_000n,
     fail: () => null,
     receiptUnavailable: false,
@@ -601,7 +602,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
       guard({ method: "readContract", kind: functionName, ids: [] })
       if (functionName === "latestRoundData") {
         const usd = chain.feedPrices.get(String(address).toLowerCase()) ?? 1
-        return [1n, BigInt(Math.round(usd * 1e8)), 0n, BigInt(Math.floor(Date.now() / 1000)), 1n]
+        return [1n, BigInt(Math.round(usd * 1e8)), 0n, BigInt(Math.floor(Date.now() / 1000) - chain.priceAgeSec), 1n]
       }
       if (functionName === "tokenUsdFeeds") {
         const feed = chain.registry.get(String(args[0]).toLowerCase())
@@ -726,6 +727,7 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
   const api = from ? from.api : {
     prices: new Map([[USDC, 1], [WETH, 3000]]),
     requests: [],
+    priceAgeSec: 0, // [goal 162 B] how old every DefiLlama and CoinGecko price is, in seconds
     out(body) {
       const pIn = api.prices.get(String(body.src).toLowerCase())
       const pOut = api.prices.get(String(body.dst).toLowerCase())
@@ -760,7 +762,7 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
       const r = url.pathname === "/api/swap" ? api.swap(JSON.parse(init.body || "{}")) : url.pathname === "/api/quote" ? api.quote(url.searchParams) : { status: 404, json: {} }
       return json(r.status, r.json)
     }
-    const nowSec = Math.floor(Date.now() / 1000)
+    const nowSec = Math.floor(Date.now() / 1000) - api.priceAgeSec
     if (url.host === "coins.llama.fi") {
       const coins = {}
       for (const key of decodeURIComponent(url.pathname.split("/").pop()).split(",")) {

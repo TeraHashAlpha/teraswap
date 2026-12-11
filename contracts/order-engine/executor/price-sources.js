@@ -469,6 +469,8 @@ export async function fetchCoinGeckoUsd({
  * @param {Function} [p.fetchImpl]          defaults to globalThis.fetch; tests inject a fake
  * @param {() => number} [p.now]            unix SECONDS; tests inject a fixed clock
  * @param {object} [p.env]                  process.env by default (MAX_PRICE_AGE_SEC, COINGECKO_API_KEY)
+ * @param {number|null} [p.maxAgeSec]       [goal 162 B] the largest quote age of THIS context, in seconds. Only the Split DCA
+ *                                          decision gives one (basket-prices.js); absent ⇒ MAX_PRICE_AGE_SEC, as ever
  * @param {(ms: number) => Promise<void>} [p.sleep]  CoinGecko pacing / back-off; tests inject a no-op
  * @param {() => number} [p.clock]          ms clock for the CoinGecko leg budget; tests inject a fake
  * @returns {{ registerTokens: (tokens: unknown[]) => void, legQuotes: (token: string) => Promise<Array<{price:number, ts:number, source:string}>>, sourceSummary: () => Promise<null|{tokens:number, chainlink:number, defillama:number, coingecko:number, notes:string[]}>, summaryLine: () => Promise<string|null>, maxAgeSec: number }}
@@ -481,10 +483,11 @@ export function createCycleQuoteContext({
   fetchImpl = globalThis.fetch,
   now = () => Math.floor(Date.now() / 1000),
   env = process.env,
+  maxAgeSec: givenMaxAgeSec = null,
   sleep = defaultSleep,
   clock = Date.now,
 }) {
-  const maxAgeSec = getMaxPriceAgeSec(env)
+  const maxAgeSec = givenMaxAgeSec ?? getMaxPriceAgeSec(env)
   const apiKey = env && env.COINGECKO_API_KEY ? String(env.COINGECKO_API_KEY) : undefined
   const registered = new Set()
   const chainlinkMemo = new Map() // addr -> Promise<quote|null>
