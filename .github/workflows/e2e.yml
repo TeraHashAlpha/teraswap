@@ -31,6 +31,7 @@ concurrency:
 jobs:
   category-scroll:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -43,6 +44,16 @@ jobs:
       # comment was stale, mirroring ci.yml's nonexistent-Prisma justification.
       - name: Install deps
         run: npm ci
+      # [ci/apt-source-and-job-timeouts] The runner image ships an apt source for packages.microsoft.com that this repo does
+      # not use; when it answered 403, `apt-get update` (run by `playwright install --with-deps`) failed the job before any
+      # test ran. Removed by content, never by file name; no match is fine. The apt.conf.d file bounds the waits of every
+      # apt-get on the runner, including the one Playwright spawns. Anchored here and reused by the jobs below; ci.yml
+      # carries the same script (anchors do not cross files). Pinned by scripts/ci-apt-and-timeouts.test.mjs.
+      - &apt_prepare
+        name: Prepare apt (drop unused third-party sources, bound waits)
+        run: |
+          sudo find /etc/apt/sources.list.d ! -type d -exec grep -q 'packages\.microsoft\.com' {} \; -print -delete
+          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99-ci-bounded-waits >/dev/null
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run real-render Playwright tests (category-chips)
@@ -62,6 +73,7 @@ jobs:
     # PRODUCTION build + `next start` server (UI_V2_ENABLED=true), not the isolated file:// harness — keeping it
     # out of that job preserves its documented "no server/no env" invariant.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -70,6 +82,7 @@ jobs:
           cache: "npm"
       - name: Install deps
         run: npm ci
+      - *apt_prepare
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Build (v2 enabled)
@@ -98,6 +111,7 @@ jobs:
     # scenarios (extension wallet: still no host; WalletConnect: only its own hosts, telemetry refused) and checks that
     # the marker values below never reach a client chunk.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -106,6 +120,7 @@ jobs:
           cache: "npm"
       - name: Install deps
         run: npm ci
+      - *apt_prepare
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Build (provider / database / Sentry env set to marker values)
