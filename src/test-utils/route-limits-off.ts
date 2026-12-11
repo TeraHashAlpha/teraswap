@@ -11,6 +11,7 @@ export function routeLimitsOff<T extends object>(actual: T): T {
   return {
     ...actual,
     limitClient: async () => null,
+    limitClientAndWallet: async () => null,
     limitAdminClient: async () => null,
     refuseFailedSecret: async () => null,
     // The /api/v1 failed-lookup gate: the key lookup itself, as it ran before the gate existed.

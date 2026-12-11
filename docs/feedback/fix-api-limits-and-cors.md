@@ -197,7 +197,7 @@ Spec: `goals/144b-details.md` (binding).
 ## Checklist (round 2)
 - [x] S-1: a key that authenticated in the last 24 hours never meets the failed-key gate
 - [x] S-2: the attempt is reserved before the lookup, released when the key is valid
-- [ ] S-3: the three wallet routes get two levels (client, client and wallet)
+- [x] S-3: the three wallet routes get two levels (client, client and wallet)
 - [ ] S-4, S-5: every exemption has a reason and matches a handler; src/app/api/CLAUDE.md names the owner's exception
 - [ ] mutants; one verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
 
@@ -229,3 +229,23 @@ Spec: `goals/144b-details.md` (binding).
   a valid key is bounded like any unknown key".
 - The other limiters still check and record in a pipeline (`checkRateLimit`), so simultaneous requests can pass a little over their
   limit. Pre-existing, every route; not changed here.
+
+## Feedback: S-3 notes
+- `limitClientAndWallet` (route-limits.ts) for history, analytics/personal and analytics/export: first `<route>:<client>` at 5 times the route's
+  number, then `<route>:<client>:<wallet>` at the route's number; the second is not consulted when the first refuses. Each route keeps
+  its own 429 text and headers (personal's `X-RateLimit-Limit` names the level that refused).
+- CHANGED EXPECTATION, forced by the binding number: `wallet-bucket.routes.test.ts`, "naming 1,000 different wallets from one client" was
+  `> 900` refused. History's client level is 150 now, so 850 is all it can refuse; the test asserts the exact count per route
+  (850, 950, 975). "1,000 requests naming a victim's wallet" is unchanged.
+- CHANGED EXPECTATION: `history/route.test.ts` expects the two keys and numbers (150, then 30) instead of the one at 30.
+- `/api/history` accepts a wallet in capitals and without the 0x: one bucket for all spellings, pinned.
+- **Concern, built as the details say:** a request the wallet's level refuses still counts for the client's level (the details exempt only the
+  other direction). One person asking for the same export 25 times in an hour (5 served, 20 refused) spends the address for
+  that hour. The slot could be given back with `reserveRateLimitWithin`; not done, the rule does not say so.
+- Two limiter calls per request instead of one, one after the other: one more KV round trip, and up to 2 s instead of 1 with a hung KV.
+
+| route | method | limiter | limit (key) |
+|---|---|---|---|
+| /api/history | GET | limitClientAndWallet | 150 a minute (`history:<client>`); 30 a minute (`history:<client>:<wallet>`) |
+| /api/analytics/personal | GET | limitClientAndWallet | 50 a minute (`analytics-personal:<client>`); 10 a minute (`analytics-personal:<client>:<wallet>`) |
+| /api/analytics/export | GET | limitClientAndWallet | 25 an hour (`analytics-export:<client>`); 5 an hour (`analytics-export:<client>:<wallet>`) |

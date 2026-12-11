@@ -2,7 +2,11 @@
 /**
  * [goal 144 §2 / A85 SEC-6] /api/history, /api/analytics/personal and /api/analytics/export keyed their limit on the wallet the
  * caller names (`history:<wallet>`, `analytics-personal:<wallet>`, `analytics-export:<wallet>`): anyone could spend a victim's
- * bucket by naming the victim's wallet, and a new wallet was a new bucket. Now each is keyed by the client (clientIpKey).
+ * bucket by naming the victim's wallet, and a new wallet was a new bucket. Round 1 keyed each by the client (clientIpKey).
+ *
+ * [goal 144b §3 / A120 S-3] Keyed by the client alone, two people behind one carrier address or one IPv6 /64 shared one
+ * allowance (for an hour on export). Now two levels, both required: the client, at five times the route's number, and the
+ * client AND wallet, at the route's number. The wallet alone is still never a key.
  *
  * Real route handlers, the real limiter (kv-rate-limiter.ts) over an in-memory sorted-set KV, a database with no rows (never a
  * 429 unless the limiter says so). Both properties fail on origin/main.
@@ -36,11 +40,13 @@ const ATTACKER_IP = '198.51.100.7'
 const VICTIM_IP = '203.0.113.9'
 const get = (path: string, ip: string) => new NextRequest(`http://localhost${path}`, { headers: { 'x-vercel-forwarded-for': ip } })
 
+/** `name`: the route's bucket prefix. `own`: its limit per client and wallet, the number it has always had (export's is per hour). */
 const ROUTES = [
-  { route: '/api/history', call: (ip: string, wallet: string) => historyGET(get(`/api/history?wallet=${wallet}`, ip)) },
-  { route: '/api/analytics/personal', call: (ip: string, wallet: string) => personalGET(get(`/api/analytics/personal?wallet=${wallet}`, ip)) },
-  { route: '/api/analytics/export', call: (ip: string, wallet: string) => exportGET(get(`/api/analytics/export?wallet=${wallet}&format=csv`, ip)) },
+  { route: '/api/history', name: 'history', own: 30, call: (ip: string, wallet: string) => historyGET(get(`/api/history?wallet=${wallet}`, ip)) },
+  { route: '/api/analytics/personal', name: 'analytics-personal', own: 10, call: (ip: string, wallet: string) => personalGET(get(`/api/analytics/personal?wallet=${wallet}`, ip)) },
+  { route: '/api/analytics/export', name: 'analytics-export', own: 5, call: (ip: string, wallet: string) => exportGET(get(`/api/analytics/export?wallet=${wallet}&format=csv`, ip)) },
 ]
+const walletNo = (i: number) => `0x${i.toString(16).padStart(40, '0')}`
 
 beforeAll(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -49,7 +55,7 @@ beforeAll(() => {
 beforeEach(() => h.fake!.reset())
 
 describe('a wallet named in the query is not the limiter key (A85 SEC-6)', () => {
-  for (const { route, call } of ROUTES) {
+  for (const { route, own, call } of ROUTES) {
     it(`${route}: 1,000 requests naming a victim's wallet from one client never refuse the victim's own request`, async () => {
       let refused = 0
       for (let i = 0; i < 1_000; i++) if ((await call(ATTACKER_IP, VICTIM)).status === 429) refused++
@@ -59,11 +65,46 @@ describe('a wallet named in the query is not the limiter key (A85 SEC-6)', () =>
 
     it(`${route}: naming 1,000 different wallets from one client does not buy 1,000 buckets`, async () => {
       let refused = 0
-      for (let i = 0; i < 1_000; i++) {
-        const wallet = `0x${i.toString(16).padStart(40, '0')}`
-        if ((await call(ATTACKER_IP, wallet)).status === 429) refused++
-      }
-      expect(refused).toBeGreaterThan(900)
+      for (let i = 0; i < 1_000; i++) if ((await call(ATTACKER_IP, walletNo(i))).status === 429) refused++
+      // CHANGED EXPECTATION (goal 144b §3 / A120 S-3): THE CLIENT'S OWN LIMIT IS FIVE TIMES THE WALLET'S, SO EXACTLY THAT MANY
+      // ARE SERVED (history 150, personal 50, export 25). It was `> 900` with the client limited to the wallet's number.
+      expect(refused).toBe(1_000 - 5 * own)
     })
   }
+})
+
+describe('two people behind one address do not share one allowance (A120 S-3)', () => {
+  /** A carrier's NAT address, or one IPv6 /64: two people, one client key. */
+  const SHARED_IP = '100.64.0.10'
+  const ok = (n: number) => Array<number>(n).fill(200)
+
+  for (const { route, own, name, call } of ROUTES) {
+    const ask = async (wallet: string, times: number, ip = SHARED_IP) => {
+      const statuses: number[] = []
+      for (let i = 0; i < times; i++) statuses.push((await call(ip, wallet)).status)
+      return statuses
+    }
+
+    it(`${route}: the first wallet spends its own ${own}; the second, from the same address, still gets its ${own}`, async () => {
+      expect(await ask(walletNo(1), own + 1)).toEqual([...ok(own), 429])
+      expect(await ask(walletNo(2), own + 1)).toEqual([...ok(own), 429])
+    })
+
+    it(`${route}: the address as a whole is limited to five times that, and a request it refuses takes nothing from the wallet`, async () => {
+      for (let w = 1; w <= 5; w++) expect(await ask(walletNo(w), own)).toEqual(ok(own))
+      const units = h.fake!.units(name)
+      expect(units, 'each request counts once for the client and once for its wallet').toBe(2 * 5 * own)
+      expect(await ask(walletNo(6), 3)).toEqual([429, 429, 429])
+      expect(h.fake!.units(name)).toBe(units)
+      expect(await ask(walletNo(6), 1, VICTIM_IP), 'the same wallet from another address').toEqual(ok(1))
+    })
+  }
+
+  it('/api/history: one wallet is one bucket however it is written (no 0x, capitals)', async () => {
+    const [{ own, call }] = ROUTES
+    const bare = VICTIM.slice(2)
+    const spellings = [VICTIM, bare, bare.toUpperCase(), `0x${bare.toUpperCase()}`]
+    for (let i = 0; i < own; i++) expect((await call(SHARED_IP, spellings[i % 4])).status).toBe(200)
+    for (const spelling of spellings) expect((await call(SHARED_IP, spelling)).status, spelling).toBe(429)
+  })
 })

@@ -3,7 +3,8 @@
  *
  * Every bucket is `<name>:<clientIpKey(req)>`: the keyed hash of the TRUSTED client IP (client-ip-key.ts), never a wallet,
  * an order id or anything else the caller writes in the request. A caller who names a victim's wallet fills only their own
- * bucket. Each check is checkRateLimitWithin: Redis is waited for 1 s at most, then the in-memory fallback decides
+ * bucket. The three routes that read one wallet add it to the client's key, never instead of it
+ * ({@link limitClientAndWallet}). Each check is checkRateLimitWithin: Redis is waited for 1 s at most, then the in-memory fallback decides
  * (ceil(limit / 2) per instance: degraded, never unlimited).
  *
  * The numbers. Each limit is at least 3 times the official client's peak for that route, measured with two tabs of one
@@ -34,7 +35,7 @@ export interface RouteLimit {
 
 const perMinute = (limit: number): RouteLimit => ({ limit, windowMs: 60_000 })
 
-/** The new per-client limits, by bucket name. History / analytics/personal / analytics/export keep their own numbers. */
+/** The new per-client limits, by bucket name. History / analytics/personal / analytics/export keep their own numbers, in the route. */
 export const ROUTE_LIMITS = {
   /** GET /api/stats */
   stats: perMinute(60),
@@ -92,6 +93,29 @@ export async function limitClient(req: Request, name: RouteLimitName, headers?: 
   const cfg = ROUTE_LIMITS[name]
   const rate = await checkRateLimitWithin(`${name}:${clientIpKey(req)}`, cfg.limit, cfg.windowMs)
   return rate.allowed ? null : tooManyRequests(cfg, rate.resetAt, headers)
+}
+
+/** [goal 144b §3] On a route that reads one wallet, a client gets this many times the limit it has for one of them. */
+const WALLETS_PER_CLIENT = 5
+
+/**
+ * [goal 144b §3 / A120 S-3] The limit of a route that reads the wallet named in the query (history, analytics/personal,
+ * analytics/export): null when it is allowed, else the level that refused, for the route's own 429. Call it after the wallet
+ * is validated and before any other work.
+ *
+ * Two levels, because people share addresses (a carrier's NAT, one IPv6 /64), and both must allow the request:
+ *  - `<route>:<client>`, five times the route's limit;
+ *  - `<route>:<client>:<wallet>`, the route's limit. Not consulted, so not charged, when the first refuses.
+ * The wallet alone is never a key: anyone can name a victim's, and would spend the victim's allowance (A85 SEC-6).
+ */
+export async function limitClientAndWallet(req: Request, route: string, wallet: string, own: RouteLimit): Promise<{ limit: number; resetAt: number } | null> {
+  const client = `${route}:${clientIpKey(req)}`
+  const clientLimit = WALLETS_PER_CLIENT * own.limit
+  const byClient = await checkRateLimitWithin(client, clientLimit, own.windowMs)
+  if (!byClient.allowed) return { limit: clientLimit, resetAt: byClient.resetAt }
+  // One bucket per wallet however it is written: /api/history accepts it in capitals and without the 0x.
+  const byWallet = await checkRateLimitWithin(`${client}:0x${wallet.toLowerCase().replace('0x', '')}`, own.limit, own.windowMs)
+  return byWallet.allowed ? null : { limit: own.limit, resetAt: byWallet.resetAt }
 }
 
 /** [A110 P-12] The shared admin bucket, BEFORE the secret check of an admin or monitor route. */

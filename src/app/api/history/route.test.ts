@@ -267,8 +267,22 @@ describe('GET /api/history — rate limit + offset cap (P3d)', () => {
     expect(res.status).toBe(429)
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('0')
     // CHANGED EXPECTATION (goal 144 §2 / A85 SEC-6): THE BUCKET IS THE CLIENT'S KEYED IP HASH, NO LONGER `history:<wallet>`
-    // (A NEW WALLET WAS A NEW BUCKET, AND ANYONE COULD SPEND A VICTIM'S). SAME LIMIT AND WINDOW.
-    expect(checkRateLimitMock).toHaveBeenCalledWith(`history:${clientIpKey(req)}`, 30, 60_000)
+    // (A NEW WALLET WAS A NEW BUCKET, AND ANYONE COULD SPEND A VICTIM'S).
+    // CHANGED EXPECTATION (goal 144b §3 / A120 S-3): THE CLIENT'S LEVEL IS FIVE TIMES THE ROUTE'S NUMBER, AND REFUSES ALONE:
+    // THE WALLET'S LEVEL IS NOT CONSULTED (SO NOT CHARGED).
+    expect(checkRateLimitMock.mock.calls).toEqual([[`history:${clientIpKey(req)}`, 150, 60_000]])
+  })
+
+  it('the second level is the client AND the wallet, at the route\'s own number (A120 S-3)', async () => {
+    checkRateLimitMock.mockResolvedValueOnce({ allowed: true, remaining: 1, resetAt: 1_000 }).mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: 123_456 })
+    const req = getReq(`wallet=${WALLET}`)
+    const res = await GET(req)
+    expect(res.status).toBe(429)
+    expect(res.headers.get('X-RateLimit-Reset')).toBe('123456')
+    expect(checkRateLimitMock.mock.calls).toEqual([
+      [`history:${clientIpKey(req)}`, 150, 60_000],
+      [`history:${clientIpKey(req)}:${WALLET.toLowerCase()}`, 30, 60_000],
+    ])
   })
 
   it('clamps an oversized offset to the cap instead of scanning unbounded', async () => {

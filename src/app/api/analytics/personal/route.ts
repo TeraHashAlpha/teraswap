@@ -5,7 +5,8 @@
  * Aggregation runs server-side via Supabase (filtered by wallet, scan
  * capped at 10k rows); a 5-minute Upstash KV cache absorbs repeated
  * dashboard refreshes from the same browser. Rate-limited at 10 req/min
- * per client (goal 144 §2: it was per wallet, which anyone could spend) to keep the endpoint cheap.
+ * per client and wallet, and five times that per client (goal 144b §3; it was per wallet, which anyone could spend), to keep
+ * the endpoint cheap.
  *
  * Access model [13B-L-02]: the wallet parameter is treated as a public
  * key — anyone who knows a wallet address can query its swap analytics
@@ -24,8 +25,7 @@ import {
   type PersonalAnalytics,
 } from '@/lib/personal-analytics'
 import { isValidAddress } from '@/lib/validation'
-import { checkRateLimitWithin } from '@/lib/kv-rate-limiter'
-import { clientIpKey } from '@/lib/client-ip-key'
+import { limitClientAndWallet } from '@/lib/route-limits'
 import { kv } from '@/lib/kv'
 import { swapsPublicVerifiedOnly } from '@/lib/swap-log/public-filter'
 
@@ -57,25 +57,21 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // [goal 144 §2 / A85 SEC-6] Keyed by the CLIENT, never by the wallet the caller names: with the wallet as the key a new
-  // wallet was a new bucket, and anyone could spend a victim's. Same number as before; bounded wait (checkRateLimitWithin).
+  // [goal 144 §2 / A85 SEC-6, goal 144b §3 / A120 S-3] Per client AND wallet at this number, and per client at five times it
+  // (route-limits.ts): never by the wallet alone, which anyone can name.
   const walletLc = wallet.toLowerCase()
-  const rate = await checkRateLimitWithin(
-    `analytics-personal:${clientIpKey(req)}`,
-    RATE_LIMIT.limit,
-    RATE_LIMIT.windowMs,
-  )
-  if (!rate.allowed) {
+  const refused = await limitClientAndWallet(req, 'analytics-personal', walletLc, RATE_LIMIT)
+  if (refused) {
     return NextResponse.json(
       { error: 'Rate limit exceeded. Please retry in a minute.' },
       {
         status: 429,
         headers: {
-          'X-RateLimit-Limit': String(RATE_LIMIT.limit),
+          'X-RateLimit-Limit': String(refused.limit),
           'X-RateLimit-Remaining': '0',
-          'X-RateLimit-Reset': String(Math.ceil(rate.resetAt / 1000)),
+          'X-RateLimit-Reset': String(Math.ceil(refused.resetAt / 1000)),
           'Retry-After': String(
-            Math.max(1, Math.ceil((rate.resetAt - Date.now()) / 1000)),
+            Math.max(1, Math.ceil((refused.resetAt - Date.now()) / 1000)),
           ),
         },
       },

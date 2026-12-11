@@ -6,16 +6,15 @@
  * quotes, newlines).
  *
  * The expensive bit is reading every row for the wallet, so we
- * rate-limit at 5 req/hour per client (goal 144 §2: it was per wallet, which anyone could spend) — enough for occasional
- * downloads, not enough to abuse the endpoint.
+ * rate-limit at 5 req/hour per client and wallet, and five times that per client (goal 144b §3; it was per wallet, which
+ * anyone could spend) — enough for occasional downloads, not enough to abuse the endpoint.
  */
 
 import { NextResponse, type NextRequest } from 'next/server'
 import { formatUnits } from 'viem'
 import { getSupabase } from '@/lib/supabase'
 import { isValidAddress } from '@/lib/validation'
-import { checkRateLimitWithin } from '@/lib/kv-rate-limiter'
-import { clientIpKey } from '@/lib/client-ip-key'
+import { limitClientAndWallet } from '@/lib/route-limits'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 
 export const dynamic = 'force-dynamic'
@@ -177,21 +176,17 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   }
 
   const walletLc = wallet.toLowerCase()
-  // [goal 144 §2 / A85 SEC-6] Keyed by the CLIENT, never by the wallet the caller names: with the wallet as the key a new
-  // wallet was a new bucket, and anyone could spend a victim's. Same number as before; bounded wait (checkRateLimitWithin).
-  const rate = await checkRateLimitWithin(
-    `analytics-export:${clientIpKey(req)}`,
-    RATE_LIMIT.limit,
-    RATE_LIMIT.windowMs,
-  )
-  if (!rate.allowed) {
+  // [goal 144 §2 / A85 SEC-6, goal 144b §3 / A120 S-3] Per client AND wallet at this number, and per client at five times it
+  // (route-limits.ts): never by the wallet alone, which anyone can name.
+  const refused = await limitClientAndWallet(req, 'analytics-export', walletLc, RATE_LIMIT)
+  if (refused) {
     return NextResponse.json(
       { error: 'Export rate limit exceeded. Try again in an hour.' },
       {
         status: 429,
         headers: {
           'Retry-After': String(
-            Math.max(1, Math.ceil((rate.resetAt - Date.now()) / 1000)),
+            Math.max(1, Math.ceil((refused.resetAt - Date.now()) / 1000)),
           ),
         },
       },

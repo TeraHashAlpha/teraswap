@@ -3,8 +3,8 @@
  * TypeScript source (no route is imported).
  *
  * A handler is limited when its body, or a function of the same file it calls (followed transitively), calls:
- *  - a helper that keys by client: limitClient / limitAdminClient / refuseFailedSecret / verifyApiKeyLimited
- *    (src/lib/route-limits.ts) or cowRateLimitGate (src/lib/cow-proxy.ts); or
+ *  - a helper that keys by client: limitClient / limitClientAndWallet / limitAdminClient / refuseFailedSecret /
+ *    verifyApiKeyLimited (src/lib/route-limits.ts) or cowRateLimitGate (src/lib/cow-proxy.ts); or
  *  - checkRateLimitWithin / checkRateLimit with a key built from clientIpKey(req) or clientIp(req), directly or through a
  *    variable of the file initialised from one of them.
  * A key built from anything else the caller writes (the wallet in the query: SEC-6) does not count.
@@ -23,7 +23,7 @@ import { describe, expect, it } from 'vitest'
 
 const API_DIR = path.join(process.cwd(), 'src/app/api')
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
-const CLIENT_LIMIT_HELPERS = new Set(['limitClient', 'limitAdminClient', 'refuseFailedSecret', 'verifyApiKeyLimited', 'cowRateLimitGate'])
+const CLIENT_LIMIT_HELPERS = new Set(['limitClient', 'limitClientAndWallet', 'limitAdminClient', 'refuseFailedSecret', 'verifyApiKeyLimited', 'cowRateLimitGate'])
 const RAW_LIMITERS = new Set(['checkRateLimitWithin', 'checkRateLimit'])
 const CLIENT_KEY_CALL = /\bclientIp(Key)?\(/
 
@@ -229,6 +229,12 @@ describe('every API route handler is limited per client (A85 SEC-6, A110 P-12)',
           const cfg = ROUTE_LIMITS[bucket as keyof typeof ROUTE_LIMITS]
           out.add(`${cfg.limit} / ${cfg.windowMs} ms (${bucket})`)
         } else if (helper === 'cowRateLimitGate') out.add('cow-proxy.ts, per path')
+        else if (helper === 'limitClientAndWallet') {
+          const [, route, cfg] = /'([\w-]+)', \w+, (\w+)\)$/.exec(l)!
+          const [limit, windowMs] = ['limit', 'windowMs'].map((prop) => constProp(h.source, cfg, prop))
+          out.add(`5 x ${limit} / ${windowMs} ms (${route}:<client>)`)
+          out.add(`${limit} / ${windowMs} ms (${route}:<client>:<wallet>)`)
+        }
       }
       for (const raw of h.rawLimits) {
         const [limit, windowMs] = raw.split(',').map((t) => resolve(t, h.source))
