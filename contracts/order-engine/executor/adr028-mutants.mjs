@@ -24,6 +24,8 @@
 //
 // [goal 162] The Split DCA owner decisions and audit A118c R3-1: ids D1 to D7 are the seven faults that goal names, in
 // its order; D8 and D9 plant the same decisions' other half (a stored pick of a stopped leg; the refresh of a slow step).
+// [goal 162 round 2, audit A121] D10 to D15 are S-1's lines: the reference branch of isDue, then each member of STILL_DUE
+// removed in turn; D16 is S-5's other line (the journal read of the cycle not kept for isDue). S-5's :181 is D12.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -377,6 +379,28 @@ const MUTANTS = [
     tests: ["basket-coordinator.test.mjs", "basket-coordinator.property.test.mjs"] },
   { id: "D9", what: "162 D basket_capable refreshed while the basket step is slow", file: "basket-capability.js",
     edits: [["return !stepSlow && lastRead !== null", "return lastRead !== null"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  // ── goal 162 round 2: audit A121 S-1 and S-5 ──
+  { id: "D10", what: "162 D (A121 S-1) a basket in `reference` mode before its first tick never due", file: "basket-wiring.js",
+    edits: [["tick === null ? timeline.referenceDeadline !== null && now < timeline.referenceDeadline :", "tick === null ? false :"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D11", what: "162 D (A121 S-1) STILL_DUE without the step's deadline", file: "basket-wiring.js",
+    edits: [["const STILL_DUE = new Set([\n  WIRING_REASONS.STEP_DEADLINE,\n", "const STILL_DUE = new Set([\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D12", what: "162 D (A121 S-1, S-5 :181) STILL_DUE without db_trouble", file: "basket-wiring.js",
+    edits: [["  WIRING_REASONS.DB_TROUBLE,\n  COORDINATOR_REASONS.PRICE_ERROR,\n", "  COORDINATOR_REASONS.PRICE_ERROR,\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D13", what: "162 D (A121 S-1) STILL_DUE without price_error", file: "basket-wiring.js",
+    edits: [["  COORDINATOR_REASONS.PRICE_ERROR,\n  COORDINATOR_REASONS.JOURNAL_UNREADABLE,\n", "  COORDINATOR_REASONS.JOURNAL_UNREADABLE,\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D14", what: "162 D (A121 S-1) STILL_DUE without journal_unreadable", file: "basket-wiring.js",
+    edits: [["  COORDINATOR_REASONS.JOURNAL_UNREADABLE,\n  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,\n", "  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,\n"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D15", what: "162 D (A121 S-1) STILL_DUE without journal_write_failed", file: "basket-wiring.js",
+    edits: [["  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,\n])", "])"]],
+    tests: ["basket-step-slow.test.mjs"] },
+  { id: "D16", what: "162 D (A121 S-5 :493) the cycle's journal read not kept for isDue (every open tick read as due)", file: "basket-wiring.js",
+    edits: [["      seen.journals = journals\n", ""]],
     tests: ["basket-step-slow.test.mjs"] },
 ]
 
