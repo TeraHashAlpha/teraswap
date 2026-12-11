@@ -25,7 +25,7 @@ import { NextResponse } from 'next/server'
 import { hashApiKey, presentedApiKey, verifyApiKey, type ApiAuthResult } from './api-auth'
 import { clientIpKey } from './client-ip-key'
 import { forgetValidKey, isKnownValidKey, rememberValidKey } from './known-valid-keys'
-import { checkRateLimitWithin, peekRateLimitWithin } from './kv-rate-limiter'
+import { checkRateLimitWithin, reserveRateLimitWithin } from './kv-rate-limiter'
 
 export interface RouteLimit {
   readonly limit: number
@@ -111,10 +111,11 @@ export function refuseFailedSecret(req: Request): Promise<NextResponse | null> {
 const V1_FAILED_KEY_ERROR = 'Too many failed API key attempts. Retry in a minute.'
 
 /**
- * [goal 144 §1, owner 2026-12-09: "failed lookups only"] verifyApiKey behind a per-client gate. Before the lookup: when this
- * client's `v1-failed-key:` bucket already holds its limit, 429 without touching the database. After it: a request whose
- * key failed (401: missing, unknown, revoked, expired) is charged one unit. A valid key, a per-key 429 and a 503 are never
- * charged.
+ * [goal 144 §1, owner 2026-12-09: "failed lookups only"] verifyApiKey behind a per-client gate on the `v1-failed-key:` bucket.
+ *
+ * [goal 144b §2 / A120 S-2] The attempt is reserved before the lookup: over the client's allowance, 429 without touching the
+ * database, also for requests sent together. A request whose key failed (401: missing, unknown, revoked, expired) keeps the
+ * slot. A valid key, a per-key 429 and a failure of ours (a 503, a throw) give it back: none of them is ever charged.
  *
  * [goal 144b §1 / A120 S-1] The owner's rule: a key that authenticated in the last 24 hours never sees a 429 from the
  * failed-key gate. Such a key (known-valid-keys.ts) skips the gate, because the client's address may be one it shares with
@@ -128,20 +129,26 @@ export async function verifyApiKeyLimited(req: Parameters<typeof verifyApiKey>[0
   const presented = presentedApiKey(req)
   const keyHash = presented ? hashApiKey(presented) : null
   const known = keyHash !== null && (await isKnownValidKey(keyHash))
-  if (!known) {
-    const gate = await peekRateLimitWithin(bucket, cfg.limit, cfg.windowMs)
-    if (!gate.allowed) {
-      const res = tooManyRequests(cfg, gate.resetAt)
-      const rateLimitHeaders: Record<string, string> = {}
-      for (const name of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) rateLimitHeaders[name] = res.headers.get(name) ?? ''
-      return { ok: false, status: 429, error: V1_FAILED_KEY_ERROR, rateLimitHeaders }
-    }
+  const slot = known ? null : await reserveRateLimitWithin(bucket, cfg.limit, cfg.windowMs)
+  if (slot && !slot.allowed) {
+    const res = tooManyRequests(cfg, slot.resetAt)
+    const rateLimitHeaders: Record<string, string> = {}
+    for (const name of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) rateLimitHeaders[name] = res.headers.get(name) ?? ''
+    return { ok: false, status: 429, error: V1_FAILED_KEY_ERROR, rateLimitHeaders }
   }
-  const auth = await verifyApiKey(req)
+  let auth: ApiAuthResult
+  try {
+    auth = await verifyApiKey(req)
+  } catch (err) {
+    await slot?.release()
+    throw err
+  }
   if (!auth.ok && auth.status === 401) {
-    await Promise.all([checkRateLimitWithin(bucket, cfg.limit, cfg.windowMs), known ? forgetValidKey(keyHash) : null])
-  } else if (keyHash !== null && (auth.ok || auth.status === 429)) {
-    await rememberValidKey(keyHash) // a per-key 429 is a valid key over its own tier limit
+    // Refused: the slot stays. A known key held none, so it is charged now, and it is not known any more.
+    if (known) await Promise.all([checkRateLimitWithin(bucket, cfg.limit, cfg.windowMs), forgetValidKey(keyHash)])
+    return auth
   }
+  const valid = auth.ok || auth.status === 429 // a per-key 429 is a valid key over its own tier limit; a 503 says nothing
+  await Promise.all([slot?.release(), valid && keyHash !== null ? rememberValidKey(keyHash) : null])
   return auth
 }

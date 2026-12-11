@@ -196,7 +196,7 @@ Spec: `goals/144b-details.md` (binding).
 
 ## Checklist (round 2)
 - [x] S-1: a key that authenticated in the last 24 hours never meets the failed-key gate
-- [ ] S-2: the attempt is reserved before the lookup, released when the key is valid
+- [x] S-2: the attempt is reserved before the lookup, released when the key is valid
 - [ ] S-3: the three wallet routes get two levels (client, client and wallet)
 - [ ] S-4, S-5: every exemption has a reason and matches a handler; src/app/api/CLAUDE.md names the owner's exception
 - [ ] mutants; one verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
@@ -216,3 +216,16 @@ Spec: `goals/144b-details.md` (binding).
   the window passes. Pinned by "a key never seen in the last days meets the gate".
 - Existing tests: the `@/lib/api-auth` mock of v1/quote and v1/swap `route.test.ts` is partial now (the gate also reads and hashes the
   key). No assertion changed. `fake-kv.ts` gains `del`, `multi`, `stored()` and an opt-in `interleavePipelines`.
+
+## Feedback: S-2 notes
+- `reserveRateLimitWithin` (kv-rate-limiter.ts) replaces round 1's `peekRateLimitWithin`, which nothing else used. It is a Redis transaction
+  (`multi()`), not the limiter's `pipeline()`: Upstash documents that other clients' commands run between those of a pipeline, so a
+  pipelined check-and-record lets attempts sent together read the same count. The tests run with pipelines interleaved that way.
+- The slot is released for a valid key, a per-key 429, a 503 and a throw (a bad SUPABASE_URL throws in `getSupabase`); in the in-memory
+  fallback too. In the fallback the limit is 15 per instance, as before.
+- **Consequence of the binding decision, for the owner:** a valid key not seen for a day, whose first requests are more than 30 at
+  once, has those past 30 refused with the gate's 429 (Retry-After up to a minute) until the first lookup answers; round 1 served them. Nothing stays
+  recorded, and the same burst sent again is served whole. Same class as the case accepted in goal 144b §1. Pinned by "the very first burst of
+  a valid key is bounded like any unknown key".
+- The other limiters still check and record in a pipeline (`checkRateLimit`), so simultaneous requests can pass a little over their
+  limit. Pre-existing, every route; not changed here.

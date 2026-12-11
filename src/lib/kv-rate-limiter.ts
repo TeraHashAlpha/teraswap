@@ -316,47 +316,66 @@ export async function checkRateLimitWithin(
   return fallbackRateLimit(key, limit, windowMs, units)
 }
 
+/** A slot of a window, taken before the work it pays for. */
+export interface RateLimitReservation extends RateLimitResult {
+  /** Give the slot back (a refused attempt holds none). Waits for the KV at most as long as the reservation did; never rejects. */
+  release: () => Promise<void>
+}
+
 /**
- * [goal 144, owner 2026-12-09] Whether `key`'s window still has room for one unit, WITHOUT charging it: for a limit that
- * only some requests pay (the /api/v1 failed-key gate in route-limits.ts, charged with checkRateLimitWithin afterwards).
- * Same deadline as {@link checkRateLimitWithin}. Past it, or on a KV error, the in-memory fallback's count for `key` decides
- * against ceil(limit / 2), the limit the charging side enforces in degraded mode.
+ * [goal 144b §2 / A120 S-2] Take one slot of `key`'s window BEFORE the work it pays for, for a limit that only some requests
+ * pay: the caller releases the slot when the request turns out not to be one of them (the /api/v1 failed-key gate in
+ * route-limits.ts releases it for a valid key). Counting first and charging after the work let requests sent together all
+ * pass on the same count.
+ *
+ * Check and record are one round trip and one TRANSACTION: between the commands of an Upstash pipeline, commands of other
+ * clients can run, so two attempts could both be counted as the last one allowed. Same deadline and same in-memory fallback
+ * as {@link checkRateLimitWithin}.
  */
-export async function peekRateLimitWithin(
+export async function reserveRateLimitWithin(
   key: string,
   limit: number,
   windowMs: number,
   timeoutMs: number = RATE_LIMIT_GATE_TIMEOUT_MS,
-): Promise<RateLimitResult> {
-  const fromFallback = (): RateLimitResult => {
-    const now = Date.now()
-    const fallbackLimit = Math.ceil(limit / 2)
-    const entry = fallbackMap.get(key)
-    if (!entry || now - entry.windowStart > windowMs) return { allowed: true, remaining: fallbackLimit, resetAt: now + windowMs }
-    const resetAt = entry.windowStart + windowMs
-    return entry.count >= fallbackLimit ? { allowed: false, remaining: 0, resetAt } : { allowed: true, remaining: fallbackLimit - entry.count, resetAt }
-  }
-  const read = (async (): Promise<RateLimitResult> => {
-    const redisKey = `ratelimit:${key}`
-    const now = Date.now()
-    const pipeline = kv.pipeline()
-    pipeline.zremrangebyscore(redisKey, 0, now - windowMs)
-    pipeline.zcard(redisKey)
-    const results = await pipeline.exec()
-    const count = (results[1] as number) ?? 0
-    if (count < limit) return { allowed: true, remaining: limit - count, resetAt: now + windowMs }
+): Promise<RateLimitReservation> {
+  const redisKey = `ratelimit:${key}`
+  const now = Date.now()
+  const member = `${now}:${Math.random().toString(36).slice(2, 8)}`
+  const recorded = (async (): Promise<RateLimitResult> => {
+    const transaction = kv.multi()
+    transaction.zremrangebyscore(redisKey, 0, now - windowMs)
+    transaction.zcard(redisKey)
+    transaction.zadd(redisKey, { score: now, member })
+    transaction.expire(redisKey, Math.ceil(windowMs / 1000))
+    const results = await transaction.exec()
+    const taken = (results[1] as number) ?? 0 // before this attempt
+    if (taken < limit) return { allowed: true, remaining: limit - taken - 1, resetAt: now + windowMs }
+    await kv.zrem(redisKey, member).catch(() => {})
     const oldest = await kv.zrange(redisKey, 0, 0, { withScores: true }).catch(() => [])
-    const oldestScore = oldest.length >= 2 ? Number(oldest[1]) : now
-    return { allowed: false, remaining: 0, resetAt: oldestScore + windowMs }
-  })().catch(() => null)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMs)
-  })
-  try {
-    return (await Promise.race([read, deadline])) ?? fromFallback()
-  } finally {
-    clearTimeout(timer)
+    return { allowed: false, remaining: 0, resetAt: (oldest.length >= 2 ? Number(oldest[1]) : now) + windowMs }
+  })()
+  const answered = await answerWithin(() => recorded, timeoutMs)
+  if (answered !== null) {
+    return {
+      ...answered,
+      release: async () => {
+        if (answered.allowed) await answerWithin(() => kv.zrem(redisKey, member), timeoutMs)
+      },
+    }
+  }
+
+  const decided = fallbackRateLimit(key, limit, windowMs, 1)
+  let held = decided.allowed
+  return {
+    ...decided,
+    release: async () => {
+      if (!held) return
+      held = false
+      const entry = fallbackMap.get(key)
+      if (entry && entry.windowStart + windowMs === decided.resetAt) entry.count -= 1
+      // A KV that was only late has recorded the attempt, or will: take that back as well, without waiting for it.
+      void recorded.then(() => kv.zrem(redisKey, member)).catch(() => {})
+    },
   }
 }
 

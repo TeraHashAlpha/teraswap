@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   rows: new Map<string, Record<string, unknown>>(),
   lookups: 0,
   /** What the api_keys lookup does instead of answering. */
-  db: 'up' as 'up' | 'error',
+  db: 'up' as 'up' | 'error' | 'throw',
   /** Every KV round trip of the gate: `get apikey-ok`, `set apikey-ok`, `multi`, `pipeline`, `zrem ratelimit:v1-failed-key`… */
   ops: [] as string[],
   /** What the KV does, when not answering, to every command this function names. */
@@ -85,7 +85,11 @@ vi.mock('@/lib/supabase', () => {
       }),
     }),
   }
-  return { getSupabase: () => client, getSupabaseLogger: () => null, isSupabaseEnabled: () => true }
+  const getSupabase = () => {
+    if (h.db === 'throw') throw new Error('Invalid supabaseUrl (test)')
+    return client
+  }
+  return { getSupabase, getSupabaseLogger: () => null, isSupabaseEnabled: () => true }
 })
 
 const LIMIT = 30 // ROUTE_LIMITS['v1-failed-key'], pinned in route-limits.routes.test.ts
@@ -302,6 +306,95 @@ describe('the record never accepts a key: a revoked one is refused at once (goal
     h.kvFault = (op) => (op === 'del apikey-ok' ? 'throw' : null)
     expect((await at.revoke(keyId(1))).status).toBe(200)
     expect((await at.quote(WORKER, key)).status).toBe(401)
+  })
+})
+
+describe('an attempt is reserved before the lookup, so requests sent together cannot outrun the gate (A120 S-2)', () => {
+  const statuses = async (sent: Array<Promise<Response>>) => {
+    const count: Record<number, number> = {}
+    for (const res of await Promise.all(sent)) count[res.status] = (count[res.status] ?? 0) + 1
+    return count
+  }
+
+  for (const route of ROUTES) {
+    it(`/api/v1/${route}: 200 invented keys sent together from one client make 30 database lookups, not 200`, async () => {
+      const at = await instance()
+      h.fake!.interleavePipelines = true // other clients' commands run between those of a pipeline, as on Upstash
+      const count = await statuses(Array.from({ length: 200 }, (_, i) => at[route](WORKER, `tsk_invented_${i}`)))
+      expect(h.lookups).toBeLessThanOrEqual(LIMIT)
+      expect(count).toEqual({ 401: LIMIT, 429: 200 - LIMIT })
+      expect(h.fake!.units('v1-failed-key')).toBe(LIMIT)
+    })
+  }
+
+  it('200 sent together across four instances: the same 30 lookups', async () => {
+    const all = [await instance(), await instance(), await instance(), await instance()]
+    h.fake!.interleavePipelines = true
+    const count = await statuses(Array.from({ length: 200 }, (_, i) => all[i % 4].quote(WORKER, `tsk_invented_${i}`)))
+    expect(h.lookups).toBeLessThanOrEqual(LIMIT)
+    expect(count).toEqual({ 401: LIMIT, 429: 200 - LIMIT })
+  })
+
+  for (const route of ROUTES) {
+    it(`/api/v1/${route}: a valid key sent 90 times, then 90 times together: all served, nothing recorded`, async () => {
+      const key = issue('tsk_integrator')
+      const at = await instance()
+      for (let i = 0; i < 3 * LIMIT; i++) {
+        expect((await at[route](WORKER, key)).status, `request ${i + 1}`).toBe(SERVED)
+        expect(h.fake!.units('v1-failed-key'), `after request ${i + 1}`).toBe(0)
+      }
+      expect(await statuses(Array.from({ length: 3 * LIMIT }, () => at[route](WORKER, key)))).toEqual({ [SERVED]: 3 * LIMIT })
+      expect(h.fake!.units('v1-failed-key')).toBe(0)
+      expect(h.lookups).toBe(6 * LIMIT)
+    })
+  }
+
+  it('the very first burst of a valid key is bounded like any unknown key, and leaves nothing recorded', async () => {
+    const key = issue('tsk_issued_today')
+    const at = await instance()
+    expect(await statuses(Array.from({ length: 2 * LIMIT }, () => at.quote(WORKER, key)))).toEqual({ [SERVED]: LIMIT, 429: LIMIT })
+    expect(h.fake!.units('v1-failed-key')).toBe(0)
+    expect(await statuses(Array.from({ length: 2 * LIMIT }, () => at.quote(WORKER, key)))).toEqual({ [SERVED]: 2 * LIMIT })
+  })
+
+  for (const [db, status] of [['error', 503], ['throw', 'throws']] as const) {
+    it(`a lookup the database fails (${db}) is our failure: the slot is given back, the client is never refused for it`, async () => {
+      const at = await instance()
+      h.db = db
+      for (let i = 0; i < LIMIT + 10; i++) {
+        const outcome = await at.quote(WORKER, `tsk_any_${i}`).then((res) => res.status, () => 'throws')
+        expect(outcome, `request ${i + 1}`).toBe(status)
+      }
+      expect(h.fake!.units('v1-failed-key')).toBe(0)
+    })
+  }
+
+  for (const fault of ['throw', 'hang'] as const) {
+    it(`KV down (${fault}): the in-memory fallback decides, 15 a minute, and a valid key gives its slot back there too`, async () => {
+      const at = await instance()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) // the gate's 1 s deadlines, run as soon as nothing else can
+      vi.setTimerTickMode('nextTimerAsync')
+      h.kvFault = (op) => (/apikey-ok|v1-failed-key|multi/.test(op) ? fault : null)
+      expect(await statuses(Array.from({ length: 8 }, (_, i) => at.quote(WORKER, issue(`tsk_valid_${i}`))))).toEqual({ [SERVED]: 8 })
+      expect(await statuses(Array.from({ length: 40 }, (_, i) => at.quote(WORKER, `tsk_invented_${i}`)))).toEqual({ 401: LIMIT / 2, 429: 40 - LIMIT / 2 })
+      expect(h.lookups).toBe(8 + LIMIT / 2)
+    })
+  }
+
+  it('KV round trips a request adds: known key 0 (1 on a cold instance); never seen 1 read and 1 reservation', async () => {
+    const key = issue('tsk_integrator')
+    const at = await instance()
+    const added = async (send: () => Promise<Response>) => {
+      h.ops.length = 0
+      await send()
+      // `pipeline` is verifyApiKey's own per-key limits (api-auth.ts); `get teraswap` the halt flag. Not the gate's.
+      return h.ops.filter((op) => /apikey-ok|v1-failed-key|multi/.test(op)).sort()
+    }
+    expect(await added(() => at.quote(WORKER, key)), 'a valid key never seen').toEqual(['get apikey-ok', 'multi', 'set apikey-ok', 'zrem ratelimit:v1-failed-key'])
+    expect(await added(() => at.quote(WORKER, key)), 'known, warm instance').toEqual([])
+    const cold = await instance()
+    expect(await added(() => cold.quote(WORKER, key)), 'known, cold instance').toEqual(['get apikey-ok'])
+    expect(await added(() => at.quote(WORKER, 'tsk_invented')), 'an invented key').toEqual(['get apikey-ok', 'multi'])
   })
 })
 
