@@ -88,10 +88,13 @@ export const CHAINLINK_USD_FEED_BY_CHAIN = Object.freeze({
     "0x4200000000000000000000000000000000000006": { feed: "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70", decimals: 8, pair: "ETH / USD" },
     // [goal 158 owner answer 2] deviationBps: the feed's deviation threshold, the stable leg's bandAdd (SPEC §4a: 0.3% on
     // Base USDT/USD and DAI/USD). Read only by basket-prices.js; maxStaleness is read on-chain (tokenUsdFeeds).
+    // [goal 162 A] USDS / USD 0.5%, EURC / USD 0.3%. `peg`: the feed of what the token is pegged to when that is not the
+    // dollar (EURC: EUR / USD, 0.1%, heartbeat 3 600 s), never the token's own price. Every value is the plain entry of
+    // Chainlink's reference directory, written by a script and read back on two RPCs (the goal's evidence file).
     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": { feed: "0x591e79239a7d679378eC8c847e5038150364C78F", decimals: 8, pair: "DAI / USD", deviationBps: 30 },
     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": { feed: "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B", decimals: 8, pair: "USDC / USD" },
     "0x9e1028f5f1d5ede59748ffcee5532509976840e0": { feed: "0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428", decimals: 8, pair: "COMP / USD" },
-    "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42": { feed: "0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250", decimals: 8, pair: "EURC / USD" },
+    "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42": { feed: "0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250", decimals: 8, pair: "EURC / USD", deviationBps: 30, peg: { feed: "0xc91D87E81faB8f93699ECf7Ee9B44D11e1D53F0F", decimals: 8, pair: "EUR / USD", deviationBps: 10, heartbeat: 3600 } },
     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2": { feed: "0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9", decimals: 8, pair: "USDT / USD", deviationBps: 30 },
     "0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b": { feed: "0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7", decimals: 8, pair: "VIRTUAL / USD" },
     "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": { feed: "0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D", decimals: 8, pair: "cbBTC / USD" },
@@ -103,7 +106,7 @@ export const CHAINLINK_USD_FEED_BY_CHAIN = Object.freeze({
     "0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22": { feed: "0xd7818272B9e248357d13057AAb0B417aF31E817d", decimals: 8, pair: "CBETH / USD" },
     "0x63706e401c06ac8513145b7687a14804d17f814b": { feed: "0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07", decimals: 8, pair: "AAVE / USD" },
     "0x88fb150bdc53a65fe94dea0c9ba0a6daf8c6e196": { feed: "0x17CAb8FE31E32f08326e5E27412894e49B0f9D65", decimals: 8, pair: "LINK / USD" },
-    "0x820c137fa70c8691f0e44dc420a5e53c168921dc": { feed: "0x2330aaE3bca5F05169d5f4597964D44522F62930", decimals: 8, pair: "USDS / USD" },
+    "0x820c137fa70c8691f0e44dc420a5e53c168921dc": { feed: "0x2330aaE3bca5F05169d5f4597964D44522F62930", decimals: 8, pair: "USDS / USD", deviationBps: 50 },
   }),
   42161: Object.freeze({
     "0x82af49447d8a07e3bd95bd0d56f35241523fbab1": { feed: "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612", decimals: 8, pair: "ETH / USD" },

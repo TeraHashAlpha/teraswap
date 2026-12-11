@@ -30,7 +30,8 @@
 //   In flight        no decision while a transaction of this basket is in flight, and a leg in flight is not offered.
 //   Journal          per leg the decision price as a double, its source, the stable leg's bandAdd, and the module's
 //                    perLeg, picks and next exactly as returned.
-//   Stable pair      the stable leg's price and bandAdd come together from resolvePrice (SPEC §4a) or not at all.
+//   Stable pair      the stable leg's price and bandAdd come together from resolvePrice (SPEC §4a) or not at all; a
+//                    pegged one (EURC, goal 162 A) brings its peg too, which the module stores in the leg's perLeg entry.
 //   Fail closed      a missing or unreadable basket row, a leg order that does not match the basket, an unreadable
 //                    journal, a price that cannot be read, an error thrown by the selection module, a failed write:
 //                    nothing executes for this basket in this poll, and the result says why. It never falls back to
@@ -483,7 +484,7 @@ async function readJournal(basket, db) {
 
 // ------------------------------------------------------------------------------------------------ prices
 /**
- * The decision price of each leg, with its source, and the stable leg's bandAdd. A leg with no usable price is
+ * The decision price of each leg, with its source, and the stable leg's bandAdd and peg. A leg with no usable price is
  * { price: null }; that is a normal answer ("no price", the leg is out of this tick). A resolver that throws, or
  * returns anything else, is not: nothing is decided in this poll.
  */
@@ -500,6 +501,7 @@ async function resolvePrices(basket, resolvePrice, chainId) {
   const prices = []
   const sources = []
   let bandAdd = null
+  let peg = null
   answers.forEach((answer, i) => {
     if (answer === null || (isObject(answer) && answer.price === null)) {
       prices[i] = null
@@ -514,11 +516,16 @@ async function resolvePrices(basket, resolvePrice, chainId) {
         bad(`leg ${i}: the stable leg's price came without its bandAdd`)
       }
       bandAdd = answer.bandAdd
+      // [goal 162 A] No `peg` key: the leg's peg is the dollar. A peg that is there and is no price is never read as 1.
+      if (answer.peg !== undefined) {
+        if (!isPrice(answer.peg)) bad(`leg ${i}: the stable leg's peg is not a positive finite number`)
+        peg = answer.peg
+      }
     }
     prices[i] = answer.price
     sources[i] = answer.source
   })
-  return { prices, sources, bandAdd }
+  return { prices, sources, bandAdd, peg }
 }
 
 function journalRow(basket, tick, now, { prices, sources, bandAdd }, decision) {
@@ -601,6 +608,7 @@ async function decideAndStore(basket, rows, orders, tick, observe, deps, wrote) 
       prices: resolved.prices,
       // The module wants a number whenever there is a stable leg; with no stable price there is nothing to add.
       bandAdd: basket.stableLeg === null ? undefined : (resolved.bandAdd ?? 0),
+      peg: resolved.peg,
     })
   } catch (err) {
     // The module's own messages are built from field names and numbers; anything else gives only its name.
@@ -690,12 +698,13 @@ async function writeStatus(basket, status, db, wrote) {
  *   only once the database has confirmed it; rejects otherwise, a duplicate (basket_id, tick) included
  * @param {(basketId: string, status: "completed"|"expired") => Promise<boolean>} deps.db.setBasketStatus resolves
  *   `true` once stored (it should only move an 'active' basket); anything else is a failure
- * @param {(token: string, hint: { stable: boolean, chainId: number }) => Promise<null | { price: number|null, source?: string, bandAdd?: number }>} deps.resolvePrice
+ * @param {(token: string, hint: { stable: boolean, chainId: number }) => Promise<null | { price: number|null, source?: string, bandAdd?: number, peg?: number }>} deps.resolvePrice
  *   the decision price of one leg token (lowercase address) on `hint.chainId`, the keeper's chain (a resolver for
  *   another chain must refuse). null or { price: null } = no usable price. Otherwise a
  *   positive finite price and a short source label. For the stable leg (`hint.stable`) the price comes PAIRED with
  *   bandAdd (SPEC §4a): its own USD feed while within its maxStaleness, with bandAdd = the feed's deviation
- *   threshold; otherwise the quorum price, with bandAdd = 0
+ *   threshold; otherwise the quorum price, with bandAdd = 0. A stable leg pegged to something other than the dollar also
+ *   brings `peg`, that thing's price in USD (goal 162 A); no `peg` = 1
  * @returns {Promise<{
  *   basketId: string|null,
  *   tick: number|null,

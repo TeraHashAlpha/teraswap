@@ -741,6 +741,79 @@ describe("seeded property test: the limits hold on random baskets, references, p
 })
 
 // ------------------------------------------------------------------------------------------------ invalid input
+// [goal 162 A, owner decision 2026-12-11] The stable leg may be pegged to something other than the dollar (EURC: one euro).
+// Its band is tested against that peg, |p / peg - 1| + bandAdd > band; every other rule keeps the price in USD.
+describe("the peg: the band is tested against it, and nothing else is", () => {
+  const params = { cycles: 6, mode: "soft", threshold: 0.25, stableLeg: 2, band: 0.01 }
+  const at = (price, extra = {}, legs = freshLegs([2, 2, 2], [100, 100, 1.08])) =>
+    decideTick({ params, tick: 0, legs, cooldown: null, prices: [100, 100, price], bandAdd: 0.004, ...extra })
+
+  test("1 EUR = 1.08 USD, a 1% band, bandAdd 0.4%: in band up to 0.6% from the peg on each side, out beyond; against 1 it is always out", () => {
+    // 0.6% of 1.08 is 0.00648: the edges are 1.07352 and 1.08648.
+    for (const [price, inBand] of [[1.073, false], [1.074, true], [1.08, true], [1.086, true], [1.087, false]]) {
+      const out = at(price, { peg: 1.08 })
+      assert.equal(out.perLeg[2].inBand, inBand, `${price} against 1.08`)
+      assert.equal(out.perLeg[2].reason === LEG_REASONS.BAND, !inBand, `${price} against 1.08`)
+      assert.equal(at(price).perLeg[2].inBand, false, `${price} against 1`)
+    }
+  })
+
+  test("the verdict is |p / peg - 1| + bandAdd > band, in doubles, for random prices, pegs, bandAdds and bands", () => {
+    const random = mulberry32(162)
+    const seen = { in: 0, out: 0 }
+    for (let k = 0; k < 2_000; k += 1) {
+      const peg = 0.5 + random()
+      const price = peg * (1 + (random() - 0.5) * 0.04)
+      const bandAdd = random() * 0.006
+      const band = [0.01, 0.02, 0.03, 0.06][Math.floor(random() * 4)]
+      const out = decideTick({ params: { ...params, band }, tick: 0, legs: freshLegs([2, 2, 2], [100, 100, price]), cooldown: null, prices: [100, 100, price], bandAdd, peg })
+      const expected = !(Math.abs(price / peg - 1) + bandAdd > band)
+      assert.equal(out.perLeg[2].inBand, expected, `${price} / ${peg} + ${bandAdd} against ${band}`)
+      seen[expected ? "in" : "out"] += 1
+    }
+    assert.ok(seen.in > 200 && seen.out > 200, JSON.stringify(seen))
+  })
+
+  test("variation, rule 9, entry and last keep the USD price, whatever the peg", () => {
+    const legs = [[100, 100], [100, 100], [1.2, 1.2]].map(([last, entry]) => ({ n: 2, done: 0, last, entry }))
+    const pegged = decideTick({ params, tick: 1, legs, cooldown: null, prices: [100, 100, 0.89], bandAdd: 0.004, peg: 0.89 })
+    assert.equal(pegged.perLeg[2].variation, 0.89 / 1.2 - 1)
+    assert.equal(pegged.perLeg[2].protected, true, "0.89 is more than 25% under its entry of 1.2: rule 9, in USD, although it is AT its peg")
+    assert.equal(pegged.perLeg[2].inBand, true)
+    assert.equal(pegged.perLeg[2].reason, LEG_REASONS.RULE9)
+    assert.deepEqual(pegged.next.legs[2], { n: 2, done: 0, last: 0.89, entry: 1.2 })
+    assert.equal(at(1.079, { peg: 1.08 }).next.legs[2].entry, 1.079, "the entry is the USD price, not 1.079 / 1.08")
+  })
+
+  test("no peg: no `peg` key anywhere and the result is bit for bit the one before; peg 1: the same decision on every vector, with the peg on the stable leg's entry only", () => {
+    let withStable = 0
+    for (const v of VECTORS) {
+      for (const { inp, out } of replay(v.input).steps) {
+        assert.ok(!JSON.stringify(out).includes('"peg"'), v.id)
+        assert.deepEqual(decideTick({ ...inp, peg: undefined }), out, v.id)
+        assert.deepEqual(decideTick({ ...inp, peg: null }), out, v.id)
+        const one = decideTick({ ...inp, peg: 1 })
+        if (v.input.stableLeg === null) {
+          assert.deepEqual(one, out, `${v.id}: checked, and unused without a stable leg`)
+          continue
+        }
+        withStable += 1
+        const expected = structuredClone(out)
+        expected.perLeg[v.input.stableLeg].peg = 1
+        assert.deepEqual(one, expected, v.id)
+      }
+    }
+    assert.ok(withStable > 100, String(withStable))
+  })
+
+  test("a peg that is not a positive finite number throws, with or without a stable leg", () => {
+    for (const peg of [0, -1.08, Number.NaN, Number.POSITIVE_INFINITY, "1.08", true, 108n]) {
+      assert.throws(() => at(1.08, { peg }), /^(Type|Range)Error: basket-scheduler: peg must be /, String(peg))
+      assert.throws(() => decideTick({ params: { ...params, stableLeg: null, band: null }, tick: 0, legs: freshLegs([2, 2, 2], [null, null, null]), cooldown: null, prices: [100, 100, 1], peg }), /basket-scheduler: peg must be /, String(peg))
+    }
+  })
+})
+
 describe("invalid input throws (a throw means: decide nothing, execute nothing)", () => {
   const w = SPLITS["25-25-50"]
   const legs = () => freshLegs([2, 2, 5], [null, null, null])

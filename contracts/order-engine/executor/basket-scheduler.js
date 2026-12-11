@@ -28,6 +28,10 @@
 // starts { last: null, entry: null }: it has no previous price, its variation counts as 0, and when no leg has one
 // the ties give tick 0's first chunk to leg 0, which is what that mode relies on.
 //
+// The peg (goal 162 A, owner decision 2026-12-11, spec §4a): `peg` is what the stable leg should be worth in USD when that
+// is not 1 (EURC: one euro). The band is tested against it; every other rule and the state keep the price in USD. With no
+// peg the division is by 1, which is exact, so every vector replays bit for bit.
+//
 // Invalid input throws (TypeError: wrong type or shape; RangeError: a value out of range). A throw means "decide
 // nothing, execute nothing", never a default.
 
@@ -258,6 +262,13 @@ function readBandAdd(bandAdd, stableLeg) {
   return bandAdd
 }
 
+/** The peg's price in USD, or null when there is none (undefined or null: the stable leg's peg is the dollar). */
+function readPeg(peg) {
+  if (peg === undefined || peg === null) return null
+  positiveFinite("peg", peg)
+  return peg
+}
+
 /**
  * Decide one tick of one basket (spec §4, §4a). Never mutates its input.
  *
@@ -278,10 +289,12 @@ function readBandAdd(bandAdd, stableLeg) {
  *   that feed is within its maxStaleness, with bandAdd = the feed's deviation threshold; otherwise the quorum price,
  *   with bandAdd = 0
  * @param {number} [input.bandAdd] the other half of that pair; required with a stable leg (spec §4a)
+ * @param {number|null} [input.peg] what the stable leg is pegged to, in USD (spec §4a); absent = 1. Used by the band test
+ *   only: |price ÷ peg − 1| + bandAdd > band is out of band
  * @returns {{
  *   picks: Array<{ leg: number, kind: "select"|"catchup", slot: 1|2 }>,
  *   idleReason: string|null,
- *   perLeg: Array<{ variation: number|null, protected: boolean, inBand: boolean|null, reason: string }>,
+ *   perLeg: Array<{ variation: number|null, protected: boolean, inBand: boolean|null, reason: string, peg?: number }>,
  *   next: { legs: Array<{ n: number, done: number, last: number|null, entry: number|null }>, cooldown: number|null },
  * }} picks in decision order; slot 1 = the leg's first chunk of the tick (first slot), 2 = its second (+ T ÷ 2);
  *   idleReason (one of IDLE_REASONS) only when nothing was picked.
@@ -289,19 +302,21 @@ function readBandAdd(bandAdd, stableLeg) {
  *   variation = price ÷ last − 1, unrounded (null: no price, or no previous price, where the leg ranks as 0);
  *   protected = price ≤ entry × (1 − threshold), false without a price, reported in the soft window too, where it
  *   no longer blocks; inBand = the stable leg's band verdict (null for the other legs and when it has no price);
- *   reason = one of LEG_REASONS.
+ *   reason = one of LEG_REASONS; peg = the peg the band was tested against, on the stable leg's entry and only when
+ *   one was given.
  *   next.legs keeps n and done as given (done comes from the orders) and updates last and entry; next.cooldown is
  *   the first PICKED leg (picks[0].leg), null when nothing was picked
  */
 export function decideTick(input) {
   if (input === null || typeof input !== "object") fail(TypeError, "decideTick needs an object")
-  const { params, tick, legs, cooldown, prices, bandAdd } = input
+  const { params, tick, legs, cooldown, prices, bandAdd, peg: givenPeg } = input
   const { cycles: N, mode, threshold, stableLeg: s, band } = readParams(params)
   integerIn("tick", tick, 0, N + GRACE_TICKS - 1)
   const state = readLegs(legs, tick)
   if (cooldown !== null) integerIn("cooldown", cooldown, 0, LEGS - 1)
   const px = readPrices(prices)
   const add = readBandAdd(bandAdd, s)
+  const peg = readPeg(givenPeg)
 
   // §4.1-4.4: price, variation, protection, eligibility. A leg's first tick with a price sets its entry before the
   // protection check. The variation is against `last`: the reference at the leg's first tick, null (ranked as 0)
@@ -318,7 +333,7 @@ export function decideTick(input) {
   })
   const isProtected = state.map((_, i) => usable[i] && px[i] <= entry[i] * (1 - threshold))
   const softWindow = mode === "soft" && tick >= N - kSoft(N)
-  const outOfBand = s !== null && usable[s] && Math.abs(px[s] - 1) + add > band
+  const outOfBand = s !== null && usable[s] && Math.abs(px[s] / (peg ?? 1) - 1) + add > band
   const whyNot = (i) => {
     if (state[i].done >= state[i].n) return IDLE_REASONS.COMPLETE
     if (!usable[i]) return IDLE_REASONS.NO_PRICE
@@ -397,6 +412,7 @@ export function decideTick(input) {
       protected: isProtected[i],
       inBand: i === s && usable[i] ? !outOfBand : null,
       reason: reasonOf(i),
+      ...(i === s && peg !== null ? { peg } : {}),
     })),
     next: {
       // §4.9: last = this tick's price for every leg that had one; done is the caller's to refresh from the orders.
