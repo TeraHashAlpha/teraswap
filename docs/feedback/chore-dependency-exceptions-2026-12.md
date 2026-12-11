@@ -7,11 +7,11 @@ Measured 2026-12-11, Node v22.23.5, npm 10.9.9, `npm ci` at the root (exit 0).
 ## Task checklist
 
 - [x] Commit 1: measure, change nothing (table below)
-- [ ] Commit 2: zod entry (no installable fix found, so renew to 2027-01-21)
-- [ ] Commit 3: delete the uuid and elliptic entries, gate output quoted before and after
-- [ ] Commit 4: housekeeping (unused `overrides` keys, CLAUDE.md supply-chain bullet, `$comment` lines)
-- [ ] Gate and its tests, then ONE `scripts/agent-verify.sh` on the last code commit
-- [ ] Final FEEDBACK edit (evidence 1-4), push, compare link
+- [x] Commit 2: zod entry (no installable fix found, so renew to 2027-01-21)
+- [x] Commit 3: delete the uuid and elliptic entries, gate output quoted before and after
+- [x] Commit 4: housekeeping (unused `overrides` keys, CLAUDE.md supply-chain bullet, `$comment` lines)
+- [x] Gate and its tests, then ONE `scripts/agent-verify.sh` on the last code commit
+- [x] Final FEEDBACK edit (evidence 1-4), push, compare link
 
 ## Reads beyond the goal's list (noted as the goal requires)
 
@@ -49,3 +49,51 @@ Reachability, re-measured on `npm run build` of this branch (exit 0; 254 `.js` f
 The strings `cdp-sdk` or `appkit-wallet` appear in 4 files (1 browser, 3 SSR server chunks) only as the storage-key constant `"@appkit-wallet/SOCIAL_USERNAME"`, the same non-library hit November recorded (November saw it in the browser only). First-party imports of zod in `src/`, `scripts/`, `workers/`, `contracts/order-engine/executor`: 0.
 
 Conclusion of commit 1: no installable fix removes the advisory. The 30-day renewal branch applies.
+
+## 2. Commit 2: which branch and why
+
+Branch taken: NO installable fix, so the zod entry is renewed `expires` 2026-12-22 to 2027-01-21 (owner decision of 2026-12-11), `reason` rewritten with the section 1 measurement, all other fields kept. Why: copy 3.22.4 (`@reown/appkit-wallet`) has no fix in any release and every edge above it is an exact pin down to wagmi 2.19.5, the last wagmi 2.x; the only remaining route is wagmi 3, forbidden. Copy 3.25.76 does have an aged in-range fix (`@coinbase/cdp-sdk` 1.64.0), but it would not delete the entry, because the advisory stays through the other copy (dry run: high 11 to 10, zod still HIGH on `@wagmi/connectors/node_modules/zod`), and it would change 52 lockfile entries including `@solana/kit` 5 to 8. The goal bans bumping dependencies commit 2 does not need, so it is NOT applied. Owner may still want it as a separate, deliberate change: it needs the `overrides` pin `@coinbase/cdp-sdk 1.64.0` (plain update would take the 2-day-old 1.64.1) and a check of the 52 new or changed transitive versions against the 7-day age. No `overrides` to zod 4 was made. The wallet e2e proof the goal asks for applies only to the fix branch, so it was not run.
+
+Gate, before (HEAD of main, `npm audit` today):
+```
+audit-gate: 1 high/critical advisory present, 1 allowlisted, 0 blocking.
+  ALLOWLISTED  HIGH     zod (GHSA-mrhx-c7xc-m3w5) — fix none for 3.x (4.6.6 only), expires 2026-12-22
+audit-gate PASSED
+```
+Gate, after commits 2 and 3 (full output is the same 3 lines with `expires 2027-01-21`):
+```
+audit-gate: 1 high/critical advisory present, 1 allowlisted, 0 blocking.
+  ALLOWLISTED  HIGH     zod (GHSA-mrhx-c7xc-m3w5) — fix none for 3.x (4.6.6 only), expires 2027-01-21
+audit-gate PASSED — no un-allowlisted high/critical advisories.
+```
+
+## 3. Removals and their proof
+
+| Removed | Proof |
+|---|---|
+| allowlist entry uuid `GHSA-w5hq-g745-h8pq` | gate before (zod already renewed): `0 blocking`, line `NOT BLOCKING uuid ... still in npm audit as moderate`; after: `0 blocking`, PASSED. Same verdict. `npm audit`: uuid moderate only |
+| allowlist entry elliptic `GHSA-848j-6mx2-7j84` | gate before: line `RESOLVED elliptic ... no longer appears in npm audit of the root lockfile`; after: same verdict. `contracts/order-engine` lockfile (the one it named, not gated): elliptic is `low`, which the gate does not block |
+| `overrides` key `glob` | `npm ls glob --all` prints `(empty)` before and after |
+| `overrides` key `minimatch@10.2.5` | `npm ls minimatch brace-expansion --all` lists minimatch 3.1.5 and 11.0.10, brace-expansion 1.1.21 and 5.0.12 only; no minimatch 10.2.5. The `minimatch@3.1.5` key stays (3.1.5 installed) |
+| every other key (23 left) | each matched an installed package (lockfile check with semver per key; nested parents `minimatch@3.1.5`, `next`, `@walletconnect/jsonrpc-ws-connection` installed) |
+
+After removing the keys: `npm ci --dry-run` exit 0, `npm ls` exit 1 only on the pre-existing `invalid: zod@4.6.6` (same before; November note D4), lockfile unchanged. `npm install --package-lock-only` with npm 10.9.9 rewrote 12 lines (dropped `libc` arrays) that have nothing to do with overrides; I restored the committed lockfile, so the branch does not touch `package-lock.json`.
+
+CLAUDE.md supply-chain bullet: it held no entry count, only "read the file"; it now states 1 entry, the zod id, `expires` 2027-01-21, the red date and the two deletions, and the `ci.yml:73-86` cite is corrected to `ci.yml:75-89` (the `audit` job). That moves the CLAUDE.md hash, so `AGENTS.md` line 1 was regenerated with `node scripts/check-agents-parity.mjs --write` (AGENTS.md has no supply-chain text to review). `$comment`: 5 dated 2026-12-11 lines, one per change (zod, uuid, elliptic, two override keys).
+
+## 4. Dates, runs, SHAs
+
+- The gate next turns red by itself on **2027-01-22** (last green day 2027-01-21). Proof with the gate's own date override, outside CI: `AUDIT_GATE_TODAY=2027-01-21` PASSED; `2027-01-22` FAILED with `EXPIRED allowlist entry GHSA-mrhx-c7xc-m3w5 (expired 2027-01-21)`.
+- `node -v`: v22.23.5 (npm 10.9.9). Load gate: awk `$2+0 < 10` tested first: `{ 15.66 ... }` CLOSED, `{ 9.5 ... }` OPEN; load at start `{ 7.56 13.00 11.43 }`, 2026-12-11T18:19:40Z.
+- Verify runs (1): `scripts/agent-verify.sh` on `dc7fad24` (the last code commit): RESULT PASS. suite 13124 passed / 0 failed / 628 files; lint-delta +0 errors +0 warnings (0 err / 87 warn both sides); tsc 0; build ok; v1-css ok; v1v2-parity 126 passed; rpc-budget 36 passed; codeql and keeper SKIP (not requested; no source change). Logs: `~/ts-worktrees/dependency-exceptions-2026-12.verify`.
+- Gate tests (`vitest run` the two audit-gate test files, plus `check-agents-parity.test.mjs`): 56 passed, 0 failed.
+- SHAs: last code commit `dc7fad24`; this FEEDBACK is the docs-only commit on top (pushed head named in the compare report). Branch base `6869105c`.
+- Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...chore/dependency-exceptions-2026-12
+
+## Findings for the owner
+
+- **Concern.** `contracts/order-engine`'s lockfile has 5 high advisories (zod via `hardhat` and `@nomicfoundation/hardhat-zod-utils`, hardhat itself, two hardhat plugins). The gate audits only the root lockfile, so they are neither gated nor allowlisted. Dev tooling, not the keeper runtime (the executor lockfile is 0), but the same zod advisory and the same renewal date will matter if the gate ever covers that lockfile. Not investigated further.
+- **Edge case.** `@coinbase/cdp-sdk` 1.64.0 is the only installable partial fix; it needs the owner's call (see section 2).
+- **Test gap.** The gate has no check that an `overrides` key still matches an installed package; this branch found two stale ones by hand.
+
+NOT verified: CI (not polled, runs when the owner opens the PR), CodeQL and the keeper suites (not requested, no source change), the wallet e2e (applies only to the fix branch), Firefox/Safari, production.
