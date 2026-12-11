@@ -10,6 +10,9 @@
  *
  * [goal 144c §1 / A120b R2-1, R2-2] The wallet is in that second key as a keyed one-way hash, made as the client's token is.
  *
+ * [goal 144c §3 / A120b R2-3] A request the second level refuses gives the first its slot back: otherwise 25 tries at one export
+ * in an hour, 20 of them refused, spent the hour of everyone behind the address.
+ *
  * Real route handlers, the real limiter (kv-rate-limiter.ts) over an in-memory sorted-set KV, a database with no rows (never a
  * 429 unless the limiter says so). Both properties fail on origin/main.
  */
@@ -104,10 +107,49 @@ describe('two people behind one address do not share one allowance (A120 S-3)', 
     })
   }
 
+  /** Redis refuses every command the limiter sends, so the in-memory fallback decides. */
+  const redisDown = () => {
+    const broken = (['pipeline', 'multi'] as const).map((how) => vi.spyOn(h.fake!.kv, how).mockImplementation(() => { throw new Error('KV down') }))
+    return () => broken.forEach((spy) => spy.mockRestore())
+  }
+
+  for (const { route, own, name, call } of ROUTES) {
+    const ask = (wallet: string) => call(SHARED_IP, wallet).then((res) => res.status)
+
+    it(`${route}: one person sends ${5 * own} requests for one wallet; another, behind the same address, still gets their ${own} (A120b R2-3)`, async () => {
+      const first: number[] = []
+      for (let i = 0; i < 5 * own; i++) first.push(await ask(walletNo(1)))
+      expect(first).toEqual([...ok(own), ...Array<number>(4 * own).fill(429)])
+      expect(h.fake!.units(name), 'what is counted: the served requests, once for the client and once for the wallet').toBe(2 * own)
+      for (let i = 0; i < own; i++) expect(await ask(walletNo(2))).toBe(200)
+    })
+
+    it(`${route}: and the same when the first person's requests come all at once`, async () => {
+      const first = await Promise.all(Array.from({ length: 5 * own }, () => ask(walletNo(1))))
+      expect(first.filter((s) => s === 200)).toHaveLength(own)
+      expect(await ask(walletNo(2))).toBe(200)
+    })
+
+    it(`${route}: and the same with Redis down, at half of each number`, async () => {
+      const restore = redisDown()
+      try {
+        const half = Math.ceil(own / 2)
+        const clientHalf = Math.ceil((5 * own) / 2)
+        // Wallets of their own: the fallback's memory outlives a test.
+        const first: number[] = []
+        for (let i = 0; i < clientHalf; i++) first.push((await call('100.64.0.11', walletNo(11))).status)
+        expect(first).toEqual([...ok(half), ...Array<number>(clientHalf - half).fill(429)])
+        expect((await call('100.64.0.11', walletNo(12))).status).toBe(200)
+      } finally {
+        restore()
+      }
+    })
+  }
+
   // With Redis down the fallback logs the bucket of every request: a client's token beside each wallet it names would say, in
   // the function logs, which wallets one person uses.
   it('Redis down: the limit still counts per wallet, and no log line carries one', async () => {
-    const pipeline = vi.spyOn(h.fake!.kv, 'pipeline').mockImplementation(() => { throw new Error('KV down') })
+    const restore = redisDown()
     const printed = [vi.mocked(console.warn), vi.mocked(console.error)]
     for (const spy of printed) spy.mockClear()
     try {
@@ -119,7 +161,7 @@ describe('two people behind one address do not share one allowance (A120 S-3)', 
         expect((await call(SHARED_IP, walletNo(7))).status, name).toBe(200)
       }
     } finally {
-      pipeline.mockRestore()
+      restore()
     }
     const lines = printed.flatMap((spy) => spy.mock.calls.map((args) => args.join(' ')))
     // CHANGED EXPECTATION (goal 144c §1, §2 / A120b R2-1): THE LINE NAMES THE ROUTE'S BUCKET AND NOTHING ELSE OF THE KEY, WHICH NOW

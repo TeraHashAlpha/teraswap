@@ -27,7 +27,8 @@ everything below is `src/app/api/rpc/route.ts`; its header (`:13-56`) says why e
 - `/api/v1/*` (`verifyApiKeyLimited`), owner's rule: a key that authenticated in the last 24 hours never sees a 429 from the failed-key gate,
   whatever other callers on its address do. For any other key the attempt is reserved before the lookup and given back unless the key fails.
 - A route that reads the wallet in the query uses `limitClientAndWallet`: the client at 5 times the route's number, then the client and the
-  wallet at that number, because people share addresses. The wallet alone is never a key: anyone can name a victim's.
+  wallet at that number, because people share addresses. The wallet alone is never a key: anyone can name a victim's. The client's slot is given back
+  when the wallet's level refuses, so one person's refused requests never spend the address for the others.
 
 ## Keys and logs
 - No limiter key holds a wallet, an address or an API key in clear, only a one-way hash (`clientIpKey`, `hashClientIp`, the API key's SHA-256): the

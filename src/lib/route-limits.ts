@@ -106,6 +106,8 @@ const WALLETS_PER_CLIENT = 5
  * Two levels, because people share addresses (a carrier's NAT, one IPv6 /64), and both must allow the request:
  *  - `<route>:<client>`, five times the route's limit;
  *  - `<route>:<client>:<wallet's tag>`, the route's limit. Not consulted, so not charged, when the first refuses.
+ * [goal 144c §3 / A120b R2-3] The first is a slot, given back when the second refuses: what one person is refused costs the others
+ * behind the address nothing. Accepted: served requests for many different wallets still add up there, which is what it is for.
  * The wallet alone is never a key: anyone can name a victim's, and would spend the victim's allowance (A85 SEC-6).
  *
  * [goal 144c §1 / A120b R2-1, R2-2] The tag is the wallet's keyed hash, made as the client's token is (client-ip-key.ts): a key
@@ -115,12 +117,14 @@ const WALLETS_PER_CLIENT = 5
 export async function limitClientAndWallet(req: Request, route: string, wallet: string, own: RouteLimit): Promise<{ limit: number; resetAt: number } | null> {
   const client = `${route}:${clientIpKey(req)}`
   const clientLimit = WALLETS_PER_CLIENT * own.limit
-  const byClient = await checkRateLimitWithin(client, clientLimit, own.windowMs)
+  const byClient = await reserveRateLimitWithin(client, clientLimit, own.windowMs)
   if (!byClient.allowed) return { limit: clientLimit, resetAt: byClient.resetAt }
   // One bucket per wallet however it is written: /api/history accepts it in capitals and without the 0x.
   const walletTag = hashClientIp(`0x${wallet.toLowerCase().replace('0x', '')}`)
   const byWallet = await checkRateLimitWithin(`${client}:${walletTag}`, own.limit, own.windowMs)
-  return byWallet.allowed ? null : { limit: own.limit, resetAt: byWallet.resetAt }
+  if (byWallet.allowed) return null
+  await byClient.release()
+  return { limit: own.limit, resetAt: byWallet.resetAt }
 }
 
 /** [A110 P-12] The shared admin bucket, BEFORE the secret check of an admin or monitor route. */

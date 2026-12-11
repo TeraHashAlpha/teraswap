@@ -60,6 +60,8 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
   checkRateLimit: (...a: unknown[]) => checkRateLimitMock(...a),
   // [goal 144 §2] The route now waits a bounded time on the limiter (checkRateLimitWithin); same decision, same mock.
   checkRateLimitWithin: (...a: unknown[]) => checkRateLimitMock(...a),
+  // [goal 144c §3] The client's level is now a slot that can be given back; same key, limit and decision, same mock.
+  reserveRateLimitWithin: async (...a: unknown[]) => ({ ...(await checkRateLimitMock(...a)), release: async () => {} }),
 }))
 
 // Captures the .range(offset, offset+limit-1) call so a test can assert the

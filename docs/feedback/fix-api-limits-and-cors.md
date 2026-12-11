@@ -398,7 +398,7 @@ Spec: `goals/144c-details.md` (binding).
 ## Checklist (round 3)
 - [x] R2-1, R2-2: the per-wallet level's key holds the wallet's keyed one-way hash, never the wallet
 - [x] R2-1: no limiter log line prints an error's message or a key
-- [ ] R2-3: the client's slot is given back when the wallet's level refuses
+- [x] R2-3: the client's slot is given back when the wallet's level refuses
 - [ ] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
 - [ ] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
 - [ ] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
@@ -430,3 +430,13 @@ Spec: `goals/144c-details.md` (binding).
   tick. One place would fix all of them: `src/lib/kv.ts`, by rewording the client's errors. A decision for the Architect.
 - `analytics:personal:<wallet>`, that route's five-minute cache entry, still names the wallet in Redis. It is a cache key, not a limiter's, and holds no
   client token; older than this branch.
+
+## Feedback: R2-3, the slot given back
+- The client's level uses round 2's `reserveRateLimitWithin`: same key, same limit, same 1 s deadline and same in-memory fallback, plus `release()`,
+  which `limitClientAndWallet` awaits before it answers 429. Round 2's third note for the owner on this (25 tries at one export spend the hour) is closed.
+- **Accepted (details §3):** someone who asks for many different wallets from one address is served each time, and those served requests still add up
+  at the client's level. That is what the level is for.
+- Cost: a request the wallet's level refuses makes one more Redis command (`ZREM`). A served one makes as many as before; the client's level is now one
+  `multi()` transaction where it was a pipeline, so it is counted exactly under simultaneous requests.
+- Requests sent together hold their client slots until the wallet's level answers. During that instant another person behind the address could meet a full
+  level; the slots come back within the same round trip. The test "when the first person's requests come all at once" asks just after it.
