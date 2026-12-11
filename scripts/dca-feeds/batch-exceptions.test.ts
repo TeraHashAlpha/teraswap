@@ -29,7 +29,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { keccak256 } from 'viem'
 import {
-  applyBatch, exceptionListProblems, rowExceptionProblems, pushWordCount, EXCEPTION_KINDS,
+  applyBatch, serializeConfig, exceptionListProblems, rowExceptionProblems, pushWordCount, EXCEPTION_KINDS,
   type ApplyInput, type RegistrationConfig, type RegistrationRow, type DirectoryEntry, type CatalogToken,
   type LiveReadings, type FeedReading, type FeedException, type AggregatorReading, type ProxyReading,
 } from './batch-lib'
@@ -109,10 +109,22 @@ describe('batch 2026-12 as it is now: VVV only (SOL left in round 2, cbXRP in ro
     directory: fx<DirectoryEntry[]>('directory.base.json'), catalog: fx<CatalogToken[]>('catalog.base.json'), live: fx<LiveReadings>('live.base.json'),
   })
 
-  it('its fixture creates exactly one row, VVV, and equals the committed config byte for byte', () => {
+  // [A119c R3-1] The LIVE config grows: the weekly candidates job appends disabled rows and a later batch adds rows. So only what is
+  // this batch's is held to the replay, as batch-lib.test.ts does for 2026-11: the rows labelled 2026-12, on any chain, and VVV's
+  // exceptions on Base, each as its JSON text (values AND key order). The whole file must still be in the tool's own serialisation.
+  it('its fixture creates exactly one row, VVV; the COMMITTED config carries that row and VVV\'s exceptions as the replay has them', () => {
     const { next, report } = applyBatch(own(['VVV']))
     expect(report.map(r => `${r.symbol}:${r.status}:${(r.exceptions ?? []).join(',')}`)).toEqual(['VVV:create:category=new,feedDecimals=18'])
-    expect(`${JSON.stringify(next, null, 2)}\n`).toBe(read('../../src/config/dca-feed-registrations.json'))
+    const replayed = next as RegistrationConfig
+    const text = read('../../src/config/dca-feed-registrations.json')
+    const committed = JSON.parse(text) as RegistrationConfig
+    const labelled = Object.entries(committed.chains).flatMap(([id, c]) => c.rows.filter(r => r.batch === '2026-12').map(row => ({ id, row })))
+    expect(labelled.map(x => `${x.id} ${x.row.symbol}`)).toEqual([`${BASE} VVV`])
+    expect(JSON.stringify(labelled[0].row)).toBe(JSON.stringify(rowOf(replayed, 'VVV')))
+    const vvvExceptions = (c: RegistrationConfig) => (c.exceptions ?? []).filter(e => e.chain === 8453 && e.symbol === 'VVV').map(e => JSON.stringify(e))
+    expect(vvvExceptions(replayed)).toHaveLength(2)
+    expect(vvvExceptions(committed)).toEqual(vvvExceptions(replayed))
+    expect(serializeConfig(committed)).toBe(text)
   })
 
   it('cbXRP has no exception in the config: naming it is refused, as on origin/main', () => {

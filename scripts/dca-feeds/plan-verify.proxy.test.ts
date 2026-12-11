@@ -24,6 +24,10 @@ const derived = (what: string, feed: string) => getAddress(`0x${keccak256(toByte
 const ownerOf = (r: Row) => derived('owner', r.feed)
 const aggregatorOf = (r: Row) => derived('aggregator', r.feed)
 const inScope = rowsFor(BASE).filter(inPlanScope(BASE))
+// [A119c R3-1] The rows grow (a later batch adds some, the weekly job appends disabled ones), so no count is typed. The symbols plan.ts
+// covers are derived from the config here, by plan.ts's own words (enabled, and phase 1 or a monthly batch), not through its filter.
+const planned = rowsFor(BASE).filter(r => r.enabled && (r.phase === 1 || r.batch !== undefined)).map(r => r.symbol)
+const others = planned.length - 1 // every covered row but VVV, the one these runs report unregistered or break
 const row = (symbol: string) => rowsFor(BASE).find(r => r.symbol === symbol && r.enabled) as Row
 
 function run(script: 'plan.ts' | 'verify.ts', ...options: string[]) {
@@ -45,15 +49,18 @@ const item = (stdout: string, symbol: string) => items(stdout).find(i => i.symbo
 describe('plan.ts: the batch as it is now, every older row already registered', () => {
   const r = run('plan.ts', '--unregistered=VVV')
 
-  it('exactly ONE register (VVV), zero BLOCKED, fourteen unchanged; exit 0', () => {
-    expect(r.stderr).toContain('summary: 1 register, 0 replace, 0 BLOCKED, 14 unchanged (skipped)')
+  it('exactly ONE register (VVV), zero BLOCKED, every other covered row unchanged; exit 0', () => {
+    expect(r.stderr).toContain(`summary: 1 register, 0 replace, 0 BLOCKED, ${others} unchanged (skipped)`)
     expect(r.code).toBe(0)
     expect(items(r.stdout).filter(i => i.queue).map(i => i.symbol)).toEqual(['VVV'])
-    expect(items(r.stdout).map(i => i.symbol)).not.toContain('cbXRP')
+    // The batch labelled 2026-12 is VVV alone (cbXRP left it); a later batch may add any symbol under its own label.
+    expect(rowsFor(BASE).filter(x => x.batch === '2026-12').map(x => x.symbol)).toEqual(['VVV'])
   })
 
   it('prints aggregator() and owner(), with the size of the owner\'s code, beside every row, and puts both RPC readings in the JSON', () => {
-    expect(inScope).toHaveLength(15)
+    expect(planned).toContain('VVV')
+    expect(inScope.map(x => x.symbol)).toEqual(planned)
+    expect(items(r.stdout).map(i => i.symbol)).toEqual(planned)
     for (const x of inScope) {
       expect(r.line(x.symbol), x.symbol).toContain(aggregatorOf(x))
       expect(r.line(x.symbol), x.symbol).toContain(`${ownerOf(x)} (1 B)`)
@@ -76,7 +83,7 @@ describe('plan.ts BLOCKS a row on its feed proxy: no calldata, exit 1', CHILD_BU
   it('VVV: the owner has no code, named in the problem and in the table', () => {
     const { problems, r } = blocked('VVV', '--owner-no-code=VVV')
     expect(problems).toMatch(new RegExp(`^feed owner: owner\\(\\) of ${row('VVV').feed} is ${ownerOf(row('VVV'))}, which has no code \\(both RPCs\\): `))
-    expect(r.stderr).toContain('summary: 0 register, 0 replace, 1 BLOCKED, 14 unchanged (skipped)')
+    expect(r.stderr).toContain(`summary: 0 register, 0 replace, 1 BLOCKED, ${others} unchanged (skipped)`)
     expect(r.line('VVV')).toContain(`${ownerOf(row('VVV'))} (NO CODE)`)
     // The reason is on the screen too, not only in the JSON.
     expect(r.stderr).toContain(`BLOCKED VVV: ${problems}`)

@@ -777,3 +777,12 @@ one text, then this one.
 - The real `plan.ts` was not seen BLOCKING on a live chain: no row has such an owner now. The offline tests run the real scripts, and the real
   `batch.ts` refused the live case (R3.5).
 - CI was not polled. The PR stays a Draft, **Auditor required**.
+
+# Round 4 (after A119c, 0C/0H; tests and runbook only)
+
+- [x] R3-1 (M): the two tests compare only the 2026-12 rows and VVV's exceptions; counts derived from the config
+- [ ] R3-2, R3-3 (L): runbook §9
+- [ ] Evidence 1: the three proofs
+- [ ] Evidence 2: `git diff --stat` against 887e39d5
+- [ ] Evidence 3: verify, `node -v`, SHAs, compare link
+
