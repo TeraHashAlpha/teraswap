@@ -1,5 +1,5 @@
 {
- "$comment": "Subset of Chainlink reference-data-directory files (reference-data-directory.vercel.app), read 2026-12-04: the entries of every feed with a recorded heartbeat or read by a price path, plus the Base ETH/USD entry matched by aggregator. Fields as published. [feat/dca-feed-batch-2026-12] Two Base entries appended, read 2026-12-09 from the same URL: vvv-usd and xrp-usd-shared-svr-2, the feeds of the batch 2026-12 rows VVV and cbXRP (round 2, goal 160b: cbXRP registers this entry's proxyAddress, the Standard proxy; SOL left the batch and its sol-usd-shared-svr-2 entry was removed). xrp-usd-shared-svr-2 keeps its secondaryProxyAddress (the SVR proxy, never matched by the check), the only entry here that has one.",
+ "$comment": "Subset of Chainlink reference-data-directory files (reference-data-directory.vercel.app), read 2026-12-04: the entries of every feed with a recorded heartbeat or read by a price path, plus the Base ETH/USD entry matched by aggregator. Fields as published. [feat/dca-feed-batch-2026-12] One Base entry appended, read 2026-12-09 from the same URL: vvv-usd, the feed of the batch 2026-12 row VVV (SOL left the batch in round 2 and cbXRP in round 3, goal 160c, and their entries with them).",
  "directories": {
   "1": [
    {
@@ -502,17 +502,6 @@
     "heartbeat": 86400,
     "docs": {
      "clicProductName": "VVV/USD-RefPrice-DF-Base-001"
-    }
-   },
-   {
-    "name": "XRP / USD",
-    "path": "xrp-usd-shared-svr-2",
-    "proxyAddress": "0x281F1D237Fa1382d96f7A4fd190500D182042e3b",
-    "secondaryProxyAddress": "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34",
-    "contractAddress": "0xfa9ebD1FC381C5Babb495BB53664ae9B6665E4E4",
-    "heartbeat": 86400,
-    "docs": {
-     "clicProductName": "XRP/USD-RefPrice-DF-Base-001"
     }
    }
   ],

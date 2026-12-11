@@ -2,14 +2,20 @@
  * [feat/dca-feed-batch-2026-12] Named exceptions of the monthly batch (goal 160, owner decision 2026-12-09), on RECORDED fixtures:
  * no network, no clock.
  *
- * [goal 160b, round 2] __fixtures__/batch-2026-12/ was RE-RECORDED 2026-12-09T19:02:53Z (blocks 68262985 on mainnet.base.org and
- * 68262987 on base-rpc.publicnode.com) from the sources batch.ts reads:
- *   config.before.json   src/config/dca-feed-registrations.json at origin/main plus the owner's FOUR exceptions (SOL left the batch)
- *   directory.base.json  12 entries of Chainlink's Base directory (VVV, CBXRP, XRP, SOL, ETH, AAVE, LINK, JITOSOL), as in round 1
- *   catalog.base.json    7 tokens of src/config/generated/token-catalog.8453.json, as in round 1
- *   live.base.json       description() / decimals() / latestRoundData() of VVV / USD, XRP / USD (Standard proxy) and CBXRP / USD on
- *                        two RPCs, the tokens' decimals(), and for cbXRP the aggregator behind its proxy and that aggregator's code
- * Every address in a test comes from a fixture; a refusal is provoked by mutating a copy of one.
+ * Recorded 2026-12-09T19:02:53Z (blocks 68262985 on mainnet.base.org and 68262987 on base-rpc.publicnode.com) from the sources
+ * batch.ts reads, for VVV and cbXRP. [goal 160c, round 3, owner decision 2026-12-10] cbXRP LEFT THE BATCH: the config has no row and no
+ * exception for it. The CODE of its two exception kinds stays, so its recording stays too, apart from the batch's own:
+ *   __fixtures__/batch-2026-12/       the batch as it is now (VVV only), replayed by lib.ts and batch-provenance.test.ts:
+ *     config.before.json   src/config/dca-feed-registrations.json at origin/main plus VVV's two exceptions
+ *     directory.base.json  12 entries of Chainlink's Base directory (VVV, CBXRP, XRP, SOL, ETH, AAVE, LINK, JITOSOL), as in round 1
+ *     catalog.base.json    7 tokens of src/config/generated/token-catalog.8453.json, as in round 1
+ *     live.base.json       the reads of a VVV-only run, cut out of the recording below
+ *   __fixtures__/exceptions-2026-12/  what only these tests read (no batch label, so nothing replays it):
+ *     exceptions.json      cbXRP's two exceptions, underlyingFeed and standardProxyOfSvrEntry, as the owner wrote them in round 2
+ *     live.base.json       the whole recording: VVV / USD, XRP / USD (Standard proxy) and CBXRP / USD on two RPCs, the tokens'
+ *                          decimals(), and for cbXRP the aggregator behind its proxy and that aggregator's code
+ * `input()` below joins the two: the batch's config plus cbXRP's exceptions, and the whole recording. Every address in a test comes
+ * from a fixture; a refusal is provoked by mutating a copy of one.
  *
  * The rule under test: an exception exists only as a named entry of the config's `exceptions` list, applies to ONE symbol on ONE
  * chain, must name the row's token, must be used by a row, and without it every rule is exactly as strict as before. No symbol's
@@ -26,7 +32,14 @@ import {
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 const fx = <T>(name: string): T => JSON.parse(read(`./__fixtures__/batch-2026-12/${name}`)) as T
-const BEFORE_TEXT = read('./__fixtures__/batch-2026-12/config.before.json')
+const exceptionsFx = <T>(name: string): T => JSON.parse(read(`./__fixtures__/exceptions-2026-12/${name}`)) as T
+/** The batch's config before its run, plus cbXRP's two exceptions (round 2's, kept as a fixture: see the header). */
+function configBefore(): RegistrationConfig {
+  const config = fx<RegistrationConfig>('config.before.json')
+  config.exceptions = [...(config.exceptions ?? []), ...exceptionsFx<FeedException[]>('exceptions.json')]
+  return config
+}
+const BEFORE_TEXT = JSON.stringify(configBefore())
 const BATCH = ['VVV', 'cbXRP']
 const BASE = '8453'
 const SVR_PATH = 'xrp-usd-shared-svr-2'
@@ -35,7 +48,7 @@ function input(mutate?: (i: ApplyInput) => void, symbols: string[] = BATCH): App
   const i: ApplyInput = {
     config: JSON.parse(BEFORE_TEXT) as RegistrationConfig, chainId: 8453, symbols, batch: '2026-12', date: '2026-12-09',
     directory: fx<DirectoryEntry[]>('directory.base.json'), catalog: fx<CatalogToken[]>('catalog.base.json'),
-    live: fx<LiveReadings>('live.base.json'),
+    live: exceptionsFx<LiveReadings>('live.base.json'),
   }
   mutate?.(i)
   return i
@@ -72,7 +85,29 @@ function withCode(i: ApplyInput, code: string) {
 /** The 32-byte word solc pushes for an address immutable. */
 const word = (a: string) => '00'.repeat(12) + a.slice(2).toLowerCase()
 
-describe('the owner\'s four exceptions, as recorded (SOL left the batch, owner decision 2026-12-09)', () => {
+// [goal 160c, owner decision 2026-12-10] The batch itself: VVV only, with its two exceptions, from its own fixture.
+describe('batch 2026-12 as it is now: VVV only (SOL left in round 2, cbXRP in round 3)', () => {
+  const own = (symbols: string[]): ApplyInput => ({
+    config: fx<RegistrationConfig>('config.before.json'), chainId: 8453, symbols, batch: '2026-12', date: '2026-12-09',
+    directory: fx<DirectoryEntry[]>('directory.base.json'), catalog: fx<CatalogToken[]>('catalog.base.json'), live: fx<LiveReadings>('live.base.json'),
+  })
+
+  it('its fixture creates exactly one row, VVV, and equals the committed config byte for byte', () => {
+    const { next, report } = applyBatch(own(['VVV']))
+    expect(report.map(r => `${r.symbol}:${r.status}:${(r.exceptions ?? []).join(',')}`)).toEqual(['VVV:create:category=new,feedDecimals=18'])
+    expect(`${JSON.stringify(next, null, 2)}\n`).toBe(read('../../src/config/dca-feed-registrations.json'))
+  })
+
+  it('cbXRP has no exception in the config: naming it is refused, as on origin/main', () => {
+    expect((fx<RegistrationConfig>('config.before.json').exceptions ?? []).map(e => `${e.symbol} ${e.kind}`)).toEqual(['VVV category', 'VVV feedDecimals'])
+    const { next, report } = applyBatch(own(['VVV', 'cbXRP']))
+    expect(next).toBeNull()
+    expect(report.map(r => [r.symbol, r.reasons])).toEqual([['VVV', []], ['cbXRP', ['the directory has no "cbXRP / USD" feed on this chain']]])
+  })
+})
+
+// CHANGED EXPECTATION (goal 160c): THESE FOUR WERE THE BATCH'S OWN LIST; cbXRP's TWO ARE NOW ONLY THIS FIXTURE'S (cbXRP LEFT THE BATCH).
+describe('the four exceptions these tests run on, as the owner wrote them (SOL left the batch, owner decision 2026-12-09)', () => {
   it('are well formed, one symbol on one chain each, decided by the owner, each with its reason; none for SOL, none of the old kind', () => {
     const i = input()
     expect(exceptionListProblems(i.config)).toEqual([])
@@ -98,7 +133,7 @@ describe('the owner\'s four exceptions, as recorded (SOL left the batch, owner d
   })
 })
 
-describe('applyBatch: batch 2026-12 with the exceptions', () => {
+describe('applyBatch: VVV and cbXRP with the four exceptions (the round-2 recording)', () => {
   const before = JSON.parse(BEFORE_TEXT) as RegistrationConfig
   const { next, report } = applyBatch(input())
   const after = next as RegistrationConfig

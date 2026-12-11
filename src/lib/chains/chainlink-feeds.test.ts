@@ -21,6 +21,7 @@ import {
 } from './chainlink-feeds'
 import { CHAINLINK_FEEDS, CHAINLINK_ETH_USD } from '../constants'
 import registrations from '../../config/dca-feed-registrations.json'
+import baseCatalog from '../../config/generated/token-catalog.8453.json'
 
 const ARBITRUM_TOKENS = {
   WETH: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
@@ -456,25 +457,24 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
       // The batch label belongs to phase 2 only: phase-0 and phase-1 rows never carry one.
       for (const r of rows.filter(x => x.phase !== 2)) expect(r.batch, `${chainId} ${r.symbol}`).toBeUndefined()
     }
-    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): BATCH 2026-12 ADDS VVV AND cbXRP ON BASE.
-    // CHANGED EXPECTATION (goal 160b, owner decision 2026-12-09): WAS SOL, VVV AND cbXRP; SOL LEFT THE BATCH (NO ROW, AS ON MAIN).
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): BATCH 2026-12 ADDS VVV ON BASE.
+    // CHANGED EXPECTATION (goal 160c, owner decision 2026-12-10): WAS VVV AND cbXRP; cbXRP LEFT THE BATCH (NO ROW, AS ON MAIN), AS SOL
+    // DID IN ROUND 2 (goal 160b, owner decision 2026-12-09).
     expect(batchRows).toEqual({
       '8453:2026-11': ['AAVE', 'AERO', 'LINK', 'MORPHO', 'USDS', 'YFI', 'ZRO', 'cbETH'],
-      '8453:2026-12': ['VVV', 'cbXRP'],
+      '8453:2026-12': ['VVV'],
     })
-    expect(Object.values(registrations.chains).flatMap(c => c.rows).filter(r => r.symbol === 'SOL')).toEqual([])
+    expect(Object.values(registrations.chains).flatMap(c => c.rows).filter(r => ['SOL', 'cbXRP'].includes(r.symbol))).toEqual([])
   })
 
   // [feat/dca-feed-batch-2026-12] An exception exists only as a named owner entry: the whole list, pinned. Every entry is used by
   // exactly the row it names (same chain, symbol and token), and only a row of batch 2026-12 carries a non-default shape.
-  // CHANGED EXPECTATION (goal 160b, owner decisions 2026-12-09): WAS FIVE ENTRIES; NOW FOUR. cbXRP's ensSecondaryProxy (the SVR read
-  // path) IS REPLACED BY standardProxyOfSvrEntry (the Standard proxy of the Shared SVR entry), AND SOL's ENTRY IS GONE WITH ITS ROW.
-  it('the exceptions list is exactly the four owner entries of 2026-12-09, each used by the row it names', () => {
+  // CHANGED EXPECTATION (goal 160c, owner decision 2026-12-10): WAS FOUR ENTRIES; NOW TWO. cbXRP's underlyingFeed AND
+  // standardProxyOfSvrEntry ARE GONE WITH ITS ROW (the code of both kinds stays, scripts/dca-feeds/batch-exceptions.test.ts).
+  it('the exceptions list is exactly VVV\'s two owner entries of 2026-12-09, each used by the row it names', () => {
     expect(exceptions.map(e => [e.chain, e.symbol, e.kind, e.value, e.decidedBy, e.decidedOn])).toEqual([
       [8453, 'VVV', 'category', 'new', 'owner', '2026-12-09'],
       [8453, 'VVV', 'feedDecimals', 18, 'owner', '2026-12-09'],
-      [8453, 'cbXRP', 'underlyingFeed', 'XRP / USD', 'owner', '2026-12-09'],
-      [8453, 'cbXRP', 'standardProxyOfSvrEntry', 'xrp-usd-shared-svr-2', 'owner', '2026-12-09'],
     ])
     for (const e of exceptions) {
       const row = registrations.chains[String(e.chain) as '8453'].rows.find(r => r.symbol === e.symbol)!
@@ -485,7 +485,7 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
     const odd = Object.values(registrations.chains).flatMap(c => c.rows)
       .filter(r => r.enabled && (r.decimals !== 8 || !['low', 'medium'].includes(r.tier) || 'feedAsset' in r))
       .map(r => r.symbol)
-    expect(odd).toEqual(['VVV', 'cbXRP'])
+    expect(odd).toEqual(['VVV'])
   })
 
   // [feat/dca-feed-batch] Was phase-1 rows only; a batch row is registered on-chain the same way.
@@ -499,9 +499,9 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
         counts[key] = (counts[key] ?? 0) + 1
       }
     }
-    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): '8453:batch' WAS 8, NOW 10 (VVV, cbXRP).
-    // CHANGED EXPECTATION (goal 160b): WAS 11 IN ROUND 1 (8e4fa86d, WITH SOL), NOW 10: SOL LEFT THE BATCH.
-    expect(counts).toEqual({ '8453:phase1': 6, '8453:batch': 10, '42161:phase1': 13 })
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): '8453:batch' WAS 8, NOW 9 (VVV).
+    // CHANGED EXPECTATION (goal 160c): WAS 10 IN ROUND 2 (c4daa291, WITH cbXRP), NOW 9: cbXRP LEFT THE BATCH.
+    expect(counts).toEqual({ '8453:phase1': 6, '8453:batch': 9, '42161:phase1': 13 })
   })
 
   it('batch 2026-11 on Base: seven tokens gain a terminal direct feed, cbETH keeps direct-first with its composition', () => {
@@ -519,14 +519,15 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
     expect(getComposedFeed(cbeth.token, 8453)).not.toBeNull()
   })
 
-  // [feat/dca-feed-batch-2026-12] Each of the two gains a terminal single feed: its row's feed, read by the swap path with the
-  // row's declared identity. cbXRP's feed prices XRP (the row's feedAsset, an underlyingFeed exception); VVV's answers with 18
-  // decimals (a feedDecimals exception). [goal 160b] cbXRP reads the Standard proxy of the Shared SVR XRP / USD entry
-  // (standardProxyOfSvrEntry), never its SVR proxy; SOL left the batch.
-  // CHANGED EXPECTATION (goal 160b): WAS VVV, cbXRP AND SOL; NOW VVV AND cbXRP.
-  it('batch 2026-12 on Base: VVV and cbXRP gain a terminal direct feed with the row\'s identity', () => {
+  // [feat/dca-feed-batch-2026-12] VVV gains a terminal single feed: its row's feed, read by the swap path with the row's declared
+  // identity, 18 decimals included (a feedDecimals exception). cbXRP and SOL left the batch: on Base neither has any feed, as on main.
+  // CHANGED EXPECTATION (goal 160c): WAS VVV AND cbXRP; NOW VVV.
+  it('batch 2026-12 on Base: VVV gains a terminal direct feed with the row\'s identity; cbXRP has no feed', () => {
     const rows = registrations.chains['8453'].rows.filter(r => (r as { batch?: string }).batch === '2026-12')
-    expect(rows.map(r => r.symbol)).toEqual(['VVV', 'cbXRP'])
+    expect(rows.map(r => r.symbol)).toEqual(['VVV'])
+    const cbxrp = baseCatalog.tokens.filter(t => t.symbol === 'cbXRP')
+    expect(cbxrp).toHaveLength(1)
+    expect(resolveFeed(cbxrp[0].address, 8453)).toBeNull()
     for (const r of rows) {
       expect(resolveFeed(r.token, 8453)?.kind, r.symbol).toBe('single')
       expect(getChainlinkFeed(r.token, 8453), r.symbol).toBe(r.feed)
@@ -536,7 +537,6 @@ describe('dca-feed-registrations.json ↔ chainlink-feeds.ts [FEAT-DCA-FEED-REGI
     }
     expect(rows.map(r => [r.symbol, r.description, r.decimals, (r as { feedAsset?: string }).feedAsset ?? null])).toEqual([
       ['VVV', 'VVV / USD', 18, null],
-      ['cbXRP', 'XRP / USD', 8, 'XRP'],
     ])
   })
 

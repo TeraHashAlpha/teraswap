@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { deadExceptionProblems, EXCEPTION_KINDS, type RegistrationConfig, type DirectoryEntry, type FeedException } from './batch-lib'
 
 const RUNBOOK = readFileSync(new URL('../../docs/Runbooks/dca-feed-registration.md', import.meta.url), 'utf8')
-const fx = <T>(name: string): T => JSON.parse(readFileSync(new URL(`./__fixtures__/batch-2026-12/${name}`, import.meta.url), 'utf8')) as T
+const fx = <T>(path: string): T => JSON.parse(readFileSync(new URL(`./__fixtures__/${path}`, import.meta.url), 'utf8')) as T
 /** The text of one bold-lettered step of §9, from its `**x.` marker to the next one. */
 function step(letter: string, next: string): string {
   const from = RUNBOOK.indexOf(`**${letter}. `)
@@ -42,9 +42,11 @@ describe('runbook §9.c: execute, verify, THEN merge (A119 S-2)', () => {
 describe('runbook §9: a directory that drops or renames a field an exception names (A119 S-4)', () => {
   it('names the refusal the tool gives, word for word, and says it fails closed and what the owner does', () => {
     // The tool's own text: the replayed cbXRP row against a directory that renamed the entry the exception names.
-    const configBefore = fx<RegistrationConfig>('config.before.json')
-    const ex = (configBefore.exceptions as FeedException[]).find(e => e.kind === 'standardProxyOfSvrEntry') as FeedException
-    const directory = fx<DirectoryEntry[]>('directory.base.json')
+    // [goal 160c] cbXRP left the batch: its exception comes from the fixture that keeps covering the kind.
+    const configBefore = fx<RegistrationConfig>('batch-2026-12/config.before.json')
+    const ex = fx<FeedException[]>('exceptions-2026-12/exceptions.json').find(e => e.kind === 'standardProxyOfSvrEntry') as FeedException
+    configBefore.exceptions = [...(configBefore.exceptions as FeedException[]), ex]
+    const directory = fx<DirectoryEntry[]>('batch-2026-12/directory.base.json')
     const renamed = directory.map(e => (e.path === ex.value ? { ...e, path: `${String(e.path)}-renamed` } : e))
     const config = structuredClone(configBefore)
     config.chains['8453'].rows.push({ ...config.chains['8453'].rows[0], symbol: ex.symbol, token: ex.token, feed: (directory.find(e => e.path === ex.value) as DirectoryEntry).proxyAddress as string })

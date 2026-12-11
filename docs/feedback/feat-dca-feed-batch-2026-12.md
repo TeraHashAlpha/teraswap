@@ -2,7 +2,13 @@
 Goal 160 (owner decision 2026-12-09): register VVV, cbXRP and SOL in the Base OrderExecutorV3 `0x686b…60a0`, each as a named
 exception of the batch tool. Specification: `teraswap-architect-pack/goals/160-details.md` (BINDING). Branch off origin/main `6b48d036`.
 
-## READ FIRST: IN EFFECT FROM THE MERGE'S DEPLOY (VVV, cbXRP; SOL LEFT THE BATCH IN ROUND 2)
+> **Round 3 (goal 160c, owner decision 2026-12-10): this batch registers VVV ONLY.** cbXRP left it, as SOL did in round 2. See "Round 3" below.
+
+## READ FIRST: IN EFFECT FROM THE MERGE'S DEPLOY (~~VVV, cbXRP; SOL LEFT THE BATCH IN ROUND 2~~ **[Round 3] VVV ONLY**)
+> **Round 3 corrections (goal 160c, after A119b).** cbXRP left the batch (owner decision 2026-12-10): nothing below applies to cbXRP. It keeps
+> today's behaviour, as on origin/main: no Chainlink feed, no trigger feed, no registry floor. Its items are struck, not deleted. "The three" (round 1)
+> and "VVV and cbXRP" (round 2) now mean VVV.
+>
 > **Round 2 corrections (goal 160b, after A119).** The struck text is round 1's, kept as written. (a) SOL left the batch (owner decision
 > 2026-12-09): "the three" below now means VVV and cbXRP, and nothing below applies to SOL. (b) Runbook §9.c now says queue, execute and
 > verify from the branch, THEN merge (A119 S-2). Items 1 to 4 therefore start at the merge, after the execute, and the window of the
@@ -14,35 +20,36 @@ the executor does not know the three tokens. In that window:~~ **[Round 2]** Wit
 1. **SWAP (v1 + v2): A SWAP TOUCHING ONE OF THE THREE IS HARD-BLOCKED AT ANY SIZE WHILE ITS FEED CANNOT BE READ OR VERIFIED** (read
    failure, round older than 129 600 s, description or decimals mismatch; `price-gate.ts:62-64`, `useChainlinkPrice.ts:131, 151`). Today it
    passes with the "No Chainlink oracle" warning below $10 000. The same as batch 2026-11 for its seven.
-2. **A cbXRP SWAP IS CHECKED AGAINST XRP / USD: FROM 2 % APART THE SCREEN SAYS IT "DEVIATES ... FROM MARKET PRICE (CHAINLINK). POSSIBLE PRICE
+2. ~~**A cbXRP SWAP IS CHECKED AGAINST XRP / USD: FROM 2 % APART THE SCREEN SAYS IT "DEVIATES ... FROM MARKET PRICE (CHAINLINK). POSSIBLE PRICE
    MANIPULATION OR LOW LIQUIDITY", FROM 3 % TO 25 % IT ASKS CONSENT, ABOVE 25 % IT BLOCKS** (`chainlink.ts:105-127`, `price-gate.ts:70-76`,
    `constants.ts:306, 492-493`). The cause can be cbXRP's own discount or premium to XRP (0.22 % in the recorded fixture, 15:22Z). This one is
-   not cured by the execute: it lasts as long as cbXRP's row prices it on XRP / USD.
+   not cured by the execute: it lasts as long as cbXRP's row prices it on XRP / USD.~~ **[Round 3] Does not apply: cbXRP left the batch.**
 3. **DCA CREATION (v1 + v2): THE SAME FEED FAILURE BLOCKS CREATING A DCA WITH ONE OF THE THREE, AND DEFILLAMA MAY NOT SUBSTITUTE**
-   (`DCAPanel.tsx:533-549`, `ui/v2/dca/use-dca-form.ts:186-190`). From the deploy a cbXRP DCA's SIGNED minimum is priced on XRP / USD
-   (fair value x (1 - 300 bps) by default, `types.ts:63`); before, on DefiLlama's cbXRP price.
+   (`DCAPanel.tsx:533-549`, `ui/v2/dca/use-dca-form.ts:186-190`). ~~From the deploy a cbXRP DCA's SIGNED minimum is priced on XRP / USD
+   (fair value x (1 - 300 bps) by default, `types.ts:63`); before, on DefiLlama's cbXRP price.~~ **[Round 3]** The struck sentence does not
+   apply: cbXRP left the batch. From the deploy a VVV DCA's signed minimum is priced on VVV / USD by the same rule.
 4. ~~**LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP AND SOL BECOME TRIGGER FEEDS, JUDGED BY THE CONTRACT WITH 300 s
    STALENESS** (`TeraSwapOrderExecutorV3.sol:133, 1121-1125`; no Base feed has an `oracleConfigs` entry, batch 2026-11) **SO ON THESE 24 h FEEDS
    AN ORDER FILLS ONLY WITHIN 5 MIN OF A ROUND, AND A cbXRP TRIGGER FIRES ON XRP'S PRICE.** VVV never becomes one (owner answer 2: an 18-decimal
    feed is not a trigger, `price-feed.ts`). Not cured by the execute either (`tokenUsdFeeds` is not `oracleConfigs`).~~
-   **[Round 2] LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP BECOMES A TRIGGER FEED, JUDGED BY THE CONTRACT WITH
+   ~~**[Round 2] LIMIT / TAKE-PROFIT (v1, where `NEXT_PUBLIC_LIMIT_ENABLED=true`): cbXRP BECOMES A TRIGGER FEED, JUDGED BY THE CONTRACT WITH
    300 s STALENESS** (`TeraSwapOrderExecutorV3.sol:133, 1121-1125`; no Base feed has an `oracleConfigs` entry) **SO A cbXRP ORDER CAN FILL
    ONLY WHILE THE LATEST XRP / USD ROUND IS AT MOST 300 s OLD, AND IT FIRES ON XRP'S PRICE.** Through the Standard proxy the row now holds,
    a round counts from the moment it lands, so the window is 0 s to 300 s after each round. Round 1 did not say this: through its SVR
    proxy a public round showed only after the aggregator's 30 s cutoff, so the window was 30 s to 300 s. The window is not once a day:
    XRP / USD rounds also land on price deviation, not only on the 86 400 s heartbeat. Rounds 4099 and 4100 landed 1 861 s apart on
-   2026-12-09 (Round 2, evidence 1). VVV never becomes a trigger feed (owner answer 2: an 18-decimal feed is not a trigger,
-   `price-feed.ts`). SOL left the batch. The execute does not cure this either (`tokenUsdFeeds` is not `oracleConfigs`). It starts at the
-   merge.
+   2026-12-09 (Round 2, evidence 1).~~ VVV never becomes a trigger feed (owner answer 2: an 18-decimal feed is not a trigger,
+   `price-feed.ts`). SOL left the batch. ~~The execute does not cure this either (`tokenUsdFeeds` is not `oracleConfigs`). It starts at the
+   merge.~~ **[Round 3] cbXRP left the batch, so this batch adds NO trigger feed.**
 
 **Order of operations that removes the window (items 1 and 3):** after the Auditor's 0C/0H, queue the three FROM THIS BRANCH
 (`plan.ts --chain base` on the branch prints the calldata of evidence 2), wait the delay, execute, run `verify.ts --chain base` on the branch,
 and only then merge; redeploy the keeper after the merge. The reverse window (executed, not merged) is harmless and stricter: the DCA tier is
 already `onchain-feed` (it reads the chain), the trust class counts the three as untrusted until the file names them (`trust-class.ts:16-18`),
-and the keeper reads them through `tokenUsdFeeds` with no redeploy. Items 2 and 4 come with the mirror whatever the order: no code fix here.
-For item 2, pricing cbXRP's swaps on its own `CBXRP / USD` feed would be a separate change, and that feed's directory category is `high`.
-**[Round 2]** This order is now runbook §9.c (A119 S-2), and it applies to two tokens (VVV, cbXRP). `plan.ts --chain base` on the branch
-prints round 2's calldata (Round 2, evidence 2).
+and the keeper reads them through `tokenUsdFeeds` with no redeploy. ~~Items 2 and 4 come with the mirror whatever the order: no code fix here.
+For item 2, pricing cbXRP's swaps on its own `CBXRP / USD` feed would be a separate change, and that feed's directory category is `high`.~~
+**[Round 2]** This order is now runbook §9.c (A119 S-2), and it applies to ~~two tokens (VVV, cbXRP)~~ **[Round 3] one token (VVV)**.
+`plan.ts --chain base` on the branch prints ~~round 2's calldata (Round 2, evidence 2)~~ **[Round 3]** one queue call (Round 3, evidence 2).
 
 ## Checklist
 - [x] Commit 1: premise check per token (details §1), this file (`4a011150`)
@@ -559,3 +566,20 @@ name its own hash, so the report gives it.
 - The deploy behaviour (READ FIRST) was read from code and pinned by tests, never observed on a deployed site, as in round 1.
 - `docs/Reports/CHAINLINK-FEED-HEARTBEATS.md` was not regenerated (owner step, round 1 finding). It still lacks VVV and cbXRP.
 - CI was not polled. The PR is the owner's to open, as a Draft, **Auditor required**.
+
+---
+
+# Round 3 (goal 160c, after re-check A119b: 0C/0H, owner decision on R2-1)
+Specification: `teraswap-architect-pack/goals/160c-details.md` (BINDING). Started at `c4daa291`; origin/main is still `79ed6657`, already merged
+in round 2, so there is no merge commit in this round.
+
+## Owner decision 2026-12-10
+**This batch registers VVV ONLY.** cbXRP leaves the batch, as SOL did in round 2, and waits until Chainlink's multisig owns its Standard proxy.
+
+## Checklist (round 3)
+- [x] Premise: `owner()` on two RPCs (R3.1)
+- [x] Commit 1: cbXRP out (row, two exceptions, keeper mirror, heartbeat slice); VVV byte-identical; READ FIRST struck in place
+- [ ] Commit 2, R2-1: a feed proxy whose `owner()` has no code is refused, for every row, with no exception kind
+- [ ] Commit 3, R2-3: `plan.ts` and `verify.ts` re-read and print `aggregator()` and `owner()`; runbook §9.c
+- [ ] Commit 4, R2-2: a test that expects the "row feed is not the Standard proxy" refusal itself
+- [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit, evidence 1 to 4 here, docs-only commit, push

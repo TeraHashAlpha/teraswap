@@ -112,9 +112,10 @@ top-level `exceptions` list, `{ chain, symbol, token, kind, value, reason, decid
 `category` (a directory category other than low/medium, e.g. Base VVV `new`); `feedDecimals` (a feed answering with 18 decimals, the only
 other value the executor accepts; such a feed is never a Limit/TP trigger); `underlyingFeed` (the row registers the feed of the asset a
 wrapped token holds, `"ASSET / USD"`, and carries `feedAsset`; the token's own feed must exist and answer within 2 % of it on both RPCs when
-the batch is built, e.g. Base cbXRP on `XRP / USD`); `standardProxyOfSvrEntry` (owner decision 2026-12-09, goal 160b: the pair has no
+the batch is built); `standardProxyOfSvrEntry` (owner decision 2026-12-09, goal 160b: the pair has no
 plain proxy on this chain, and the row takes the PRIMARY `proxyAddress`, Chainlink's "Standard" proxy, of the one directory entry whose
-`path` is the exception's value, an entry that also lists an SVR proxy, e.g. Base cbXRP on `xrp-usd-shared-svr-2`). Through the SVR proxy
+`path` is the exception's value, an entry that also lists an SVR proxy). No row uses the last two today: Base cbXRP (on `XRP / USD`, entry
+`xrp-usd-shared-svr-2`) was built with them and left batch 2026-12 before any transaction (owner decision 2026-12-10, goal 160c). Through the SVR proxy
 a public round shows only after the aggregator's cutoff (30 s on Base, A119 S-1); through the Standard proxy it shows at once. The tool
 refuses unless, on BOTH RPCs, `aggregator()` of the row's proxy and of the entry's SVR proxy is the same contract and that contract's
 runtime code (`eth_getCode`) pushes the SVR proxy exactly once as an immutable address (the positive control: Chainlink's DualAggregator
