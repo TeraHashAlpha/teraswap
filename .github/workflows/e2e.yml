@@ -31,6 +31,7 @@ concurrency:
 jobs:
   category-scroll:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -72,6 +73,7 @@ jobs:
     # PRODUCTION build + `next start` server (UI_V2_ENABLED=true), not the isolated file:// harness — keeping it
     # out of that job preserves its documented "no server/no env" invariant.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -109,6 +111,7 @@ jobs:
     # scenarios (extension wallet: still no host; WalletConnect: only its own hosts, telemetry refused) and checks that
     # the marker values below never reach a client chunk.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
