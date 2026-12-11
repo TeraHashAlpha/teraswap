@@ -43,6 +43,14 @@ jobs:
       # comment was stale, mirroring ci.yml's nonexistent-Prisma justification.
       - name: Install deps
         run: npm ci
+      # [ci/apt-source-and-job-timeouts] The runner image ships an apt source for packages.microsoft.com that this repo does
+      # not use; when it answered 403, `apt-get update` (run by `playwright install --with-deps`) failed the job before any
+      # test ran. Removed by content, never by file name; no match is fine. Anchored here, reused by the jobs below; ci.yml
+      # carries the same script (anchors do not cross files). Pinned by scripts/ci-apt-and-timeouts.test.mjs.
+      - &apt_prepare
+        name: Prepare apt (drop unused third-party sources)
+        run: |
+          sudo find /etc/apt/sources.list.d ! -type d -exec grep -q 'packages\.microsoft\.com' {} \; -print -delete
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run real-render Playwright tests (category-chips)
@@ -70,6 +78,7 @@ jobs:
           cache: "npm"
       - name: Install deps
         run: npm ci
+      - *apt_prepare
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Build (v2 enabled)
@@ -106,6 +115,7 @@ jobs:
           cache: "npm"
       - name: Install deps
         run: npm ci
+      - *apt_prepare
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Build (provider / database / Sentry env set to marker values)
