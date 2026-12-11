@@ -582,4 +582,198 @@ in round 2, so there is no merge commit in this round.
 - [x] Commit 2, R2-1: a feed proxy whose `owner()` has no code is refused, for every row, with no exception kind
 - [x] Commit 3, R2-3: `plan.ts` and `verify.ts` re-read and print `aggregator()` and `owner()`; runbook §9.c
 - [x] Commit 4, R2-2: a test that expects the "row feed is not the Standard proxy" refusal itself
-- [ ] `scripts/agent-verify.sh --codeql --keeper` on the last code commit, evidence 1 to 4 here, docs-only commit, push
+- [x] `scripts/agent-verify.sh --codeql --keeper` on the last code commit `170c919c`: PASS, one run (R3.8); evidence 1 to 4 here, docs-only commit, push
+
+## R3.1 Evidence 1: who owns each feed proxy (Base, both RPCs)
+`owner()` and `aggregator()` of the feed proxy, then `eth_getCode` of the owner, read https://mainnet.base.org at blocks 68965245 to 68965290 and
+https://base-rpc.publicnode.com at blocks 68965293 to 68965324 (2026-12-11, 10:03:53Z and 10:04:00Z). Addresses come from the config and the recorded directory, none typed.
+
+| Row | Feed proxy | aggregator() | owner() | Owner's code (both RPCs) | RPCs agree |
+|---|---|---|---|---|---|
+| VVV (phase 2 2026-12) | `0xaABc55Ca55D70B034e4daA2551A224239890282F` | `0xe18a8d430d611e79d978cf7396fDa01018b1102b` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| **XRP / USD Standard proxy** (cbXRP at c4daa291; NOT a row any more) | `0x281F1D237Fa1382d96f7A4fd190500D182042e3b` | `0xfa9ebD1FC381C5Babb495BB53664ae9B6665E4E4` | `0xFaE42741dB0e9719279DA3985245e630981e8A83` | **0 B, NO CODE** | yes |
+| its SVR proxy (never a row) | `0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34` | `0xfa9ebD1FC381C5Babb495BB53664ae9B6665E4E4` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| USDC (phase 1) | `0x7e860098F58bBFC8648a4311b374B1D669a2bc6B` | `0x68bE4C50235205Ede361ac8244B1ee221CDDA5E2` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| WETH (phase 0) | `0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70` | `0x05c84a58FE042275b37db038bAAcD15F410c7bB0` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| AERO (phase 2 2026-11) | `0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0` | `0xFCDdfb2294beBa43987516371fEBb2E677EB403e` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| COMP (phase 1) | `0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428` | `0xf4Faa0370d24Cf7307F91af89381C569AF17F900` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| EURC (phase 1) | `0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250` | `0x9b3d0cCdeD2343CF7FfbAEC5a7ed1DB00B09F996` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| MORPHO (phase 2 2026-11) | `0xe95e258bb6615d47515Fc849f8542dA651f12bF6` | `0xdFc69e4fcd4C17d14417ce986DF949A8320FB767` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| USDT (phase 1) | `0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9` | `0x84640bB7b71B0963E8EB57AD379A0B204eb2fdc8` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| VIRTUAL (phase 1) | `0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7` | `0xf9036c275a07f5Ce669416CA1108388E071d6AB2` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| YFI (phase 2 2026-11) | `0xD40e758b5eC80820B68DFC302fc5Ce1239083548` | `0x9e086506F7e6c84d6D5EBf59b089E2F819023153` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| ZRO (phase 2 2026-11) | `0xdc31a4CCfCA039BeC6222e20BE7770E12581bfEB` | `0xC1174E6BB6Bb68a7Bf003f170Fb13b2EfCC7907b` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| cbBTC (phase 1) | `0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D` | `0x51cE3091Cf646587E02Cad83b580992f8723e718` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| cbETH (phase 2 2026-11) | `0xd7818272B9e248357d13057AAb0B417aF31E817d` | `0x71E021bc2e8a709B72aC7b6036e5B2Bf30F263d0` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| AAVE (phase 2 2026-11) | `0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07` | `0xD2035378489BB590a87a5D74aC2a820621B49043` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| LINK (phase 2 2026-11) | `0x17CAb8FE31E32f08326e5E27412894e49B0f9D65` | `0x6B29CEd17Bd1Fc3e1dA6D82aCA5963e9111660d2` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+| USDS (phase 2 2026-11) | `0x2330aaE3bca5F05169d5f4597964D44522F62930` | `0x4a42c94ac72879954c91d8958d933D70eaE83F35` | `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b` | 171 B | yes |
+
+- **The Architect's four reads are confirmed, with no difference** (compared by script, case ignored, on each RPC): `owner()` of `0x281F1D237Fa1382d96f7A4fd190500D182042e3b`
+  is `0xFaE42741dB0e9719279DA3985245e630981e8A83`, an address with no code; `owner()` of its SVR proxy, of VVV's feed and of WETH's feed is
+  `0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b`, a contract.
+- **ENABLED BASE ROWS WHOSE FEED OWNER HAS NO CODE: NONE, OF 16.** The only such feed was cbXRP's, and it left the batch.
+- Arbitrum, read the same way because the rule now holds there too: its 13 enabled rows are all owned by one contract, `0x2F3b388EB017613eb51F06843DFEF12Db1fDD3c5`
+  (171 B), on both RPCs (blocks 532322067 to 532322093 and 532322097 to 532322128).
+
+## R3.2 Evidence 2: `plan.ts --chain base` and VVV's queue call
+Run 2026-12-11T10:40:18Z on `170c919c`, exit 0. Exactly ONE `register`, zero BLOCKED, fourteen `unchanged`:
+```
+== Base (8453) executor 0x686b4f812291F4De238E59ED00BA6dD6129e60a0 admin 0x9A387f681a7674F10d255f5b2651EBc4c672C73C (EOA, no external timelock) delay 172800s grace 604800s ==
+symbol   action   current feed                                 target feed                                  status               aggregator() now                             owner() now (its code)
+USDC     replace  0x7e860098F58bBFC8648a4311b374B1D669a2bc6B   0x7e860098F58bBFC8648a4311b374B1D669a2bc6B   unchanged (skipped)  0x68bE4C50235205Ede361ac8244B1ee221CDDA5E2   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+AERO     register 0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0   0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0   unchanged (skipped)  0xFCDdfb2294beBa43987516371fEBb2E677EB403e   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+COMP     register 0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428   0x9DDa783DE64A9d1A60c49ca761EbE528C35BA428   unchanged (skipped)  0xf4Faa0370d24Cf7307F91af89381C569AF17F900   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+EURC     register 0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250   0xDAe398520e2B67cd3f27aeF9Cf14D93D927f8250   unchanged (skipped)  0x9b3d0cCdeD2343CF7FfbAEC5a7ed1DB00B09F996   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+MORPHO   register 0xe95e258bb6615d47515Fc849f8542dA651f12bF6   0xe95e258bb6615d47515Fc849f8542dA651f12bF6   unchanged (skipped)  0xdFc69e4fcd4C17d14417ce986DF949A8320FB767   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+USDT     register 0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9   0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9   unchanged (skipped)  0x84640bB7b71B0963E8EB57AD379A0B204eb2fdc8   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+VIRTUAL  register 0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7   0xEaf310161c9eF7c813A14f8FEF6Fb271434019F7   unchanged (skipped)  0xf9036c275a07f5Ce669416CA1108388E071d6AB2   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+YFI      register 0xD40e758b5eC80820B68DFC302fc5Ce1239083548   0xD40e758b5eC80820B68DFC302fc5Ce1239083548   unchanged (skipped)  0x9e086506F7e6c84d6D5EBf59b089E2F819023153   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+ZRO      register 0xdc31a4CCfCA039BeC6222e20BE7770E12581bfEB   0xdc31a4CCfCA039BeC6222e20BE7770E12581bfEB   unchanged (skipped)  0xC1174E6BB6Bb68a7Bf003f170Fb13b2EfCC7907b   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+cbBTC    register 0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D   0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D   unchanged (skipped)  0x51cE3091Cf646587E02Cad83b580992f8723e718   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+cbETH    register 0xd7818272B9e248357d13057AAb0B417aF31E817d   0xd7818272B9e248357d13057AAb0B417aF31E817d   unchanged (skipped)  0x71E021bc2e8a709B72aC7b6036e5B2Bf30F263d0   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+AAVE     register 0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07   0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07   unchanged (skipped)  0xD2035378489BB590a87a5D74aC2a820621B49043   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+LINK     register 0x17CAb8FE31E32f08326e5E27412894e49B0f9D65   0x17CAb8FE31E32f08326e5E27412894e49B0f9D65   unchanged (skipped)  0x6B29CEd17Bd1Fc3e1dA6D82aCA5963e9111660d2   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+USDS     register 0x2330aaE3bca5F05169d5f4597964D44522F62930   0x2330aaE3bca5F05169d5f4597964D44522F62930   unchanged (skipped)  0x4a42c94ac72879954c91d8958d933D70eaE83F35   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+VVV      register (unregistered)                               0xaABc55Ca55D70B034e4daA2551A224239890282F   plan                 0xe18a8d430d611e79d978cf7396fDa01018b1102b   0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+summary: 1 register, 0 replace, 0 BLOCKED, 14 unchanged (skipped)
+```
+VVV's `queue.data`, decoded with viem against the signature read from the contract's source text, not `lib.ts`'s ABI (`true` = equals the config row, computed):
+```
+signature from the contract source: function queueTokenUsdFeed(address token,address feed,uint8 tokenDecimals,uint256 maxStaleness) selector 0x05a1ce8a
+items with a queue call: VVV | statuses: {"unchanged (skipped)":14,"plan":1}
+queueTokenUsdFeed data 266 chars selector 0x05a1ce8a
+  token 0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf 42 true
+  feed 0xaABc55Ca55D70B034e4daA2551A224239890282F 42 true
+  tokenDecimals 18 true | maxStaleness 90000 true
+  re-encodes to the same bytes (no trailing data): true
+  to == DEPLOYMENTS Base V3: true 0x686b4f812291F4De238E59ED00BA6dD6129e60a0 | from == plan admin: true 0x9A387f681a7674F10d255f5b2651EBc4c672C73C | value 0
+  NEGATIVE CONTROL, same call against USDC's row: token false feed false decimals false
+  proxy readings of VVV: [{"aggregator":"0xe18a8d430d611e79d978cf7396fDa01018b1102b","owner":"0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b","ownerCodeSize":171,"ownerCodeHead":"0x608060"},{"aggregator":"0xe18a8d430d611e79d978cf7396fDa01018b1102b","owner":"0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b","ownerCodeSize":171,"ownerCodeHead":"0x608060"}]
+```
+`verify.ts --chain base` (10:14Z): PASS for the 15 registered rows, each with its aggregator and owner; FAIL for VVV with `not registered`, which is
+right before the execute. `plan.ts --chain arbitrum`: 0 register, 0 BLOCKED, 13 unchanged.
+
+## R3.3 Evidence 3: the config, computed (not by eye)
+```
+config against c4daa291 c4daa291
+  chain 8453 row REMOVED cbXRP feed 0x281F1D237Fa1382d96f7A4fd190500D182042e3b
+  chain 8453: rows 31 -> 30, order of kept rows unchanged: true
+  chain 42161: rows 34 -> 34, order of kept rows unchanged: true
+  exception byte-identical 8453/VVV/category value "new"
+  exception byte-identical 8453/VVV/feedDecimals value 18
+  exception REMOVED 8453/cbXRP/underlyingFeed value "XRP / USD"
+  exception REMOVED 8453/cbXRP/standardProxyOfSvrEntry value "xrp-usd-shared-svr-2"
+  everything else identical: true
+  VVV row byte-identical: true
+
+config against origin/main 79ed6657
+  chain 8453 row ADDED VVV feed 0xaABc55Ca55D70B034e4daA2551A224239890282F
+  chain 8453: rows 29 -> 30, order of kept rows unchanged: true
+  chain 42161: rows 34 -> 34, order of kept rows unchanged: true
+  exception ADDED 8453/VVV/category value "new"
+  exception ADDED 8453/VVV/feedDecimals value 18
+  everything else identical: true
+
+cbXRP or its feed anywhere in the config: false | in the keeper mirror: false
+scripts/chainlink-heartbeats/lib.ts identical to origin/main: true
+contracts/order-engine/executor/executor.js identical to origin/main: true
+src/lib/order-engine/price-feed.ts identical to c4daa291 (trigger guard): true
+.sol, executor files changed since c4daa291: contracts/order-engine/executor/price-sources.js
+package files changed since origin/main: none
+```
+
+## R3.4 What changed, and the interpretations to check
+- **The rule (R2-1)** is one function, `feedProxyProblems` (`batch-lib.ts`), used by the batch, by the replay of every recorded fixture (so
+  by `buildContext` and `isBatchRow`), by the weekly candidates list, by `plan.ts` and by `verify.ts`. It refuses when there are fewer than two
+  readings, a read failed, the RPCs disagree on the aggregator, the owner or the owner's code, an address is not EIP-55, or the owner is not a
+  contract on EVERY RPC. No exception kind was added; a test pins the four kinds.
+- **"Contract" excludes an EIP-7702 account** (my reading of "must be a CONTRACT"). Such an account has 23 bytes of code (`0xef0100` and an
+  address) and is still controlled by one key, so "has code" alone would have let it through.
+- **`verify.ts` gives FAIL, not only a printed owner.** Details item 3 names BLOCKED for `plan.ts` only; item 2 covers every row the tool
+  re-reads, so `verify.ts` applies the rule too, to the phase-0 row as well.
+- **The weekly candidates list applies it too** (`candidates.ts`), because it offers what the batch would accept. Live, without writing: Base 15
+  candidates and Arbitrum 21, none excluded for its owner.
+- **Fixtures.** cbXRP's recording is now `__fixtures__/exceptions-2026-12/` (no batch label, nothing replays it), and `batch-2026-12/` is
+  the same recording cut to what a VVV-only run reads. As VVV's row must stay byte-identical, the batch was not re-run into the config: a
+  run today writes `chainlink-directory 2026-12-11` in `source`. The owner readings were added to all four fixtures by archive calls at each
+  recording's own blocks (57046757, 57377827, 68262985 and 68262987), and `lib.ts`'s `readFeedProxy` at those blocks gives the same values.
+- **CHANGED TEST INPUT (batch-exceptions.test.ts):** AS RECORDED, cbXRP IS NOW REFUSED. To keep covering its two exception kinds, `input()` gives the XRP
+  proxy the recorded owner of VVV's feed; `recorded()` is the recording untouched, and its test expects the refusal.
+
+## R3.5 The REAL batch tool, live and read-only (scratch worktree at `08d9b50c`, the 2026-12 fixture moved aside)
+- **VVV alone (10:18:12Z), exit 0.** Its config differs from the committed one in one line: `source`, `2026-12-11` against `2026-12-09`.
+- **VVV and cbXRP with cbXRP's two exceptions put back (10:18:15Z), exit 1, nothing on stdout.** VVV passes. cbXRP: `REFUSED: feed owner: owner() of
+  0x281F1D237Fa1382d96f7A4fd190500D182042e3b is 0xFaE42741dB0e9719279DA3985245e630981e8A83, which has no code (both RPCs): the owner of a feed proxy can re-point it at once,
+  so it must be a contract; no exception lifts this`.
+
+## R3.6 Tests first, and mutants
+Round 3's tests and fixtures on `c4daa291`'s code and config (scratch worktree): 40 of 228 fail.
+| Change | Red before the change |
+|---|---|
+| Commit 1 `6b7407ff`, cbXRP out | 16 tests on `c4daa291`'s config (exceptions, provenance, plan pipe, heartbeats, chainlink-feeds, price-feed) |
+| Commit 2 `b56fdc3c`, R2-1 | 9 tests (the code accepted every case), and the runbook pin |
+| Commit 3 `f82d6dc1`, R2-3 | 7 of the 9 tests of `plan-verify.proxy.test.ts` (8) and `plan.pipe.test.ts` (1) with `plan.ts` and `verify.ts` unchanged, and the runbook pin |
+| Commit 4 `08d9b50c`, R2-2 | **This test passes on `c4daa291`**: the check already existed, untested. With the check deleted it is the ONLY one of 175 that fails |
+| Commit 5 `170c919c`, the one-reading text | 1 test |
+
+Mutants of this round's code: 24, each removing or weakening one piece (the rule's call, each clause, each RPC, the prints, the JSON, the reader), all 24
+caught by `scripts/dca-feeds/`.
+
+## R3.7 Findings (round 3)
+### Edge case
+- **The rule proves "a contract", not "Chainlink's multisig".** A one-key smart wallet would pass. The owner is printed beside every row so that
+  a person can see it; on Base all 16 enabled rows show the same address.
+- **A changed aggregator is printed, not BLOCKED**, when the owner is a contract and the RPCs agree (the details ask to print it). To notice a
+  re-point between the queue and the execute, compare the two runs' `aggregator() now` column; runbook §9.c says so.
+- A BLOCKED older row does not remove VVV's calldata from the JSON: `plan.ts` still exits 1, and the runbook says to stop on ANY BLOCKED.
+- The reads use each RPC's latest block and are not pinned to one block. A re-point between the two reads shows as a disagreement (fails closed).
+### Test gap (fixed)
+- The offline stub `plan-rpc-stub.mjs` keyed rows by token only. ZRO has one address on Base and Arbitrum, so Arbitrum's disabled row hid Base's
+  enabled one. It is keyed per chain now. Test code only.
+### For the owner (changed nothing)
+- **Base WETH stays on its SVR proxy** (round 2 finding, A119b P-1). Its owner is the same contract as the other rows.
+- **cbXRP can come back** when `owner()` of `0x281F1D237Fa1382d96f7A4fd190500D182042e3b` reads a contract: add its two exceptions
+  (kept in `exceptions-2026-12/exceptions.json`) to a later batch. The tool re-checks everything live.
+- `docs/Reports/CHAINLINK-FEED-HEARTBEATS.md` still lacks VVV (owner step, as in rounds 1 and 2).
+
+## R3.8 Evidence 4: verify (round 3)
+**Runs: one.** On the last code commit `170c919cbb7d0bd9eb28bbd2dbd8b887a6d9d37d`, with `/opt/homebrew/opt/node@22/bin` first on PATH: **node -v v22.23.5**,
+npm 10.9.9. `npm ci` exited 0 at the root and in the executor before any change. origin/main was fetched just before: still `79ed6657`, so no merge.
+Load gate: `LC_ALL=C sysctl -n vm.loadavg`, commas to dots, `$2+0 < 10`. Self-test first: `{ 15.66 3 3 }` gave `WAIT`, `{ 9.5 3 3 }` gave `GO`, `{ 10,0 3 3 }` gave
+`WAIT`. Live: 3 reading(s), the last `2026-12-11T10:22:42Z GO field2=8.97`. START 2026-12-11T10:22:42Z, END 2026-12-11T10:39:59Z exit 0.
+```
+=== EVIDENCE ===
+branch: feat/dca-feed-batch-2026-12 @ 170c919c (base origin/main @ 79ed6657)
+suite:       PASS 12933 tests passed, 0 failed, 616 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1306 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3151-pass/0-fail/0-cancelled node22:3151-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD:
+ ... 13 more files
+ 33 files changed, 4145 insertions(+), 96 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+RESULT: PASS
+=== END EVIDENCE ===
+```
+(The `diff --stat` is condensed to its total line.)
+
+**SHAs:** last code commit (verified) `170c919cbb7d0bd9eb28bbd2dbd8b887a6d9d37d`. The docs-only commit that holds this section is the branch head after the push; a commit
+cannot name its own hash, so the report gives it. Commits: `6b7407ff` cbXRP out, `b56fdc3c` R2-1, `f82d6dc1` R2-3, `08d9b50c` R2-2, `170c919c` test budget and
+one text, then this one.
+**Compare:** https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+
+## R3.9 NOT verified (round 3)
+- No transaction was sent, no key was touched and production was never called. The queue, the 48 h delay, the execute and `verify.ts` after it are
+  the owner's (runbook §9.c). VVV's queue call was decoded, not simulated, in this round (A119b simulated the same call).
+- Who controls the contract that owns the feeds (threshold, signers) was not read here; A119b reports a 4-of-9 Safe.
+- Whether and when Chainlink hands the XRP / USD Standard proxy to that contract is unknown. A119b reports the Safe as its `pendingOwner`; not re-read here.
+- The deploy behaviour in READ FIRST was read from code and pinned by tests, never observed on a deployed site, as in rounds 1 and 2.
+- The real `plan.ts` was not seen BLOCKING on a live chain: no row has such an owner now. The offline tests run the real scripts, and the real
+  `batch.ts` refused the live case (R3.5).
+- CI was not polled. The PR stays a Draft, **Auditor required**.
