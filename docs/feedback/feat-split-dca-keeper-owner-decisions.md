@@ -7,7 +7,7 @@ Branch cut from origin/main `79ed6657` in its own worktree. Specification: the g
 ## Checklist
 - [x] 1. A: pegged tokens (USDS `deviationBps`; EURC with its EUR / USD peg feed; the band test against the peg).
 - [x] 2. B: a basket decision accepts a source quote up to 3 600 s old (`BASKET_DECISION_MAX_AGE_SEC`).
-- [ ] 3. C: a leg whose order is cancelled, expired or failed is STOPPED; it no longer refuses the basket.
+- [x] 3. C: a leg whose order is cancelled, expired or failed is STOPPED; it no longer refuses the basket.
 - [ ] 4. D: R3-1, 5 minutes of deadline hits with no due basket decided: one alert, no capability refresh.
 - [ ] 5. Docs: the spec, ADR-027 note, runbook.
 - [ ] Measured: C.1 (can an order leave 'failed'), C.8 (the pace with a reverting leg), A.7 (the weekend report).

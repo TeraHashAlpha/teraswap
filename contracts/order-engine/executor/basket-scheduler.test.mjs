@@ -184,7 +184,9 @@ describe("fixtures: provenance", () => {
 
   test("the vectors show every per-leg reason, and legs with and without a reference", () => {
     const reasons = new Set(VECTORS.flatMap((v) => v.expected.perLeg.flatMap((row) => row.slice(R, R + 3))))
-    assert.deepEqual([...reasons].sort(), Object.values(LEG_REASONS).sort())
+    // [goal 162 C] CHANGED EXPECTATION: EVERY REASON BUT `stopped`, WHICH THE ENGINE DOES NOT HAVE (A LEG WHOSE ORDER CAN NO
+    // LONGER RUN IS THE KEEPER'S CASE; IT HAS ITS OWN TESTS BELOW).
+    assert.deepEqual([...reasons, "stopped"].sort(), Object.values(LEG_REASONS).sort())
     assert.ok(VECTORS.filter((v) => v.input.reference.every((p) => p !== null)).length >= 60)
     assert.ok(VECTORS.filter((v) => v.input.reference.some((p) => p === null)).length >= 20)
     assert.ok(VECTORS.filter((v) => v.input.reference.every((p) => p === null)).length >= 12)
@@ -811,6 +813,95 @@ describe("the peg: the band is tested against it, and nothing else is", () => {
       assert.throws(() => at(1.08, { peg }), /^(Type|Range)Error: basket-scheduler: peg must be /, String(peg))
       assert.throws(() => decideTick({ params: { ...params, stableLeg: null, band: null }, tick: 0, legs: freshLegs([2, 2, 2], [null, null, null]), cooldown: null, prices: [100, 100, 1], peg }), /basket-scheduler: peg must be /, String(peg))
     }
+  })
+})
+
+// [goal 162 C, owner decision 2026-12-11] A leg whose order can no longer run is `stopped: true`: not eligible, and out of
+// the calendar (M and the done count are the other legs').
+describe("a stopped leg: never picked, out of the calendar, and the other legs go on", () => {
+  const params = { cycles: 6, mode: "soft", threshold: 0.25, stableLeg: null, band: null }
+  const leg = (n, done, extra = {}) => ({ n, done, last: 100, entry: 100, ...extra })
+  const decide = (tick, legs, prices = [100, 100, 100], extra = {}) => decideTick({ params, tick, legs, cooldown: null, prices, ...extra })
+  const gone = { stopped: true }
+
+  test("the calendar is the other legs': M and the done count leave the stopped leg out, at every tick", () => {
+    // legs 0 and 1: n 2 each, so M = 4 over N = 6: ceil(4 (t + 1) / 6) = 1, 2, 2, 3, 4, 4, then 4 in the grace ticks.
+    const dueBy = [1, 2, 2, 3, 4, 4, 4, 4, 4]
+    for (let tick = 0; tick < dueBy.length; tick += 1) {
+      const entry = tick === 0 ? null : 100
+      for (const doneOfStopped of [0, 1, 4]) {
+        const out = decide(tick, [leg(2, 0, { entry }), leg(2, 0, { entry }), leg(5, doneOfStopped, { entry, ...gone })])
+        assert.equal(out.picks.length, dueBy[tick], `tick ${tick}, the stopped leg has ${doneOfStopped} of 5`)
+        assert.ok(out.picks.every((p) => p.leg !== 2))
+        assert.equal(out.perLeg[2].reason, "stopped")
+      }
+    }
+    // With it in the calendar M would be 9: tick 1 would owe ceil(9 x 2 / 6) = 3.
+    assert.equal(decide(1, [leg(2, 0), leg(2, 0), leg(5, 0)]).picks.length, 3)
+  })
+
+  test("the other legs ahead of their own calendar: nothing is due, `calendar`; the stopped leg's missing chunks are owed by nobody", () => {
+    const out = decide(1, [leg(2, 1), leg(2, 1), leg(2, 0, gone)])
+    assert.deepEqual([out.picks, out.idleReason], [[], "calendar"])
+    assert.deepEqual(out.perLeg.map((l) => l.reason), ["not_due", "not_due", "stopped"])
+  })
+
+  test("every leg complete or stopped: idle, `complete`, at any tick, whatever the prices", () => {
+    for (const legs of [
+      [leg(2, 2), leg(2, 2), leg(2, 1, gone)],
+      [leg(2, 2), leg(2, 0, gone), leg(2, 1, gone)],
+      [leg(2, 0, gone), leg(2, 1, gone), leg(2, 1, gone)],
+    ]) {
+      for (const tick of [1, 4, 5, 8]) {
+        for (const prices of [[100, 100, 100], [null, null, null]]) {
+          const out = decide(tick, legs, prices)
+          assert.deepEqual([out.picks, out.idleReason, out.next.cooldown], [[], "complete", null], `tick ${tick}`)
+          out.perLeg.forEach((l, i) => assert.equal(l.reason, legs[i].stopped ? "stopped" : "complete"))
+        }
+      }
+    }
+  })
+
+  test("an idle tick's reason is a live leg's: the stopped leg's missing price, band or protection is nobody's reason", () => {
+    const noPrice = decide(3, [leg(2, 0), leg(2, 2), leg(2, 0, gone)], [null, 100, 100])
+    assert.deepEqual([noPrice.picks, noPrice.idleReason], [[], "no_price"])
+    const blocked = decide(3, [leg(2, 0), leg(2, 2), leg(2, 0, gone)], [70, 100, null])
+    assert.deepEqual([blocked.picks, blocked.idleReason], [[], "rule9"], "leg 2 has no price, and it is stopped")
+    const stable = { ...params, stableLeg: 2, band: 0.01 }
+    const offBand = decideTick({ params: stable, tick: 3, legs: [leg(2, 0), leg(2, 2), leg(2, 0, { last: 1, entry: 1, ...gone })], cooldown: null, prices: [70, 100, 1.5], bandAdd: 0 })
+    assert.equal(offBand.idleReason, "rule9")
+    assert.equal(offBand.perLeg[2].inBand, false, "the verdict is still reported")
+  })
+
+  test("rule 5: the previous first leg, stopped since, displaces nobody", () => {
+    const out = decide(1, [leg(2, 1, gone), leg(2, 0), leg(2, 0)], [80, 95, 100], { cooldown: 0 })
+    assert.deepEqual(out.picks.map((p) => [p.leg, p.kind]), [[1, "select"], [2, "catchup"]])
+    assert.deepEqual(out.perLeg.map((l) => l.reason), ["stopped", "picked", "picked"])
+  })
+
+  test("its state goes on as any leg's: last and entry follow its price, n and done stay, and `stopped` is never in `next`", () => {
+    const out = decide(2, [leg(2, 1, gone), leg(2, 1), leg(2, 1)], [90, 100, 100])
+    assert.deepEqual(out.next.legs[0], { n: 2, done: 1, last: 90, entry: 100 })
+    assert.equal(out.perLeg[0].variation, 90 / 100 - 1)
+    const fresh = decideTick({ params, tick: 0, legs: [{ n: 2, done: 0, last: null, entry: null, stopped: true }, leg(2, 0, { entry: null }), leg(2, 0, { entry: null })], cooldown: null, prices: [90, 100, 100] })
+    assert.deepEqual(fresh.next.legs[0], { n: 2, done: 0, last: 90, entry: 90 })
+  })
+
+  test("no stopped leg: `stopped: false` on every leg is bit for bit the decision without the key, on every vector", () => {
+    for (const v of VECTORS) {
+      for (const { inp, out } of replay(v.input).steps) {
+        assert.deepEqual(decideTick({ ...inp, legs: inp.legs.map((l) => ({ ...l, stopped: false })) }), out, v.id)
+        assert.deepEqual(decideTick({ ...inp, legs: inp.legs.map((l) => ({ ...l, stopped: undefined })) }), out, v.id)
+        assert.ok(!JSON.stringify(out).includes("stopped"), v.id)
+      }
+    }
+  })
+
+  test("`stopped` that is not true, false or absent throws; so does a stopped leg with nothing left to buy", () => {
+    for (const stopped of [null, 1, 0, "true", "cancelled", {}]) {
+      assert.throws(() => decide(1, [leg(2, 0, { stopped }), leg(2, 0), leg(2, 0)]), /^TypeError: basket-scheduler: legs\[0\]\.stopped must be true, false or absent/, String(stopped))
+    }
+    assert.throws(() => decide(1, [leg(2, 0), leg(2, 2, gone), leg(2, 0)]), /^RangeError: basket-scheduler: legs\[1\] is complete and stopped/)
   })
 })
 

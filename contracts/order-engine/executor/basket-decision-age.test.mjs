@@ -2,18 +2,18 @@
 // (BASKET_DECISION_MAX_AGE_SEC); the ordinary path (the floor of every fill, a leg's included) keeps its own limit.
 //
 //   1. the limit itself, per source, at the second, beside the ordinary context's on the same quotes;
-//   2. the SHIPPED cycle: a leg picked on 50-minute-old prices, with nothing fresher to be had, goes through the
+//   2. the SHIPPED cycle (its setTimeout faked): a leg picked on 50-minute-old prices, with nothing fresher to be had, goes through the
 //      execution path exactly as an ordinary DCA order with no fresh price does (ADR-024: skipped this cycle, untouched);
 //   3. the stable leg's own feed keeps its maxStaleness.
 //
 // Run: node --test contracts/order-engine/executor/basket-decision-age.test.mjs
 
-import { test, describe, beforeEach, afterEach } from "node:test"
+import { test, describe, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 
 import { makeRow } from "./executor-cycle.fixture.mjs"
 import { BASE, BASE_FEEDS, makeBasket } from "./basket.fixture.mjs"
-import { basketWorld, loadedAt } from "./basket-cycle.fixture.mjs"
+import { basketWorld, cycleOnFakeTimers, loadedAt } from "./basket-cycle.fixture.mjs"
 import * as basketPrices from "./basket-prices.js"
 import { MAX_PRICE_AGE_SEC } from "./order-floor.js"
 import { createCycleQuoteContext } from "./price-sources.js"
@@ -118,11 +118,14 @@ async function agedWorld(age) {
 }
 
 describe("[162 B] the shipped cycle with every source 50 minutes old", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }))
+  afterEach(() => mock.timers.reset())
+
   test("the basket is decided, its pick goes to the ordinary path, and there it is an ordinary DCA order with no fresh price: skipped, untouched, the same lines and writes, three cycles in a row", async () => {
     const { world, leg, ordinary } = await agedWorld(AGED)
     for (let cycle = 1; cycle <= 3; cycle += 1) {
       const from = bookmark(world)
-      await world.cycle()
+      await cycleOnFakeTimers(world)
       assert.equal(world.db.tables.basket_ticks.length, 1, "decided once")
       const [tick] = world.db.tables.basket_ticks
       assert.equal(tick.leg0_price, 3000, "on the 50-minute-old price")
@@ -141,7 +144,7 @@ describe("[162 B] the shipped cycle with every source 50 minutes old", () => {
     // Prices come back while the tick is current: the stored pick runs, as the ordinary order does.
     world.chain.priceAgeSec = 0
     world.api.priceAgeSec = 0
-    await world.cycle()
+    await cycleOnFakeTimers(world)
     assert.deepEqual(world.chain.fills.map((f) => f.nonce).sort(), [leg, ordinary].map((r) => String(r.order_data.nonce)).sort())
     assert.equal(world.db.tables.basket_ticks.length, 1, "and the tick was not decided again")
   })
@@ -149,17 +152,17 @@ describe("[162 B] the shipped cycle with every source 50 minutes old", () => {
   test("over the hour there is nothing to decide on: the tick is idle (no_price), and no leg reaches the path", async () => {
     // 10 s under and over: the fixture serves the ages from the machine's clock, the cycle takes a moment
     const { world } = await agedWorld(3_610)
-    await world.cycle()
+    await cycleOnFakeTimers(world)
     const [tick] = world.db.tables.basket_ticks
     assert.deepEqual([tick.idle_reason, tick.picks, tick.leg0_price], ["no_price", [], null])
     const under = await agedWorld(3_590)
-    await under.world.cycle()
+    await cycleOnFakeTimers(under.world)
     assert.equal(under.world.db.tables.basket_ticks[0].picks.length, 1)
   })
 
   test("the stable leg's own feed keeps its maxStaleness: at 50 minutes, registered with 300 s, it is not used; the quorum's price is, with nothing added", async () => {
     const { world } = await agedWorld(AGED)
-    await world.cycle()
+    await cycleOnFakeTimers(world)
     const [tick] = world.db.tables.basket_ticks
     assert.equal(tick.leg2_price, 1.0002)
     assert.equal(tick.leg2_price_source, "quorum:chainlink+coingecko+defillama")

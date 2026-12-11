@@ -8,7 +8,7 @@
 // (a fake PGRST205). For every cycle, the three must agree on every request to `orders` (method, query, body, in
 // order), every other database request but the basket tables', every eth_call, every transaction, the swap and price
 // API requests, every Telegram message, every log line, and the ADR-028 numbers of the scan line (this tree's line
-// with the tables present ends with ` baskets=0 decided=0 picks=0 blocked=0 held=0 basket_read_errors=0`; that tail is the
+// with the tables present ends with ` baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=0`; that tail is the
 // only difference). The
 // basket tables cost one time-limited read of `baskets` per cycle when present, and nothing when missing.
 //
@@ -97,9 +97,9 @@ async function runCycles(world, table) {
       // alert.js stamps a message with the test process's own wall clock (not the fixture's): that line is not a decision
       telegram: world.telegram.slice(mark.tg).map((m) => m.replace(/^Time: .*$/m, "Time: (wall clock)")),
       // the ADR-028 numbers: the scan line up to its basket tail
-      adr028: scan.map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ basket_read_errors=\d+$/, "")),
-      tail: scan.map((l) => (l.match(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ basket_read_errors=\d+$/) ?? [""])[0]),
-      logs: world.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ basket_read_errors=\d+$/, "")),
+      adr028: scan.map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/, "")),
+      tail: scan.map((l) => (l.match(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/) ?? [""])[0]),
+      logs: world.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/, "")),
     })
   }
   return out
@@ -159,7 +159,9 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
           assert.deepEqual(present.cycles[c].basket, [{ method: "GET", table: "baskets", limited: true }], "tables present, no basket: one time-limited read of baskets")
           // [goal 158b §2] CHANGED EXPECTATION: THE TAIL HAS TWO MORE NUMBERS, `held=0 basket_read_errors=0` (the legs kept
           // out of the scan, the failed basket reads); with no basket and a good read they are 0, and nothing else changed
-          assert.deepEqual(present.cycles[c].tail, [" baskets=0 decided=0 picks=0 blocked=0 held=0 basket_read_errors=0"])
+          // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
+          // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT): 0 WITH NO BASKET
+          assert.deepEqual(present.cycles[c].tail, [" baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=0"])
           assert.deepEqual(missing.cycles[c].tail, [""])
           fills += m.fills.length
         }

@@ -9,7 +9,7 @@
 //      ones, the leg rows, the in-flight list, coordinateBasket for each active basket under CALL_TIME_LIMITS_MS, and
 //      the picks of THIS cycle (only those may become ready and execute: B.1 and B.2)
 
-import { CALL_TIME_LIMITS_MS, basketTimeline, coordinateBasket } from "./basket-coordinator.js"
+import { CALL_TIME_LIMITS_MS, basketTimeline, coordinateBasket, isStoppedLeg } from "./basket-coordinator.js"
 import { BasketDbError, errorName, failureOf, failureText, withTimeLimit } from "./basket-db.js"
 
 /** While the tables are missing, the one line is logged at boot and then once an hour (details C.3). */
@@ -229,6 +229,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
   // D.2 / D.3, kept in memory for this process (bounded by the active baskets of the chain: pruned on every good read)
   const blocked = new Map() // basketId -> { reason, since (ms), lastTick, streak, alerted }
   const announced = new Set() // baskets this process has looked at for the "new basket" alert
+  const stoppedAlerted = new Set() // [goal 162 C] baskets whose first stopped leg this process has alerted
   const unpickedAlerted = new Map() // `${basketId}:${leg}` -> the fill count already alerted
 
   /** An empty answer: nothing picked. `legHashes` is what the scan keeps out (null = no good read yet, while it matters:
@@ -238,7 +239,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     picks: new Map(),
     legHashes: tables.active() ? legHashes : new Set(),
     readOk: false,
-    stats: { baskets: lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, basketReadErrors: 0, failingCycles },
+    stats: { baskets: lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, stopped: 0, basketReadErrors: 0, failingCycles },
     outcomes: [],
     events: [],
   })
@@ -427,6 +428,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       return failed("journal or leg read", err)
     }
     out.readOk = true
+    for (const b of active) stoppedLegs(b, legRows, out)
 
     // B.4: in flight = executing, held for reconcile (or by the boot reconcile), or in this cycle's batch. A list that
     // cannot be built (the boot reconcile has not read its rows yet) is never "nothing in flight": inFlight null makes
@@ -637,6 +639,24 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
         out.events.push({ kind: "basket-blocked", basketId: o.basketId, reason: o.reason, ticks: e.streak, since: e.since })
       }
     }
+  }
+
+  /**
+   * [goal 162 C, owner decision 2026-12-11] The stopped legs of one active basket (the coordinator's own rule, isStoppedLeg):
+   * counted on the line (`stopped=N`, legs), and ONE event per basket and process, the first time one is seen: the basket,
+   * each stopped leg's index and its order's status (one of three words), nothing else.
+   */
+  function stoppedLegs(basket, legRows, out) {
+    const stopped = []
+    for (const i of LEGS) {
+      const row = legRows.find((r) => r.basket_id === basket.id && String(r.order_hash).toLowerCase() === legHashOf(basket, i))
+      if (row && isStoppedLeg({ status: row.status, done: row.dca_executed, n: basket[`leg${i}_n`] })) stopped.push({ leg: i, status: row.status })
+    }
+    out.stats.stopped += stopped.length
+    if (stopped.length === 0 || stoppedAlerted.has(basket.id)) return
+    stoppedAlerted.add(basket.id)
+    if (stoppedAlerted.size > ANNOUNCED_MAX) stoppedAlerted.delete(stoppedAlerted.values().next().value)
+    out.events.push({ kind: "basket-leg-stopped", basketId: basket.id, legs: stopped })
   }
 
   /** D.3: one announcement per new basket (all three legs read, none executed), once per process. */

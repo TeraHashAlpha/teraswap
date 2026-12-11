@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs"
 import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, BASKET_READ_TIMEOUT_MS, LEG_HASHES_PER_REQUEST } from "./basket-db.js"
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
 import { BASKET_CHAINS_DEFAULT, CAPABLE_EVIDENCE_MS, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
+import { OPS_ALERT_NEVER_SUPPRESSED } from "./alert.js"
+import { STOPPED_LEG_STATUSES } from "./basket-coordinator.js"
 import { emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
 
@@ -39,11 +41,12 @@ test("the example `scan` line has the shape formatScanLine writes with the table
   const example = section11().split("\n").find((line) => line.startsWith("scan trusted="))
   assert.ok(example, "no example scan line in § 11")
   const shape = (line) => line.replace(/\d+/g, "N")
-  const written = formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 3, fresh: true, decided: 1, picks: 2, blocked: 0, held: 4, basketReadErrors: 0 })
+  const written = formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 3, fresh: true, decided: 1, picks: 2, blocked: 0, held: 4, stopped: 1, basketReadErrors: 0 })
   assert.equal(shape(example), shape(written))
   // [goal 158b §2] CHANGED EXPECTATION: SIX BASKET FIELDS (`held`, `basket_read_errors` ADDED), AND § 11 SHOWS THE LINE OF A
   // FAILED READ (`baskets=N?`) AS formatScanLine WRITES IT
-  for (const field of ["baskets", "decided", "picks", "blocked", "held", "basket_read_errors"]) assert.ok(section11().includes(`| \`${field}\` |`), `§ 11 has no row for ${field}`)
+  // [goal 162 C] CHANGED EXPECTATION: SEVEN, `stopped` ADDED
+  for (const field of ["baskets", "decided", "picks", "blocked", "held", "stopped", "basket_read_errors"]) assert.ok(section11().includes(`| \`${field}\` |`), `§ 11 has no row for ${field}`)
   const failing = section11().split("\n").filter((line) => line.startsWith("scan trusted="))[1]
   assert.ok(failing, "no example of a failed basket read in § 11")
   assert.equal(shape(failing), shape(formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 12, fresh: false, held: 36, basketReadErrors: 1 })))
@@ -56,7 +59,8 @@ test("the example `scan` line has the shape formatScanLine writes with the table
 test("every basket alert kind the keeper sends has a row in § 11, and the new-basket message is named", () => {
   const kinds = [...new Set([...EXECUTOR.matchAll(/alertOps\(\{ kind: "(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
   // [goal 158b §2] CHANGED EXPECTATION: ONE MORE KIND, `basket-read-failing`
-  assert.deepEqual(kinds, ["basket-blocked", "basket-leg-without-pick", "basket-read-failing"])
+  // [goal 162 C] CHANGED EXPECTATION: ONE MORE KIND, `basket-leg-stopped`
+  assert.deepEqual(kinds, ["basket-blocked", "basket-leg-stopped", "basket-leg-without-pick", "basket-read-failing"])
   for (const kind of kinds) assert.ok(section11().includes(`| \`${kind}\` |`), `§ 11 has no row for the alert ${kind}`)
   assert.ok(section11().includes(`refused in ${BLOCKED_TICKS_TO_ALERT} ticks in a row`))
   const alertSrc = readFileSync(new URL("./alert.js", import.meta.url), "utf-8")
@@ -69,7 +73,8 @@ test("every stats.baskets field of /health is named in § 11", () => {
   // [goal 158b §2] CHANGED EXPECTATION: `fresh`, `held`, `failingCycles` ADDED; `readErrors` IS NOW `basketReadErrors`
   // [goal 158b §3] CHANGED EXPECTATION: `capableAt` ADDED (the stamp of what this process last stored)
   // [goal 158c §2] CHANGED EXPECTATION: `basketDeadline` ADDED (1: the basket step reached its deadline this cycle)
-  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "basketReadErrors", "failingCycles", "basketDeadline", "blockedTotal", "lastBlocked", "at"])
+  // [goal 162 C] CHANGED EXPECTATION: `stopped` ADDED (the legs of the line's `stopped=N`)
+  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "stopped", "basketReadErrors", "failingCycles", "basketDeadline", "blockedTotal", "lastBlocked", "at"])
   for (const field of fields) assert.ok(section11().includes(`\`${field}\``), `§ 11 does not name the /health field ${field}`)
   // lastBlocked's entries and its size
   const report = WIRING.slice(WIRING.indexOf("blockedReport() {"), WIRING.indexOf("return { total: blocked.size, list }"))
@@ -103,6 +108,17 @@ test("the limits in § 11 are the code's", () => {
   assert.ok(s.includes(`(${LEG_HASHES_PER_REQUEST} order hashes per request)`))
   const maxBatch = Number(/^const MAX_BATCH = (\d+)/m.exec(EXECUTOR)?.[1])
   assert.ok(s.includes(`the ${maxBatch} executions per cycle`))
+})
+
+// [goal 162 C] A stopped leg, as § 11 says it: the rule's words are the coordinator's, the alert's text the keeper's.
+test("[162 C] the stopped leg: § 11 names the three statuses, what still blocks, the alert's words and that it is never held back", () => {
+  const s = section11()
+  assert.deepEqual(STOPPED_LEG_STATUSES, ["cancelled", "expired", "failed"])
+  assert.ok(s.includes("chunks left whose order is `cancelled`, `expired` or `failed`"))
+  assert.ok(s.includes("has a stopped leg: leg L (<status>)"))
+  assert.ok(EXECUTOR.includes('has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on.'))
+  assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes("basket-leg-stopped") && s.includes("once per basket and process, never held back"))
+  assert.ok(s.includes("`executed` with chunks left"), "what still refuses the basket")
 })
 
 // [goal 158b §2, audit A118 S-3] A failed basket read is visible: the lines the keeper writes for it, the drift state, the

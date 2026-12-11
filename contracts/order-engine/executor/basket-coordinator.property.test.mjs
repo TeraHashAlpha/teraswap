@@ -5,13 +5,23 @@
 //
 // Four invariants, checked on every poll of every run:
 //   I1  never a pick for a leg that cannot execute (an order not 'active' or 'executing', its signed expiry come, or
-//       nothing left to buy), and no pick at all while any leg with chunks left cannot execute (S-2);
+//       nothing left to buy), and no pick at all while any leg with chunks left cannot execute and is not stopped (S-2;
+//       goal 162 C: stopped = 'cancelled', 'expired' or 'failed' with chunks left);
 //   I2  never a row or a pick for a tick past its deadline: a row is written only before its time + T / 2 (the
 //       reference row before t0 + T / 2), with decided_at = the clock it was written at; a pick is returned only while
 //       its tick is the current one, from its slot time on, and only with its row in the journal (S-1);
 //   I3  nothing at all for a basket of another chain: no read, no write, no price, no pick (S-3);
 //   I4  at most one row per (basket, tick), on a store that does NOT enforce the unique key, so the property is the
 //       coordinator's own (decide once).
+//
+// [goal 162 C] And five on baskets whose legs stop (an order cancelled, expired or failed) and come back, at any poll:
+//   P1  a stopped leg is never picked (no stored pick at a decision, no pick returned);
+//   P2  never beyond n, never more than 2 chunks of one leg per tick;
+//   P3  after a stop at any tick, in soft mode, both other legs are complete by the last grace tick whenever they have a
+//       price at every tick (every pick executes; a stable leg's price is in its band: out of it, it does not buy);
+//   P4  at every tick the chunks picked for live legs are at most the calendar's due over the live legs;
+//   P5  a leg that returns to active is picked again (while a tick is still to be decided: one that comes back after the
+//       last grace tick's decision has no tick left), and nothing is bought twice.
 //
 // The oracle is written from the spec, not from the module: the executable statuses and the deadlines are spelled
 // out here, so a coordinator that changed its own constants would not change the check.
@@ -29,6 +39,7 @@ const SEEDS = Array.from({ length: 300 }, (_, i) => i + 1)
 
 // ------------------------------------------------------------------------------------------------ the spec, spelled out
 const EXECUTABLE = ["active", "executing"] // SPEC §4: a leg with chunks left must be one of these
+const STOPPED = ["cancelled", "expired", "failed"] // SPEC §4: or one of these, and then the other legs go on without it
 const DAY = 86_400
 const CHAIN = 8453
 const SPLITS = [
@@ -74,12 +85,12 @@ function mulberry32(seed) {
   }
 }
 
-function makeScenario(seed) {
+function makeScenario(seed, { maxCycles = 12, earlyExpiry = 0.12, noPrice = 0.08 } = {}) {
   const rnd = mulberry32(seed)
   const pick = (xs) => xs[Math.floor(rnd() * xs.length)]
   const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1))
   const cadence = pick(CADENCES)
-  const cycles = int(6, 12)
+  const cycles = int(6, maxCycles)
   const weights = pick(SPLITS)
   const n = chooseN(weights, int(60, 5_000), cycles, pick([3, 16]))
   const stableLeg = rnd() < 0.3 ? int(0, 2) : null
@@ -128,7 +139,7 @@ function makeScenario(seed) {
       tokenOut: basket[`leg${i}_token_out`],
       dcaTotal: String(n[i]),
       // Now and then a signed expiry inside the basket's life, so that it comes while the basket runs.
-      expiry: String(rnd() < 0.12 ? int(t0, times.end) : signedExpiry),
+      expiry: String(rnd() < earlyExpiry ? int(t0, times.end) : signedExpiry),
     },
   }))
   // A random walk per leg, one price per tick (index 0 = before the first tick); a stable leg stays near 1.
@@ -138,7 +149,7 @@ function makeScenario(seed) {
     prices.push(
       LEGS.map((i) => {
         level[i] = i === stableLeg ? 1 + (rnd() - 0.5) * 0.04 : level[i] * (1 + (rnd() - 0.5) * 0.3)
-        return rnd() < 0.08 ? null : level[i]
+        return rnd() < noPrice ? null : level[i]
       }),
     )
   }
@@ -166,6 +177,7 @@ async function live(seed) {
   let polls = 0
   let straddles = 0 // polls in which the clock passed a deadline while an injected call was pending
   let lastPicks = []
+  let besideStopped = 0 // polls that returned picks while another leg was stopped
 
   for (const scheduled of s.schedule) {
     if (basket.status !== "active") break
@@ -246,9 +258,14 @@ async function live(seed) {
     }
 
     // I1: no pick for a leg that cannot execute, and none at all while any leg with chunks left cannot.
+    // [goal 162 C, owner decision 2026-12-11] CHANGED EXPECTATION: "NONE AT ALL" NO LONGER HOLDS FOR A STOPPED LEG (THE OTHER
+    // LEGS GO ON); "NEVER A PICK FOR THAT LEG ITSELF" (BELOW) IS UNCHANGED.
+    const stopped = (i) => orders[i].dca_executed < orders[i].dca_total && STOPPED.includes(orders[i].status)
     const cannot = (i) =>
       orders[i].dca_executed < orders[i].dca_total &&
+      !stopped(i) &&
       (!EXECUTABLE.includes(orders[i].status) || after >= Number(orders[i].order_data.expiry))
+    if (result.picks.length > 0 && LEGS.some(stopped)) besideStopped += 1
     if (result.picks.length > 0 && LEGS.some(cannot)) violations.I1.push(`${where}: picks while leg ${LEGS.find(cannot)} cannot execute`)
     for (const p of result.picks) {
       const order = orders.find((o) => o.id === p.orderId)
@@ -286,7 +303,7 @@ async function live(seed) {
     }
     lastPicks = result.picks
   }
-  return { violations, reasons, polls, straddles }
+  return { violations, reasons, polls, straddles, besideStopped }
 }
 
 /** Whether moving the clock from `from` to `to` passed the decision deadline of the tick `from` was in. */
@@ -297,7 +314,7 @@ function crossesDeadline(times, from, to) {
 }
 
 describe(`property: ${SEEDS.length} seeded baskets (seeds ${SEEDS[0]} … ${SEEDS[SEEDS.length - 1]}), clocks that move inside the awaits`, () => {
-  const total = { I1: [], I2: [], I3: [], I4: [], reasons: {}, polls: 0, straddles: 0 }
+  const total = { I1: [], I2: [], I3: [], I4: [], reasons: {}, polls: 0, straddles: 0, besideStopped: 0 }
 
   before(async () => {
     for (const seed of SEEDS) {
@@ -306,6 +323,7 @@ describe(`property: ${SEEDS.length} seeded baskets (seeds ${SEEDS[0]} … ${SEED
       for (const [reason, count] of Object.entries(run.reasons)) total.reasons[reason] = (total.reasons[reason] ?? 0) + count
       total.polls += run.polls
       total.straddles += run.straddles
+      total.besideStopped += run.besideStopped
     }
   })
 
@@ -315,13 +333,15 @@ describe(`property: ${SEEDS.length} seeded baskets (seeds ${SEEDS[0]} … ${SEED
     assert.ok(total.polls >= 10_000, `${total.polls} polls`)
     assert.ok(seen("picks") >= 1_000, `${seen("picks")} polls returned picks`)
     assert.ok(total.straddles >= 400, `${total.straddles} polls had a deadline pass during an injected call`)
+    t.diagnostic(`polls that returned picks beside a stopped leg: ${total.besideStopped}`)
+    assert.ok(total.besideStopped >= 100, `${total.besideStopped} polls returned picks beside a stopped leg`)
     for (const reason of [R.TICK_MISSED, R.TICK_ENDED, R.LEG_NOT_EXECUTABLE, R.CHAIN_MISMATCH, R.REFERENCE_RECORDED, R.JOURNAL_WRITE_FAILED, R.IN_FLIGHT, R.SLOT_NOT_REACHED, R.BEFORE_FIRST_TICK]) {
       assert.ok(seen(reason) >= 10, `${reason}: ${seen(reason)} polls (${JSON.stringify(total.reasons)})`)
     }
     assert.ok(seen(R.COMPLETED) + seen(R.EXPIRED) >= SEEDS.length / 2, "most baskets reach their end")
   })
 
-  test("I1: never a pick for a leg that cannot execute, and none at all while a leg with chunks left cannot (S-2)", () => {
+  test("I1: never a pick for a leg that cannot execute, and none at all while a leg with chunks left neither can nor is stopped (S-2)", () => {
     assert.deepEqual(total.I1.slice(0, 5), [], `${total.I1.length} violations`)
   })
 
@@ -336,6 +356,177 @@ describe(`property: ${SEEDS.length} seeded baskets (seeds ${SEEDS[0]} … ${SEED
   test("I4: at most one row per (basket, tick), on a store with no unique key (decide once)", () => {
     assert.deepEqual(total.I4.slice(0, 5), [], `${total.I4.length} violations`)
   })
+})
+
+// ------------------------------------------------------------------------------------------------ stopped legs (goal 162 C)
+/** The product's largest N is 86 (SPEC §2). */
+const MAX_N = 86
+
+/**
+ * One basket whose legs stop and come back, polled four times a tick on a clock that stands still during a poll.
+ *   family "stop"    soft mode, a price for every leg at every tick (the stable leg's in its band), every pick executes; ONE
+ *                    leg stops at a drawn poll, for good (P3)
+ *   family "return"  the same, and the leg comes back at a later drawn poll (P5)
+ *   family "storm"   either mode, missing prices, a pick in four does not execute, every leg may stop and come back at any
+ *                    poll, several at once (P1, P2, P4 and "nothing twice")
+ */
+async function stoppedLife(seed, family) {
+  const storm = family === "storm"
+  const s = makeScenario(seed, { maxCycles: MAX_N, earlyExpiry: 0, noPrice: storm ? 0.08 : 0 })
+  const { rnd, pick, int, basket, orders, times } = s
+  if (!storm) {
+    basket.mode = "soft"
+    if (basket.stable_leg !== null) for (const row of s.prices) row[basket.stable_leg] = 1 + (rnd() - 0.5) * 0.01
+  }
+  const polls = [1, times.T / 4, times.T / 2, times.T - 1]
+    .flatMap((offset) => Array.from({ length: times.lastTick + 1 }, (_, t) => ({ t, now: times.tickTime(t) + offset })))
+    .sort((a, b) => a.now - b.now)
+  const leg = int(0, 2)
+  const stopAt = int(0, polls.length - 1)
+  const returnAt = family === "return" ? int(stopAt + 1, polls.length) : null // polls.length: it never comes back
+
+  const store = []
+  const violations = { P1: [], P2: [], P3: [], P4: [], P5: [] }
+  const seen = { decisions: 0, withStopped: 0, dueWithStopped: 0, executions: 0, stoppedWithStoredPick: 0, returned: 0, returnedInTick: 0, pickedAfterReturn: 0 }
+  const ran = new Set() // tick:leg:slot of every chunk bought
+  let completed = false
+  let clock = 0
+  const db = {
+    readTicks: async () => store.slice(),
+    async insertTick(row) {
+      store.push(row)
+      return row
+    },
+    async setBasketStatus(_, status) {
+      completed = status === "completed"
+      basket.status = status
+      return true
+    },
+  }
+  const resolvePrice = async (token, hint) => {
+    const i = LEGS.find((k) => basket[`leg${k}_token_out`] === token)
+    const tick = times.tickAt(clock)
+    const price = s.prices[tick === null ? 0 : tick + 1][i]
+    if (price === null) return { price: null }
+    return hint.stable ? { price, source: "prop", bandAdd: 0 } : { price, source: "prop" }
+  }
+  const poll = (now) => {
+    clock = now
+    return coordinateBasket({ basket, orders, inFlight: [] }, { now: () => clock, db, resolvePrice, chainId: CHAIN })
+  }
+  if (basket.first_buy === FIRST_BUY.REFERENCE && rnd() < 0.7) await poll(basket.t0 + 1) // the reference row
+
+  const left = (i) => orders[i].dca_total - orders[i].dca_executed
+  const isStopped = (i) => left(i) > 0 && STOPPED.includes(orders[i].status)
+  let back = null // the poll at which the leg of the "return" family came back with chunks left and a tick still to decide
+  let boughtAfterReturn = 0
+  for (let k = 0; k < polls.length && basket.status === "active"; k += 1) {
+    const { t, now } = polls[k]
+    if (storm) {
+      for (const i of LEGS) {
+        const r = rnd()
+        if (r < 0.04) orders[i].status = pick(STOPPED)
+        else if (r < 0.2) orders[i].status = "active"
+      }
+    } else if (k === stopAt) orders[leg].status = pick(STOPPED)
+    else if (k === returnAt) {
+      orders[leg].status = "active"
+      const decided = store.some((row) => row.tick === t)
+      if (left(leg) > 0 && (t < times.lastTick || !decided)) {
+        back = k
+        seen.returned += 1
+        if (decided) seen.returnedInTick += 1
+      }
+    }
+    const at = `${family} seed ${seed}, N ${basket.cycles}, tick ${t}, ${now - times.tickTime(t)} s into it`
+    const before = store.length
+    const doneBefore = orders.map((o) => o.dca_executed)
+    const result = await poll(now)
+    if (result.failClosed) violations.P3.push(`${at}: refused (${result.reason}: ${result.detail})`)
+
+    const row = store.slice(before).find((r) => r.tick === t)
+    if (row !== undefined) {
+      seen.decisions += 1
+      const live = LEGS.filter((i) => !isStopped(i))
+      const M = live.reduce((sum, i) => sum + orders[i].dca_total, 0)
+      const done = live.reduce((sum, i) => sum + doneBefore[i], 0)
+      const N = basket.cycles
+      const due = (t >= N - 1 ? M : Math.floor((M * (t + 1) + N - 1) / N)) - done
+      if (live.length < 3) seen.withStopped += 1
+      if (live.length < 3 && due > 0) seen.dueWithStopped += 1
+      const count = [0, 0, 0]
+      for (const p of row.picks) count[p.leg] += 1
+      for (const i of LEGS) {
+        if (isStopped(i) && count[i] > 0) violations.P1.push(`${at}: leg ${i} is ${orders[i].status} and was picked ${count[i]} time(s)`)
+        if (isStopped(i) !== (row.per_leg[i].reason === "stopped")) violations.P1.push(`${at}: leg ${i} is ${orders[i].status}, its reason is ${row.per_leg[i].reason}`)
+        if (count[i] > 2) violations.P2.push(`${at}: ${count[i]} chunks of leg ${i} in one tick`)
+        if (doneBefore[i] + count[i] > orders[i].dca_total) violations.P2.push(`${at}: leg ${i}: ${doneBefore[i]} done and ${count[i]} picked, of ${orders[i].dca_total}`)
+      }
+      if (row.picks.length > Math.max(0, due)) violations.P4.push(`${at}: ${row.picks.length} picks for ${due} due over legs ${live.join(", ")}`)
+      if (live.every((i) => left(i) === 0) && row.idle_reason !== "complete") violations.P4.push(`${at}: every leg is complete or stopped, idle_reason ${row.idle_reason}`)
+    }
+    const stored = store.find((r) => r.tick === t)
+    if (stored?.picks.some((p) => isStopped(p.leg))) seen.stoppedWithStoredPick += 1
+    for (const p of result.picks) {
+      if (isStopped(p.leg)) violations.P1.push(`${at}: a pick returned for leg ${p.leg}, ${orders[p.leg].status}`)
+      if (storm && rnd() < 0.25) continue // the pick does not execute
+      const key = `${p.tick}:${p.leg}:${p.slot}`
+      if (ran.has(key)) violations.P5.push(`${at}: ${key} bought twice`)
+      ran.add(key)
+      orders[p.leg].dca_executed += 1
+      seen.executions += 1
+      if (orders[p.leg].dca_executed > orders[p.leg].dca_total) violations.P2.push(`${at}: leg ${p.leg} beyond n`)
+      if (back !== null && p.leg === leg) boughtAfterReturn += 1
+    }
+  }
+  if (!storm) {
+    for (const i of LEGS) if (i !== leg && left(i) > 0) violations.P3.push(`${family} seed ${seed}: leg ${i} ends with ${left(i)} chunk(s) left (leg ${leg} stopped at poll ${stopAt} of ${polls.length})`)
+    if (back !== null) {
+      if (boughtAfterReturn === 0) violations.P5.push(`${family} seed ${seed}: leg ${leg} came back at poll ${back} of ${polls.length} and was never picked again`)
+      else seen.pickedAfterReturn += 1
+    }
+  }
+  return { violations, seen, completed }
+}
+
+describe(`goal 162 C, P1 to P5: ${SEEDS.length} seeded baskets per family whose legs stop and come back, N from 6 to ${MAX_N}`, () => {
+  const total = { violations: { P1: [], P2: [], P3: [], P4: [], P5: [] }, seen: {}, families: {} }
+  before(async () => {
+    for (const family of ["stop", "return", "storm"]) {
+      const f = { completed: 0 }
+      for (const seed of SEEDS) {
+        const life = await stoppedLife(seed, family)
+        for (const [p, list] of Object.entries(life.violations)) total.violations[p].push(...list)
+        for (const [what, count] of Object.entries(life.seen)) {
+          total.seen[what] = (total.seen[what] ?? 0) + count
+          f[what] = (f[what] ?? 0) + count
+        }
+        if (life.completed) f.completed += 1
+      }
+      total.families[family] = f
+    }
+  })
+
+  test("the runs reach what the properties are about", (t) => {
+    for (const [family, f] of Object.entries(total.families)) t.diagnostic(`${family}: ${JSON.stringify(f)}`)
+    const { seen } = total
+    assert.ok(seen.decisions >= 30_000, JSON.stringify(seen))
+    assert.ok(seen.dueWithStopped >= 5_000, JSON.stringify(seen))
+    assert.ok(seen.stoppedWithStoredPick >= 100, JSON.stringify(seen))
+    assert.ok(seen.returned >= 100 && seen.returnedInTick >= 50, JSON.stringify(seen))
+    const { completed } = total.families.stop
+    assert.ok(completed > 0 && completed < SEEDS.length / 2, `${completed}: some legs stop after their last chunk, most before`)
+  })
+
+  for (const [p, what] of [
+    ["P1", "a stopped leg is never picked, and never returned as executable"],
+    ["P2", "never beyond n, never more than 2 chunks of one leg per tick"],
+    ["P3", "after a stop at any tick, in soft mode with a price at every tick, both other legs are complete by the last grace tick; a stopped leg never refuses the basket"],
+    ["P4", "the chunks picked are at most the calendar's due over the legs that are not stopped"],
+    ["P5", "a leg that returns to active is picked again, and nothing is bought twice"],
+  ]) {
+    test(`${p}: ${what}`, () => assert.deepEqual(total.violations[p].slice(0, 5), [], `${total.violations[p].length} violations`))
+  }
 })
 
 test("the timeline the oracle spells out is the coordinator's", () => {

@@ -264,7 +264,9 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
           assert.deepEqual(x.calls, m.calls, `cycle ${c}: the eth_calls differ from origin/main's`)
           assert.deepEqual(x.orders, m.orders, `cycle ${c}: the orders requests differ from origin/main's`)
           // S-3: the line is origin/main's line (the ADR-028 numbers unchanged) with the failure in its tail
-          assert.equal(x.scanLine, `${m.scanLine} baskets=0? decided=0 picks=0 blocked=0 held=${3 * baskets} basket_read_errors=1`, `cycle ${c}: the scan line`)
+          // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
+          // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT): 0 HERE, THE LEG ROWS ARE NOT READ
+          assert.equal(x.scanLine, `${m.scanLine} baskets=0? decided=0 picks=0 blocked=0 held=${3 * baskets} stopped=0 basket_read_errors=1`, `cycle ${c}: the scan line`)
           // /health says the same
           const h = x.extra
           assert.deepEqual(

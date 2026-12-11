@@ -386,8 +386,9 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
  * [goal 150c R2-3 / audit A114b] `dca-deviation` is about a fill the keeper sends: never held back.
  * [goal 158 details D.3] `basket-leg-without-pick`: a Split DCA leg found executed with no stored pick for it (a leg that
  * took the ordinary path): never held back. The keeper sends it once per leg and fill count (basket-wiring.js).
+ * [goal 162 C] `basket-leg-stopped`: sent once per basket and process, so one held back would be lost, not late.
  */
-export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "long-cycle", "basket-leg-without-pick"])
+export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick"])
 
 /**
  * OPS_ALERT_COOLDOWN_MS from the env: a non-negative integer number of milliseconds (0 ⇒ every alert sends, the
