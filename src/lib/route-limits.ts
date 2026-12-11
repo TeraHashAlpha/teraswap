@@ -4,8 +4,10 @@
  * Every bucket is `<name>:<clientIpKey(req)>`: the keyed hash of the TRUSTED client IP (client-ip-key.ts), never a wallet,
  * an order id or anything else the caller writes in the request. A caller who names a victim's wallet fills only their own
  * bucket. The three routes that read one wallet add its keyed hash to the client's key, never instead of it
- * ({@link limitClientAndWallet}). Nothing in a key is in clear (src/lib/limiter-key.guard.test.ts). Each check is checkRateLimitWithin: Redis is waited for 1 s at most, then the in-memory fallback decides
- * (ceil(limit / 2) per instance: degraded, never unlimited).
+ * ({@link limitClientAndWallet}). Nothing in a key is in clear (src/lib/limiter-key.guard.test.ts).
+ *
+ * Each check waits for Redis 1 s at most (checkRateLimitWithin; reserveRateLimitWithin where a slot can be given back), then
+ * the in-memory fallback decides (ceil(limit / 2) per instance: degraded, never unlimited).
  *
  * The numbers. Each limit is at least 3 times the official client's peak for that route, measured with two tabs of one
  * browser (one bucket) in e2e/api-budget (v1 and v2: landing, swap at 10,000 USD, portfolio, DCA, orders, history, analytics,

@@ -433,7 +433,7 @@ Spec: `goals/144c-details.md` (binding).
 
 ## Feedback: R2-3, the slot given back
 - The client's level uses round 2's `reserveRateLimitWithin`: same key, same limit, same 1 s deadline and same in-memory fallback, plus `release()`,
-  which `limitClientAndWallet` awaits before it answers 429. Round 2's third note for the owner on this (25 tries at one export spend the hour) is closed.
+  which `limitClientAndWallet` awaits before it answers 429. Round 2's second note for the owner (25 tries at one export spend the hour) is closed, as is its third (the wallet in Redis) by R2-1.
 - **Accepted (details §3):** someone who asks for many different wallets from one address is served each time, and those served requests still add up
   at the client's level. That is what the level is for.
 - Cost: a request the wallet's level refuses makes one more Redis command (`ZREM`). A served one makes as many as before; the client's level is now one
