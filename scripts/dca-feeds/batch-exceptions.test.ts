@@ -348,6 +348,27 @@ describe('an exception is refused when it does not fit the row', () => {
       .toBe(`directory entry "${SVR_PATH}" is "XRP / USD" of base asset "XRP", not the "SOL / USD" feed of SOL`)
   })
 
+  // [goal 160c, A119b R2-2] An EXISTING row's feed must be the Standard proxy of the entry its exception names (selectBatch: "row feed
+  // ... is not the Standard proxy ..."). A119b removed that check and every test stayed green, because another rule (the dead
+  // exception) refuses the same rows later, with another reason. This expects the check's OWN refusal, as the only reason. The row
+  // is the replayed cbXRP row switched off again; each wrong feed is an address of the recorded directory.
+  it('standardProxyOfSvrEntry, EXISTING row (A119b R2-2): a row whose feed is not the entry\'s Standard proxy is refused, with that reason', () => {
+    const existing = (feedFrom: (i: ApplyInput) => string) => input(i => {
+      i.config = applyBatch(input()).next as RegistrationConfig
+      const row = rowOf(i.config, 'cbXRP') as RegistrationRow & { batch?: string }
+      Object.assign(row, { enabled: false, action: 'none', feed: feedFrom(i) })
+      delete row.batch
+    }, ['cbXRP'])
+    // Positive control: the row WITH the Standard proxy passes the check and is switched on again.
+    expect(applyBatch(existing(XRP_STD)).report.map(r => [r.symbol, r.status, r.reasons])).toEqual([['cbXRP', 'enable', []]])
+    // Its SVR proxy, the Compound SVR entry's Standard proxy, and the wrapped token's own feed.
+    const wrong = [XRP_SVR, (i: ApplyInput) => entry(i, 'xrp-usd-shared-svr').proxyAddress as string, CBXRP_OWN]
+    for (const feed of wrong) {
+      const i = existing(feed)
+      expect(refusal(i, 'cbXRP')).toBe(`row feed ${feed(i)} is not the Standard proxy ${XRP_STD(i)} of directory entry "${SVR_PATH}"`)
+    }
+  })
+
   // [goal 160b, A119 S-3] An EXISTING row's feedAsset is held to the underlyingFeed exception by the batch itself (selectBatch:
   // "row feedAsset ... does not match"). A119's mutant M11 removed that check and every test stayed green (plan.ts still refused the
   // row later). The existing row here is the replayed cbXRP row switched off again (enabled false, action none, no batch label).
