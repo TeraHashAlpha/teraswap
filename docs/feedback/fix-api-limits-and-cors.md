@@ -198,7 +198,7 @@ Spec: `goals/144b-details.md` (binding).
 - [x] S-1: a key that authenticated in the last 24 hours never meets the failed-key gate
 - [x] S-2: the attempt is reserved before the lookup, released when the key is valid
 - [x] S-3: the three wallet routes get two levels (client, client and wallet)
-- [ ] S-4, S-5: every exemption has a reason and matches a handler; src/app/api/CLAUDE.md names the owner's exception
+- [x] S-4, S-5: every exemption has a reason and matches a handler; src/app/api/CLAUDE.md names the owner's exception
 - [ ] mutants; one verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
 
 ## Feedback: S-1 notes
@@ -249,3 +249,11 @@ Spec: `goals/144b-details.md` (binding).
 | /api/history | GET | limitClientAndWallet | 150 a minute (`history:<client>`); 30 a minute (`history:<client>:<wallet>`) |
 | /api/analytics/personal | GET | limitClientAndWallet | 50 a minute (`analytics-personal:<client>`); 10 a minute (`analytics-personal:<client>:<wallet>`) |
 | /api/analytics/export | GET | limitClientAndWallet | 25 an hour (`analytics-export:<client>`); 5 an hour (`analytics-export:<client>:<wallet>`) |
+
+## Feedback: S-4 and S-5 notes
+- S-4: `exemptionProblems` in `route-limits.sweep.test.ts` runs on the real list and on planted ones. A reason needs at least three words
+  (empty, blank, "legacy" and "TODO: later" fail); an entry must match a handler that has no limit of its own, so it fails both when its
+  route is gone and when its route has since been limited.
+- S-5: `src/app/api/CLAUDE.md` names `monitor/tick` and `telegram/webhook` as the exception, the 24-hour rule of `/api/v1` and the two
+  levels of the wallet routes. The sweep pins the first two: the handlers that call `refuseFailedSecret` are exactly those two routes.
+- The guide's line references to `kv-rate-limiter.ts` were already 12 lines out on origin/main; refreshed, no text changed.

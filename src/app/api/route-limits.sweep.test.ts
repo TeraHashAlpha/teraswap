@@ -133,7 +133,26 @@ export function sweepSource(file: string, src: string): Handler[] {
 }
 
 /** Why a handler may have no per-client limit, and the property that must hold for it. */
-const EXEMPT: Array<{ match: (h: Handler) => boolean; reason: string; holds: (h: Handler) => boolean }> = [
+interface Exemption {
+  match: (h: Handler) => boolean
+  reason: string
+  holds: (h: Handler) => boolean
+}
+
+/**
+ * [goal 144b §4 / A120 S-4] What is wrong with an exemption list itself: a reason that says nothing (fewer than three words),
+ * and a stale entry, one that no handler without a limit needs any more.
+ */
+function exemptionProblems(exemptions: Exemption[], handlers: Handler[]): string[] {
+  return exemptions.flatMap((e, i) => {
+    const problems: string[] = []
+    if ((e.reason.match(/[A-Za-z]{2,}/g) ?? []).length < 3) problems.push('its reason is not a sentence')
+    if (!handlers.some((h) => e.match(h) && !h.clientLimited)) problems.push('it matches no handler that lacks a limit')
+    return problems.map((p) => `exemption ${i + 1} "${e.reason}": ${p}`)
+  })
+}
+
+const EXEMPT: Exemption[] = [
   { match: (h) => h.method === 'OPTIONS', reason: 'CORS preflight: static headers, no I/O', holds: (h) => !h.awaits },
   {
     match: (h) => h.file === 'monitor/validate-execution/route.ts',
@@ -175,6 +194,21 @@ describe('the limiter sweep sees what it looks for (planted sources)', () => {
     )
     expect(viaLocal.map((h) => [h.method, h.clientLimited])).toEqual([['GET', true], ['POST', true]])
   })
+
+  it('an exemption with no real reason, or that no handler needs, is a problem (A120 S-4)', () => {
+    const handlers = [
+      ...planted(`export async function GET() { return new Response(null, { status: 404 }) }`),
+      ...sweepSource('limited/route.ts', `export async function GET(req: Request) { return await limitClient(req, 'stats') }`),
+    ]
+    const entry = (over: Partial<Exemption>): Exemption => ({ match: (h) => h.file === 'planted/route.ts', reason: 'a static 404 that reads nothing', holds: () => true, ...over })
+    expect(exemptionProblems([entry({})], handlers)).toEqual([])
+    for (const reason of ['', '   ', 'legacy', 'TODO: later', '- - - -']) {
+      expect(exemptionProblems([entry({ reason })], handlers), JSON.stringify(reason)).toEqual([`exemption 1 "${reason}": its reason is not a sentence`])
+    }
+    for (const file of ['gone/route.ts', 'limited/route.ts']) {
+      expect(exemptionProblems([entry({ match: (h) => h.file === file })], handlers), file).toEqual(['exemption 1 "a static 404 that reads nothing": it matches no handler that lacks a limit'])
+    }
+  })
 })
 
 describe('every API route handler is limited per client (A85 SEC-6, A110 P-12)', () => {
@@ -195,6 +229,23 @@ describe('every API route handler is limited per client (A85 SEC-6, A110 P-12)',
   it('every exemption still holds', () => {
     const broken = handlers.flatMap((h) => EXEMPT.filter((e) => e.match(h) && !h.clientLimited && !e.holds(h)).map((e) => `${h.method} ${h.file}: ${e.reason}`))
     expect(broken).toEqual([])
+  })
+
+  it('every exemption says why, and a handler still needs it (A120 S-4)', () => {
+    expect(exemptionProblems(EXEMPT, handlers)).toEqual([])
+  })
+
+  it('the routes that check the secret first are the owner\'s two, and src/app/api/CLAUDE.md names them (A120 S-5)', () => {
+    const secretFirst = handlers.filter((h) => h.calls.has('refuseFailedSecret')).map((h) => path.dirname(h.file))
+    expect(secretFirst).toEqual(['monitor/tick', 'telegram/webhook'])
+    const doc = readFileSync(path.join(API_DIR, 'CLAUDE.md'), 'utf8')
+    const rule = doc.split(/\n(?=- |## )/).find((item) => item.includes('refuseFailedSecret')) ?? ''
+    for (const said of [...secretFirst, 'FIRST', 'owner decision 2026-12-09', 'regression']) expect(rule, said).toContain(said)
+  })
+
+  it('src/app/api/CLAUDE.md states the owner\'s rule for /api/v1 (A120 S-1)', () => {
+    const doc = readFileSync(path.join(API_DIR, 'CLAUDE.md'), 'utf8').replace(/\s+/g, ' ')
+    expect(doc).toContain('a key that authenticated in the last 24 hours never sees a 429 from the failed-key gate')
   })
 
   it.runIf(!!process.env.ROUTE_LIMITS_TABLE)('writes the route table', async () => {
