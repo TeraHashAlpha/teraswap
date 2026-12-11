@@ -23,7 +23,7 @@
  * the last 24 hours never sees a 429 from that gate ({@link verifyApiKeyLimited}).
  */
 import { NextResponse } from 'next/server'
-import { hashApiKey, presentedApiKey, verifyApiKey, type ApiAuthResult } from './api-auth'
+import { presentedKeyHash, verifyApiKey, type ApiAuthResult } from './api-auth'
 import { clientIpKey } from './client-ip-key'
 import { forgetValidKey, isKnownValidKey, rememberValidKey } from './known-valid-keys'
 import { checkRateLimitWithin, reserveRateLimitWithin } from './kv-rate-limiter'
@@ -150,8 +150,7 @@ const V1_FAILED_KEY_ERROR = 'Too many failed API key attempts. Retry in a minute
 export async function verifyApiKeyLimited(req: Parameters<typeof verifyApiKey>[0]): Promise<ApiAuthResult> {
   const cfg = ROUTE_LIMITS['v1-failed-key']
   const bucket = `v1-failed-key:${clientIpKey(req)}`
-  const presented = presentedApiKey(req)
-  const keyHash = presented ? hashApiKey(presented) : null
+  const keyHash = presentedKeyHash(req)
   const known = keyHash !== null && (await isKnownValidKey(keyHash))
   const slot = known ? null : await reserveRateLimitWithin(bucket, cfg.limit, cfg.windowMs)
   if (slot && !slot.allowed) {

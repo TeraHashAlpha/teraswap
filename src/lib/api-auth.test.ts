@@ -30,7 +30,7 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
 
 // ── Import after mocks ───────────────────────────────────
 
-import { hashApiKey, verifyApiKey, type ApiKeyRow } from './api-auth'
+import { hashApiKey, presentedKeyHash, verifyApiKey, type ApiKeyRow } from './api-auth'
 
 // ── Helpers ──────────────────────────────────────────────
 
@@ -133,6 +133,15 @@ describe('hashApiKey', () => {
     expect(hashApiKey('')).toBe(
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     )
+  })
+})
+
+// [goal 144b §1] What the failed-key gate (route-limits.ts) knows a key by: the digest. The key itself stays in api-auth.ts.
+describe('presentedKeyHash', () => {
+  it('is the digest of the trimmed X-API-Key header, and null when no key is presented', () => {
+    expect(presentedKeyHash(mockRequest(' tsk_abc ') as never)).toBe(hashApiKey('tsk_abc'))
+    expect(presentedKeyHash(mockRequest() as never)).toBeNull()
+    expect(presentedKeyHash(mockRequest('   ') as never)).toBeNull()
   })
 })
 

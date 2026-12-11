@@ -94,9 +94,13 @@ export function hashApiKey(plaintext: string): string {
   return createHash('sha256').update(plaintext).digest('hex')
 }
 
-/** The key this request presents, trimmed; '' when there is none. Also what the failed-key gate hashes (route-limits.ts). */
-export function presentedApiKey(req: NextRequest): string {
-  return req.headers.get(HEADER_NAME)?.trim() ?? ''
+/**
+ * The digest of the key this request presents, or null when it presents none. The one place a presented key is read: the
+ * lookup below and the failed-key gate (route-limits.ts) both know it by its digest only.
+ */
+export function presentedKeyHash(req: NextRequest): string | null {
+  const raw = req.headers.get(HEADER_NAME)?.trim() ?? ''
+  return raw ? hashApiKey(raw) : null
 }
 
 function rateLimitHeadersFromResult(
@@ -158,8 +162,8 @@ function bumpUsage(keyId: string): void {
  *     is dark, but we also don't make the client rotate keys)
  */
 export async function verifyApiKey(req: NextRequest): Promise<ApiAuthResult> {
-  const raw = presentedApiKey(req)
-  if (!raw) {
+  const keyHash = presentedKeyHash(req)
+  if (keyHash === null) {
     return {
       ok: false,
       status: 401,
@@ -167,7 +171,6 @@ export async function verifyApiKey(req: NextRequest): Promise<ApiAuthResult> {
     }
   }
 
-  const keyHash = hashApiKey(raw)
   if (!HASH_RE.test(keyHash)) {
     // Defensive belt: shouldn't be reachable since createHash always
     // returns hex, but a transformed digest implementation could change

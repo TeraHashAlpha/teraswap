@@ -266,3 +266,11 @@ Spec: `goals/144b-details.md` (binding).
 - **For the owner, not changed:** in Redis the key is the one the details file gives, `<route>:<client>:<wallet>`, for one window (a minute; an
   hour for export) after the last request. Whoever can read Redis sees the pair for that long; the client part is the daily HMAC, never an
   address. A keyed hash of the wallet in that place would limit identically.
+
+## Feedback: verify run 1 and the key's digest
+- Run 1 (on `ea4aed35`) passed everything but CodeQL: head 4, base 4, "new by rule+file+message 1". It is main's own alert, not a new one:
+  `js/insufficient-password-hash` at `api-auth.ts:94` (`hashApiKey`), whose message on this branch also listed `presentedApiKey`, the helper S-1 added, at
+  its two callers. The comparison matches by message, so a changed message counts as new.
+- Fixed at its cause: the plaintext key had no reason to leave `api-auth.ts`. `presentedKeyHash(req)` replaces the helper and returns the digest only;
+  `verifyApiKey` and the gate both use it. The alert is still reported, with main's message (checked with that one query before the
+  second run). Nothing was dismissed, and `hashApiKey` is untouched.
