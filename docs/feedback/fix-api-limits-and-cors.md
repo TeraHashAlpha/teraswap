@@ -400,7 +400,7 @@ Spec: `goals/144c-details.md` (binding).
 - [x] R2-1: no limiter log line prints an error's message or a key
 - [x] R2-3: the client's slot is given back when the wallet's level refuses
 - [x] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
-- [ ] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
+- [x] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
 - [ ] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
 
 ## Feedback: R2-1 and R2-2, the key
@@ -446,3 +446,22 @@ Spec: `goals/144c-details.md` (binding).
   known-valid, and a throw marking it, each turn red only tests added in this commit (33 and 34 others stay green): nothing caught them before.
 - Three ways for the lookup to fail (the client answers an error, the query rejects, the client cannot be built) and both directions: an outage marks no
   key, and it unmarks none.
+
+## Feedback: the CodeQL check on GitHub
+- **Why the local comparison missed it.** It matches alerts by rule, file and message. GitHub matches by `primaryLocationLineHash`, a hash of the code from
+  the alert's line on. Round 2 put `presentedKeyHash` straight after `hashApiKey`, so the text after line 94 changed, and with it the hash: the saved
+  SARIF files of round 2 show `c1fe38ce8b67394b` for main and `4a8cb4bfb2162b3f` for `4b6416e2`.
+- `api-auth.ts` is origin/main's file again, byte for byte, from its first line to the line before `verifyApiKey`'s section: `git diff origin/main` adds the
+  hooks' interface, the second parameter, and the two calls. The header read and the hash are main's statements in main's order.
+  `api-auth.test.ts` is main's file unchanged; the describe round 2 had added for `presentedKeyHash` went with the function.
+- The gate is now handed the digest by `verifyApiKey` (`beforeLookup`) and marks the key and gives its slot back when the database accepts it
+  (`onAccepted`). The key does not leave `api-auth.ts`.
+- **No behaviour change, shown three ways:** main's `api-auth.test.ts` untouched; the branch's `/api/v1` and gate tests with no assertion changed; and a
+  replay of 12,000 steps (three seeds: 6 issued keys, 50 invented ones and none, 3 addresses, cold instances, revocations, database and Redis failures, bursts of 20) through both
+  versions, `f9ed8853` and this one, with every answer, header, lookup count, charged unit and known-valid record identical.
+- **Test gap closed on the way:** nothing covered a request with no key at the gate, the one case the hook is not called for. "A request with no key is a
+  failed attempt like any other" passes on both versions.
+- Local check, that one query on this commit's files (pack 2.5.0, CLI 2.27.5): one alert, `api-auth.ts:94`, main's message, and `primaryLocationLineHash` is
+  `c1fe38ce8b67394b` again, main's.
+- **GitHub's own result cannot be seen from here: the owner reports it.** If the alert is still reported as new, the Architect and the owner decide; this goal
+  makes no further attempt. Nothing was dismissed, annotated or renamed.

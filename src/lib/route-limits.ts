@@ -23,10 +23,10 @@
  * the last 24 hours never sees a 429 from that gate ({@link verifyApiKeyLimited}).
  */
 import { NextResponse } from 'next/server'
-import { presentedKeyHash, verifyApiKey, type ApiAuthResult } from './api-auth'
+import { verifyApiKey, type ApiAuthFailure, type ApiAuthResult } from './api-auth'
 import { clientIpKey, hashClientIp } from './client-ip-key'
 import { forgetValidKey, isKnownValidKey, rememberValidKey } from './known-valid-keys'
-import { checkRateLimitWithin, reserveRateLimitWithin } from './kv-rate-limiter'
+import { checkRateLimitWithin, reserveRateLimitWithin, type RateLimitReservation } from './kv-rate-limiter'
 
 export interface RouteLimit {
   readonly limit: number
@@ -155,32 +155,51 @@ const V1_FAILED_KEY_ERROR = 'Too many failed API key attempts. Retry in a minute
  * strangers; its lookup still runs, so a revoked key is refused at once. A key not seen in that time, from a client whose
  * allowance is spent, gets the 429 until the window passes (accepted by the Architect): the gate exists to bound the
  * lookups of unknown keys, and only a lookup can tell a valid key never seen from an invented one.
+ *
+ * [goal 144c §5] The gate runs inside verifyApiKey, which reads the header and hashes the key once and hands the gate the digest.
  */
 export async function verifyApiKeyLimited(req: Parameters<typeof verifyApiKey>[0]): Promise<ApiAuthResult> {
   const cfg = ROUTE_LIMITS['v1-failed-key']
   const bucket = `v1-failed-key:${clientIpKey(req)}`
-  const keyHash = presentedKeyHash(req)
-  const known = keyHash !== null && (await isKnownValidKey(keyHash))
-  const slot = known ? null : await reserveRateLimitWithin(bucket, cfg.limit, cfg.windowMs)
-  if (slot && !slot.allowed) {
-    const res = tooManyRequests(cfg, slot.resetAt)
+  /** What this attempt holds: its slot, or the digest of a key known valid, which takes none. */
+  const held: { slot: RateLimitReservation | null; knownKey: string | null } = { slot: null, knownKey: null }
+  /** Take the slot; the 429 when the client has none left. */
+  const reserve = async (): Promise<ApiAuthFailure | null> => {
+    held.slot = await reserveRateLimitWithin(bucket, cfg.limit, cfg.windowMs)
+    if (held.slot.allowed) return null
+    const res = tooManyRequests(cfg, held.slot.resetAt)
     const rateLimitHeaders: Record<string, string> = {}
     for (const name of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) rateLimitHeaders[name] = res.headers.get(name) ?? ''
     return { ok: false, status: 429, error: V1_FAILED_KEY_ERROR, rateLimitHeaders }
   }
+
   let auth: ApiAuthResult
   try {
-    auth = await verifyApiKey(req)
+    auth = await verifyApiKey(req, {
+      beforeLookup: async (keyHash) => {
+        if (!(await isKnownValidKey(keyHash))) return reserve()
+        held.knownKey = keyHash
+        return null
+      },
+      // Also for a key over its own tier limit, which is a valid key. Never on a 503 or a throw: they say nothing about the key.
+      onAccepted: async (keyHash) => {
+        await Promise.all([held.slot?.release(), rememberValidKey(keyHash)])
+      },
+    })
   } catch (err) {
-    await slot?.release()
+    await held.slot?.release()
     throw err
   }
-  if (!auth.ok && auth.status === 401) {
-    // Refused: the slot stays. A known key held none, so it is charged now, and it is not known any more.
-    if (known) await Promise.all([checkRateLimitWithin(bucket, cfg.limit, cfg.windowMs), forgetValidKey(keyHash)])
+  if (auth.ok || auth.status === 429) return auth
+  if (auth.status === 503) {
+    await held.slot?.release()
     return auth
   }
-  const valid = auth.ok || auth.status === 429 // a per-key 429 is a valid key over its own tier limit; a 503 says nothing
-  await Promise.all([slot?.release(), valid && keyHash !== null ? rememberValidKey(keyHash) : null])
-  return auth
+  // Refused (401): the slot stays. A known key held none, so it is charged now, and it is not known any more.
+  if (held.knownKey !== null) {
+    await Promise.all([checkRateLimitWithin(bucket, cfg.limit, cfg.windowMs), forgetValidKey(held.knownKey)])
+    return auth
+  }
+  // No key presented: verifyApiKey answered without asking the gate. It is a failed attempt like any other.
+  return held.slot ? auth : ((await reserve()) ?? auth)
 }

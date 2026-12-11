@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest'
 const SRC = join(__dirname, '..')
 const LIMITERS = new Set(['checkRateLimit', 'checkRateLimitWithin', 'reserveRateLimitWithin'])
 /** HMAC of the client's IP or of a wallet (client-ip-key.ts; body-limit.ts clientIp is the same), SHA-256 of an API key (api-auth.ts). */
-const ONE_WAY = new Set(['clientIpKey', 'clientIp', 'hashClientIp', 'presentedKeyHash'])
+const ONE_WAY = new Set(['clientIpKey', 'clientIp', 'hashClientIp', 'hashApiKey'])
 /** Text of the code that is itself an address or an API key. */
 const ADDRESS_OR_KEY = /[0-9a-f]{40}|tsk_/i
 /** The limiter itself passes the caller's key on. */

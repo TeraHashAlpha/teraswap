@@ -359,6 +359,20 @@ describe('an attempt is reserved before the lookup, so requests sent together ca
     })
   }
 
+  it('a request with no key is a failed attempt like any other: 30 a minute get the 401, then the 429, and none is looked up', async () => {
+    const at = await instance()
+    for (let i = 0; i < LIMIT; i++) {
+      const res = await at[ROUTES[i % 2]](WORKER)
+      expect(res.status).toBe(401)
+      expect(((await res.json()) as { error: string }).error).toBe('Missing X-API-Key header.')
+    }
+    expect(h.fake!.units('v1-failed-key')).toBe(LIMIT)
+    for (const route of ROUTES) expect((await at[route](WORKER)).status, route).toBe(429)
+    expect((await at.quote(WORKER, 'tsk_invented')).status).toBe(429)
+    expect(h.fake!.units('v1-failed-key')).toBe(LIMIT)
+    expect(h.lookups).toBe(0)
+  })
+
   it('200 sent together across four instances: the same 30 lookups', async () => {
     const all = [await instance(), await instance(), await instance(), await instance()]
     h.fake!.interleavePipelines = true
