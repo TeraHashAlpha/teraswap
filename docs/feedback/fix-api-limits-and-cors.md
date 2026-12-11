@@ -399,7 +399,7 @@ Spec: `goals/144c-details.md` (binding).
 - [x] R2-1, R2-2: the per-wallet level's key holds the wallet's keyed one-way hash, never the wallet
 - [x] R2-1: no limiter log line prints an error's message or a key
 - [x] R2-3: the client's slot is given back when the wallet's level refuses
-- [ ] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
+- [x] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
 - [ ] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
 - [ ] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
 
@@ -440,3 +440,9 @@ Spec: `goals/144c-details.md` (binding).
   `multi()` transaction where it was a pipeline, so it is counted exactly under simultaneous requests.
 - Requests sent together hold their client slots until the wallet's level answers. During that instant another person behind the address could meet a full
   level; the slots come back within the same round trip. The test "when the first person's requests come all at once" asks just after it.
+
+## Feedback: R2-5, the missing test
+- The code on `f9ed8853` was right, so the new tests pass there: they cannot fail first. What shows they can fail is the mutant. A 503 marking the key
+  known-valid, and a throw marking it, each turn red only tests added in this commit (33 and 34 others stay green): nothing caught them before.
+- Three ways for the lookup to fail (the client answers an error, the query rejects, the client cannot be built) and both directions: an outage marks no
+  key, and it unmarks none.

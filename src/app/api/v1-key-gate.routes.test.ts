@@ -18,8 +18,8 @@ const h = vi.hoisted(() => ({
   /** api_keys rows by key_hash. */
   rows: new Map<string, Record<string, unknown>>(),
   lookups: 0,
-  /** What the api_keys lookup does instead of answering. */
-  db: 'up' as 'up' | 'error' | 'throw',
+  /** What the api_keys lookup does instead of answering: 503 on 'error' and 'reject', and on 'throw' the route itself throws. */
+  db: 'up' as 'up' | 'error' | 'reject' | 'throw',
   /** Every KV round trip of the gate: `get apikey-ok`, `set apikey-ok`, `multi`, `pipeline`, `zrem ratelimit:v1-failed-key`… */
   ops: [] as string[],
   /** What the KV does, when not answering, to every command this function names. */
@@ -64,6 +64,7 @@ vi.mock('@/lib/supabase', () => {
         eq: (_col: string, value: string) => ({
           maybeSingle: async () => {
             h.lookups++
+            if (h.db === 'reject') throw new Error('socket hang up (test)')
             if (h.db === 'error') return { data: null, error: { message: 'api_keys unreachable (test)' } }
             const row = h.rows.get(value)
             return { data: row ? pick(row, columns) : null, error: null }
@@ -211,6 +212,37 @@ describe('a key that authenticated in the last 24 hours never sees a 429 from th
     expect(((await res.json()) as { error: string }).error).toBe('Per-minute rate limit exceeded.')
     expect(h.fake!.units('v1-failed-key')).toBe(LIMIT)
   })
+})
+
+describe('only the database marks a key known valid: an outage says nothing about the key (A120b R2-5)', () => {
+  for (const [db, outcome] of [['error', 503], ['reject', 503], ['throw', 'throws']] as const) {
+    it(`a lookup that fails (${db}) leaves the key unmarked: it still meets the gate once the database is back`, async () => {
+      const key = issue('tsk_issued_today')
+      const at = await instance()
+      h.db = db
+      for (const route of ROUTES) expect(await at[route](WORKER, key).then((res) => res.status, () => 'throws'), route).toBe(outcome)
+      expect(records()).toEqual([])
+      expect(opsOn('set apikey-ok')).toEqual([])
+
+      h.db = 'up'
+      await spend(at, WORKER)
+      const before = h.lookups
+      expect((await at.quote(WORKER, key)).status, 'nor does this instance know it').toBe(429)
+      expect(h.lookups).toBe(before)
+    })
+
+    it(`nor does it unmark a key known valid (${db})`, async () => {
+      const key = issue('tsk_integrator')
+      const at = await instance()
+      expect((await at.quote(WORKER, key)).status).toBe(SERVED)
+      h.db = db
+      expect(await at.quote(WORKER, key).then((res) => res.status, () => 'throws')).toBe(outcome)
+      h.db = 'up'
+      expect(records()).toHaveLength(1)
+      await spend(at, WORKER)
+      expect((await at.quote(WORKER, key)).status).toBe(SERVED)
+    })
+  }
 })
 
 describe('what the known-valid record is and costs (goal 144b §1)', () => {
