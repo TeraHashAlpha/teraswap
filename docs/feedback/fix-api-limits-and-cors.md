@@ -401,7 +401,7 @@ Spec: `goals/144c-details.md` (binding).
 - [x] R2-3: the client's slot is given back when the wallet's level refuses
 - [x] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
 - [x] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
-- [ ] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
+- [x] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
 
 ## Feedback: R2-1 and R2-2, the key
 - The key is `<route>:<client token>:<wallet's tag>`; the tag is `hashClientIp` of the lower-case wallet: same secret, same daily salt.
@@ -465,3 +465,124 @@ Spec: `goals/144c-details.md` (binding).
   `c1fe38ce8b67394b` again, main's.
 - **GitHub's own result cannot be seen from here: the owner reports it.** If the alert is still reported as new, the Architect and the owner decide; this goal
   makes no further attempt. Nothing was dismissed, annotated or renamed.
+
+## Evidence (round 3)
+
+Failing-first runs: every test file this round changed or added, with the two test helpers, on a detached worktree of `f9ed8853` (no source file changed
+there): 27 failed, 179 passed, 1 skipped. The six for R2-5 are among the passed: see "the missing test".
+
+### 1. Per finding
+| finding | where | tests | on f9ed8853 |
+|---|---|---|---|
+| R2-1 (H), the key | `src/lib/route-limits.ts:125-126` | `wallet-bucket.routes.test.ts`: "every key the wallet routes leave in Redis is the route, the client's token and the wallet's tag"; `kv-refusals.routes.test.ts`: "and every limiter key Redis was sent is one of these shapes"; `history/route.test.ts`: "the second level is the client AND the wallet" | the key ends in the wallet; the shapes list names it |
+| R2-1 (H), the logs | `src/lib/kv-rate-limiter.ts:135,170,261`; `src/lib/sanitize-error.ts:56`; `analytics/personal/route.ts:97,104`; `src/lib/circuit-breaker.ts:262` | `kv-refusals.routes.test.ts`: "600 requests on the wallet routes and /api/v1: no log line holds a wallet, a client token, a key hash or a limiter key"; "a read of the gate sent in one tick with another module's read is not in that module's log line"; `kv-rate-limiter.test.ts`: "no line holds the error's message or the key"; `error-text.test.ts`: `errorNameForLog` | 31 lines with a wallet, 75 with a client's token, 38 with an API key's hash |
+| R2-2 (H) | same key; the sentence in `src/config/product-claims.ts:142` is unchanged | `src/lib/limiter-key.guard.test.ts`: "no limiter key holds a wallet, an address, an API key or anything else a request says, in clear"; the `wallet-bucket` test above quotes the sentence | the guard names `lib/route-limits.ts`, the wallet, and nothing else |
+| R2-3 (M) | `src/lib/route-limits.ts:122,128` | `wallet-bucket.routes.test.ts`: "one person sends 25 requests for one wallet; another, behind the same address, still gets their 5" (150 / 30 on history, 50 / 10 on personal); "and the same when the first person's requests come all at once"; "and the same with Redis down" | `expected 429 to be 200`; 180 units counted where 60 were served |
+| R2-5 (L) | no source change | `v1-key-gate.routes.test.ts`: "a lookup that fails (error, reject, throw) leaves the key unmarked"; "nor does it unmark a key known valid" | pass: the code was right, the mutant shows they can fail |
+| CodeQL on GitHub | `src/lib/api-auth.ts:140-149,166-184,239`; `src/lib/route-limits.ts:163-206` | `api-auth.hooks.test.ts` (12), "the presented key is read and hashed in one place: verifyApiKey"; `api-auth.test.ts` is main's file | 5 of the 12 fail: there are no hooks, and the header is read in a second function |
+
+Also asked for by the goal and already true in round 2, still green with no assertion changed: two wallets behind one address each keep their own allowance ("the first wallet
+spends its own N; the second, from the same address, still gets its N"); a stranger naming a victim's wallet 1,000 times from another client never refuses the victim.
+
+Existing tests whose expectation changed, each in capitals where it stands: `history/route.test.ts` (second key) and `wallet-bucket.routes.test.ts` ("Redis down"), the two the
+details name; and `client-ip-key.routes.test.ts` (the fallback line no longer holds the client's hash), which "never a key" forces.
+
+### 2. Every limiter key of this branch
+Examples made up, with a made-up salt, for client 203.0.113.7 and wallet 0xabab…ab on 2026-12-11. Found by reading every limiter call in `src/` (the guard test does the same on
+every run) and checked against what Redis was really sent in the 600 requests.
+
+| shape | example | buckets | what in it identifies a person |
+|---|---|---|---|
+| `ratelimit:<name>:<client token>` | `ratelimit:history:e70fae3f011248df1c6cfd8e41c5976b` | `history`, `analytics-personal`, `analytics-export` (the client's level); `stats`, `analytics`, `orders`, `orders-stats`, `orders-read`, `order-read`, `order-cancel`, `order-executions`, `monitor`, `monitor-status`, `heartbeat`, `health`, `spender`, `admin`, `v1-failed-key`, `log`, `log-chainless`, `log-reads`, `quote`, `quote-split`, `swap`, `oracle`, `rpc`, `token-logo`, `logo`, `portfolio-tokens`, `portfolio-prices`, `defillama-price`, `swap-price-tier`, `dca-floor-cap`, `fiat-eur-usd`, `cow-quote`, `cow-orders`, `cow-order-status`, `cow-trades` | nothing in clear. The token is the same for one address (one /64 on IPv6) during one UTC day. Turning it back into an address needs `RATE_LIMIT_SALT` |
+| `ratelimit:zerox-quote-build:<min or hour>:<client token>` | `ratelimit:zerox-quote-build:min:e70fae3f011248df1c6cfd8e41c5976b` | the 0x build cap | as above |
+| `ratelimit:<route>:<client token>:<wallet's tag>` | `ratelimit:history:e70fae3f011248df1c6cfd8e41c5976b:aa9f1413b1afa496b13792f1018bb367` | `history`, `analytics-personal`, `analytics-export` (the wallet's level) | nothing in clear. It says that one unnamed client asked about one unnamed wallet that day. Whoever held both Redis and the salt could test known wallets against the tag, as they could addresses against the token |
+| `ratelimit:api:<SHA-256 of the API key>:<min or day>` | `ratelimit:api:20746b99…965ab6:min` | an API key's own tier limits (unchanged) | the integrator the key was issued to, for someone who can also read `api_keys`. The key is 32 random bytes: its hash cannot be turned back |
+| `apikey-ok:<SHA-256 of the API key>` | `apikey-ok:20746b99…965ab6` | the gate's record of a key known valid: not a counter (round 2) | as above |
+
+Not a limiter key, so not in the table: `analytics:personal:<wallet>` (see "the log lines").
+
+### 3. The 600 requests, real client, one KV request in twenty refused with its command in the error
+Lines of the function log that hold each thing; a line can hold several.
+
+| | before (`f9ed8853`) | after (`d72e676b`) | for reference, origin/main |
+|---|---|---|---|
+| KV requests / refused | 1472 / 73 | 1471 / 73 | 1130 / 56 |
+| log lines | 271 | 231 | 206 |
+| a wallet | 31 | **0** | 50 |
+| a client's token | 75 | **0** | 0 |
+| an API key's hash | 38 | **0** | 22 |
+| a limiter key or other KV key | 68 | **0** | 38 |
+| a token and a wallet together | 18 | **0** | 0 |
+
+The auditor counted 35 lines with a wallet in their own run; the difference is the request mix. Fewer lines after, with the same refusals: the client's level is now a reservation,
+which writes the fallback's line but not the KV UNAVAILABLE line.
+
+### 4. Mutants
+Each applied alone to the last commit that changed code, `03945b3a` (`d72e676b` after it changes a comment); control 379 passed, 1 skipped. 12 of 12 killed.
+
+| mutant | killed by |
+|---|---|
+| **the wallet back in clear in the key** | "no limiter key holds a wallet, an address, an API key or anything else a request says, in clear" (4 tests) |
+| the wallet as a hash without the salt | "every key the wallet routes leave in Redis is the route, the client's token and the wallet's tag" (3) |
+| **the raw KV error text logged** | "600 requests on the wallet routes and /api/v1: no log line holds a wallet, a client token, a key hash or a limiter key" (2) |
+| the fallback line prints the key | "no line holds the error's message or the key: only the error's name and the bucket's" (5) |
+| analytics/personal prints its cache error whole | "600 requests" (1) |
+| the halt check prints the error's message | "a read of the gate sent in one tick with another module's read is not in that module's log line" (1) |
+| **the slot not given back** | "one person sends 25 requests for one wallet; another, behind the same address, still gets their 5" (9) |
+| **a 503 marks the key known-valid** | "a lookup that fails (error) leaves the key unmarked: it still meets the gate once the database is back" (4) |
+| the key marked before its lookup | same, "(throw)" (32) |
+| the hook is given the key, not its digest | "receives the digest of the key as the header gives it, without its spaces, and nothing else, before the lookup" (22) |
+| a request with no key is not charged | "a request with no key is a failed attempt like any other" (1) |
+| a 503 keeps the slot | "a lookup the database fails (error) is our failure: the slot is given back" (3) |
+
+### Verify runs (`scripts/agent-verify.sh --codeql`, `node -v` = v22.23.5)
+Load gate, tested first in field 2 of a `{ a b c }` line: 15.66 refused, 9.5 accepted. It also waited for another session's verify and CodeQL run to end.
+
+| run | commit | load at launch | result |
+|---|---|---|---|
+| 1 | `d72e676b` | 3.97 | **PASS** |
+
+```
+branch: fix/api-limits-and-cors @ d72e676b (base origin/main @ 79ed6657)
+suite:       PASS 13027 tests passed, 0 failed, 624 files
+lint-delta:  PASS errors +0, warnings +0
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      SKIP not requested (--keeper)
+RESULT: PASS
+```
+
+The same run's two SARIF files compared the way GitHub does, by rule, file and `primaryLocationLineHash`: the 4 alerts of the branch are main's 4, none new.
+
+### Commits
+| commit | what |
+|---|---|
+| `cf12552b` | R2-1, R2-2: the wallet's keyed hash in the key |
+| `ce955c2e` | R2-1: the log lines |
+| `73d280aa` | R2-3 |
+| `d6fdeca4` | R2-5 |
+| `03945b3a` | CodeQL on GitHub: main's header read and hash, the gate through hooks |
+| `d72e676b` | a comment in `route-limits.ts`. **Last code commit, the one verified** |
+
+The docs-only commit with this section is the branch head; its SHA is in the report. Compare:
+https://github.com/TeraHashAlpha/teraswap/compare/main...fix/api-limits-and-cors
+
+### For the owner and the Architect
+1. **GitHub's CodeQL result on this commit is the owner's to read.** Locally the alert has main's fingerprint again.
+2. With Redis refusing requests, the log will say `error=UpstashError` and no more. The reason is in the Upstash console.
+3. About 50 log lines outside the limiter still print a KV error's message, and through batching one can hold another request's key. One change in
+   `src/lib/kv.ts` would cover them all. Not in this goal.
+4. Recorded and not changed, as the details say: R2-4 (the in-memory fallback keeps refused attempts counted while Redis is down), R2-6 (a lost known-valid
+   record is not rewritten by an instance that still caches it), the 48 hours of that record, the client's token changing at midnight UTC,
+   `checkRateLimit`'s pipeline not being atomic (still the wallet's level on the three routes), and no deadline on /api/v1's halt check and per-key limits.
+
+### NOT verified
+- GitHub's CodeQL check (above), and CI on this branch: the owner reads both.
+- Nothing ran against production, the real Upstash or the real database. The refusals are a local server's, answering HTTP 400 with a text modelled on a spent quota; what
+  the client does with it is the real client's behaviour (`@upstash/redis` 1.41.0).
+- That no other module's log line can carry a limiter key: item 3 says some can.
+- The keeper suite (no keeper file changed).
