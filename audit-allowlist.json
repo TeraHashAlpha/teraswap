@@ -24,6 +24,8 @@
     "zod (GHSA-mrhx-c7xc-m3w5) renewed 2026-12-11 to expires 2027-01-21 (owner decision of 2026-12-11: renew 30 days when no fix can be installed): no 3.x patch exists, no @reown/appkit-wallet release leaves zod 3.22.4 and wagmi 3 is forbidden; @coinbase/cdp-sdk 1.64.0 would fix the 3.25.76 copy alone and the advisory would stay.",
     "uuid (GHSA-w5hq-g745-h8pq) removed 2026-12-11: expired 2026-12-06 and unused, the advisory is moderate in the root audit (the gate blocks only high/critical); the gate result is identical without the entry (0 blocking before and after).",
     "elliptic (GHSA-848j-6mx2-7j84) removed 2026-12-11: expired 2026-12-06 and unused, absent from the root audit; in the contracts/order-engine lockfile (not audited by the gate) it is low, which the gate does not block; the gate result is identical without the entry.",
+    "overrides `glob` (13.0.7) removed 2026-12-11: `npm ls glob --all` is empty (it left with @sentry/nextjs), so no installed package matches the key; lockfile unchanged.",
+    "overrides `minimatch@10.2.5` (nested brace-expansion 5.0.12) removed 2026-12-11: `npm ls minimatch --all` lists only 3.1.5 and 11.0.10, so no installed package matches the key; brace-expansion stays 5.0.12 and 1.1.21 (the `minimatch@3.1.5` pin is kept); lockfile unchanged.",
     "EXPIRY IS ENFORCED by scripts/audit-gate.mjs: an entry whose `expires` (YYYY-MM-DD) is in the past stops allowlisting and",
     "the advisory blocks (`EXPIRED allowlist entry ...`). An entry with no `expires` is INVALID and blocks, unless it is explicitly",
     "`noPatch: true` with a `reviewDate` (YYYY-MM-DD) that is not yet past. Renewal needs Architect review."
