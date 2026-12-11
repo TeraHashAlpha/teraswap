@@ -199,7 +199,7 @@ Spec: `goals/144b-details.md` (binding).
 - [x] S-2: the attempt is reserved before the lookup, released when the key is valid
 - [x] S-3: the three wallet routes get two levels (client, client and wallet)
 - [x] S-4, S-5: every exemption has a reason and matches a handler; src/app/api/CLAUDE.md names the owner's exception
-- [ ] mutants; one verify (`agent-verify.sh --codeql`, Node 22, load < 10); push; compare link
+- [x] mutants; verify (`agent-verify.sh --codeql`, Node 22, load < 10: run 1 red on CodeQL, run 2 green); push; compare link
 
 ## Feedback: S-1 notes
 - `src/lib/known-valid-keys.ts`: `apikey-ok:<SHA-256 of the key>` in the KV, its value the record's expiry and nothing else, and a
@@ -274,3 +274,118 @@ Spec: `goals/144b-details.md` (binding).
 - Fixed at its cause: the plaintext key had no reason to leave `api-auth.ts`. `presentedKeyHash(req)` replaces the helper and returns the digest only;
   `verifyApiKey` and the gate both use it. The alert is still reported, with main's message (checked with that one query before the
   second run). Nothing was dismissed, and `hashApiKey` is untouched.
+
+## Evidence (round 2)
+
+Failing-first runs: round 2's tests (and `fake-kv.ts`) copied onto a detached worktree of `e76731e3`: 44 failed, 33 passed, 1 skipped.
+
+### 1. Per finding
+| finding | where | tests | on e76731e3 |
+|---|---|---|---|
+| S-1 (H) | `src/lib/route-limits.ts:150-177`, `src/lib/known-valid-keys.ts`, `src/app/api/admin/api-keys/route.ts:293` | `v1-key-gate.routes.test.ts`: "30 invented keys from a client, then a known valid key from the same client: served" (quote, swap); "the same key from a second client on the same shared address, served by a cold instance" (quote, swap); "the 24 hours count from the last time"; the revoked and expired tests | `expected 429 to be 400` (400 is the route's answer past the gate); no record stored |
+| S-2 | `src/lib/route-limits.ts:155-175`, `src/lib/kv-rate-limiter.ts:338` (`reserveRateLimitWithin`) | same file: "200 invented keys sent together from one client make 30 database lookups, not 200" (quote, swap); "200 sent together across four instances"; `kv-rate-limiter.reserve.test.ts` | `expected 200 to be less than or equal to 30` |
+| S-3 | `src/lib/route-limits.ts:111-119`; `history/route.ts:67`, `analytics/personal/route.ts:63`, `analytics/export/route.ts:181` | `wallet-bucket.routes.test.ts`: "the first wallet spends its own N; the second, from the same address, still gets its N"; "the address as a whole is limited to five times that" (each on the three routes) | the second wallet gets `[429, 429, ...]` on all three routes |
+| S-4 | `route-limits.sweep.test.ts:146` (`exemptionProblems`) | "an exemption with no real reason, or that no handler needs, is a problem"; "every exemption says why, and a handler still needs it" | round 1's sweep with one reason emptied and an entry for a route that does not exist: 5 passed. Round 2's sweep with the same two edits names both |
+| S-5 | `src/app/api/CLAUDE.md:24-28` | "the routes that check the secret first are the owner's two, and src/app/api/CLAUDE.md names them"; "src/app/api/CLAUDE.md states the owner's rule for /api/v1" | `expected '' to contain 'monitor/tick'` |
+
+Also asked for by the goal, and green in both rounds because round 1 already did them: a valid key sent 90 times leaves nothing recorded (now also 90 sent
+together), and 1,000 requests naming a victim's wallet do not refuse the victim (unchanged).
+
+### 2. The /api/v1 gate (measured through GET /api/v1/quote, a cold instance per row)
+"Spent" is a client that has already failed 30 lookups this minute.
+
+| key | client | database lookup | charged to the client | answer |
+|---|---|---|---|---|
+| valid, known (authenticated in the last 24 hours) | clean | yes | no | served |
+| valid, known | **spent** | yes | no | **served** (round 1: 429) |
+| valid, never seen | clean | yes | no (slot taken, given back) | served, and known from then on |
+| valid, never seen | spent | no | no | 429 (accepted, goal 144b §1) |
+| invented | clean | yes | yes | 401 |
+| invented | spent | no | no | 429 |
+| revoked, its record still there | clean | yes | yes | 401, record deleted |
+| revoked, its record still there | spent | yes | no (the allowance is already full) | 401, record deleted |
+| revoked, no record | clean | yes | yes | 401 |
+| revoked, no record | spent | no | no | 429 |
+
+No row accepts a key without its lookup. Requests of a just-revoked key already in flight together are each looked up until the first 401 deletes the
+record: whoever holds that key had a valid one, and each is charged.
+
+KV cost per /api/v1 request, beside the per-key limits that were already there (pinned by "KV round trips a request adds"): known key on a warm
+instance 0; known key on a cold instance 1 read; valid key never seen 1 read, 1 transaction, 1 removal, 1 write; invented key 1 read and 1 transaction.
+Measured on `e76731e3`: 1 pipeline for every valid key, 2 for an invented one. So a key in regular use now costs the gate less than in round 1.
+
+### 3. Database lookups for 200 invented keys sent together from one client
+| | lookups | answers |
+|---|---|---|
+| before (`e76731e3`) | 200 | 200 x 401 |
+| after | 30 | 30 x 401, 170 x 429 |
+
+The same 30 when the 200 are spread over four instances. With Redis down it is 15 per instance, as every limit is.
+
+### 4. Mutants
+Each applied alone to the last code commit, `4b6416e2`; control 152 passed, 1 skipped. 13 of 13 killed.
+
+| mutant | killed by |
+|---|---|
+| **the known-valid skip removed** | "30 invented keys from a client, then a known valid key from the same client: served" (14 tests) |
+| **the reservation moved after the lookup** | "200 invented keys sent together from one client make 30 database lookups, not 200" (12) |
+| **the per-wallet level keyed by the wallet only** | "1,000 requests naming a victim's wallet from one client never refuse the victim's own request" (5) |
+| **an empty exemption reason accepted** (the check removed) | "an exemption with no real reason, or that no handler needs, is a problem" |
+| an emptied reason in the real list | "every exemption says why, and a handler still needs it" |
+| the stale-entry check removed | "an exemption with no real reason, or that no handler needs, is a problem" |
+| the reservation in a pipeline instead of a transaction | "200 invented keys sent together" (10) |
+| a valid key does not give its slot back | "a valid key sent 90 times" (19) |
+| a known key accepted without its lookup | "another instance that still has the revoked key in its cache refuses it at once" (10) |
+| the client's level removed from the wallet routes | "naming 1,000 different wallets from one client does not buy 1,000 buckets" (7) |
+| the wallet's level charged when the client's refuses | "a request it refuses takes nothing from the wallet" (4) |
+| the log line names the wallet | "Redis down: the limit still counts per wallet, and no log line carries one" |
+| monitor/tick stops calling `refuseFailedSecret` | "the routes that check the secret first are the owner's two" |
+
+The last mutant only renames the call; the limiter really running before the secret is round 1's behaviour test (`admin-limits.routes.test.ts`), unchanged.
+
+### Verify runs (`scripts/agent-verify.sh --codeql`, `node -v` = v22.23.5)
+Load gate, tested first in field 2 of a `{ a b c }` line: 15.66 refused, 9.5 accepted. Each run started with no other verify or CodeQL run active.
+
+| run | commit | load at launch | result |
+|---|---|---|---|
+| 1 | `ea4aed35` | 9.16 | **FAIL, codeql only**: head 4, base 4, new by message 1 (see "verify run 1 and the key's digest"). suite 12974 passed, 0 failed; every other check PASS |
+| 2 | `4b6416e2` | 9.97 | **PASS** |
+
+```
+branch: fix/api-limits-and-cors @ 4b6416e2 (base origin/main @ 79ed6657)
+suite:       PASS 12975 tests passed, 0 failed, 621 files
+lint-delta:  PASS errors +0, warnings +0
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      SKIP not requested (--keeper)
+RESULT: PASS
+```
+
+### Commits
+| commit | what |
+|---|---|
+| `e077506e` | S-1 |
+| `d5aadf46` | S-2 |
+| `16df0688` | S-3 |
+| `99541501` | S-4, S-5 |
+| `ea4aed35` | the limiter's log line does not name the wallet (beyond the four asked for: S-3 caused it) |
+| `4b6416e2` | the key leaves `api-auth.ts` only as its digest. **Last code commit, the one verified** |
+
+The docs-only commit with this section is the branch head; its SHA is in the report. Compare:
+https://github.com/TeraHashAlpha/teraswap/compare/main...fix/api-limits-and-cors
+
+### For the owner
+1. A valid key not seen for a day whose first requests are more than 30 at once gets the gate's 429 for those past 30 (S-2 notes). Round 1 served them.
+2. A request the wallet's level refuses still counts for the whole address (S-3 notes): 25 tries at one export in an hour spend it for everyone behind it.
+3. Redis holds the client's daily token beside the wallet for one window, because that is the key the details file gives.
+
+### NOT verified
+- Nothing ran against production, the real Redis or the real database. That Upstash runs `multi()` as one transaction is its documentation, simulated in
+  `fake-kv.ts`, not observed.
+- That another zone's Worker arrives from `2a06:98c0:3600::103` is Cloudflare's documentation; the tests set that address in the header.
+- The new KV cost is counted in commands, not measured in time or in the Upstash bill.
+- CI on this branch (the owner reads it), and the keeper suite (no keeper file changed).
