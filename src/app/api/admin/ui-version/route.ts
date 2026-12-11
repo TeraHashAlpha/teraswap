@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { limitAdminClient } from '@/lib/route-limits'
 import { UI_COOKIE_MAX_AGE_S, UI_COOKIE_NAME, signUiVersionCookie } from '@/ui/v2/ui-cookie'
 
 export const dynamic = 'force-dynamic'
@@ -31,6 +32,9 @@ function authorize(req: NextRequest): NextResponse | null {
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   const tooLarge = bodySizeGuard(req)
   if (tooLarge) return tooLarge
   const denied = authorize(req)

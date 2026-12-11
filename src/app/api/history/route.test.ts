@@ -12,6 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { clientIpKey, hashClientIp } from '@/lib/client-ip-key'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
   buildOrdersReadTypedData,
@@ -57,6 +58,10 @@ vi.mock('@supabase/supabase-js', () => ({
 const checkRateLimitMock = vi.fn().mockResolvedValue({ allowed: true, remaining: 29, resetAt: 1_000 })
 vi.mock('@/lib/kv-rate-limiter', () => ({
   checkRateLimit: (...a: unknown[]) => checkRateLimitMock(...a),
+  // [goal 144 §2] The route now waits a bounded time on the limiter (checkRateLimitWithin); same decision, same mock.
+  checkRateLimitWithin: (...a: unknown[]) => checkRateLimitMock(...a),
+  // [goal 144c §3] The client's level is now a slot that can be given back; same key, limit and decision, same mock.
+  reserveRateLimitWithin: async (...a: unknown[]) => ({ ...(await checkRateLimitMock(...a)), release: async () => {} }),
 }))
 
 // Captures the .range(offset, offset+limit-1) call so a test can assert the
@@ -257,12 +262,30 @@ describe('GET /api/history — DCA fills are W6-gated [CHORE-DCA-VISIBILITY-AND-
 
 // ── P3d: rate limit + offset cap [CHORE-API-HARDENING-2] ────────────────────
 describe('GET /api/history — rate limit + offset cap (P3d)', () => {
-  it('is rate-limited per wallet (429 with Retry headers when exceeded)', async () => {
+  it('is rate-limited PER CLIENT, NOT PER WALLET (429 with Retry headers when exceeded)', async () => {
     checkRateLimitMock.mockResolvedValue({ allowed: false, remaining: 0, resetAt: 123_456 })
-    const res = await GET(getReq(`wallet=${WALLET}`))
+    const req = getReq(`wallet=${WALLET}`)
+    const res = await GET(req)
     expect(res.status).toBe(429)
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('0')
-    expect(checkRateLimitMock).toHaveBeenCalledWith(`history:${WALLET.toLowerCase()}`, 30, 60_000)
+    // CHANGED EXPECTATION (goal 144 §2 / A85 SEC-6): THE BUCKET IS THE CLIENT'S KEYED IP HASH, NO LONGER `history:<wallet>`
+    // (A NEW WALLET WAS A NEW BUCKET, AND ANYONE COULD SPEND A VICTIM'S).
+    // CHANGED EXPECTATION (goal 144b §3 / A120 S-3): THE CLIENT'S LEVEL IS FIVE TIMES THE ROUTE'S NUMBER, AND REFUSES ALONE:
+    // THE WALLET'S LEVEL IS NOT CONSULTED (SO NOT CHARGED).
+    expect(checkRateLimitMock.mock.calls).toEqual([[`history:${clientIpKey(req)}`, 150, 60_000]])
+  })
+
+  it('the second level is the client AND the wallet, at the route\'s own number (A120 S-3)', async () => {
+    checkRateLimitMock.mockResolvedValueOnce({ allowed: true, remaining: 1, resetAt: 1_000 }).mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: 123_456 })
+    const req = getReq(`wallet=${WALLET}`)
+    const res = await GET(req)
+    expect(res.status).toBe(429)
+    expect(res.headers.get('X-RateLimit-Reset')).toBe('123456')
+    // CHANGED EXPECTATION (goal 144c §1 / A120b R2-1): THE WALLET IS IN THE KEY AS ITS KEYED HASH, NO LONGER IN CLEAR.
+    expect(checkRateLimitMock.mock.calls).toEqual([
+      [`history:${clientIpKey(req)}`, 150, 60_000],
+      [`history:${clientIpKey(req)}:${hashClientIp(WALLET.toLowerCase())}`, 30, 60_000],
+    ])
   })
 
   it('clamps an oversized offset to the cap instead of scanning unbounded', async () => {

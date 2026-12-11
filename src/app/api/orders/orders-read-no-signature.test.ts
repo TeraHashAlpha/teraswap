@@ -10,6 +10,10 @@
  * leak, never the value.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
@@ -250,7 +254,7 @@ describe('the other read routes: totals, fills, history and analytics stay reada
   })
 
   it('GET /api/analytics: the public feed, no signature', async () => {
-    const r = await bodyOf(await ANALYTICS())
+    const r = await bodyOf(await ANALYTICS(new Request('http://localhost/api/analytics')))
     expect(r.status).toBe(200)
     expect(r.body.enabled).toBe(true)
     expect(r.leaks).toEqual([])

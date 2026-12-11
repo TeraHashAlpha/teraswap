@@ -32,6 +32,8 @@ vi.mock('@/lib/supabase', async () => ({
 vi.mock('@/lib/kv-rate-limiter', async () => ({
   ...(await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')),
   checkRateLimit: async () => ({ allowed: true, remaining: 9, resetAt: Date.now() + 60_000 }),
+  // [goal 144 §2] /api/history now waits a bounded time on its limiter (checkRateLimitWithin): the same allow.
+  checkRateLimitWithin: async () => ({ allowed: true, remaining: 9, resetAt: Date.now() + 60_000 }),
 }))
 
 import { GET as EXECUTIONS } from './[id]/executions/route'

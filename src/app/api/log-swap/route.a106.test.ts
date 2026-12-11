@@ -9,6 +9,10 @@
  * by a named mutant (FEEDBACK, round 4).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 
 const state = vi.hoisted(() => {
@@ -132,8 +136,8 @@ afterEach(() => {
 
 // ── Readers ──────────────────────────────────────────────────────────────────────────────────────────────────────
 const PUBLIC_READERS: Record<string, (wallet: string) => Promise<unknown>> = {
-  stats: () => statsGet(),
-  analytics: () => analyticsGet(),
+  stats: () => statsGet(new Request('http://localhost/api/stats')),
+  analytics: () => analyticsGet(new Request('http://localhost/api/analytics')),
   export: (w) => exportGet(new NextRequest(`http://localhost/api/analytics/export?wallet=${w}`)),
   personal: (w) => personalGet(new NextRequest(`http://localhost/api/analytics/personal?wallet=${w}`)),
   monitor: () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer a106-monitor-test-secret-0123456789' } })),
@@ -174,7 +178,7 @@ async function expectNoneOfItPublic(wallet: string) {
 }
 async function totalSwapsFlagOff(): Promise<number> {
   fakeUpstash.reset()
-  return ((await (await statsGet()).json()) as { totalSwaps?: number }).totalSwaps ?? 0
+  return ((await (await statsGet(new Request('http://localhost/api/stats'))).json()) as { totalSwaps?: number }).totalSwaps ?? 0
 }
 async function historyOf(wallet: string, query = ''): Promise<{ items: Row[]; total: number }> {
   const body = (await (await historyGet(new NextRequest(`http://localhost/api/history?wallet=${wallet}${query}`))).json()) as { swaps: Row[]; total: number }
@@ -379,7 +383,7 @@ describe('A106 R3-2: an ETH-in router row counts the smaller side', () => {
     expect(vi.mocked(trackOracleDeviation).mock.calls).toEqual([[expect.objectContaining({ wallet, deviation: 0.5, amountUsd: 34_000, blocked: false })]])
     expect(vi.mocked(trackWalletAction).mock.calls.at(-1)?.[1]).toMatchObject({ action: 'swap_status_update', success: true, amountUsd: 34_000 })
     fakeUpstash.reset()
-    const analytics = (await (await analyticsGet()).json()) as { dashboard: { allTime: { totalVolume: number } } }
+    const analytics = (await (await analyticsGet(new Request('http://localhost/api/analytics'))).json()) as { dashboard: { allTime: { totalVolume: number } } }
     expect(analytics.dashboard.allTime.totalVolume).toBe(34_000)
   })
 

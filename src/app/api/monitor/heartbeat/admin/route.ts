@@ -10,12 +10,16 @@ import { kv } from '@/lib/kv'
 import { getAllStatuses } from '@/lib/source-state-machine'
 import { isInGracePeriodAsync } from '@/lib/grace-period'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { limitAdminClient } from '@/lib/route-limits'
 
 export const dynamic = 'force-dynamic'
 
 const HEARTBEAT_STALE_SECONDS = 180
 
 export async function GET(req: NextRequest) {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   // [goal 143 §3 / A110 P-4] An unset MONITOR_CRON_SECRET answers exactly as a wrong token (it was a 503 "not
   // configured", logged on every request); configuredSecret logs it once per process.
   if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_CRON_SECRET'))) {

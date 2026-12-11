@@ -23,6 +23,7 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
 import { withOrdersReadCacheControl } from '../../read-cache'
+import { limitClient } from '@/lib/route-limits'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
@@ -39,6 +40,9 @@ export async function GET(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before any database read (the 429 carries the read's Cache-Control too).
+  const limited = await limitClient(req, 'order-executions')
+  if (limited) return withOrdersReadCacheControl(limited)
   return withOrdersReadCacheControl(await readExecutions(req, ctx))
 }
 

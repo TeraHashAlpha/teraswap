@@ -29,7 +29,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { fetchMetaQuote, type NormalizedQuote } from '@/lib/api'
 import { getMetaQuoteCached } from '@/lib/meta-quote-cache'
-import { verifyApiKey } from '@/lib/api-auth'
+import { verifyApiKeyLimited } from '@/lib/route-limits'
 import { isSystemHalted } from '@/lib/circuit-breaker'
 import { isValidAddress } from '@/lib/validation'
 import { safeBigInt } from '@/lib/utils'
@@ -98,7 +98,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   //    we forward verbatim into the NextResponse; X-RateLimit-* headers
   //    surface back to the client whether the call succeeded or got
   //    rate-limited.
-  const auth = await verifyApiKey(req)
+  // [goal 144 §1 / A85 SEC-6, owner 2026-12-09] Before the key lookup: a client whose failed lookups are spent gets 429
+  //    without a database read; a lookup that fails is charged (route-limits.ts verifyApiKeyLimited). A valid key never is.
+  const auth = await verifyApiKeyLimited(req)
   if (!auth.ok) {
     return jsonError(auth.status, auth.error, auth.rateLimitHeaders)
   }

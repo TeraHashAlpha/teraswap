@@ -45,3 +45,16 @@ export function errorDetailForLog(err: unknown, max = 300): string {
   } else text = String(err ?? '')
   return forLog(sanitizeUpstreamError(text), max)
 }
+
+/**
+ * [goal 144c §2 / A120b R2-1] An error for a SERVER LOG line when its MESSAGE is data: its name and, when it has one, its HTTP
+ * status. For every error of the KV client: @upstash/redis ends the message of an HTTP error with the whole request body
+ * (`…, command was: [["zadd","ratelimit:history:…"]]`), and sends the commands of one tick together, so the message holds the
+ * keys of this request and may hold another's. {@link errorDetailForLog} does not fit there: it takes credentials out of a text,
+ * and a key is not one.
+ */
+export function errorNameForLog(err: unknown): string {
+  if (!(err instanceof Error)) return 'not an Error'
+  const { status } = err as { status?: unknown }
+  return `${forLog(err.name, 80)}${typeof status === 'number' ? ` (HTTP ${status})` : ''}`
+}

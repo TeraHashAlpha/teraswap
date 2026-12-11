@@ -16,6 +16,7 @@
 import { NextResponse } from 'next/server'
 import { kv } from '@/lib/kv'
 import { getAllStatuses } from '@/lib/source-state-machine'
+import { limitClient } from '@/lib/route-limits'
 
 export const dynamic = 'force-dynamic'
 
@@ -51,7 +52,10 @@ function calcP95(history: number[]): number {
 
 // ── Route handler ──────────────────────────────────────
 
-export async function GET(): Promise<NextResponse<StatusResponse | { error: string; healthy: false }>> {
+export async function GET(req: Request): Promise<NextResponse<StatusResponse | { error: string; healthy: false }>> {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before the KV reads.
+  const limited = await limitClient(req, 'monitor-status')
+  if (limited) return limited as NextResponse<{ error: string; healthy: false }>
   try {
     const [statuses, lastTickIso] = await Promise.all([
       getAllStatuses(),
