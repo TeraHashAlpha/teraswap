@@ -165,19 +165,27 @@ swap-side terminal map. Run `scripts/agent-verify.sh --codeql --keeper`.
 
 **c. Draft PR + Auditor (0C/0H), then queue, execute and verify FROM THE BRANCH, THEN merge (A119 S-2, goal 160b).** In this order:
 1. the Auditor's 0C/0H on the Draft PR;
-2. §1 `plan.ts` immediately before the queue, run on the PR's branch (its config holds the batch rows, main's does not): STOP on any `BLOCKED`;
+2. §1 `plan.ts` immediately before the queue, run on the PR's branch (its config holds the batch rows, main's does not): STOP on any `BLOCKED`.
+   SAVE its output outside the repo, where it survives the delay and the grace window (the table is the `.txt`; `CHAIN` is `base` or
+   `arbitrum`, `LABEL` the batch):
+   `node --no-warnings scripts/dca-feeds/plan.ts --chain CHAIN > "$HOME/dca-plan-LABEL-queue.json" 2> "$HOME/dca-plan-LABEL-queue.txt"`;
 3. §2 queue, with the calldata of that run;
 4. §3 wait the delay;
 5. `plan.ts` again immediately before the execute, on the branch: STOP on any `BLOCKED` (do not execute; cancel the queued action, §8, or let
-   it expire, and report);
+   it expire, and report). COMPARE the `aggregator()` and `owner()` columns of every line with the table saved at step 2, before you execute;
 6. §4 execute;
 7. §5 `verify.ts` on the branch: `PASS` for every batch row;
 8. THEN merge (it deploys), and redeploy the keeper (owner terminal);
 9. §6 product check.
 
 Why `plan.ts` twice (A119b R2-3): the batch run reads the feed proxy once, and whoever owns the proxy can re-point it or hand it over at any
-moment of the 48 h that follow. Each run re-reads the chain and prints `aggregator()` and `owner()` of every row's feed proxy on both RPCs. An
-aggregator that is not the one printed at the queue, under an owner that is a contract, is not `BLOCKED`: it is printed so that you see it.
+moment of the 48 h that follow. Each run re-reads the chain and, on both RPCs, prints `aggregator()` and `owner()` of every row's feed proxy
+IN ITS SCOPE, which is not every row of the config, and judges them. Its scope is the chain's enabled phase-1 rows and enabled monthly-batch
+rows. It does not show or judge the phase-0 control row (Base `WETH`) or any disabled row; `verify.ts` (§5) judges every enabled row, `WETH`
+included. A new aggregator, or a new owner that is also a contract, is not `BLOCKED`: only your comparison with the saved table shows it.
+
+Batch `2026-12`: the Auditor read VVV's `aggregator()` on 2026-12-11 as `0xe18a8d430d611e79d978cf7396fDa01018b1102b`.
+Compare the execute run's VVV line with it, as well as with any table saved at the queue.
 
 Why: the §7 mirror (`chainlink-feeds.ts`) and the keeper mirror (`price-sources.js`) take effect at the merge's deploy, not at the execute.
 Merged first, they are live for the 172 800 s delay at least, and up to the 7-day grace, while the executor does not know the tokens: from
