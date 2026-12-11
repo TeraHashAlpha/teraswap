@@ -9,7 +9,7 @@
 //      ones, the leg rows, the in-flight list, coordinateBasket for each active basket under CALL_TIME_LIMITS_MS, and
 //      the picks of THIS cycle (only those may become ready and execute: B.1 and B.2)
 
-import { CALL_TIME_LIMITS_MS, basketTimeline, coordinateBasket, isStoppedLeg } from "./basket-coordinator.js"
+import { CALL_TIME_LIMITS_MS, COORDINATOR_REASONS, REFERENCE_TICK, basketTimeline, coordinateBasket, isStoppedLeg } from "./basket-coordinator.js"
 import { BasketDbError, errorName, failureOf, failureText, withTimeLimit } from "./basket-db.js"
 
 /** While the tables are missing, the one line is logged at boot and then once an hour (details C.3). */
@@ -165,6 +165,24 @@ export const BASKET_READ_EVERY_MS = 60_000
  * each held the scan for the reads' sum (A118b). Never a failed read by itself.
  */
 export const BASKET_STEP_DEADLINE_MS = 15_000
+/**
+ * [goal 162 D, audit A118c R3-1] The step hitting that deadline for this long (the keeper's clock, from the first such
+ * cycle to the latest, whatever their number) with no due basket decided: one alert (`basket-step-slow`, once per run),
+ * and basket_capable is no longer refreshed (basket-capability.js). Basket reads that answer, slowly, are good reads:
+ * without this rule nothing said that no basket was being decided.
+ */
+export const BASKET_STEP_SLOW_MS = 5 * 60_000
+/**
+ * [goal 162 D] The outcomes that leave a DUE basket due: the step ended before it, or a call of it failed or took too
+ * long. Any other refusal is about the basket's own rows (or a transaction in flight): no speed decides it.
+ */
+const STILL_DUE = new Set([
+  WIRING_REASONS.STEP_DEADLINE,
+  WIRING_REASONS.DB_TROUBLE,
+  COORDINATOR_REASONS.PRICE_ERROR,
+  COORDINATOR_REASONS.JOURNAL_UNREADABLE,
+  COORDINATOR_REASONS.JOURNAL_WRITE_FAILED,
+])
 
 /** What an await of the step throws when the step's deadline came first (never seen outside run()). */
 const STEP_DEADLINE = Symbol("basket step deadline")
@@ -226,6 +244,11 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
   // and the time the run of failed reads began (null: the most recent read answered).
   let lastRead = null
   let failingSince = null
+  // [goal 162 D] The run of steps at their deadline with no due basket decided: its first and its latest cycle (ms, null:
+  // no run), and whether it was alerted.
+  let slowSince = null
+  let slowLast = null
+  let slowAlerted = false
   // D.2 / D.3, kept in memory for this process (bounded by the active baskets of the chain: pruned on every good read)
   const blocked = new Map() // basketId -> { reason, since (ms), lastTick, streak, alerted }
   const announced = new Set() // baskets this process has looked at for the "new basket" alert
@@ -289,6 +312,49 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     return out
   }
 
+  const stepSlow = () => slowSince !== null && slowLast - slowSince >= BASKET_STEP_SLOW_MS
+
+  /**
+   * [goal 162 D] Is a decision due for this basket now: its current tick (before the first one, its reference) can still
+   * be decided and the journal read this cycle has no row for it. A journal that was not read cannot rule it out: due.
+   */
+  function isDue(basket, journals) {
+    let timeline
+    try {
+      timeline = basketTimeline(basket)
+    } catch {
+      return false // refused whatever the speed (basket_unreadable)
+    }
+    const now = clock()
+    const tick = timeline.tickAt(now)
+    const open = tick === null ? timeline.referenceDeadline !== null && now < timeline.referenceDeadline : tick <= timeline.lastTick && now < timeline.decisionDeadline(tick)
+    return open && !(journals?.get(basket.id) ?? []).some((row) => row.tick === (tick ?? REFERENCE_TICK))
+  }
+
+  /**
+   * [goal 162 D, audit A118c R3-1] The end of a step whose baskets were read, or that reached its deadline before that
+   * (`seen.active` null: what is due is not known, so it counts). A cycle that decided a due basket, or had none due,
+   * ends the run of slow steps; one at its deadline with a due basket and none decided starts or extends it, by the
+   * clock; any other (a due basket not decided for another reason, inside the deadline) leaves it as it is.
+   */
+  function noteStep(out, seen, nowMs) {
+    const reasonOf = new Map(out.outcomes.map((o) => [o.basketId, o.reason]))
+    const due = seen.active === null || seen.active.some((b) => STILL_DUE.has(reasonOf.get(b.id)) && isDue(b, seen.journals))
+    if (out.stats.decided > 0 || !due) {
+      if (stepSlow()) log(`  baskets: the basket step is no longer slow on chain ${chainId} (it had hit its ${deadlineMs / 1000} s deadline for ${Math.floor((slowLast - slowSince) / 60_000)} minute(s) with no due basket decided)`)
+      slowSince = null
+      slowLast = null
+      slowAlerted = false
+      return
+    }
+    if (out.stats.deadline !== 1) return
+    slowSince ??= nowMs
+    slowLast = nowMs
+    if (slowAlerted || !stepSlow()) return
+    slowAlerted = true
+    out.events.push({ kind: "basket-step-slow", forMs: slowLast - slowSince })
+  }
+
   /**
    * @param {object} c
    * @param {number} c.nowMs            the keeper's clock (the read window of recent baskets)
@@ -308,7 +374,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     const out = answer()
     // [goal 158c §2, A118b R2-3] ONE deadline for the whole step, from here: every await below races it
     const step = startDeadline(deadlineMs)
-    const seen = { active: null }
+    const seen = { active: null, journals: null }
     try {
       return await decide(c, out, step, seen)
     } catch (err) {
@@ -337,6 +403,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       out.stats.blocked += waiting
       track(seen.active, out, nowMs)
     }
+    noteStep(out, seen, nowMs)
     log(
       `  baskets: the basket step reached its ${deadlineMs / 1000} s deadline -- ${waiting === null ? "no basket read answered before it" : `${waiting} basket(s) wait for the next cycle`}; the decisions stored stand; the scan starts`,
     )
@@ -348,7 +415,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     return out
   }
 
-  /** The step's work (run() holds its deadline): `seen.active` is set once the baskets are read. */
+  /** The step's work (run() holds its deadline): `seen.active` and `seen.journals` are set once they are read. */
   async function decide({ nowMs, executingIds, reconcileIds, bootHeldIds, batchIds = [], priceResolverFor, canDecide, chainListed = true }, out, step, seen) {
     // [goal 158b §2] Every failed basket or journal read of this cycle: counted (basket_read_errors), logged with its
     // kind and HTTP status only; a column error moves the tables to `drift`; the cycle's run of failures is settled.
@@ -404,6 +471,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     out.stats.fresh = true
     if (active.length === 0) {
       out.readOk = true
+      noteStep(out, seen, nowMs)
       return settle(out, null, nowMs)
     }
     if (canDecide !== true || chainListed !== true) {
@@ -422,6 +490,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     let legRows
     try {
       journals = await step.race(db.readJournals(active.map((b) => b.id)))
+      seen.journals = journals
       legRows = await step.race(db.readLegRows(active.flatMap((b) => LEGS.map((i) => legHashOf(b, i)))))
     } catch (err) {
       if (err === STEP_DEADLINE) throw err
@@ -549,6 +618,7 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
       if (late) throw STEP_DEADLINE
     }
     track(active, out, nowMs)
+    noteStep(out, seen, nowMs)
     return settle(out, null, nowMs)
   }
 
@@ -732,6 +802,10 @@ export function createBasketStep({ db, tables, chainId, clock, log, orderHashOf,
     /** [goal 158c §1] When the run of failed basket reads began (ms), or null: the most recent read answered. */
     get failingSince() {
       return failingSince
+    },
+    /** [goal 162 D] Has the step hit its deadline for BASKET_STEP_SLOW_MS with no due basket decided (the run is not over). */
+    get stepSlow() {
+      return stepSlow()
     },
     /** [goal 158c §1] Is a basket read due: none yet, or the last one asked at least `everyMs` before `nowMs`. */
     readDue(nowMs, everyMs = BASKET_READ_EVERY_MS) {

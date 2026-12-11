@@ -10,7 +10,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, BASKET_READ_TIMEOUT_MS, LEG_HASHES_PER_REQUEST } from "./basket-db.js"
-import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
+import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, BASKET_STEP_SLOW_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
 import { BASKET_CHAINS_DEFAULT, CAPABLE_EVIDENCE_MS, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
 import { OPS_ALERT_NEVER_SUPPRESSED } from "./alert.js"
 import { STOPPED_LEG_STATUSES } from "./basket-coordinator.js"
@@ -59,8 +59,8 @@ test("the example `scan` line has the shape formatScanLine writes with the table
 test("every basket alert kind the keeper sends has a row in § 11, and the new-basket message is named", () => {
   const kinds = [...new Set([...EXECUTOR.matchAll(/alertOps\(\{ kind: "(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
   // [goal 158b §2] CHANGED EXPECTATION: ONE MORE KIND, `basket-read-failing`
-  // [goal 162 C] CHANGED EXPECTATION: ONE MORE KIND, `basket-leg-stopped`
-  assert.deepEqual(kinds, ["basket-blocked", "basket-leg-stopped", "basket-leg-without-pick", "basket-read-failing"])
+  // [goal 162 C, D] CHANGED EXPECTATION: TWO MORE KINDS, `basket-leg-stopped` AND `basket-step-slow`
+  assert.deepEqual(kinds, ["basket-blocked", "basket-leg-stopped", "basket-leg-without-pick", "basket-read-failing", "basket-step-slow"])
   for (const kind of kinds) assert.ok(section11().includes(`| \`${kind}\` |`), `§ 11 has no row for the alert ${kind}`)
   assert.ok(section11().includes(`refused in ${BLOCKED_TICKS_TO_ALERT} ticks in a row`))
   const alertSrc = readFileSync(new URL("./alert.js", import.meta.url), "utf-8")
@@ -119,6 +119,17 @@ test("[162 C] the stopped leg: § 11 names the three statuses, what still blocks
   assert.ok(EXECUTOR.includes('has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on.'))
   assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes("basket-leg-stopped") && s.includes("once per basket and process, never held back"))
   assert.ok(s.includes("`executed` with chunks left"), "what still refuses the basket")
+})
+
+// [goal 162 D, audit A118c R3-1] The slow step, as § 11 says it.
+test("[162 D] the slow step: § 11 has the rule's two numbers, its line, what the capability does, and the alert the keeper sends", () => {
+  const s = section11()
+  assert.deepEqual([BASKET_STEP_SLOW_MS, BASKET_STEP_DEADLINE_MS], [5 * 60_000, 15_000])
+  assert.ok(s.includes("the basket step has hit its 15 s deadline for 5 minutes, by the clock"))
+  assert.ok(s.includes("The basket step at its 15 s deadline for 5 minutes by the clock with no due basket decided (alert `basket-step-slow`)"))
+  assert.ok(s.includes("baskets: the basket step is no longer slow on chain N (it had hit its 15 s deadline for K minute(s) with no due basket decided)"))
+  assert.ok(WIRING.includes("baskets: the basket step is no longer slow on chain ${chainId} (it had hit its ${deadlineMs / 1000} s deadline for "))
+  assert.ok(EXECUTOR.includes("has hit its ${BASKET_STEP_DEADLINE_MS / 1000} s deadline for ${Math.floor(e.forMs / 60_000)} minute(s) with no due basket decided."))
 })
 
 // [goal 158b §2, audit A118 S-3] A failed basket read is visible: the lines the keeper writes for it, the drift state, the
