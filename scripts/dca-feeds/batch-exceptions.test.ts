@@ -174,6 +174,9 @@ describe('R2-1: the feed proxy\'s owner() must be a contract on both RPCs', () =
     expect(refusal(input(x => { proxyReadings(x, VVV_FEED(x))[1].aggregator = XRP_STD(x) }), 'VVV')).toBe(disagree)
     expect(refusal(input(x => { proxyReadings(x, VVV_FEED(x)).pop() }), 'VVV')).toBe('feed owner: 1 RPC reading(s) of owner() and aggregator() (need 2)')
     expect(refusal(input(x => { (x.live.proxies as Record<string, unknown[]>)[VVV_FEED(x).toLowerCase()][1] = { error: 'timeout' } }), 'VVV')).toBe('feed owner: RPC 2 read failed: timeout')
+    // One reading, and its owner has no code: both reasons, and the text names the one RPC that answered.
+    expect(refusal(input(x => { proxyReadings(x, VVV_FEED(x)).pop(); Object.assign(proxyReadings(x, VVV_FEED(x))[0], { ownerCodeSize: 0, ownerCodeHead: '0x' }) }), 'VVV'))
+      .toBe(`feed owner: 1 RPC reading(s) of owner() and aggregator() (need 2) | ${noCode(VVV_FEED(i), proxyReadings(i, VVV_FEED(i))[0].owner, 'RPC 1')}`)
     expect(refusal(input(x => { delete x.live.proxies }), 'VVV')).toBe('feed owner: 0 RPC reading(s) of owner() and aggregator() (need 2)')
     expect(refusal(input(x => proxyReadings(x, VVV_FEED(x)).forEach(r => { r.owner = r.owner.toLowerCase() })), 'VVV'))
       .toBe(`feed owner: owner() of ${VVV_FEED(i)} is not an EIP-55 address: ${proxyReadings(i, VVV_FEED(i))[0].owner.toLowerCase()}`)

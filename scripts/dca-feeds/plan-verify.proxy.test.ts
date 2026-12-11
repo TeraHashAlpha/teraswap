@@ -18,6 +18,8 @@ import { rowsFor, inPlanScope, type Row } from './lib'
 const ROOT = resolve(__dirname, '../..')
 const STUB = resolve(__dirname, 'plan-rpc-stub.mjs')
 const BASE = 8453
+/** One child process takes about 0.3 s alone; a test runs up to two, beside the whole suite. Vitest's default is 5 s per test. */
+const CHILD_BUDGET = { timeout: 60_000 }
 const derived = (what: string, feed: string) => getAddress(`0x${keccak256(toBytes(`plan-rpc-stub ${what} ${feed.toLowerCase()}`)).slice(26)}`)
 const ownerOf = (r: Row) => derived('owner', r.feed)
 const aggregatorOf = (r: Row) => derived('aggregator', r.feed)
@@ -60,7 +62,7 @@ describe('plan.ts: the batch as it is now, every older row already registered', 
   })
 })
 
-describe('plan.ts BLOCKS a row on its feed proxy: no calldata, exit 1', () => {
+describe('plan.ts BLOCKS a row on its feed proxy: no calldata, exit 1', CHILD_BUDGET, () => {
   const blocked = (symbol: string, ...options: string[]) => {
     const r = run('plan.ts', '--unregistered=VVV', ...options)
     expect(r.code).toBe(1)
@@ -101,7 +103,7 @@ describe('plan.ts BLOCKS a row on its feed proxy: no calldata, exit 1', () => {
   })
 })
 
-describe('verify.ts: the same readings after the execute', () => {
+describe('verify.ts: the same readings after the execute', CHILD_BUDGET, () => {
   const covered = [row('WETH'), ...inScope] // the phase-0 control too
 
   it('every row registered: PASS, with aggregator() and owner() beside each row; exit 0', () => {

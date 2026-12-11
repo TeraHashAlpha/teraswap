@@ -511,7 +511,7 @@ export function feedProxyProblems(feed: string, readings: ReadonlyArray<ProxyRea
   if (!isChecksummed(first.aggregator)) reasons.push(`${p}aggregator() of ${feed} is not an EIP-55 address: ${String(first.aggregator)}`)
   if (!isChecksummed(first.owner)) reasons.push(`${p}owner() of ${feed} is not an EIP-55 address: ${String(first.owner)}`)
   // One line per owner that is not a contract, naming it and the RPCs that say so.
-  const at = (bad: typeof good) => (bad.length === list.length ? 'both RPCs' : bad.map(r => `RPC ${r.rpc}`).join(', '))
+  const at = (bad: typeof good) => (bad.length === list.length && list.length >= MIN_RPC_READINGS ? 'both RPCs' : bad.map(r => `RPC ${r.rpc}`).join(', '))
   const bare = good.filter(r => !(r.ownerCodeSize > 0))
   const delegated = good.filter(r => r.ownerCodeSize > 0 && lc(r.ownerCodeHead) === DELEGATION_CODE_HEAD)
   if (bare.length) reasons.push(`${p}owner() of ${feed} is ${bare[0].owner}, which has no code (${at(bare)}): ${why}`)
