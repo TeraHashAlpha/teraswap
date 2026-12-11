@@ -142,6 +142,28 @@ describe('[H-01] in-memory fallback on KV failure', () => {
     expect(warnSpy.mock.calls.some((c: unknown[]) => /BLOCKED/.test(String(c[0])))).toBe(true)
   })
 
+  // [goal 144c §2 / A120b R2-1] The real client's error text ends in the whole command, so in the key.
+  it('no line holds the error\'s message or the key: only the error\'s name and the bucket\'s', async () => {
+    const hash = 'c1'.repeat(32)
+    const err = Object.assign(new Error(`ERR max requests limit exceeded, command was: [["zadd","ratelimit:api:${hash}:min",1,"m"]]`), { name: 'UpstashError' })
+    mockPipelineExec.mockRejectedValue(err)
+    for (let i = 0; i < 3; i++) await checkRateLimit(`api:${hash}:min`, 4, 60_000)
+
+    expect(errorSpy.mock.calls.map((c: unknown[]) => c.join(' '))).toEqual(['[RATE-LIMIT] KV UNAVAILABLE — switched to in-memory fallback. Rate limits reduced to 50%. error=UpstashError'])
+    expect(warnSpy.mock.calls.map((c: unknown[]) => c.join(' '))).toEqual([
+      '[RATE-LIMIT] KV unavailable, using in-memory fallback for api: 1/2',
+      '[RATE-LIMIT] KV unavailable, using in-memory fallback for api: 2/2',
+      '[RATE-LIMIT] KV unavailable, in-memory fallback BLOCKED request for api',
+    ])
+  })
+
+  it('a key with no name in front of it is not printed', async () => {
+    mockPipelineExec.mockRejectedValue(new Error('KV down'))
+    await checkRateLimit('c1'.repeat(32), 4, 60_000)
+    await checkRateLimit(`:${'c1'.repeat(32)}`, 4, 60_000)
+    expect(warnSpy.mock.calls.map((c: unknown[]) => c.join(' '))).toEqual(Array(2).fill('[RATE-LIMIT] KV unavailable, using in-memory fallback for an unnamed bucket: 1/2'))
+  })
+
   it('resets kvFailureAlerted flag when KV recovers', async () => {
     // First call: KV fails
     mockPipelineExec.mockRejectedValueOnce(new Error('KV down'))

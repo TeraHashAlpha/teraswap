@@ -397,7 +397,7 @@ Spec: `goals/144c-details.md` (binding).
 
 ## Checklist (round 3)
 - [x] R2-1, R2-2: the per-wallet level's key holds the wallet's keyed one-way hash, never the wallet
-- [ ] R2-1: no limiter log line prints an error's message or a key
+- [x] R2-1: no limiter log line prints an error's message or a key
 - [ ] R2-3: the client's slot is given back when the wallet's level refuses
 - [ ] R2-5: a 503 or a throw never marks a key known-valid (the missing test)
 - [ ] GitHub's CodeQL check: origin/main's header read and hash inside `verifyApiKey`, `presentedKeyHash` gone
@@ -411,3 +411,22 @@ Spec: `goals/144c-details.md` (binding).
 - **Midnight UTC (accepted):** the tag changes with the salt, as the client's token already did, so every allowance starts again at 00:00 UTC.
   On export someone can download 5 times just before midnight and 5 just after: at most one extra hour's window a day, for the address (25) as
   for the wallet (5). The client's token alone already did this in round 2. Pinned by "the salt changes at midnight UTC, and so does the tag".
+
+## Feedback: R2-1, the log lines
+- The KV UNAVAILABLE line now ends `error=<name>`, plus `(HTTP <status>)` when the error has one. `@upstash/redis` 1.41.0 puts no status on its
+  errors, so production will read `error=UpstashError`: an operator sees that Upstash refused, not why. The reason (quota, auth) is in the
+  Upstash console.
+- The two fallback lines name the bucket (`history`, `api`, `quote`) and print nothing else of the key. This closes the older line that
+  printed an API key's full hash with Redis down.
+- **A third changed expectation, beyond the two the details name:** `client-ip-key.routes.test.ts` expected the fallback line to hold
+  `token-logo:<client's hash>`. The details say "never a key", so it now expects the name and asserts the hash is absent. In capitals there.
+- The helper is `errorNameForLog` in `sanitize-error.ts`. It is not a second redactor: `errorDetailForLog` keeps the message and takes
+  credentials out of it, and a limiter key is not a credential, so it would pass through; here the message is not read at all.
+- **Two lines outside the limiter, needed for 0:** `analytics/personal` printed the whole error of its cache read and write (the wallet, from its
+  cache key), and the circuit breaker's halt check on /api/v1 printed the message. The client sends the commands of one tick in one
+  request, so that message can hold another request's `apikey-ok:<hash>`. Both print the name now.
+- **Not changed, same root:** about 50 log lines in other modules (source state machine, quorum check, on-chain monitor, monitoring loop, telegram
+  webhook) print a KV error's message. Off these routes, but through the same batching one can carry a limiter key of a request in the same
+  tick. One place would fix all of them: `src/lib/kv.ts`, by rewording the client's errors. A decision for the Architect.
+- `analytics:personal:<wallet>`, that route's five-minute cache entry, still names the wallet in Redis. It is a cache key, not a limiter's, and holds no
+  client token; older than this branch.

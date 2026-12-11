@@ -27,6 +27,7 @@ import {
 import { isValidAddress } from '@/lib/validation'
 import { limitClientAndWallet } from '@/lib/route-limits'
 import { kv } from '@/lib/kv'
+import { errorNameForLog } from '@/lib/sanitize-error'
 import { swapsPublicVerifiedOnly } from '@/lib/swap-log/public-filter'
 
 export const dynamic = 'force-dynamic'
@@ -92,14 +93,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       })
     }
   } catch (err) {
-    console.warn('[analytics/personal] cache read failed:', err)
+    // [goal 144c §2] The name only: the KV client's error text ends in the command, so in this key, which holds the wallet.
+    console.warn('[analytics/personal] cache read failed:', errorNameForLog(err))
   }
 
   const analytics = await fetchPersonalAnalytics(walletLc)
 
   // Cache write — best-effort. Stale-on-write semantics are fine here.
   kv.set(key, analytics, { ex: CACHE_TTL_SECONDS }).catch((err) => {
-    console.warn('[analytics/personal] cache write failed:', err)
+    console.warn('[analytics/personal] cache write failed:', errorNameForLog(err))
   })
 
   return NextResponse.json(analytics, {

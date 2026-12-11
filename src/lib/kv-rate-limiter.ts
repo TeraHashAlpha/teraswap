@@ -23,6 +23,7 @@
 
 import { kv } from '@/lib/kv'
 import { forLog } from '@/lib/log-sanitize'
+import { errorNameForLog } from '@/lib/sanitize-error'
 
 export const SWAP_RATE_LIMIT = { limit: 20, windowMs: 60_000 }
 export const QUOTE_RATE_LIMIT = { limit: 30, windowMs: 60_000 }
@@ -128,6 +129,15 @@ function cleanupFallbackMap(windowMs: number): void {
 }
 
 /**
+ * [goal 144c §2 / A120b R2-1] What a log line says of a bucket: its name, the text of the code before the first `:` (`history`,
+ * `api`). Never the rest of the key, which tells one client, wallet or API key from another.
+ */
+function bucketName(key: string): string {
+  const end = key.indexOf(':')
+  return end > 0 ? forLog(key.slice(0, end)) : 'an unnamed bucket'
+}
+
+/**
  * In-memory fallback rate limiter — invoked from the KV catch block.
  * Enforces ceil(limit / 2) per (key, window) using process-local state.
  */
@@ -157,7 +167,7 @@ function fallbackRateLimit(
     cleanupFallbackMap(windowMs)
   }
 
-  const bucket = forLog(key)
+  const bucket = bucketName(key)
   if (entry.count > fallbackLimit) {
     console.warn(`[RATE-LIMIT] KV unavailable, in-memory fallback BLOCKED request for ${bucket}`)
     return { allowed: false, remaining: 0, resetAt: entry.windowStart + windowMs }
@@ -245,12 +255,10 @@ export async function checkRateLimit(
       resetAt: now + windowMs,
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-
-    // First failure per outage: log at error level so alerting picks it up
+    // First failure per outage: log at error level so alerting picks it up. The error's name only: its message holds the key.
     if (!kvFailureAlerted) {
       console.error(
-        `[RATE-LIMIT] KV UNAVAILABLE — switched to in-memory fallback. Rate limits reduced to 50%. error=${message}`,
+        `[RATE-LIMIT] KV UNAVAILABLE — switched to in-memory fallback. Rate limits reduced to 50%. error=${errorNameForLog(err)}`,
       )
       kvFailureAlerted = true
     }

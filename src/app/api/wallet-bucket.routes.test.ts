@@ -122,10 +122,10 @@ describe('two people behind one address do not share one allowance (A120 S-3)', 
       pipeline.mockRestore()
     }
     const lines = printed.flatMap((spy) => spy.mock.calls.map((args) => args.join(' ')))
-    // CHANGED EXPECTATION (goal 144c §1 / A120b R2-1): THE KEY HOLDS THE WALLET'S KEYED HASH, SO THE LINE HAS NO WALLET TO HIDE. IT
-    // WAS `:<wallet>`, WRITTEN OVER THE ADDRESS THE KEY USED TO HOLD.
-    for (const { name } of ROUTES) expect(lines.filter((l) => new RegExp(`${name}:[0-9a-f]{32}:[0-9a-f]{32}`).test(l)).length, name).toBeGreaterThan(0)
-    expect(lines.filter((l) => /[0-9a-f]{40}/i.test(l))).toEqual([])
+    // CHANGED EXPECTATION (goal 144c §1, §2 / A120b R2-1): THE LINE NAMES THE ROUTE'S BUCKET AND NOTHING ELSE OF THE KEY, WHICH NOW
+    // HOLDS THE WALLET'S KEYED HASH. IT WAS `<route>:<client token>:<wallet>`, THAT LAST WORD WRITTEN OVER THE ADDRESS.
+    for (const { name } of ROUTES) expect(lines.filter((l) => l.includes(`in-memory fallback for ${name}: `)).length, name).toBeGreaterThan(0)
+    expect(lines.filter((l) => /[0-9a-f]{32}/i.test(l))).toEqual([])
   })
 
   it('/api/history: one wallet is one bucket however it is written (no 0x, capitals)', async () => {
