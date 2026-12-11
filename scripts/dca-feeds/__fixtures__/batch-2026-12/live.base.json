@@ -18,5 +18,21 @@
   },
   "tokenDecimals": {
     "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf": 18
+  },
+  "proxies": {
+    "0xaabc55ca55d70b034e4daa2551a224239890282f": [
+      {
+        "aggregator": "0xe18a8d430d611e79d978cf7396fDa01018b1102b",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0xe18a8d430d611e79d978cf7396fDa01018b1102b",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ]
   }
 }

@@ -20,6 +20,8 @@
  *                      SVR secondary proxy. Refused unless, read live on two RPCs, the aggregator behind that proxy is also the one
  *                      behind the entry's SVR proxy, holds the SVR proxy exactly once as an immutable address and the row's proxy
  *                      never (`svrAggregatorProblems`). It replaces round 1's `ensSecondaryProxy` (the SVR read path), which is gone.
+ * NO EXCEPTION LIFTS THE OWNER RULE (goal 160c, owner decision 2026-12-10, A119b R2-1): whoever owns a feed proxy can re-point it at
+ * once, so for every row, on two RPCs that must agree, `owner()` of the feed proxy must be a contract (`feedProxyProblems`).
  * An exception must name the row's token and must be used by a row (no dead exceptions). Without one, every rule is as strict as
  * before. For EVERY symbol, exception or not, the feed is never an address the directory lists as an entry's `secondaryProxyAddress`
  * (an SVR proxy). A79 S-2: every row the tool touches must be the directory feed of its own asset (or of its `feedAsset`). A79 S-3:
@@ -70,10 +72,22 @@ export interface LiveReadings {
   feeds: Record<string, Array<FeedReading | ReadFailure>>
   /** Keyed by lowercased token address: the token's own decimals(). */
   tokenDecimals: Record<string, number | ReadFailure>
+  /** [goal 160c] Who owns each feed proxy and what it points to, keyed by the lowercased feed: one reading per RPC, in RPC order. */
+  proxies?: Record<string, Array<ProxyReading | ReadFailure>>
   /** [goal 160b] standardProxyOfSvrEntry: keyed by the lowercased row feed, one reading per RPC, in RPC order. */
   aggregators?: Record<string, Array<AggregatorReading | ReadFailure>>
   /** [goal 160b] The runtime code (eth_getCode) of each aggregator read, keyed by its keccak256; each reading names the hash it got. */
   codes?: Record<string, string>
+}
+/** [goal 160c, A119b R2-1] What ONE RPC answered for a feed PROXY: where it points and who can re-point it. */
+export interface ProxyReading {
+  /** `aggregator()` of the feed proxy. */
+  aggregator: string
+  /** `owner()` of the feed proxy. */
+  owner: string
+  /** eth_getCode of the owner: its size in bytes (0 = no code) and its first three bytes ('0x' when there is none). */
+  ownerCodeSize: number
+  ownerCodeHead: string
 }
 /** What ONE RPC answered for the aggregator behind a Standard proxy (standardProxyOfSvrEntry). */
 export interface AggregatorReading {
@@ -471,6 +485,40 @@ function svrAggregatorProblems(feed: string, svrProxy: string, live: LiveReading
   return reasons
 }
 
+/** The code of an externally owned account that delegates (EIP-7702) is this prefix and an address. No contract can start with 0xef (EIP-3541). */
+export const DELEGATION_CODE_HEAD = '0xef0100'
+
+/**
+ * [goal 160c, owner decision 2026-12-10, A119b R2-1] The owner of a Chainlink proxy can re-point it at once (`proposeAggregator`, then
+ * `confirmAggregator`, no delay), so one key behind a registered feed stands below the executor's 48 h timelock. For EVERY row the
+ * tool registers (batch.ts, its replay, candidates.ts) or re-reads (plan.ts, verify.ts): two RPCs answer and agree, and the owner is a
+ * contract on both. An address with no code is refused, and so is an EIP-7702 account, which has code but is still one key. There is
+ * no exception kind for this. An empty list = the row may stand.
+ */
+export function feedProxyProblems(feed: string, readings: ReadonlyArray<ProxyReading | ReadFailure> | undefined): string[] {
+  const p = 'feed owner: '
+  const why = 'the owner of a feed proxy can re-point it at once, so it must be a contract; no exception lifts this'
+  const reasons: string[] = []
+  const list = readings ?? []
+  if (list.length < MIN_RPC_READINGS) reasons.push(`${p}${list.length} RPC reading(s) of owner() and aggregator() (need ${MIN_RPC_READINGS})`)
+  list.forEach((r, i) => { if (isFailure(r)) reasons.push(`${p}RPC ${i + 1} read failed: ${r.error}`) })
+  const good = list.flatMap((r, i) => (isFailure(r) ? [] : [{ ...r, rpc: i + 1 }]))
+  const first = good[0]
+  if (!first) return reasons
+  if (good.some(r => r.aggregator !== first.aggregator || r.owner !== first.owner || r.ownerCodeSize !== first.ownerCodeSize || r.ownerCodeHead !== first.ownerCodeHead)) {
+    reasons.push(`${p}the RPCs disagree on aggregator(), owner() or the owner's code of ${feed}`)
+  }
+  if (!isChecksummed(first.aggregator)) reasons.push(`${p}aggregator() of ${feed} is not an EIP-55 address: ${String(first.aggregator)}`)
+  if (!isChecksummed(first.owner)) reasons.push(`${p}owner() of ${feed} is not an EIP-55 address: ${String(first.owner)}`)
+  // One line per owner that is not a contract, naming it and the RPCs that say so.
+  const at = (bad: typeof good) => (bad.length === list.length ? 'both RPCs' : bad.map(r => `RPC ${r.rpc}`).join(', '))
+  const bare = good.filter(r => !(r.ownerCodeSize > 0))
+  const delegated = good.filter(r => r.ownerCodeSize > 0 && lc(r.ownerCodeHead) === DELEGATION_CODE_HEAD)
+  if (bare.length) reasons.push(`${p}owner() of ${feed} is ${bare[0].owner}, which has no code (${at(bare)}): ${why}`)
+  if (delegated.length) reasons.push(`${p}owner() of ${feed} is ${delegated[0].owner}, an account with an EIP-7702 delegation and not a contract (${at(delegated)}): ${why}`)
+  return reasons
+}
+
 /** Step 2: the live checks plan.ts applies, on TWO RPCs that must agree, plus the stablecoin band and the underlyingFeed comparison. */
 export function liveProblems(c: Candidate, live: LiveReadings): string[] {
   const { reasons, first, answer } = readingProblems(c, live, '')
@@ -495,6 +543,7 @@ export function liveProblems(c: Candidate, live: LiveReadings): string[] {
       }
     }
   }
+  reasons.push(...feedProxyProblems(c.feed, live.proxies?.[lc(c.feed)]))
   if (c.svrProxy) reasons.push(...svrAggregatorProblems(c.feed, c.svrProxy, live))
   const dec = live.tokenDecimals[lc(c.token)]
   if (dec === undefined) reasons.push('token decimals() was not read')

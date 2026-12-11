@@ -39,6 +39,19 @@ describe('runbook §9.c: execute, verify, THEN merge (A119 S-2)', () => {
   })
 })
 
+// [goal 160c, owner decision 2026-12-10, A119b R2-1]
+describe('runbook §9.a: a feed proxy whose owner() has no code is refused, with no exception (A119b R2-1)', () => {
+  it('says the rule, why, and that the fixture records the owner readings', () => {
+    const a = step('a', 'b')
+    const para = a.slice(a.indexOf('**The owner of the feed proxy (owner decision 2026-12-10, A119b R2-1).**'))
+    expect(para.length).toBeLessThan(a.length)
+    expect(para).toMatch(/`owner\(\)` of the feed proxy must be a CONTRACT on BOTH RPCs/)
+    expect(para).toMatch(/No exception\s+lifts\s+this/)
+    expect(para).toContain('`proposeAggregator`')
+    expect(a).toContain('`readFeedProxy`')
+  })
+})
+
 describe('runbook §9: a directory that drops or renames a field an exception names (A119 S-4)', () => {
   it('names the refusal the tool gives, word for word, and says it fails closed and what the owner does', () => {
     // The tool's own text: the replayed cbXRP row against a directory that renamed the entry the exception names.

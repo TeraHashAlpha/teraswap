@@ -14,7 +14,7 @@ import config from '../../src/config/dca-feed-registrations.json' with { type: '
 // @ts-expect-error TS5097 - Node's native type stripping requires the .ts extension; tsc is noEmit here
 import { BATCH_RE, isReplayedRow, provenanceProblems, replayFixtures, rowExceptionProblems } from './batch-lib.ts'
 // type-only: erased before Node resolves it
-import type { BatchFixture, RegistrationConfig, RegistrationRow } from './batch-lib.ts'
+import type { BatchFixture, ProxyReading, ReadFailure, RegistrationConfig, RegistrationRow } from './batch-lib.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const FIXTURES_DIR = resolve(root, 'scripts/dca-feeds/__fixtures__')
@@ -35,7 +35,7 @@ const FEED_ABI = parseAbi([
   'function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)',
 ])
 const ERC20_ABI = parseAbi(['function decimals() view returns (uint8)'])
-const PROXY_ABI = parseAbi(['function aggregator() view returns (address)'])
+const PROXY_ABI = parseAbi(['function aggregator() view returns (address)', 'function owner() view returns (address)'])
 
 export const CHAINS: Record<string, { id: number; name: string; rpc: string[]; deploymentsLabel: string }> = {
   base: { id: 8453, name: 'Base', rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'], deploymentsLabel: 'Base (8453)' },
@@ -153,6 +153,21 @@ export async function readFeedReading(client: any, feed: string): Promise<{ desc
       client.readContract({ address: feed, abi: FEED_ABI, functionName: 'latestRoundData' }),
     ])
     return { description: String(description), decimals: Number(decimals), answer: (round[1] as bigint).toString(), updatedAt: Number(round[3]) }
+  } catch (e) {
+    return { error: (e as Error).message.split('\n')[0] }
+  }
+}
+
+/**
+ * [goal 160c, A119b R2-1] What ONE RPC answers for a feed proxy, uninterpreted (batch-lib.ts, `feedProxyProblems`, applies the rule):
+ * `aggregator()`, `owner()`, and the size and first bytes of the owner's code. Never throws.
+ */
+export async function readFeedProxy(client: any, feed: string): Promise<ProxyReading | ReadFailure> {
+  try {
+    const [aggregator, owner] = await Promise.all((['aggregator', 'owner'] as const).map(functionName =>
+      client.readContract({ address: feed, abi: PROXY_ABI, functionName })))
+    const code: string = (await client.getCode({ address: owner })) ?? '0x'
+    return { aggregator: String(aggregator), owner: String(owner), ownerCodeSize: (code.length - 2) / 2, ownerCodeHead: code.slice(0, 8) }
   } catch (e) {
     return { error: (e as Error).message.split('\n')[0] }
   }

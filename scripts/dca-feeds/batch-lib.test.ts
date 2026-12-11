@@ -5,7 +5,9 @@
  *   config.before.json   src/config/dca-feed-registrations.json at origin/main, before batch 1
  *   directory.base.json  26 entries of Chainlink's Base directory (only the fields batch-lib reads)
  *   catalog.base.json    13 tokens of src/config/generated/token-catalog.8453.json
- *   live.base.json       description() / decimals() / latestRoundData() of the eight feeds on two RPCs + token decimals()
+ *   live.base.json       description() / decimals() / latestRoundData() of the eight feeds on two RPCs + token decimals();
+ *                        [goal 160c] `proxies` (owner(), aggregator(), the owner's code size) added 2026-12-11 by archive reads on the
+ *                        same two RPCs at block 57046757, the block of the recording's own second
  * Every address in a test comes from a fixture; a refusal is provoked by mutating a copy of one.
  */
 import { describe, it, expect } from 'vitest'
@@ -13,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import {
   applyBatch, selectBatch, isPlainProxy, serializeConfig, MAX_STALENESS_RULE,
   type ApplyInput, type RegistrationConfig, type RegistrationRow, type DirectoryEntry, type CatalogToken,
-  type LiveReadings, type FeedReading,
+  type LiveReadings, type FeedReading, type ProxyReading,
 } from './batch-lib'
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
@@ -143,6 +145,22 @@ describe('applyBatch: batch 2026-11 on the recorded Base fixtures', () => {
     applyBatch(i)
     expect(serializeConfig(i.config), 'the input config is never mutated').toBe(snapshot)
     expect(snapshot).toBe(BEFORE_TEXT)
+  })
+})
+
+// [goal 160c, A119b R2-1] The rule holds for EVERY row the tool registers: an existing row that is switched on (MORPHO) and a created
+// one (AAVE), in a batch that has no exception at all. The single cases are in batch-exceptions.test.ts.
+describe('R2-1: a feed proxy whose owner() has no code is refused, whatever the row', () => {
+  const ownerless = (symbol: string) => (i: ApplyInput) => {
+    const c = selectBatch(i).find(s => s.symbol === symbol)?.candidate
+    if (!c) throw new Error(`${symbol} is not selectable in this fixture`)
+    for (const r of (i.live.proxies as Record<string, ProxyReading[]>)[c.feed.toLowerCase()]) Object.assign(r, { ownerCodeSize: 0, ownerCodeHead: '0x' })
+  }
+  it.each(['MORPHO', 'AAVE'])('%s', (symbol) => {
+    expect(refusal(input(), symbol)).toBe('') // positive control: as recorded, every feed of batch 2026-11 is owned by a contract
+    const { report } = applyBatch(input(ownerless(symbol)))
+    expect(report.filter(r => r.status === 'refused').map(r => r.symbol)).toEqual([symbol])
+    expect(refusal(input(ownerless(symbol)), symbol)).toMatch(/^feed owner: owner\(\) of 0x[0-9a-fA-F]{40} is 0x[0-9a-fA-F]{40}, which has no code \(both RPCs\): /)
   })
 })
 

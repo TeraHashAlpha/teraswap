@@ -84,6 +84,20 @@ describe('A79 S-3: each batch has exactly one recorded fixture, and its replay i
     expect(provenanceProblems(committed(), [...fixtures, orphan])).toContain('fixture batch-2026-09: no row of chain 8453 carries batch 2026-09')
   })
 
+  // [goal 160c, A119b R2-1] plan.ts / verify.ts accept a batch row only from a replay, and the replay applies the owner rule: a
+  // fixture recorded without the owner readings, or with an owner that has no code, produces no row.
+  it('a fixture with no owner readings, or with an owner that has no code, does not replay', () => {
+    const with2012 = (mutate: (f: BatchFixture) => void) => {
+      const f = structuredClone(fixtures.find(x => x.meta.batch === '2026-12')) as BatchFixture
+      mutate(f)
+      return provenanceProblems(committed(), [...fixtures.filter(x => x.meta.batch !== '2026-12'), f])
+    }
+    expect(with2012(() => {})).toEqual([])
+    expect(with2012(f => { delete f.live.proxies })[0]).toBe('fixture batch-2026-12: the replay refuses: VVV: feed owner: 0 RPC reading(s) of owner() and aggregator() (need 2)')
+    expect(with2012(f => { for (const r of Object.values(f.live.proxies ?? {}).flat()) Object.assign(r, { ownerCodeSize: 0, ownerCodeHead: '0x' }) })[0])
+      .toMatch(/^fixture batch-2026-12: the replay refuses: VVV: feed owner: owner\(\) of 0x[0-9a-fA-F]{40} is 0x[0-9a-fA-F]{40}, which has no code/)
+  })
+
   it('a fixture whose replay refuses (a recorded input edited) is refused', () => {
     const one = structuredClone(fixtures.find(f => f.meta.batch === '2026-11')) as BatchFixture
     one.directory = one.directory.filter(e => e.path !== 'link-usd')

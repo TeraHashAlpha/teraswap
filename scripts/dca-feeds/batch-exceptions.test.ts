@@ -14,8 +14,12 @@
  *     exceptions.json      cbXRP's two exceptions, underlyingFeed and standardProxyOfSvrEntry, as the owner wrote them in round 2
  *     live.base.json       the whole recording: VVV / USD, XRP / USD (Standard proxy) and CBXRP / USD on two RPCs, the tokens'
  *                          decimals(), and for cbXRP the aggregator behind its proxy and that aggregator's code
- * `input()` below joins the two: the batch's config plus cbXRP's exceptions, and the whole recording. Every address in a test comes
- * from a fixture; a refusal is provoked by mutating a copy of one.
+ * [goal 160c, A119b R2-1] `proxies` in each live.base.json (owner(), aggregator() and the owner's code size of each feed the tool would
+ * register) was added 2026-12-11 by archive reads at those same two blocks.
+ * `recorded()` below joins the two: the batch's config plus cbXRP's exceptions, and the whole recording. AS RECORDED cbXRP IS REFUSED
+ * (its feed's owner has no code). `input()` is that recording with the XRP proxy owned by the contract that owns VVV's feed, as it will
+ * read once Chainlink's multisig accepts it, so that the two exception kinds stay covered. Every address in a test comes from a
+ * fixture; a refusal is provoked by mutating a copy of one.
  *
  * The rule under test: an exception exists only as a named entry of the config's `exceptions` list, applies to ONE symbol on ONE
  * chain, must name the row's token, must be used by a row, and without it every rule is exactly as strict as before. No symbol's
@@ -25,9 +29,9 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { keccak256 } from 'viem'
 import {
-  applyBatch, exceptionListProblems, rowExceptionProblems, pushWordCount,
+  applyBatch, exceptionListProblems, rowExceptionProblems, pushWordCount, EXCEPTION_KINDS,
   type ApplyInput, type RegistrationConfig, type RegistrationRow, type DirectoryEntry, type CatalogToken,
-  type LiveReadings, type FeedReading, type FeedException, type AggregatorReading,
+  type LiveReadings, type FeedReading, type FeedException, type AggregatorReading, type ProxyReading,
 } from './batch-lib'
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
@@ -44,7 +48,8 @@ const BATCH = ['VVV', 'cbXRP']
 const BASE = '8453'
 const SVR_PATH = 'xrp-usd-shared-svr-2'
 
-function input(mutate?: (i: ApplyInput) => void, symbols: string[] = BATCH): ApplyInput {
+/** The recording as it was read: every input of a run that names `symbols`. */
+function recorded(mutate?: (i: ApplyInput) => void, symbols: string[] = BATCH): ApplyInput {
   const i: ApplyInput = {
     config: JSON.parse(BEFORE_TEXT) as RegistrationConfig, chainId: 8453, symbols, batch: '2026-12', date: '2026-12-09',
     directory: fx<DirectoryEntry[]>('directory.base.json'), catalog: fx<CatalogToken[]>('catalog.base.json'),
@@ -53,6 +58,18 @@ function input(mutate?: (i: ApplyInput) => void, symbols: string[] = BATCH): App
   mutate?.(i)
   return i
 }
+/** The recording, except that the XRP proxy's owner is the contract that owns VVV's feed (see the header). */
+function input(mutate?: (i: ApplyInput) => void, symbols: string[] = BATCH): ApplyInput {
+  return recorded(i => {
+    proxyReadings(i, XRP_STD(i)).forEach((r, n) => {
+      const { owner, ownerCodeSize, ownerCodeHead } = proxyReadings(i, entry(i, 'vvv-usd').proxyAddress as string)[n]
+      Object.assign(r, { owner, ownerCodeSize, ownerCodeHead })
+    })
+    mutate?.(i)
+  }, symbols)
+}
+/** Both RPC readings of a feed proxy (owner, aggregator), mutable. */
+const proxyReadings = (i: ApplyInput, feed: string) => (i.live.proxies as Record<string, ProxyReading[]>)[feed.toLowerCase()]
 const baseRows = (c: RegistrationConfig) => c.chains[BASE].rows
 const rowOf = (c: RegistrationConfig, symbol: string) => baseRows(c).find(r => r.symbol === symbol) as RegistrationRow
 const entry = (i: ApplyInput, path: string) => i.directory.find(e => e.path === path) as DirectoryEntry
@@ -103,6 +120,65 @@ describe('batch 2026-12 as it is now: VVV only (SOL left in round 2, cbXRP in ro
     const { next, report } = applyBatch(own(['VVV', 'cbXRP']))
     expect(next).toBeNull()
     expect(report.map(r => [r.symbol, r.reasons])).toEqual([['VVV', []], ['cbXRP', ['the directory has no "cbXRP / USD" feed on this chain']]])
+  })
+})
+
+// [goal 160c, A119b R2-1, owner decision 2026-12-10] The owner of a feed proxy can re-point it at once (proposeAggregator, then
+// confirmAggregator, no delay), so it must be a contract, on both RPCs, for every row, and no exception lifts this.
+describe('R2-1: the feed proxy\'s owner() must be a contract on both RPCs', () => {
+  const VVV_FEED = (i: ApplyInput) => entry(i, 'vvv-usd').proxyAddress as string
+  const noCode = (feed: string, owner: string, rpc = 'both RPCs') =>
+    `feed owner: owner() of ${feed} is ${owner}, which has no code (${rpc}): the owner of a feed proxy can re-point it at once, so it must be a contract; no exception lifts this`
+
+  it('AS RECORDED: VVV\'s feed is owned by a contract and passes; cbXRP\'s Standard proxy is owned by an address with no code and is refused, naming it', () => {
+    const i = recorded()
+    const xrp = proxyReadings(i, XRP_STD(i))
+    expect(xrp.map(r => [r.ownerCodeSize, r.ownerCodeHead])).toEqual([[0, '0x'], [0, '0x']])
+    expect(proxyReadings(i, VVV_FEED(i)).map(r => r.ownerCodeSize)).toEqual([171, 171])
+    const { next, report } = applyBatch(i)
+    expect(next).toBeNull()
+    expect(report.map(r => [r.symbol, r.status, r.reasons])).toEqual([
+      ['VVV', 'create', []],
+      ['cbXRP', 'refused', [noCode(XRP_STD(i), xrp[0].owner)]],
+    ])
+  })
+
+  it('its own four exceptions do not lift it, there is no kind that does, and a made-up kind is unknown', () => {
+    expect(exceptions(recorded()).filter(e => e.symbol === 'cbXRP').map(e => e.kind)).toEqual(['underlyingFeed', 'standardProxyOfSvrEntry'])
+    expect(EXCEPTION_KINDS).toEqual(['category', 'underlyingFeed', 'feedDecimals', 'standardProxyOfSvrEntry'])
+    const i = recorded(x => { exceptions(x).push({ ...exceptionOf(x, 'cbXRP', 'underlyingFeed'), kind: 'feedOwner', value: proxyReadings(x, XRP_STD(x))[0].owner } as unknown as FeedException) })
+    expect(exceptionListProblems(i.config)).toEqual(['exception 5 (cbXRP feedOwner): kind must be one of category, underlyingFeed, feedDecimals, standardProxyOfSvrEntry'])
+    expect(refusal(i, 'cbXRP')).toContain(noCode(XRP_STD(i), proxyReadings(i, XRP_STD(i))[0].owner))
+  })
+
+  it('VVV, with a plain proxy: an owner with no code on both RPCs, or on one of them, is refused', () => {
+    const i = input()
+    const { owner } = proxyReadings(i, VVV_FEED(i))[0]
+    const bare = { ownerCodeSize: 0, ownerCodeHead: '0x' }
+    expect(refusal(input(x => proxyReadings(x, VVV_FEED(x)).forEach(r => Object.assign(r, bare))), 'VVV')).toBe(noCode(VVV_FEED(i), owner))
+    expect(refusal(input(x => { Object.assign(proxyReadings(x, VVV_FEED(x))[1], bare) }), 'VVV')).toBe([
+      `feed owner: the RPCs disagree on aggregator(), owner() or the owner's code of ${VVV_FEED(i)}`, noCode(VVV_FEED(i), owner, 'RPC 2')].join(' | '))
+  })
+
+  it('an owner whose code is only an EIP-7702 delegation is still one key: refused', () => {
+    const i = input()
+    const { owner } = proxyReadings(i, VVV_FEED(i))[0]
+    expect(refusal(input(x => proxyReadings(x, VVV_FEED(x)).forEach(r => Object.assign(r, { ownerCodeSize: 23, ownerCodeHead: '0xef0100' }))), 'VVV'))
+      .toBe(`feed owner: owner() of ${VVV_FEED(i)} is ${owner}, an account with an EIP-7702 delegation and not a contract (both RPCs): the owner of a feed proxy can re-point it at once, so it must be a contract; no exception lifts this`)
+  })
+
+  it('two RPCs that disagree on the owner or the aggregator, one reading, a failed read or none at all: refused', () => {
+    const i = input()
+    const disagree = `feed owner: the RPCs disagree on aggregator(), owner() or the owner's code of ${VVV_FEED(i)}`
+    expect(refusal(input(x => { proxyReadings(x, VVV_FEED(x))[1].owner = XRP_STD(x) }), 'VVV')).toBe(disagree)
+    expect(refusal(input(x => { proxyReadings(x, VVV_FEED(x))[1].aggregator = XRP_STD(x) }), 'VVV')).toBe(disagree)
+    expect(refusal(input(x => { proxyReadings(x, VVV_FEED(x)).pop() }), 'VVV')).toBe('feed owner: 1 RPC reading(s) of owner() and aggregator() (need 2)')
+    expect(refusal(input(x => { (x.live.proxies as Record<string, unknown[]>)[VVV_FEED(x).toLowerCase()][1] = { error: 'timeout' } }), 'VVV')).toBe('feed owner: RPC 2 read failed: timeout')
+    expect(refusal(input(x => { delete x.live.proxies }), 'VVV')).toBe('feed owner: 0 RPC reading(s) of owner() and aggregator() (need 2)')
+    expect(refusal(input(x => proxyReadings(x, VVV_FEED(x)).forEach(r => { r.owner = r.owner.toLowerCase() })), 'VVV'))
+      .toBe(`feed owner: owner() of ${VVV_FEED(i)} is not an EIP-55 address: ${proxyReadings(i, VVV_FEED(i))[0].owner.toLowerCase()}`)
+    expect(refusal(input(x => proxyReadings(x, VVV_FEED(x)).forEach(r => { r.aggregator = '0x' })), 'VVV'))
+      .toBe(`feed owner: aggregator() of ${VVV_FEED(i)} is not an EIP-55 address: 0x`)
   })
 })
 

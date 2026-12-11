@@ -230,5 +230,133 @@
         "feed": "0x0000000000000000000000000000000000000000"
       }
     ]
+  },
+  "proxies": {
+    "0xccadc697c55bbb68dc5bcdf8d3cbe83cdd4e071e": [
+      {
+        "aggregator": "0x92f88CCA9D3C846be7E8163E4c32BB07772cD245",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x92f88CCA9D3C846be7E8163E4c32BB07772cD245",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0xaa98ae504658766dfe11f31c5d95a0bdcabde0b1": [
+      {
+        "aggregator": "0x258bC2A6427F0E0012508488B8a8FAdD8D454a76",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x258bC2A6427F0E0012508488B8a8FAdD8D454a76",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0xe3971ed6f1a5903321479ef3148b5950c0612075": [
+      {
+        "aggregator": "0x44E7AEF957Ab60d32c346ccA6e83d891A1Abf770",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x44E7AEF957Ab60d32c346ccA6e83d891A1Abf770",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0x42868efcee13c0e71af89c04ff7d96f5bec479b0": [
+      {
+        "aggregator": "0x9a126B0e2c784F3Bc8727646F0Cb5De81445bC98",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x9a126B0e2c784F3Bc8727646F0Cb5De81445bC98",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0x4aeb6d15769ead32d0c5be2940f40c7cff53801d": [
+      {
+        "aggregator": "0xAE52CDF9718103f20654b51b601Bac33bBFEDf0b",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0xAE52CDF9718103f20654b51b601Bac33bBFEDf0b",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0xe62bce5d7cb9d16ab8b4d622538bc0a50a5799c2": [
+      {
+        "aggregator": "0x8597C19e048ea1dEfF99e9eF233eAf2Ff6c0d508",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x8597C19e048ea1dEfF99e9eF233eAf2Ff6c0d508",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0xaabc55ca55d70b034e4daa2551a224239890282f": [
+      {
+        "aggregator": "0xe18a8d430d611e79d978cf7396fDa01018b1102b",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0xe18a8d430d611e79d978cf7396fDa01018b1102b",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0x7e860098f58bbfc8648a4311b374b1d669a2bc6b": [
+      {
+        "aggregator": "0x68bE4C50235205Ede361ac8244B1ee221CDDA5E2",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x68bE4C50235205Ede361ac8244B1ee221CDDA5E2",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ],
+    "0xef7541b388a77c1709a3d44bfbfc5c1ed3f0ac94": [
+      {
+        "aggregator": "0x6F49F44436A220C8aebd5776AB58b80Ecb41622E",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      },
+      {
+        "aggregator": "0x6F49F44436A220C8aebd5776AB58b80Ecb41622E",
+        "owner": "0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b",
+        "ownerCodeSize": 171,
+        "ownerCodeHead": "0x608060"
+      }
+    ]
   }
 }

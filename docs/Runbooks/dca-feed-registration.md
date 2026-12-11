@@ -107,7 +107,15 @@ live check on either RPC (description, feed decimals, answer > 0, age ≤ 2× he
 or is a stablecoin outside 0.98 to 1.02. A token with no `SYMBOL / USD` feed cannot be built (Base wstETH has only `WSTETH / ETH`); do not
 build a composite.
 
-**Exceptions (owner decision 2026-12-09).** A rule of **a.** is lifted for ONE symbol on ONE chain only by a named entry in the config's
+**The owner of the feed proxy (owner decision 2026-12-10, A119b R2-1).** `owner()` of the feed proxy must be a CONTRACT on BOTH RPCs (its
+`eth_getCode` is not empty, and is not an EIP-7702 delegation, which is still one key). The owner of a Chainlink proxy can point it at another
+aggregator at once (`proposeAggregator`, then `confirmAggregator`, no delay), which would move a registered floor price without the
+executor's 48 h timelock. `batch.ts` refuses the WHOLE batch and names the owner; the weekly candidates list excludes the row. No exception
+lifts this and there is no kind for it: the pair waits until a contract (Chainlink's multisig) owns the proxy. Read 2026-12-11 on two
+RPCs: every enabled Base and Arbitrum row passes; Base `XRP / USD` at the Standard proxy of `xrp-usd-shared-svr-2` does not, which is why
+cbXRP left batch 2026-12.
+
+**Exceptions (owner decision 2026-12-09).** A rule of **a.**, other than the owner rule above, is lifted for ONE symbol on ONE chain only by a named entry in the config's
 top-level `exceptions` list, `{ chain, symbol, token, kind, value, reason, decidedBy: "owner", decidedOn }` in that key order. Four kinds:
 `category` (a directory category other than low/medium, e.g. Base VVV `new`); `feedDecimals` (a feed answering with 18 decimals, the only
 other value the executor accepts; such a feed is never a Limit/TP trigger); `underlyingFeed` (the row registers the feed of the asset a
@@ -130,7 +138,7 @@ reads every entry, its reason and the behaviour changes the PR's FEEDBACK lists 
 for its label produces it byte for byte: `scripts/dca-feeds/__fixtures__/batch-<label>/` with `meta.json` (`chainId`, `batch`, `date`,
 `symbols`), `config.before.json` (the config **a.** read) and the directory, catalog and live reads of that chain (`directory.base.json`,
 `catalog.base.json`, `live.base.json`). There is no recorder command yet: 2026-11 and 2026-12 were recorded beside their run by a script
-calling `batch.ts`'s own reads (`fetchDirectory`, `readFeedReading`, `readTokenDecimals`, and for a `standardProxyOfSvrEntry` row
+calling `batch.ts`'s own reads (`fetchDirectory`, `readFeedReading`, `readFeedProxy`, `readTokenDecimals`, and for a `standardProxyOfSvrEntry` row
 `readSvrAggregator`, whose aggregator code goes into `live.base.json` under `codes`), and the committed rows equal their replay.
 
 **When the directory drops or renames a field an exception names (A119 S-4).** A later batch on that chain reads the live directory again
