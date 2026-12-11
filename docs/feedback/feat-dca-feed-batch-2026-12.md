@@ -784,7 +784,7 @@ one text, then this one.
 - [x] R3-2, R3-3 (L): runbook §9
 - [x] Evidence 1: the three proofs
 - [x] Evidence 2: `git diff --stat` against 887e39d5
-- [ ] Evidence 3: verify, `node -v`, SHAs, compare link
+- [x] Evidence 3: verify, `node -v`, SHAs, compare link
 
 ## R4.1 Evidence 1: the three proofs
 Scratch copies (`git archive HEAD`, outside the repo), Node v22.23.5, `npx vitest run scripts/dca-feeds/`. The tracked config was never edited.
@@ -842,4 +842,48 @@ the old count of 15).
 - **Batch 2026-12 was queued before this step 2 existed.** Unless that run's table was kept, the execute run is compared with the reading in §9.c
   (`aggregator()` only). Live `plan.ts --chain base` on 2026-12-11 read the same aggregator for VVV, owner the contract of the other rows, VVV
   still unregistered, 1 register, 0 BLOCKED.
+
+## R4.3 Evidence 2: the round's diff
+`git diff --stat 887e39d5` at the verified commit `4d633fc0` (this docs-only commit adds lines to the feedback file alone):
+```
+ docs/Runbooks/dca-feed-registration.md       | 16 +++++--
+ docs/feedback/feat-dca-feed-batch-2026-12.md | 66 ++++++++++++++++++++++++++++
+ scripts/dca-feeds/batch-exceptions.test.ts   | 18 ++++++--
+ scripts/dca-feeds/plan-verify.proxy.test.ts  | 17 ++++---
+ 4 files changed, 105 insertions(+), 12 deletions(-)
+```
+Not one byte of `src/`, `contracts/`, the config or a non-test file under `scripts/dca-feeds/`.
+
+## R4.4 Evidence 3: verify (round 4)
+**Runs: one.** `scripts/agent-verify.sh --codeql --keeper` on `4d633fc0655396b47d48172580b8fee7866b56f4`, `/opt/homebrew/opt/node@22/bin` first on
+PATH: **node -v v22.23.5**. `npm ci` exited 0 at the root before any change and in the executor before the verify. origin/main fetched before and
+after: `79ed6657`, already contained, so no merge. Load gate `$2+0 < 10`, self-test first (`{ 15.66 3 3 }` WAIT, `{ 9.5 3 3 }` GO); 5 readings,
+GO at `2026-12-11T14:02:33Z` on `{ 7.10 17.56 16.76 }`. START 14:02:33Z, END 14:19:17Z, exit 0.
+```
+=== EVIDENCE ===
+branch: feat/dca-feed-batch-2026-12 @ 4d633fc0 (base origin/main @ 79ed6657)
+suite:       PASS 12933 tests passed, 0 failed, 616 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1306 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3151-pass/0-fail/0-cancelled node22:3151-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD:
+ 33 files changed, 4432 insertions(+), 96 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+RESULT: PASS
+=== END EVIDENCE ===
+```
+(The `diff --stat` against origin/main is condensed to its total line.)
+
+**SHAs:** verified `4d633fc0655396b47d48172580b8fee7866b56f4`; the branch head is the docs-only commit that holds this section (a commit cannot
+name its own hash, so the report gives it). Round commits: `0abd8db4` R3-1, `92c154f8` R3-2/R3-3, `4d633fc0` proofs, then this one.
+**Compare:** https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+
+## R4.5 NOT verified (round 4)
+- No transaction was sent and production was never called. The VVV execute and `verify.ts` after it are the owner's (runbook §9.c).
+- CI was not polled. The PR stays a Draft; it was not touched.
 
