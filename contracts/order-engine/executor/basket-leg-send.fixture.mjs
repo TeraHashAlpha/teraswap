@@ -11,7 +11,7 @@
 // `simulationRevert(abi, error)` is the error viem's writeContract really throws when the send's own gas estimate reverts
 // with one of the executor's custom errors (made by viem itself, against a transport that answers as a node does).
 
-import { createWalletClient, custom, keccak256, toHex } from "viem"
+import { concat, createWalletClient, custom, encodeAbiParameters, keccak256, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 
 import { FAKE_API_URL, V3_EXECUTOR, loadExecutor } from "./executor-cycle.fixture.mjs"
@@ -125,7 +125,23 @@ export const chainCountOf = (world, row) => world.chain.dcaCount.get(chainHashOf
  * "execution reverted", the 4-byte selector as data. Nothing is broadcast (asserted).
  */
 export async function simulationRevert(abi, signature) {
-  const selector = keccak256(toHex(signature)).slice(0, 10)
+  return nodeRevert(abi, { data: selectorOf(signature), message: "execution reverted" })
+}
+
+/** A 4-byte selector, computed from its signature (never typed). */
+export const selectorOf = (signature) => keccak256(toHex(signature)).slice(0, 10)
+
+/** [A122 S-1] The revert data of Solidity's `revert("text")` / `require(false, "text")`: Error(string). */
+export const errorStringData = (text) => concat([selectorOf("Error(string)"), encodeAbiParameters([{ type: "string" }], [text])])
+
+/** [A122 S-1] The V3 executor's SwapFailed(bytes) around the ROUTER's own revert data (`inner`). */
+export const swapFailedData = (inner) => concat([selectorOf("SwapFailed(bytes)"), encodeAbiParameters([{ type: "bytes" }], [inner])])
+
+/**
+ * [A122 S-1] The error viem's writeContract throws, with the keeper's own executor ABI, when eth_estimateGas answers as a
+ * node does for a revert: JSON-RPC code 3, `message`, the revert `data`. Nothing is broadcast (asserted).
+ */
+export async function nodeRevert(abi, { data, message }) {
   const account = privateKeyToAccount(`0x${"11".repeat(32)}`)
   let broadcast = 0
   const client = createWalletClient({
@@ -137,7 +153,7 @@ export async function simulationRevert(abi, signature) {
         if (method === "eth_getTransactionCount") return "0x1"
         if (method === "eth_getBlockByNumber") return { baseFeePerGas: "0x1", number: "0x10", timestamp: "0x1", transactions: [] }
         if (method === "eth_maxPriorityFeePerGas") return "0x1"
-        if (method === "eth_estimateGas") throw Object.assign(new Error("execution reverted"), { code: 3, data: selector })
+        if (method === "eth_estimateGas") throw Object.assign(new Error(message), { code: 3, data })
         if (method === "eth_sendRawTransaction") broadcast++
         throw new Error(`not modelled: ${method}`)
       },
@@ -175,9 +191,27 @@ export const RACE_TEXTS = Object.freeze({
 })
 
 /**
+ * [A122 S-1] The ROUTER's own revert texts for a shortfall, which the V3 executor wraps in SwapFailed(bytes): the swap
+ * failed inside the router (its pool, its own transfer), not the executor's check of the owner (its custom errors).
+ */
+export const ROUTER_SHORT_TEXTS = Object.freeze({
+  "router-exceeds-balance": "ERC20: transfer amount exceeds balance",
+  "router-exceeds-allowance": "ERC20: transfer amount exceeds allowance",
+  "router-insufficient-allowance": "ERC20: insufficient allowance",
+})
+
+/** [A122 S-1] The same kind of text as the executor's OWN revert, Error(string) on the outer error (no SwapFailed). */
+export const OUTER_SHORT_TEXTS = Object.freeze({
+  "outer-exceeds-balance": "ERC20: transfer amount exceeds balance",
+  "outer-insufficient-allowance": "ERC20: insufficient allowance",
+})
+
+/**
  * [goal 167 B] The race of commit 1: an owner short ONLY at the send's own gas estimate (the scan's and the path's
  * canExecute both passed). Returns `short`, changeable during a test: nonce -> "balance" | "allowance" (the executor's
- * InsufficientBalance() / InsufficientAllowance(), made by viem against a node: simulationRevert) or a key of RACE_TEXTS.
+ * InsufficientBalance() / InsufficientAllowance(), made by viem against a node: simulationRevert), a key of
+ * ROUTER_SHORT_TEXTS (viem's error for SwapFailed(Error(text))) or of OUTER_SHORT_TEXTS (viem's error for Error(text),
+ * the node's message naming it), both made by nodeRevert, or a key of RACE_TEXTS.
  * `short.attempts` counts the sends tried per nonce while short (nothing is broadcast for them). Installed once per chain
  * (a restarted keeper shares it).
  */
@@ -188,8 +222,11 @@ export async function raceShort(world) {
     balance: await simulationRevert(abi, "InsufficientBalance()"),
     allowance: await simulationRevert(abi, "InsufficientAllowance()"),
   }
+  for (const [kind, text] of Object.entries(ROUTER_SHORT_TEXTS)) errors[kind] = await nodeRevert(abi, { data: swapFailedData(errorStringData(text)), message: "execution reverted" })
+  for (const [kind, text] of Object.entries(OUTER_SHORT_TEXTS)) errors[kind] = await nodeRevert(abi, { data: errorStringData(text), message: `execution reverted: ${text}` })
   const short = new Map()
   short.attempts = new Map()
+  short.errors = errors // [A122 S-1] the viem errors by kind, for a test's own controls
   const prev = world.chain.fail
   world.chain.fail = (info) => {
     if (info.method === "writeContract") {

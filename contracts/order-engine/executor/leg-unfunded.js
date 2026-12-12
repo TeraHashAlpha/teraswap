@@ -7,6 +7,8 @@
 // (TeraSwapOrderExecutorV3.sol:289-290, :511-515), and the error carries only the selector. On origin/main that miss is
 // counted 1 of 8 on the ladder (no text), and a text that names the shortfall fails the order at once.
 // For a LEG only, such a miss is the owner's wallet, not the order: not failed, not counted, the chunk stays due.
+// [A122 S-1] Only the executor's own error is read: its two selectors, and the text rules on the outer error. The router's
+// revert text inside SwapFailed (`swapReason`, even "transfer amount exceeds balance") is decided as on origin/main.
 // A transaction that was sent and reverted stays on the ladder (its bound); an expired order, or a miss that is already
 // ours (ADR-026 infra), is decided as before.
 //
@@ -53,7 +55,10 @@ export function unfundedCauseOf({ dbOrder, err, swapReason = null, executorError
     const cause = UNFUNDED_SELECTORS[data.slice(0, 10).toLowerCase()]
     if (cause) return cause
   }
-  const { terminal, reason } = classifyFailure({ err, swapReason })
+  // [A122 S-1] The text rules read the executor's OWN error only, never `swapReason`: that is the ROUTER's revert text the
+  // executor wrapped in SwapFailed (a swap that failed inside the router, not the owner short: the contract checks the
+  // owner with its own custom errors first). Such a leg is decided as on origin/main (handleExecutionFailure).
+  const { terminal, reason } = classifyFailure({ err, swapReason: null })
   if (terminal && reason === FAILURE_REASON.INSUFFICIENT_BALANCE) return "balance"
   if (terminal && reason === FAILURE_REASON.INSUFFICIENT_ALLOWANCE) return "allowance"
   return null

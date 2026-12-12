@@ -30,6 +30,8 @@
 // [goal 167] E1 to E10: part A (a stored pick never sent twice); F1 to F5: part C (a closed row keeps its status); G1 to
 // G6: part B, the six faults 164-details.md names, in its order (G1b: G1 against the ordinary-order differential alone); G7
 // to G9: B's own guards.
+//
+// [goal 167 round 2, audit A122] H1: S-1, the router's text inside SwapFailed read by the shortfall rule again.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -488,6 +490,10 @@ const MUTANTS = [
     tests: ["basket-leg-unfunded.test.mjs"] },
   { id: "G9", what: "167 B the two selectors swapped (a balance shortfall stored as allowance)", file: "leg-unfunded.js",
     edits: [["  [selectorOf(\"InsufficientBalance()\")]: \"balance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"allowance\",\n", "  [selectorOf(\"InsufficientBalance()\")]: \"allowance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"balance\",\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  // [goal 167 round 2, audit A122 S-1]
+  { id: "H1", what: "167 B r2 (A122 S-1) the router's text inside SwapFailed (`swapReason`) read by the shortfall rule again", file: "leg-unfunded.js",
+    edits: [["  const { terminal, reason } = classifyFailure({ err, swapReason: null })\n", "  const { terminal, reason } = classifyFailure({ err, swapReason })\n"]],
     tests: ["basket-leg-unfunded.test.mjs"] },
 ]
 

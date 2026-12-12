@@ -15,9 +15,11 @@ import { test, describe, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 
 import { BASKET_EXPORTS, basketWorld, cycleOnFakeTimers, loadedAt } from "./basket-cycle.fixture.mjs"
-import { T, contractGate, cycleAt, legWorld, opsAlertsOf, raceShort, restart, sendsOf, simulationRevert } from "./basket-leg-send.fixture.mjs"
+import { OUTER_SHORT_TEXTS, ROUTER_SHORT_TEXTS, T, contractGate, cycleAt, legWorld, opsAlertsOf, raceShort, restart, selectorOf, sendsOf, simulationRevert } from "./basket-leg-send.fixture.mjs"
 import { makeBasket } from "./basket.fixture.mjs"
 import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
+import { collectErrorText } from "./retry-policy.js"
+import { SWAP_FAILED_SELECTOR, decodeSwapFailed, extractRevertData } from "./revert-decode.js"
 // leg-unfunded.js is imported inside the tests that use it: on origin/main it does not exist, and every other test here
 // must run there (and fail on its own assertion, or pass: T5).
 const unfunded = () => import("./leg-unfunded.js")
@@ -255,6 +257,125 @@ describe("[167 B] a leg short at its send, through the shipped keeper", () => {
     assert.equal(world.db.row(leg0.id).error, "nonce_invalid")
     assert.equal(opsAlertsOf(world, "basket-leg-unfunded").length, 0)
   })
+})
+
+// [goal 167 B round 2, audit A122 S-1] The shortfall rule reads the EXECUTOR's own error only: its two custom errors (by
+// selector) and the text rules on the outer error. The ROUTER's revert text, which the V3 executor wraps in
+// SwapFailed(bytes) and the order loop decodes into `swapReason`, is a swap that failed inside the router (its pool, its
+// own transfer), never the owner short: the contract checks the owner with its own custom errors first. A leg whose swap
+// fails that way is decided exactly as on origin/main: these tests run the same basket on this tree's keeper and on
+// main's own (main-copy.fixture.mjs, 8ebeac6e) and compare them. All three failed on d9650bb5 (FEEDBACK, Round 2).
+describe("[167 B round 2, A122 S-1] the shortfall rule reads the executor's own error, never the router's text in SwapFailed", () => {
+  const pureRow = { expiry: 4_000_000_000 }
+  const pureNow = 1_800_000_000
+
+  /** This tree's keeper and origin/main's own on the same basket, their clocks equal (each its own database and chain). */
+  async function headAndMain() {
+    const { mainExecutorSource } = await import("./main-copy.fixture.mjs") // not on origin/main: imported here only
+    const { loaded, nowSec } = await loadedAt()
+    const t0 = nowSec - 100
+    const made = [makeBasket(1, { firstBuy: "now", t0, cadence: T })]
+    const mainLoaded = await loadExecutor({ source: mainExecutorSource(), exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: loaded.clock.now })
+    const head = await basketWorld({ loaded, baskets: made })
+    const main = await basketWorld({ loaded: mainLoaded, baskets: made })
+    contractGate(head)
+    contractGate(main)
+    return { head, main, made, t0 }
+  }
+  /** Every write a keeper made to the database, in order. */
+  const writesOf = (world) => world.db.requests.filter((r) => r.method !== "GET" && r.method !== "HEAD").map(({ method, table, search, body }) => ({ method, table, search, body }))
+
+  test("the controls: SwapFailed's selector is the keeper's, the router's text is only in `swapReason`, the outer texts are on the outer error", async () => {
+    const { world } = await legWorld()
+    const short = await raceShort(world)
+    assert.equal(selectorOf("SwapFailed(bytes)"), SWAP_FAILED_SELECTOR, "computed, never typed: the selector the keeper decodes")
+    assert.equal(selectorOf("Error(string)").length, 10, "selector length sentinel")
+    for (const [kind, text] of Object.entries(ROUTER_SHORT_TEXTS)) {
+      const err = short.errors[kind]
+      const data = extractRevertData(err)
+      assert.ok(typeof data === "string" && data.length > 10 + 64 * 2, `${kind}: revert data length sentinel (${data?.length})`)
+      assert.equal(data.slice(0, 10), SWAP_FAILED_SELECTOR, `${kind}: viem's error carries SwapFailed`)
+      assert.equal(decodeSwapFailed(data).reason, `Error(string): ${text}`, `${kind}: the loop's swapReason is the router's text`)
+      assert.equal(collectErrorText(err).includes(text.toLowerCase()), false, `${kind}: the outer error does not carry the router's text`)
+      assert.equal(err.name, "ContractFunctionExecutionError", `${kind}: viem's own error`)
+    }
+    for (const [kind, text] of Object.entries(OUTER_SHORT_TEXTS)) {
+      const err = short.errors[kind]
+      assert.equal(extractRevertData(err).slice(0, 10), selectorOf("Error(string)"), `${kind}: Error(string), no SwapFailed`)
+      assert.equal(collectErrorText(err).includes(text.toLowerCase()), true, `${kind}: the outer error carries the text`)
+      assert.equal(err.name, "ContractFunctionExecutionError", `${kind}: viem's own error`)
+    }
+  })
+
+  test("unfundedCauseOf with what the order loop passes: the router's text is null, the executor's own errors are a cause", async () => {
+    const { unfundedCauseOf } = await unfunded()
+    const { world } = await legWorld()
+    const short = await raceShort(world)
+    for (const kind of Object.keys(ROUTER_SHORT_TEXTS)) {
+      const err = short.errors[kind]
+      const swapReason = decodeSwapFailed(extractRevertData(err)).reason // as the order loop's catch decodes it (executor.js)
+      assert.equal(unfundedCauseOf({ dbOrder: pureRow, err, swapReason, nowSec: pureNow }), null, kind)
+    }
+    for (const [kind, cause] of [["balance", "balance"], ["allowance", "allowance"], ["outer-exceeds-balance", "balance"], ["outer-insufficient-allowance", "allowance"]]) {
+      assert.equal(unfundedCauseOf({ dbOrder: pureRow, err: short.errors[kind], swapReason: null, nowSec: pureNow }), cause, kind)
+    }
+  })
+
+  for (const [kind, text] of Object.entries(ROUTER_SHORT_TEXTS)) {
+    const reason = /balance/.test(text) ? "insufficient_balance" : "insufficient_allowance"
+    test(`S1 ${kind}: SwapFailed(Error("${text}")) at a leg's send is decided exactly as on origin/main (failed, ${reason})`, async () => {
+      const { head, main, made, t0 } = await headAndMain()
+      const leg0 = made[0].legs[0]
+      for (const world of [head, main]) {
+        const short = await raceShort(world)
+        short.set(nonceOf(leg0), kind)
+        for (const offset of OFFSETS) await cycleAt(world, t0, 0, offset)
+        assert.ok(short.attempts.get(nonceOf(leg0)) >= 1, "the send was tried and refused at its estimate")
+      }
+      const row = head.db.row(leg0.id)
+      assert.deepEqual([row.status, row.error ?? null, row.last_infra_miss_reason ?? null], ["failed", reason, null], "failed at once with the reason, no unfunded trail")
+      assert.equal(opsAlertsOf(head, "basket-leg-unfunded").length, 0, "no unfunded alert")
+      assert.ok(!head.logs.some((l) => l.includes("Split DCA leg NOT bought")), "no unfunded line")
+      assert.ok(head.logs.some((l) => / unfunded=0 /.test(l)) && !head.logs.some((l) => / unfunded=[1-9]/.test(l)), "the scan line counts no unfunded leg")
+      // exactly as on origin/main
+      assert.deepEqual(head.db.tables.orders, main.db.tables.orders, "every order row as on main")
+      assert.deepEqual(head.db.tables.baskets, main.db.tables.baskets, "the basket as on main")
+      // a journal row's created_at is the DATABASE's default, stamped by the fake at the real time of its insert
+      // (executor-cycle.fixture.mjs), never written by a keeper: compared without it
+      const journal = (world) => world.db.tables.basket_ticks.map(({ created_at, ...rest }) => rest)
+      assert.equal(head.db.tables.basket_ticks.length, 1, "tick 0's journal row")
+      assert.deepEqual(journal(head), journal(main), "the basket's journal as on main")
+      assert.deepEqual(head.db.tables.order_executions, main.db.tables.order_executions)
+      assert.deepEqual(writesOf(head), writesOf(main), "every database write as on main")
+      // alert.js stamps each alert with the real wall clock (`Time: <ISO>`), not the keeper's: that stamp is not compared
+      // (as in leg-send-ordinary-differential.test.mjs)
+      const alerts = (w) => w.telegram.map((t) => t.replace(/Time: \d{4}-\d\d-\d\dT[\d:.]+Z/g, "Time: <wall clock>"))
+      assert.equal(head.telegram.length, 2, "the new basket's alert and main's stopped-leg alert")
+      assert.deepEqual(alerts(head), alerts(main), "every alert as on main")
+      assert.deepEqual(head.chain.fills, main.chain.fills, "no transaction on either")
+    })
+  }
+
+  for (const [kind, cause, what] of [
+    ["balance", "balance", "the executor's InsufficientBalance() (selector)"],
+    ["allowance", "allowance", "the executor's InsufficientAllowance() (selector)"],
+    ["outer-exceeds-balance", "balance", "a text rule on the outer error (Error(string), no SwapFailed)"],
+    ["outer-insufficient-allowance", "allowance", "a text rule on the outer error (Error(string), no SwapFailed)"],
+  ]) {
+    test(`S1 ${kind}: ${what} is still a shortfall: active, unfunded:${cause}, nothing counted, one alert`, async () => {
+      const { world, made, t0 } = await legWorld()
+      const leg0 = made[0].legs[0]
+      const short = await raceShort(world)
+      short.set(nonceOf(leg0), kind)
+      await cycleAt(world, t0, 0, 100)
+      const row = world.db.row(leg0.id)
+      assert.deepEqual([row.status, row.error ?? null, Number(row.consecutive_failures ?? 0), row.last_infra_miss_reason], ["active", null, 0, `unfunded:${cause}`])
+      assert.equal(sendsOf(world, leg0).length, 0, "nothing sent")
+      const alerts = opsAlertsOf(world, "basket-leg-unfunded")
+      assert.equal(alerts.length, 1)
+      assert.match(alerts[0], new RegExp(`leg \\d short of ${cause}`))
+    })
+  }
 })
 
 describe("[167 B] T5: an ordinary order, the same misses: exactly as on origin/main", () => {
