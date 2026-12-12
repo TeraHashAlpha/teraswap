@@ -515,6 +515,21 @@ const MUTANTS = [
   { id: "I1", what: "168 commit 2 (A122b R2-1) SwapFailed data read by the text rules again (the selector check removed)", file: "leg-unfunded.js",
     edits: [["    if (selector === SWAP_FAILED) return null", "    if (false) return null"]],
     tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "I2", what: "168 commit 3 (A122 S-2) the search's range starts at dca_last_exec again (the row's transaction's block not read)", file: "leg-chain-count.js",
+    edits: [["          if (want.rowTxHash) {\n", "          if (false) {\n"]],
+    tests: ["basket-leg-fill-search.test.mjs"] },
+  { id: "I3", what: "168 commit 3 (A122 S-2) a held fill drops the fills found after it (no `rest`)", file: "executor.js",
+    edits: [["      scanState.reconcile.add(rest.length > 0 ? { ...entry, rest } : entry)\n", "      scanState.reconcile.add(entry)\n"]],
+    tests: ["basket-leg-fill-search.test.mjs"] },
+  { id: "I4", what: "168 commit 3 (A122 S-2) the reconcile records the held fill but not the fills after it", file: "executor.js",
+    edits: [["      if (Array.isArray(entry.rest) && entry.rest.length > 0) await recordFoundFills(", "      if (false) await recordFoundFills("]],
+    tests: ["basket-leg-fill-search.test.mjs"] },
+  { id: "I5", what: "168 commit 3 (A122 S-2) a row's transaction with no receipt: the range from dca_last_exec, not before the row's creation", file: "leg-chain-count.js",
+    edits: [["            else fromSec = Number.isFinite(want.createdSec) ? Math.min(want.createdSec, want.fromSec) : want.fromSec\n", "            else fromSec = want.fromSec\n"]],
+    tests: ["basket-leg-fill-search.test.mjs"] },
+  { id: "I6", what: "168 commit 3 (S-2, found by the property) a leg left executing, more than one fill behind: the boot reconcile records only the latest, as the count", file: "executor.js",
+    edits: [["    if (bootLegRows.has(f.orderId) && (await legBootFill(", "    if (false && (await legBootFill("]],
+    tests: ["basket-leg-fill-search.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

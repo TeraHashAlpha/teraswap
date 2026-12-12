@@ -12,9 +12,14 @@
 //   no answer     (an error, or no answer within LEG_CHAIN_READ_TIMEOUT_MS) nothing is sent this cycle; nothing is
 //                 counted on the 8-miss ladder; the pick stays due in its tick.
 //
-// The search for the missing fills reads the order's logs from shortly before its last recorded fill (the row's
-// `dca_last_exec`, or its `created_at` when it has none) to the latest block: the next fill cannot be older than the
-// last one recorded. 10 000 blocks per call, at most 20 calls per cycle; a longer range goes on next cycle from where it
+// The search for the missing fills reads the order's logs from the block its last recorded fill was MINED in (the row's
+// `tx_hash`, its receipt read once when the search starts) to the latest block: the next fill cannot be older than the
+// last one recorded, and that fill's own log is in the range, so the fills after it are the missing ones. [goal 168
+// S-2, A122] Not from `dca_last_exec`: that is when the fill was RECORDED, which for a fill recorded from the chain is
+// the time of the search that found it, hours after it was mined. A row with no `tx_hash` (no fill recorded) starts from
+// shortly before its `created_at`; a `tx_hash` with no receipt does too (wider, never narrower); a row with no
+// `tx_hash` and fills recorded (not written by this keeper) keeps the time it was recorded, as before.
+// 10 000 blocks per call, at most 20 calls per cycle; a longer range goes on next cycle from where it
 // stopped. A range that reached its end without exactly the fills the database misses records nothing (`incomplete`).
 //
 // Pure of I/O: every read is injected.
@@ -81,8 +86,10 @@ export function createFillSearch({ chainId, chunk = BOOT_LOG_CHUNK, chunksPerCyc
     },
     /**
      * One cycle's part of the search for `orderId`. Never throws.
-     * want: { fromSec, rowTxHash, rowCount, chainCount }   fromSec: the time the range starts from (before the margin)
-     * deps: getBlockNumber(), getLogs({ fromBlock, toBlock }) (this order's OrderExecuted logs), nowSec()
+     * want: { fromSec, rowTxHash, rowCount, chainCount, createdSec }   fromSec: the time the range starts from (before
+     *   the margin) when the row has no transaction; createdSec: the row's creation, when its transaction has no receipt
+     * deps: getBlockNumber(), getLogs({ fromBlock, toBlock }) (this order's OrderExecuted logs), nowSec(),
+     *   blockOf(txHash) (the block of the row's transaction; null when the chain has no receipt for it)
      * @returns {Promise<{ outcome: "found", fills: { txHash: string, executionNumber: number }[], calls: number }
      *   | { outcome: "pending"|"error", calls: number } | { outcome: "incomplete", found: number, need: number, calls: number }>}
      */
@@ -98,8 +105,17 @@ export function createFillSearch({ chainId, chunk = BOOT_LOG_CHUNK, chunksPerCyc
         try {
           calls++
           const latest = BigInt(await deps.getBlockNumber())
-          const back = BigInt(Math.ceil((Math.max(0, deps.nowSec() - want.fromSec) + BOOT_LOOKBACK_MARGIN_S) / minBlockTime))
-          s.cursor = latest > back ? latest - back : 0n
+          // [goal 168 S-2] from the block the row's last fill was mined in (one receipt read, when the search starts)
+          let mined = null
+          let fromSec = want.fromSec
+          if (want.rowTxHash) {
+            calls++
+            const block = await deps.blockOf(want.rowTxHash)
+            if (block !== null && block !== undefined) mined = BigInt(block)
+            else fromSec = Number.isFinite(want.createdSec) ? Math.min(want.createdSec, want.fromSec) : want.fromSec
+          }
+          const back = BigInt(Math.ceil((Math.max(0, deps.nowSec() - fromSec) + BOOT_LOOKBACK_MARGIN_S) / minBlockTime))
+          s.cursor = mined !== null ? (mined < latest ? mined : latest) : latest > back ? latest - back : 0n
           s.toBlock = latest
         } catch {
           return { outcome: "error", calls }

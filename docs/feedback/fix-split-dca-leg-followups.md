@@ -8,8 +8,8 @@ in `fix-split-dca-leg-followups.evidence.md` beside this file.
 
 ## Checklist
 - [x] 1. Measure, change nothing: what public Base nodes print for a SwapFailed revert that wraps the router's text.
-- [ ] 2. R2-1: the shortfall rule answers null whenever the revert data's selector is SwapFailed.
-- [ ] 3. S-2: the search for a leg's missing fills ends with the database equal to the chain (window start; fills after a held one).
+- [x] 2. R2-1: the shortfall rule answers null whenever the revert data's selector is SwapFailed.
+- [x] 3. S-2: the search for a leg's missing fills ends with the database equal to the chain (window start; fills after a held one).
 - [ ] 4. A leg whose remainder was filled elsewhere is reconciled: the count is read for a picked leg even when canExecute says no.
 - [ ] 5. S-5: one alert per basket or order across a restart loop, only if a cooldown that survives a restart exists.
 - [ ] 6. R2-2 and docs (runbook § 11, SPEC-BASKET-DCA §4).
@@ -32,3 +32,44 @@ control (`Error(string)` alone) printed the text on all four (8 of 8); the negat
 viem's own error from each node through origin/main's `unfundedCauseOf`: SwapFailed shapes `null`, `Error(string)` `"balance"`,
 `InsufficientBalance()` `"balance"`. So R2-1 is not triggered on these nodes; anvil 1.5.1 (A122b) remains the only client known
 to print the text, for the raw-UTF-8 shape. Commit 2 closes it whatever the node prints.
+
+## Commit 2: R2-1 (f2937b9e)
+- `leg-unfunded.js:37` `SWAP_FAILED = selectorOf("SwapFailed(bytes)")` (computed, length 10 checked in a test);
+  `:62` revert data whose selector is SwapFailed answers null before the two selectors and before the text rule (`:67`).
+- Tests (`basket-leg-unfunded.test.mjs`, describe `[168 R2-1]`): viem's own `ContractFunctionExecutionError` (fixture
+  `NODE_ROUTER_TEXTS`: the three texts x Error(string) and raw UTF-8 inside SwapFailed, the node's message naming the text);
+  the pure rule null with and without `swapReason`; six runs through the shipped keeper, each decided as on 8ebeac6e (failed
+  at once, `insufficient_*`, no unfunded trail, no alert, every row equal). Positive controls in the same test: both
+  selectors, the outer `Error(string)` text, and a bare message with no data still give the cause.
+- Failing first (scratch tree of 08c697db with only the test and fixture files copied, `failfirst.sh`): 8 of 9 fail
+  (the selector export, the pure rule `'balance' !== null`, the six keeper runs `'active' !== 'failed'`); the control passes.
+- Mutants: I1 (the check removed) KILLED by `basket-leg-unfunded.test.mjs` (7 failing). H1 RETARGETED: with the guard first,
+  S-1's fault (swapReason fed to the text rule) can only show with the guard removed too, so H1 now removes both: KILLED (11).
+- Edge case: the loop's `swapReason` for a raw-UTF-8 inner revert is `raw bytes: 0x…`, not the text (revert-decode.js); the
+  router's words reach the rule only through the node's message, which is exactly R2-1's path.
+- Differential base: `fixtures/main-08c697db/` (08c697db's text of the four modules goal 168 changes, byte-equal, checked by
+  `main-copy.test.mjs` `[168]`), `leg-followups-differential.test.mjs` (§3 of the evidence file).
+
+## Commit 3: S-2, the search ends with the database equal to the chain
+- Window: `leg-chain-count.js:104-123` (search start): the range starts at the block of the row's `tx_hash` (one receipt read
+  per search start, `blockOf`, `executor.js:1508`), not at `dca_last_exec` (the time it was RECORDED: for a fill recorded from
+  the chain, the time of the search that found it). No receipt: from before `created_at` (wider). No `tx_hash` with fills
+  recorded: `dca_last_exec`, as before. Bounds kept: 10 000 blocks a call, 20 getLogs a cycle (asserted).
+- Kept fills: `executor.js:1540` `recordFoundFills`: a held fill carries the fills found after it (`rest`); `reconcilePending`
+  (`:1261`) records them, in order, right after it lands.
+- Found by the property (seed 171), fixed in the same commit: `executor.js:2297-2328` `legBootFill`. A leg left `executing`
+  at a restart, more than one fill behind: the boot reconcile records the LATEST fill it finds since the lock as the executor's
+  count, so the fills between were never recorded (the row then equals the chain). Such a leg now goes through the same search
+  (from its last recorded fill's block). One fill behind, or the count unread: the plain boot reconcile, as before.
+- Tests: `basket-leg-fill-search.test.mjs` (W, R, R2, B, bounds, no receipt; blocks follow the clock,
+  `basket-leg-search.fixture.mjs`) and `basket-leg-fill-search.property.test.mjs` (300 seeds). All fail on 08c697db (evidence §2).
+- Mutants I2-I6 KILLED (evidence §2).
+- Bound stated: the database equals the chain within 20 cycles of the last fault (4 cycles a tick: the leg's next pick that the
+  contract allows, up to 3 ticks away, plus the failed write's cycles); measured max 19.
+- Edge case: the fake chain counted blocks one per transaction from 1000, so no existing test could see a range's start; the
+  new fixture makes blocks follow the clock (2 s, Base).
+- Concern (pre-existing, not changed): an ORDINARY DCA order left `executing` at a restart with more than one fill unrecorded
+  would get the same gap from the boot reconcile; an ordinary order has one keeper and one transaction in flight, so it needs a
+  second sender. Out of this goal's scope (ordinary orders unchanged).
+- Process slip: one fixture edit (adding the property's `onCycle` hook) was made with a Bash `perl -pi` instead of Edit; its
+  result was checked by grep and is part of this commit.

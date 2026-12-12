@@ -57,3 +57,51 @@ No node printed the router's words in its message, for either SwapFailed shape: 
 B, eth_call and eth_estimateGas), 31 of the 32 with message `execution reverted` and the planted data, the 32nd the malformed
 answer above. The 8 answers per run that named the text were all the positive control P (counted per payload from the log). A122b's own runs: anvil 1.5.1 printed it for B only. R2-1 is not reachable through these four
 production-like endpoints, and commit 2 makes the rule independent of what any node prints.
+
+## §2 Per commit: failing first, mutants
+
+Failing first: `failfirst.sh` (scratchpad) extracts `contracts/order-engine/executor` of origin/main `08c697db` with
+`git archive`, links this worktree's `node_modules`, copies ONLY the named test and fixture files from the branch, prints that
+`leg-unfunded.js`, `leg-chain-count.js`, `executor.js` and `reconcile.js` are byte-equal to 08c697db's, and runs the tests.
+Mutants: `node contracts/order-engine/executor/adr028-mutants.mjs <ids>` (a scratch copy per mutant, a control run first).
+
+### Commit 2 (R2-1)
+| Test (basket-leg-unfunded.test.mjs, `[168 R2-1]`) | 08c697db | branch |
+|---|---|---|
+| the controls (viem's error, SwapFailed data, the text on the outer error) | pass | pass |
+| SwapFailed selector computed, equal to the loop's | FAIL (no export) | pass |
+| unfundedCauseOf null for 3 texts x 2 shapes, with and without swapReason; controls still a cause | FAIL `'balance' !== null` | pass |
+| R2-1 x 6 kinds through the keeper: failed at once, `insufficient_*`, rows equal to 8ebeac6e | FAIL x 6 (`'active' !== 'failed'`) | pass |
+
+| Mutant | Planted | Result |
+|---|---|---|
+| I1 | the SwapFailed check removed | KILLED, 7 failing (basket-leg-unfunded.test.mjs) |
+| H1 (retargeted) | the check removed AND swapReason fed to the text rule | KILLED, 11 failing |
+| G4, G9 (goal 167, re-run) | unchanged | KILLED, 2 and 7 failing |
+
+### Commit 3 (S-2)
+| Test (basket-leg-fill-search.test.mjs) | 08c697db | branch |
+|---|---|---|
+| W: the next record lost to a restart, the next search from the recorded fill's block | FAIL (the database never reaches the chain's count) | pass |
+| R: the held fill's write fails once, the next cycle records it and the one after | FAIL (fill #3 missing) | pass |
+| R2: the fill after the held one fails for two cycles | FAIL | pass |
+| B: a leg left executing, three fills missing, the newest after the lock, a restart | FAIL (rows #1, #2, #4: #3 missing) | pass |
+| bounds: 10 000 blocks a call, 20 calls a cycle, the row's receipt read once | FAIL (range starts 300 blocks before the fill's block) | pass |
+| no receipt for the row's transaction: range from before the row's creation | FAIL (never reaches the count) | pass |
+| property (basket-leg-fill-search.property.test.mjs, 300 seeds) | FAIL, 181 violations, lag up to 49+ | pass, 0 |
+
+| Mutant | Planted | Result |
+|---|---|---|
+| I2 | the range from dca_last_exec again | KILLED, 3 failing (W, bounds, no receipt) |
+| I3 | a held fill drops the fills after it | KILLED, 2 failing (R, R2) |
+| I4 | the reconcile records the held fill, not the ones after it | KILLED, 2 failing (R, R2) |
+| I5 | no receipt: the range from dca_last_exec | KILLED, 1 failing (no receipt) |
+| I6 | a leg left executing more than one fill behind: plain boot reconcile | KILLED, 1 failing (B) |
+
+## §3 Property and differentials
+
+### S-2 property at commit 3 (300 seeds, each fill elsewhere leaves the keeper a chunk)
+`{"seeds":300,"made":656,"restarts":1334,"failedCycles":721,"keeperSends":2944,"byLeg":[107,104,89],"byWrite":{"row":121,"patch":143},"kMax":4,"lagMax":19}`
+Lag (cycles the database stayed unequal to the chain after the last fault; 4 cycles a tick), seeds per value:
+`0:4 1:20 2:44 3:57 4:44 5:28 6:31 7:30 8:13 9:3 10:7 11:5 12:2 13:5 14:3 15:2 18:1 19:1`. Bound asserted: 20.
+On 08c697db: 181 violations (database != chain), lag up to 49 and more.
