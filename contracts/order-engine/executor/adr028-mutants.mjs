@@ -35,7 +35,7 @@
 // S-6, the Auditor's surviving mutants MA1, MA5 and MC2 (its own texts), which have a realistic input; FEEDBACK (Round 2)
 // says why MA2, MA3 and MB3 have none, so no test plants them here.
 //
-// [goal 168] I1 to I9: the follow-ups of A122 and A122b, at least one per commit (the commit is in each `what`).
+// [goal 168] I1 and on: the follow-ups of A122 and A122b, at least one per commit (the commit is in each `what`).
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -530,6 +530,15 @@ const MUTANTS = [
   { id: "I6", what: "168 commit 3 (S-2, found by the property) a leg left executing, more than one fill behind: the boot reconcile records only the latest, as the count", file: "executor.js",
     edits: [["    if (bootLegRows.has(f.orderId) && (await legBootFill(", "    if (false && (await legBootFill("]],
     tests: ["basket-leg-fill-search.test.mjs"] },
+  { id: "I7", what: "168 commit 4 (A122 pre-existing) a picked leg the scan did not find ready: its count never read", file: "executor.js",
+    edits: [["      await legPickCount(publicClient, row)\n", "      if (false) await legPickCount(publicClient, row)\n"]],
+    tests: ["basket-leg-pick-count.test.mjs"] },
+  { id: "I8", what: "168 commit 4 the picked leg's count read every cycle, not once per pick", file: "executor.js",
+    edits: [["  if (legPickRead.get(row.id) === key) return\n", "  if (false) return\n"]],
+    tests: ["basket-leg-pick-count.test.mjs"] },
+  { id: "I9", what: "168 commit 4 the picked leg's count read, the chain ahead not recorded", file: "executor.js",
+    edits: [["  if (legChainVerdict({ chainCount, pickCount: row.dca_executed }) !== \"ahead\") {\n    legPickRead.set(row.id, key)\n", "  if (true) {\n    legPickRead.set(row.id, key)\n"]],
+    tests: ["basket-leg-pick-count.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

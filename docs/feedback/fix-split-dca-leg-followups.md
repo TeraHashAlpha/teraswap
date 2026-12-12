@@ -10,7 +10,7 @@ in `fix-split-dca-leg-followups.evidence.md` beside this file.
 - [x] 1. Measure, change nothing: what public Base nodes print for a SwapFailed revert that wraps the router's text.
 - [x] 2. R2-1: the shortfall rule answers null whenever the revert data's selector is SwapFailed.
 - [x] 3. S-2: the search for a leg's missing fills ends with the database equal to the chain (window start; fills after a held one).
-- [ ] 4. A leg whose remainder was filled elsewhere is reconciled: the count is read for a picked leg even when canExecute says no.
+- [x] 4. A leg whose remainder was filled elsewhere is reconciled: the count is read for a picked leg even when canExecute says no.
 - [ ] 5. S-5: one alert per basket or order across a restart loop, only if a cooldown that survives a restart exists.
 - [ ] 6. R2-2 and docs (runbook § 11, SPEC-BASKET-DCA §4).
 - [ ] Tests failing on origin/main first, one mutant per change killed by a named test, the property (300+ seeds) and the
@@ -73,3 +73,23 @@ to print the text, for the raw-UTF-8 shape. Commit 2 closes it whatever the node
   second sender. Out of this goal's scope (ordinary orders unchanged).
 - Process slip: one fixture edit (adding the property's `onCycle` hook) was made with a Bash `perl -pi` instead of Edit; its
   result was checked by grep and is part of this commit.
+
+## Commit 4: a leg whose remainder was filled elsewhere is reconciled
+- `executor.js:1375` `catchUpLegFills`: every leg picked this cycle that the scan did not find ready (and is active, not
+  held, with no lost receipt to catch up) goes to `legPickCount` (`:1407-1445`): the executor's count is read once per pick
+  (`basketId:tick:slot`) and row count, in each process; ahead, `recordChainAhead` (the same search as at the gate); equal or
+  behind, nothing (the gate reads again before any send); a failed read is a read error, asked again next cycle, never on the
+  ladder. The count-before-send rule (`legChainGate`) is untouched.
+- Tests: `basket-leg-pick-count.test.mjs`: the whole remainder filled elsewhere is recorded at the leg's next pick, the leg
+  `executed`; an unfunded leg picked for a whole tick costs ONE read (per pick and process); a failed read retried; the send
+  and idle cycles of a funded leg unchanged. 3 of 4 fail on 08c697db (the fourth is the unchanged-cycle control).
+- Property widened to 1 to n fills made elsewhere (the whole remainder included: 110 of 300 seeds): passes; fails on
+  commit 3's tree (330 violations) and on 08c697db (442). Lag bound 20 kept, measured max 20.
+- Mutants I7 (never read), I8 (read every cycle), I9 (read, not recorded) KILLED by `basket-leg-pick-count.test.mjs`.
+- Requests before and after (evidence §3): no fault, 300 baskets: 27 440 RPC calls on each side, 1 325 dcaExecutions reads on
+  each side (the gate's, one per send): the new read is asked by neither (a pick is sent the first time it is examined).
+  An unfunded picked leg: 0 reads before, 1 per pick and process after (8 cycles of a tick: `[1,0,0,0,0,0,0,0]`).
+  The whole remainder recorded: one cycle of 21 calls, of which 1 count read, 1 block number, 1 receipt and 1 range for the
+  search, and a receipt, a one-block range and a count read per fill recorded.
+- Edge case: a leg the chain counts BEHIND the database while not ready is not alerted here (the gate alerts it before any
+  send); the read is silent when the counts agree.

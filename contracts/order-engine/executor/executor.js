@@ -1359,7 +1359,8 @@ async function legChainGate(publicClient, dbOrder, execAddress) {
  * than `dca_last_exec`): the hold for reconcile lived in memory and this process may not have it. A pick whose chunk
  * is the leg's last is never sent again (the contract says it is complete), so the gate before the send never sees it.
  * The executor's count is read once per order and miss in this process; ahead, the missing fills are recorded as at
- * the gate (recordChainAhead). Rows held for reconcile are left to it. Never throws.
+ * the gate (recordChainAhead). Rows held for reconcile are left to it. [goal 168] Every other leg picked this cycle that
+ * the scan did not find ready: legPickCount (once per pick). Never throws.
  */
 async function catchUpLegFills(publicClient, rows, readyBatch) {
   if (!basketCycle || basketCycle.picks.size === 0 || !Array.isArray(rows)) return
@@ -1367,10 +1368,13 @@ async function catchUpLegFills(publicClient, rows, readyBatch) {
   const held = new Set(scanState.reconcile.ids())
   for (const row of rows) {
     if (!basketCycle.picks.has(row.id) || ready.has(row.id) || held.has(row.id) || row.status !== "active") continue
-    if (row.last_infra_miss_reason !== "receipt-unavailable") continue
     const missMs = Date.parse(row.last_infra_miss_at ?? "")
     const lastMs = Date.parse(row.dca_last_exec ?? "")
-    if (!Number.isFinite(missMs) || (Number.isFinite(lastMs) && missMs <= lastMs)) continue
+    const lostReceipt = row.last_infra_miss_reason === "receipt-unavailable" && Number.isFinite(missMs) && !(Number.isFinite(lastMs) && missMs <= lastMs)
+    if (!lostReceipt) {
+      await legPickCount(publicClient, row)
+      continue
+    }
     if (legCatchUpDone.get(row.id) === row.last_infra_miss_at) continue
     const tag = `Order ${String(row.id).slice(0, 8)}...`
     let target = null
@@ -1398,6 +1402,46 @@ async function catchUpLegFills(publicClient, rows, readyBatch) {
     const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount })
     if (recorded !== null) legCatchUpDone.set(row.id, row.last_infra_miss_at)
   }
+}
+
+const legPickRead = new Map() // [goal 168] order id -> the pick and row count its read has settled (once per pick and process)
+
+/**
+ * [goal 168, A122 pre-existing] A leg the journal picked this cycle that the scan did not find ready (canExecute said
+ * no), with no lost receipt to catch up: the executor's count is read once per pick and row count in this process. A
+ * leg whose whole remainder was filled elsewhere is never ready again (the contract says complete), so the read just
+ * before a send never comes; it stayed active and unrecorded with no alert. Ahead, the missing fills are recorded
+ * through the same search as at the gate (recordChainAhead). Equal or behind: nothing more for that pick (the gate
+ * reads again before any send). A read that fails is asked again next cycle. Never throws.
+ */
+async function legPickCount(publicClient, row) {
+  const pick = basketCycle.picks.get(row.id)
+  const key = `${pick.basketId}:${pick.tick}:${pick.slot}:${row.dca_executed}`
+  if (legPickRead.get(row.id) === key) return
+  const tag = `Order ${String(row.id).slice(0, 8)}...`
+  let target = null
+  let chainCount = null
+  try {
+    target = orderTargetOf(row)
+    if (!target) throw new Error("no order hash")
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: target.address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [target.orderHash] }),
+    )
+    chainCount = typeof raw === "bigint" && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null
+  } catch (err) {
+    const kind = errorName(err)
+    scanState.now.readErrors++
+    log(`  ${tag} Split DCA leg picked, not ready: the executor's count could not be read (${kind}) -- asked again next cycle`)
+    return
+  }
+  if (legChainVerdict({ chainCount, pickCount: row.dca_executed }) !== "ahead") {
+    legPickRead.set(row.id, key)
+    return
+  }
+  if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
+  log(`  ${tag} Split DCA leg picked, not ready: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} -- the missing fill(s) are recorded from the chain`)
+  const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount })
+  if (recorded !== null) legPickRead.set(row.id, key)
 }
 
 /**

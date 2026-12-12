@@ -4,11 +4,14 @@
 //   ordinary orders  8 seeds x 40 random ordinary orders (Limit and DCA, ready or not, 2 to 6 chunks), 12 cycles 20 minutes
 //                    apart, with the basket tables absent and present: 320 orders each way.
 //   baskets          100 seeds x 3 random baskets (300 baskets: weights, cycles, "buy now" or "reference", capital) and the
-//                    market moving tick by tick, cycles at five points of every tick (one of them, T/2 + 50 s, comes before a
-//                    leg's interval since a fill at +100 s has passed: the scan's canExecute says no to a picked leg there).
+//                    market moving tick by tick, cycles at five points of every tick.
 // Everything must be identical: every database request (method, table, query, body), every RPC call, every transaction,
 // every row of every table (a journal row without its created_at, which the fake database stamps with the real clock),
 // every alert (without alert.js's wall-clock `Time:`), every log line.
+// [commit 4] The one request goal 168 adds without a fault, the count read of a leg the journal picked and the scan did
+// not find ready, is asked by neither run here: with no fault a pick is sent the first time it is examined (its leg is
+// ready: the calendar spaces a leg's picks by more than its interval), and a pick that was sent is no longer a pick. So
+// the RPC calls are compared whole; the counts of both sides are printed (requests before and after).
 //
 // Run: node --test contracts/order-engine/executor/leg-followups-differential.test.mjs
 
@@ -107,14 +110,19 @@ describe(`[168] ordinary orders: this tree = origin/main ${MAIN_SHA_168}, no fau
     test(`${ORD_SEEDS} seeds x ${ORDERS} orders, basket tables ${baskets}: the same requests, calls, transactions, rows, alerts and lines`, async () => {
       let fills = 0
       let writes = 0
+      const requests = { rpcMain: 0, rpcHead: 0, dbMain: 0, dbHead: 0 }
       for (let seed = 1; seed <= ORD_SEEDS; seed++) {
         const a = await runOrdinary(main, seed, baskets)
         const b = await runOrdinary(head, seed, baskets)
         assertSame(b, a, `seed ${seed}`)
         fills += a.chain.fills.length
         writes += a.db.requests.filter((r) => r.table === "orders" && r.method === "PATCH").length
+        requests.rpcMain += a.rpc.length
+        requests.rpcHead += b.rpc.length
+        requests.dbMain += a.db.requests.length
+        requests.dbHead += b.db.requests.length
       }
-      console.log(`[168] ordinary differential, tables ${baskets}: ${ORD_SEEDS * ORDERS} orders, ${fills} transactions, ${writes} order writes, identical`)
+      console.log(`[168] ordinary differential, tables ${baskets}: ${ORD_SEEDS * ORDERS} orders, ${fills} transactions, ${writes} order writes, requests ${JSON.stringify(requests)}, identical`)
       assert.ok(fills >= 300 && writes >= 600, `fills ${fills}, writes ${writes}`)
     })
   }
@@ -176,7 +184,7 @@ describe(`[168] baskets with no fault: this tree = origin/main ${MAIN_SHA_168}`,
     const { loaded, nowSec } = await loadedAt()
     const t0 = nowSec - 100
     const mainLoaded = await loadExecutor({ source: mainExecutorSource(MAIN_SHA_168), exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: loaded.clock.now })
-    const totals = { baskets: 0, fills: 0, completed: 0, picks: 0 }
+    const totals = { baskets: 0, fills: 0, completed: 0, picks: 0, rpcMain: 0, rpcHead: 0, dcaExecutionsMain: 0, dcaExecutionsHead: 0, dbMain: 0, dbHead: 0 }
     for (let seed = 1; seed <= BASKET_SEEDS; seed++) {
       // a fresh keeper process per seed and tree, both from the same clock
       const headLoaded = seed === 1 ? loaded : await loadExecutor({ exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: loaded.clock.now })
@@ -190,6 +198,12 @@ describe(`[168] baskets with no fault: this tree = origin/main ${MAIN_SHA_168}`,
       totals.fills += a.world.chain.fills.length
       totals.completed += a.world.db.tables.baskets.filter((x) => x.status === "completed").length
       totals.picks += a.world.db.tables.basket_ticks.flatMap((r) => (Array.isArray(r.picks) ? r.picks : [])).length
+      totals.rpcMain += a.world.rpc.length
+      totals.rpcHead += b.world.rpc.length
+      totals.dcaExecutionsMain += a.world.rpc.filter((c) => c.startsWith("readContract:dcaExecutions:")).length
+      totals.dcaExecutionsHead += b.world.rpc.filter((c) => c.startsWith("readContract:dcaExecutions:")).length
+      totals.dbMain += a.world.db.requests.length
+      totals.dbHead += b.world.db.requests.length
     }
     console.log(`[168] basket differential: ${JSON.stringify(totals)}, identical`)
     // the run did something: baskets bought and completed

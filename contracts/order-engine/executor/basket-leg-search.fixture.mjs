@@ -160,6 +160,12 @@ export async function runSearchSeed(seed, { wholeRemainder = false, onCycle = nu
   }
   stats.failedCycles = Math.min(failCycles.size, F)
   stats.keeperSends = keeperSends.length
+  // the leg's last chunk was a fill made elsewhere (its whole remainder at that point: never ready again for the keeper)
+  const targetFills = [...world.chain.receipts.values()]
+    .filter((r) => r.status === "success" && r.logs.some((lg) => lg.topics[1].toLowerCase() === chainHashOf(world, target)))
+    .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))
+  const lastFill = targetFills[targetFills.length - 1]
+  stats.lastByElsewhere = targetFills.length === n && lastFill !== undefined && elsewhere.some((h) => sameHash(h, lastFill.transactionHash))
   const journal = world.db.tables.basket_ticks
   legs.forEach((leg, i) => {
     const nonce = String(leg.order_data.nonce)

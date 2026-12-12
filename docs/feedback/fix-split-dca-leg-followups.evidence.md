@@ -98,6 +98,21 @@ Mutants: `node contracts/order-engine/executor/adr028-mutants.mjs <ids>` (a scra
 | I5 | no receipt: the range from dca_last_exec | KILLED, 1 failing (no receipt) |
 | I6 | a leg left executing more than one fill behind: plain boot reconcile | KILLED, 1 failing (B) |
 
+### Commit 4 (the remainder filled elsewhere)
+| Test (basket-leg-pick-count.test.mjs) | 08c697db | branch |
+|---|---|---|
+| the whole remainder filled elsewhere: recorded at the next pick, leg executed | FAIL (fills #2, #3 missing) | pass |
+| an unfunded picked leg: one read per pick and process | FAIL (`[0,…]`, no read) | pass |
+| the read fails: retried, never on the ladder | FAIL (no read) | pass |
+| the send and idle cycles of a funded leg unchanged | pass (control) | pass |
+| property widened to the whole remainder (300 seeds) | FAIL, 442 violations (commit 3's tree: 330) | pass, 0 |
+
+| Mutant | Planted | Result |
+|---|---|---|
+| I7 | the picked leg's count never read | KILLED, 3 failing |
+| I8 | read every cycle | KILLED, 2 failing |
+| I9 | read, the chain ahead not recorded | KILLED, 1 failing |
+
 ## §3 Property and differentials
 
 ### S-2 property at commit 3 (300 seeds, each fill elsewhere leaves the keeper a chunk)
@@ -105,3 +120,26 @@ Mutants: `node contracts/order-engine/executor/adr028-mutants.mjs <ids>` (a scra
 Lag (cycles the database stayed unequal to the chain after the last fault; 4 cycles a tick), seeds per value:
 `0:4 1:20 2:44 3:57 4:44 5:28 6:31 7:30 8:13 9:3 10:7 11:5 12:2 13:5 14:3 15:2 18:1 19:1`. Bound asserted: 20.
 On 08c697db: 181 violations (database != chain), lag up to 49 and more.
+
+### The same property at commit 4: 1 to n fills made elsewhere (the whole remainder included)
+`{"seeds":300,"made":766,"restarts":1316,"failedCycles":810,"keeperSends":2834,"byLeg":[107,104,89],"byWrite":{"row":139,"patch":156},"kMax":5,"lagMax":20,"wholeRemainder":110}`
+Lag: `0:15 1:8 2:31 3:49 4:45 5:32 6:22 7:24 8:20 9:8 10:11 11:8 12:8 13:2 14:4 15:3 16:3 17:3 18:1 19:1 20:2`. Bound 20.
+Commit 3's tree (94fa48d0): 330 violations, lag up to 53. 08c697db: 442 violations, lag up to 53.
+
+### Differentials against 08c697db, no fault (leg-followups-differential.test.mjs)
+| Run | Size | RPC calls main / branch | dcaExecutions main / branch | DB requests main / branch | Result |
+|---|---|---|---|---|---|
+| ordinary, basket tables absent | 8 seeds x 40 = 320 orders, 466 transactions | 3 212 / 3 212 | 0 / 0 | 2 249 / 2 249 | identical |
+| ordinary, basket tables present | 320 orders, 466 transactions | 3 208 / 3 208 | 0 / 0 | 2 248 / 2 248 | identical |
+| baskets | 100 seeds x 3 = 300 baskets, 1 325 fills, 300 completed | 27 440 / 27 440 | 1 325 / 1 325 | 33 814 / 33 814 | identical |
+Identical = every database request (method, table, query, body), every RPC call in order, every transaction, every row, the
+journal without `created_at`, every alert without its wall-clock `Time:`, every log line. Commit 4's read is asked by neither
+side with no fault: a pick is sent the first time it is examined, and a sent pick is no longer a pick.
+
+### Requests before and after (commit 4)
+| Case | 08c697db | branch |
+|---|---|---|
+| send cycle of a funded leg | the PR #773 list (1 dcaExecutions, before the send) | same |
+| idle cycle | `getBalance, latestRoundData, getBalance` | same |
+| unfunded leg picked, 8 cycles of its tick | 0 dcaExecutions | 1 (first cycle), then 0; 1 more after a restart |
+| the cycle that records a remainder filled elsewhere | nothing recorded, ever | 21 calls: 1 count read; search: getBlockNumber, 1 receipt, 1 range; per fill (2): receipt, one-block range, count read |
