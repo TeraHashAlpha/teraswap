@@ -97,11 +97,13 @@ export function formatScanLine(s, baskets = null) {
   // cycle that did not read the leg rows).
   // [goal 167 A.6] `chain_ahead`: legs found, just before their send, with the executor counting more fills than the
   // database (nothing sent; the missing fills recorded from the chain).
+  // [goal 167 B] `unfunded`: legs whose owner was short of balance or allowance at the send's gas estimate this cycle
+  // (not failed, not counted, the chunk stays due).
   const tail =
     baskets === null || baskets === undefined
       ? ""
       : ` baskets=${n(baskets.baskets)}${baskets.fresh === false ? "?" : ""} decided=${n(baskets.decided)} picks=${n(baskets.picks)} blocked=${n(baskets.blocked)}` +
-        ` held=${n(baskets.held)} stopped=${n(baskets.stopped)} chain_ahead=${n(baskets.chainAhead)} basket_read_errors=${n(baskets.basketReadErrors)}` +
+        ` held=${n(baskets.held)} stopped=${n(baskets.stopped)} chain_ahead=${n(baskets.chainAhead)} unfunded=${n(baskets.unfunded)} basket_read_errors=${n(baskets.basketReadErrors)}` +
         // [goal 158c §2, A118b R2-3] the basket step reached its deadline this cycle (absent otherwise)
         (baskets.deadline === 1 ? " basket_deadline=1" : "")
   return (

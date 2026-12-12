@@ -1,0 +1,280 @@
+// [goal 167 B] A Split DCA leg short of balance or allowance at its send (164-details.md; owner decisions 2026-12-12:
+// "B by selector", "the infra-miss trail"), through the SHIPPED cycle (setTimeout faked).
+//
+// Commit 1 measured where a shortfall is seen: a wallet that stays short never passes canExecute (nothing is attempted);
+// one that turns short after the path's own canExecute is seen at the send's gas estimate, before any transaction, as the
+// executor's InsufficientBalance() / InsufficientAllowance() (selector only), or as a node's revert text. On origin/main a
+// leg's selector miss counts 1 of 8 on the ladder and a text naming the shortfall fails it at once. Here, for a LEG only:
+// not failed, not counted, the chunk stays due, the reason stored (last_infra_miss_reason, current until the leg's next
+// fill), `unfunded=N` on the scan line, one `basket-leg-unfunded` alert per basket and process.
+// `raceShort` (basket-leg-send.fixture.mjs) makes that race: canExecute passes, the estimate reverts.
+//
+// Run: node --test contracts/order-engine/executor/basket-leg-unfunded.test.mjs
+
+import { test, describe, mock, beforeEach, afterEach } from "node:test"
+import assert from "node:assert/strict"
+
+import { BASKET_EXPORTS, basketWorld, cycleOnFakeTimers, loadedAt } from "./basket-cycle.fixture.mjs"
+import { T, contractGate, cycleAt, legWorld, opsAlertsOf, raceShort, restart, sendsOf, simulationRevert } from "./basket-leg-send.fixture.mjs"
+import { makeBasket } from "./basket.fixture.mjs"
+import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
+// leg-unfunded.js is imported inside the tests that use it: on origin/main it does not exist, and every other test here
+// must run there (and fail on its own assertion, or pass: T5).
+const unfunded = () => import("./leg-unfunded.js")
+
+const realRandom = Math.random
+beforeEach(() => {
+  Math.random = () => 0
+  mock.timers.enable({ apis: ["setTimeout"] })
+})
+afterEach(() => {
+  Math.random = realRandom
+  mock.timers.reset()
+})
+
+/** Cycles inside a tick: at the slot, then the retries the back-off allows, then the second slot. */
+const OFFSETS = [100, 130, 200, 400, 1_000, 2_500, T / 2 + 100, T / 2 + 130, T / 2 + 400]
+const nonceOf = (row) => String(row.order_data.nonce)
+
+/** Runs `ticks` (all of them, OFFSETS each); `each(tick)` before a tick, `after(world)` after every cycle. */
+async function runTicks(world, t0, ticks, { each = null, after = null } = {}) {
+  const perTick = []
+  for (const tick of ticks) {
+    if (each) await each(tick)
+    const before = world.db.tables.orders.map((r) => [r.id, sendsOf(world, r).length])
+    for (const offset of OFFSETS) {
+      await cycleAt(world, t0, tick, offset)
+      if (after) after(world)
+    }
+    perTick.splice(perTick.length, 0, { tick, sent: before.map(([id, n]) => sendsOf(world, world.db.row(id)).length - n) })
+  }
+  return perTick
+}
+
+/** A basket of 3 + 2 + 1 chunks over 6 cycles whose keeper starts at `from` (earlier ticks missed: the legs fall behind). */
+async function basketFrom() {
+  const { loaded, nowSec } = await loadedAt()
+  const t0 = nowSec - 100
+  const made = [makeBasket(1, { firstBuy: "now", t0, cadence: T })]
+  const world = await basketWorld({ loaded, baskets: made })
+  contractGate(world)
+  return { world, made, t0 }
+}
+
+const basketOf = (world, made) => world.db.tables.baskets.find((b) => b.id === made[0].basket.id)
+const ladder = (world, legs) => legs.map((l) => Number(world.db.row(l.id).consecutive_failures ?? 0))
+
+describe("[167 B] the executor's two errors and the text rules, decided for a leg (leg-unfunded.js)", () => {
+  test("the selectors are viem's own for the executor's errors (positive), and nothing else is (negative)", async () => {
+    const { UNFUNDED_SELECTORS, unfundedCauseOf } = await unfunded()
+    const loaded = await loadedAt()
+    const abi = loaded.loaded.mod.ORDER_EXECUTOR_V3_ABI
+    const row = { expiry: 4_000_000_000 }
+    const nowSec = 1_800_000_000
+    for (const [signature, cause] of [["InsufficientBalance()", "balance"], ["InsufficientAllowance()", "allowance"]]) {
+      const err = await simulationRevert(abi, signature)
+      assert.equal(unfundedCauseOf({ dbOrder: row, err, nowSec }), cause, signature)
+    }
+    assert.equal(Object.keys(UNFUNDED_SELECTORS).length, 2)
+    for (const s of Object.keys(UNFUNDED_SELECTORS)) assert.equal(s.length, 10, `selector length sentinel: ${s}`)
+    // negative controls: another executor error, a router text, a nonce text, a sent transaction, an expired order, a provider page
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: await simulationRevert(abi, "InsufficientOutput()"), nowSec }), null)
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: Object.assign(new Error("execution reverted: UniswapV2: K"), { name: "ContractFunctionExecutionError" }), nowSec }), null)
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: Object.assign(new Error("execution reverted: InvalidNonce"), { name: "ContractFunctionExecutionError" }), nowSec }), null)
+    const balanceErr = await simulationRevert(abi, "InsufficientBalance()")
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: balanceErr, txSent: true, nowSec }), null, "a sent transaction stays on the ladder")
+    assert.equal(unfundedCauseOf({ dbOrder: { expiry: nowSec - 1 }, err: balanceErr, nowSec }), null, "expiry first")
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: balanceErr, paused: "rpc-auth", nowSec }), null, "ours already (paused)")
+    const page = Object.assign(new Error("execution reverted: exceeds balance"), { status: 502, name: "HttpRequestError" })
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: page, nowSec }), null, "a provider page is never read for a cause")
+    // the text rules (the same as the ladder's permanent ones)
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: Object.assign(new Error("execution reverted: ERC20: transfer amount exceeds balance"), { name: "ContractFunctionExecutionError" }), nowSec }), "balance")
+    assert.equal(unfundedCauseOf({ dbOrder: row, err: Object.assign(new Error("execution reverted: ERC20: insufficient allowance"), { name: "ContractFunctionExecutionError" }), nowSec }), "allowance")
+  })
+
+  test("the stored reason is current only until the leg's next fill", async () => {
+    const { unfundedReasonOf } = await unfunded()
+    const at = "2026-12-01T10:00:00.000Z"
+    assert.equal(unfundedReasonOf({ last_infra_miss_reason: "unfunded:balance", last_infra_miss_at: at, dca_last_exec: null }), "balance")
+    assert.equal(unfundedReasonOf({ last_infra_miss_reason: "unfunded:allowance", last_infra_miss_at: at, dca_last_exec: "2026-12-01T09:00:00.000Z" }), "allowance")
+    assert.equal(unfundedReasonOf({ last_infra_miss_reason: "unfunded:balance", last_infra_miss_at: at, dca_last_exec: "2026-12-01T11:00:00.000Z" }), null, "a later fill clears it")
+    assert.equal(unfundedReasonOf({ last_infra_miss_reason: "receipt-unavailable", last_infra_miss_at: at }), null)
+    assert.equal(unfundedReasonOf({ last_infra_miss_reason: "unfunded:other", last_infra_miss_at: at }), null)
+    assert.equal(unfundedReasonOf({}), null)
+  })
+})
+
+describe("[167 B] a leg short at its send, through the shipped keeper", () => {
+  test("T1: short at one tick, funded before the next: active, bought at the next tick with that tick's own (≤ 2), the basket completes", async () => {
+    const { world, made, t0 } = await legWorld()
+    const legs = made[0].legs
+    const short = await raceShort(world)
+    short.set(nonceOf(legs[0]), "balance")
+    const perTick = await runTicks(world, t0, [0], {
+      after: (w) => {
+        assert.equal(w.db.row(legs[0].id).status, "active", "never failed")
+        assert.deepEqual(ladder(w, legs), [0, 0, 0], "nothing on the ladder")
+      },
+    })
+    assert.equal(perTick[0].sent.reduce((a, b) => a + b, 0), 0, "no transaction while short")
+    assert.ok(short.attempts.get(nonceOf(legs[0])) >= 2, "tried again inside the tick")
+    assert.equal(world.db.row(legs[0].id).last_infra_miss_reason, "unfunded:balance")
+    assert.ok(world.logs.some((l) => / unfunded=1 /.test(l)), "the scan line counts it")
+    short.clear()
+    const later = await runTicks(world, t0, [1, 2, 3, 4, 5, 6, 7, 8])
+    const leg0AtTick1 = later[0].sent[world.db.tables.orders.findIndex((r) => r.id === legs[0].id)]
+    assert.ok(leg0AtTick1 >= 1 && leg0AtTick1 <= 2, `leg 0 bought at tick 1: ${leg0AtTick1}`)
+    for (const t of later) for (const n of t.sent) assert.ok(n <= 2, `at most 2 per leg per tick (tick ${t.tick})`)
+    for (const leg of legs) {
+      assert.equal(world.db.row(leg.id).status, "executed")
+      assert.equal(world.db.row(leg.id).dca_executed, leg.dca_total)
+    }
+    assert.equal(basketOf(world, made).status, "completed", "soft mode: every leg at its count")
+  })
+
+  test("T2: short for 3 ticks, then funded: the same end; no order ever failed, the ladder at 0 throughout", async () => {
+    const { world, made, t0 } = await legWorld()
+    const legs = made[0].legs
+    const short = await raceShort(world)
+    const check = (w) => {
+      for (const leg of legs) assert.notEqual(w.db.row(leg.id).status, "failed")
+      assert.deepEqual(ladder(w, legs), [0, 0, 0])
+    }
+    await runTicks(world, t0, [0, 1, 2], { each: () => { for (const leg of legs) short.set(nonceOf(leg), "allowance") }, after: check })
+    assert.deepEqual(legs.map((l) => sendsOf(world, l).length), [0, 0, 0])
+    short.clear()
+    await runTicks(world, t0, [3, 4, 5, 6, 7, 8], { after: check })
+    for (const leg of legs) assert.equal(world.db.row(leg.id).dca_executed, leg.dca_total)
+    assert.equal(basketOf(world, made).status, "completed")
+  })
+
+  test("T3: never funded: no order failed, the basket expires after its last grace tick, the attempts stay within the back-off", async () => {
+    const { world, made, t0 } = await legWorld()
+    const legs = made[0].legs
+    const short = await raceShort(world)
+    for (const leg of legs) short.set(nonceOf(leg), "balance")
+    // every RPC request of this world (its only orders are this basket's legs), and those naming a leg's nonce
+    const nonces = new Set(legs.map(nonceOf))
+    let rpc = 0
+    let rpcLegs = 0
+    const inner = world.chain.fail
+    world.chain.fail = (info) => {
+      rpc++
+      if ((info.ids ?? []).some((id) => nonces.has(String(id)))) rpcLegs++
+      return inner(info)
+    }
+    // the first two hours of tick 0, a cycle every 30 s (the keeper's own cadence while orders are active)
+    const hourly = []
+    const rpcHourly = []
+    for (let hour = 0; hour < 2; hour++) {
+      const at = short.attempts.get(nonceOf(legs[0])) ?? 0
+      const [r0, l0] = [rpc, rpcLegs]
+      for (let s = 0; s < 3_600; s += 30) await cycleAt(world, t0, 0, 100 + hour * 3_600 + s)
+      hourly.splice(hourly.length, 0, (short.attempts.get(nonceOf(legs[0])) ?? 0) - at)
+      rpcHourly.splice(rpcHourly.length, 0, `${rpc - r0} (legs' own ${rpcLegs - l0})`)
+    }
+    // back-off 30 s doubling to 30 min: at most 7 attempts in the first hour, 2 an hour after it
+    assert.ok(hourly[0] <= 7 && hourly[1] <= 2, `attempts per hour: ${hourly}`)
+    assert.ok(hourly[0] >= 5, `it does try: ${hourly}`)
+    world.hourlyAttempts = hourly
+    await runTicks(world, t0, [1, 2, 3, 4, 5, 6, 7, 8])
+    for (const leg of legs) assert.notEqual(world.db.row(leg.id).status, "failed")
+    // after the last grace tick and the orders' own expiry (basket.fixture.mjs: t0 + (cycles + 4) * cadence + 3600)
+    await cycleAt(world, t0, 10, 3_700)
+    assert.equal(basketOf(world, made).status, "expired")
+    for (const leg of legs) assert.equal(world.db.row(leg.id).status, "expired", "the orders expire by their own rule")
+    assert.deepEqual(legs.map((l) => sendsOf(world, l).length), [0, 0, 0])
+    console.log(`T3 attempts per hour for leg 0: ${hourly.join(", ")}; RPC requests per hour, all (the legs' own): ${rpcHourly.join(", ")}`)
+  })
+
+  test("T4: allowance revoked on one tick, all three legs short: three legs unfunded, ONE alert (basket, leg, cause only)", async () => {
+    const { world, made, t0 } = await basketFrom()
+    const legs = made[0].legs
+    const short = await raceShort(world)
+    for (const leg of legs) short.set(nonceOf(leg), "allowance")
+    await cycleAt(world, t0, 2, 100) // the keeper starts at tick 2: all three legs are behind and picked
+    assert.ok(world.logs.some((l) => / unfunded=3 /.test(l)), "three legs unfunded in one cycle")
+    await runTicks(world, t0, [2])
+    for (const leg of legs) {
+      assert.equal(world.db.row(leg.id).status, "active")
+      assert.equal(world.db.row(leg.id).last_infra_miss_reason, "unfunded:allowance")
+    }
+    const alerts = opsAlertsOf(world, "basket-leg-unfunded")
+    assert.equal(alerts.length, 1, "one alert per basket")
+    assert.match(alerts[0], new RegExp(`Split DCA basket ${made[0].basket.id}: leg [012] short of allowance`))
+    for (const leg of legs) assert.ok(!alerts[0].includes(leg.id) && !alerts[0].includes(leg.wallet ?? "0x-none"), "no order id, no wallet")
+    short.clear()
+    await runTicks(world, t0, [3, 4, 5, 6, 7, 8])
+    for (const leg of legs) assert.equal(world.db.row(leg.id).dca_executed, leg.dca_total)
+    assert.equal(opsAlertsOf(world, "basket-leg-unfunded").length, 1)
+  })
+
+  test("T6: short at one tick, a router revert at the next: the second counts 1 on the ladder", async () => {
+    const { world, made, t0 } = await legWorld()
+    const leg0 = made[0].legs[0]
+    const short = await raceShort(world)
+    short.set(nonceOf(leg0), "balance")
+    await runTicks(world, t0, [0])
+    assert.equal(Number(world.db.row(leg0.id).consecutive_failures ?? 0), 0)
+    short.set(nonceOf(leg0), "router")
+    await cycleAt(world, t0, 1, 100)
+    assert.equal(short.attempts.get(nonceOf(leg0)) >= 1, true)
+    assert.equal(Number(world.db.row(leg0.id).consecutive_failures), 1, "a router revert is the order's: 1 of 8")
+    assert.equal(world.db.row(leg0.id).status, "active")
+  })
+
+  test("T7: the reason is stored, readable, and cleared by the leg's next fill; a text shortfall too (not failed)", async () => {
+    const { world, made, t0 } = await legWorld()
+    const leg0 = made[0].legs[0]
+    const short = await raceShort(world)
+    short.set(nonceOf(leg0), "text-allowance")
+    await cycleAt(world, t0, 0, 100)
+    const row = world.db.row(leg0.id)
+    assert.equal(row.status, "active", "a text naming the shortfall no longer fails a leg")
+    assert.equal(row.error ?? null, null)
+    assert.equal(row.last_infra_miss_reason, "unfunded:allowance")
+    const { unfundedReasonOf } = await unfunded()
+    assert.equal(unfundedReasonOf(row), "allowance")
+    // readable after a restart (the row holds it, not the process)
+    const next = await restart(world)
+    assert.equal(unfundedReasonOf(next.db.row(leg0.id)), "allowance")
+    short.clear()
+    await cycleAt(next, t0, 0, 3_700)
+    assert.equal(next.db.row(leg0.id).dca_executed, 1)
+    assert.equal(unfundedReasonOf(next.db.row(leg0.id)), null, "cleared by the fill")
+    assert.equal(next.db.row(leg0.id).last_infra_miss_reason, "unfunded:allowance", "the ADR-026 trail itself is never reset")
+  })
+
+  test("every other cause for a leg as today: a nonce text fails it at once, an expired leg is expired", async () => {
+    const { world, made, t0 } = await legWorld()
+    const leg0 = made[0].legs[0]
+    const short = await raceShort(world)
+    short.set(nonceOf(leg0), "text-nonce")
+    await cycleAt(world, t0, 0, 100)
+    assert.equal(world.db.row(leg0.id).status, "failed")
+    assert.equal(world.db.row(leg0.id).error, "nonce_invalid")
+    assert.equal(opsAlertsOf(world, "basket-leg-unfunded").length, 0)
+  })
+})
+
+describe("[167 B] T5: an ordinary order, the same misses: exactly as on origin/main", () => {
+  const START = Date.parse("2026-12-01T00:00:00.000Z")
+  for (const [kind, expected] of [["text-balance", ["failed", "insufficient_balance", 1]], ["text-allowance", ["failed", "insufficient_allowance", 1]], ["balance", ["active", null, 1]], ["allowance", ["active", null, 1]]]) {
+    test(`${kind}: ${expected[0]}${expected[1] ? ` (${expected[1]})` : `, ${expected[2]} of 8 on the ladder`}`, async () => {
+      const loaded = await loadExecutor({ exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: START })
+      const dca = makeRow(1, { type: "dca", dcaTotal: 4 })
+      const world = createWorld({ loaded, rows: [dca], abis: [loaded.mod.ORDER_EXECUTOR_ABI, loaded.mod.ORDER_EXECUTOR_V3_ABI] })
+      contractGate(world)
+      world.chain.gate.world = world
+      const short = await raceShort(world)
+      short.set(nonceOf(dca), kind)
+      world.clock.now = START + 60_000
+      world.chain.gate.apply()
+      await cycleOnFakeTimers(world, { advanceMs: 0 })
+      const row = world.db.row(dca.id)
+      assert.deepEqual([row.status, row.error ?? null, Number(row.consecutive_failures ?? 0)], expected)
+      assert.equal(row.last_infra_miss_reason ?? null, null, "no unfunded trail on an ordinary order")
+      assert.ok(!world.logs.some((l) => l.includes("unfunded")), "no unfunded line")
+    })
+  }
+})

@@ -42,6 +42,10 @@ function loopBody(src, header) {
 // EXECUTOR'S OWN COUNT FOR IT, READ WITH THE ROW LOCKED, EQUALS ITS PICK'S (leg-chain-count.js); OTHERWISE NOTHING IS SENT
 // AND NOTHING IS COUNTED ON THE LADDER. A ROW THAT IS NOT A LEG GETS null AND GOES ON EXACTLY AS BEFORE (the
 // differential: leg-send-ordinary-differential.test.mjs).
+// [goal 167 B] CHANGED EXPECTATION: ONE MORE ADDED LINE, IN THE CATCH, JUST BEFORE THE FAILURE HANDLER: A SPLIT DCA LEG
+// WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE BEFORE ANY TRANSACTION (THE EXECUTOR'S TWO SELECTORS, OR THE TEXT RULES) IS
+// NOT FAILED AND NOT COUNTED: THE ROW STAYS ACTIVE WITH THE ADR-026 TRAIL (owner decisions 2026-12-12). A ROW THAT IS NOT A
+// LEG, AND ANY OTHER MISS, GET null AND GO TO THE HANDLER EXACTLY AS BEFORE (leg-unfunded.test.mjs T5, the differential).
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
@@ -53,6 +57,7 @@ const ADDED_LINES = [
   "if (!fill.ok()) holdForReconcile(dbOrder, { txHash, kind: RECONCILE_FILL, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }) // [ADR-028 §4.7]",
   "pathFilled.add(dbOrder.id) // [ADR-028 §4.5] executed: it leaves the ready list",
   "if (sentTxHash !== null) holdForReconcile(dbOrder, { txHash: sentTxHash, kind: RECONCILE_RECEIPT }) // [ADR-028 §4.7] sent, outcome unread: the chain is asked first next cycle (owner answer 4a)",
+  "if ((await legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null })) !== null) continue // [ADR-028 / goal 167 B] a Split DCA leg short of balance or allowance before any transaction: not failed, not counted, the chunk stays due",
 ]
 
 // The lines this change REWRITES inside the loop: the three writes that record a confirmed fill are the same

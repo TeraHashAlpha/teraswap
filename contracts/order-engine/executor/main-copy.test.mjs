@@ -11,7 +11,7 @@ import { readFileSync, readdirSync } from "node:fs"
 import { MAIN_SHA, frozenNames, mainExecutorSource } from "./main-copy.fixture.mjs"
 
 /** Modules this branch adds (main has none to copy). */
-const NEW_IN_THIS_BRANCH = ["leg-chain-count.js"]
+const NEW_IN_THIS_BRANCH = ["leg-chain-count.js", "leg-unfunded.js"] // [goal 167 B] CHANGED EXPECTATION: AND leg-unfunded.js (NEW: NOTHING ON MAIN TO FREEZE)
 const MARK = "[goal 167"
 
 test(`every keeper module this goal changes has origin/main ${MAIN_SHA}'s copy, and no copy is this tree's`, () => {

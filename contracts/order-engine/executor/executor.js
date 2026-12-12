@@ -207,6 +207,7 @@ import {
   FAILURE_REASON,
   buildOrderFailurePatch,
   MISS_CAUSE,
+  buildInfraMissPatch, // [goal 167 B] a leg's unfunded miss records the ADR-026 trail
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -250,6 +251,7 @@ import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publish
 // [goal 158] Split DCA: the basket tables' adapter (details C) and the keeper's side of the coordinator (B, C.3, D).
 import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
 import { LEG_CHAIN_READ_TIMEOUT_MS, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
+import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
@@ -1116,14 +1118,14 @@ function reportScan(executed) {
   // [goal 158b §2, A118 S-3] In every state the basket code runs in (present, unknown, drift) the line ends with six
   // numbers, so a failed read never looks like "no baskets": `baskets=12?` is the last good count when this cycle has no
   // good read of its own (its read failed, or the step did not run), and `basket_read_errors` counts the failed reads.
-  const baskets = basketTables.active() ? (basketStatsNow ?? { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, stopped: 0, chainAhead: 0, basketReadErrors: 0, failingCycles: basketStep.failingCycles }) : null
+  const baskets = basketTables.active() ? (basketStatsNow ?? { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, stopped: 0, chainAhead: 0, unfunded: 0, basketReadErrors: 0, failingCycles: basketStep.failingCycles }) : null
   const blocked = basketStep.blockedReport()
   stats.baskets = {
     tables: basketTables.state,
     capable: basketCapability.stored,
     capableAt: basketCapability.storedAt,
     // [goal 158c §2] basketDeadline: 1 when the basket step reached its deadline this cycle, else 0
-    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, stopped: baskets.stopped, chainAhead: baskets.chainAhead ?? 0, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles, basketDeadline: baskets.deadline === 1 ? 1 : 0 }),
+    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, stopped: baskets.stopped, chainAhead: baskets.chainAhead ?? 0, unfunded: baskets.unfunded ?? 0, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles, basketDeadline: baskets.deadline === 1 ? 1 : 0 }),
     blockedTotal: blocked.total,
     lastBlocked: blocked.list,
     at: new Date().toISOString(),
@@ -1426,6 +1428,39 @@ async function legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBe
   fill.legRec = rec
   if (rec.recorded === true || rec.reason === "duplicate") return patch()
   return { ok: false, status: 0 } // nothing patched: the reconcile records this fill, the row stays locked meanwhile
+}
+
+const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket-leg-unfunded` in this process
+
+/**
+ * [goal 167 B] A Split DCA leg's miss, from the order loop's catch, BEFORE the ladder: when its owner was short of
+ * balance or allowance at the send's own gas estimate (leg-unfunded.js: the executor's two selectors, or the text rules),
+ * no transaction was sent and the miss is the wallet's, not the order's. The row stays `active` with the ADR-026 trail
+ * (`last_infra_miss_reason` `unfunded:balance` / `unfunded:allowance`: the stored reason, current until the leg's next
+ * fill), nothing is counted on the 8-miss ladder, the chunk stays due (nothing is journaled), and the in-memory infra
+ * streak spaces the next attempt (30 s doubling to 30 min). One `basket-leg-unfunded` alert per basket and process: its
+ * id, the leg index and the cause, nothing else. Returns the cause, or null for any other order or miss (decided as
+ * before). Never throws.
+ */
+async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent }) {
+  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null
+  const cause = unfundedCauseOf({ dbOrder, err, swapReason, executorErrorName, txSent, paused: rpcAuthMonitor ? rpcAuthMonitor.state().paused : null, nowSec: Math.floor(Date.now() / 1000) })
+  if (cause === null) return null
+  const reason = unfundedReason(cause)
+  try {
+    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))
+  } catch { /* the stale unlock returns the row; nothing is counted either way */ }
+  const infra = recordInfraMiss(orderInfraMisses, dbOrder.id, { reason, nowMs: Date.now() })
+  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1
+  log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT bought: its owner's ${cause} is short (${reason}) -- not counted, the chunk stays due, tried again in ~${Math.round(infra.backoffMs / 1000)}s`)
+  const pick = basketCycle ? basketCycle.picks.get(dbOrder.id) : undefined
+  if (pick && !legUnfundedAlerted.has(pick.basketId)) {
+    legUnfundedAlerted.add(pick.basketId)
+    try {
+      await alertOps({ kind: "basket-leg-unfunded", detail: `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}` }, TIER_WARN_THRESHOLD)
+    } catch { /* alert is best-effort */ }
+  }
+  return cause
 }
 
 /** [goal 167 A] Unlock a leg that was not sent; the in-memory infra streak spaces its next attempt (counts nothing). */
@@ -3680,6 +3715,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
       // branch above by construction) is failed as min_output_unreachable, not no-route.
       // [ADR-026] txSent tells the plan whether this is a receipt we could not read (infra) or an
       // attempt that died before any tx (classified by what threw).
+      if ((await legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null })) !== null) continue // [ADR-028 / goal 167 B] a Split DCA leg short of balance or allowance before any transaction: not failed, not counted, the chunk stays due
       await handleExecutionFailure(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null }, obsCtx)
     }
   }

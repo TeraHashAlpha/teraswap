@@ -165,3 +165,43 @@ export async function fillElsewhere(world, row) {
 
 /** The ops alerts of one kind sent to Telegram. */
 export const opsAlertsOf = (world, kind) => world.telegram.filter((t) => t.includes(`Ops issue: ${kind}`))
+
+/** [goal 167 B] The revert texts a node gives for the text rules, and a router revert (any other cause). */
+export const RACE_TEXTS = Object.freeze({
+  "text-balance": "execution reverted: ERC20: transfer amount exceeds balance",
+  "text-allowance": "execution reverted: ERC20: insufficient allowance",
+  "text-nonce": "execution reverted: InvalidNonce",
+  router: "execution reverted: UniswapV2: K",
+})
+
+/**
+ * [goal 167 B] The race of commit 1: an owner short ONLY at the send's own gas estimate (the scan's and the path's
+ * canExecute both passed). Returns `short`, changeable during a test: nonce -> "balance" | "allowance" (the executor's
+ * InsufficientBalance() / InsufficientAllowance(), made by viem against a node: simulationRevert) or a key of RACE_TEXTS.
+ * `short.attempts` counts the sends tried per nonce while short (nothing is broadcast for them). Installed once per chain
+ * (a restarted keeper shares it).
+ */
+export async function raceShort(world) {
+  if (world.chain.raceShort) return world.chain.raceShort
+  const abi = world.mod.ORDER_EXECUTOR_V3_ABI
+  const errors = {
+    balance: await simulationRevert(abi, "InsufficientBalance()"),
+    allowance: await simulationRevert(abi, "InsufficientAllowance()"),
+  }
+  const short = new Map()
+  short.attempts = new Map()
+  const prev = world.chain.fail
+  world.chain.fail = (info) => {
+    if (info.method === "writeContract") {
+      const nonce = String(info.ids[0])
+      const cause = short.get(nonce)
+      if (cause) {
+        short.attempts.set(nonce, (short.attempts.get(nonce) ?? 0) + 1)
+        return errors[cause] ?? Object.assign(new Error(RACE_TEXTS[cause]), { name: "ContractFunctionExecutionError" })
+      }
+    }
+    return prev ? prev(info) : null
+  }
+  world.chain.raceShort = short
+  return short
+}

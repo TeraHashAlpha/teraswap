@@ -26,6 +26,9 @@
 // its order; D8 and D9 plant the same decisions' other half (a stored pick of a stopped leg; the refresh of a slow step).
 // [goal 162 round 2, audit A121] D10 to D15 are S-1's lines: the reference branch of isDue, then each member of STILL_DUE
 // removed in turn; D16 is S-5's other line (the journal read of the cycle not kept for isDue). S-5's :181 is D12.
+//
+// [goal 167] E1 to E10: part A (a stored pick never sent twice); F1 to F5: part C (a closed row keeps its status); G1 to
+// G6: part B, the six faults 164-details.md names, in its order; G7 to G9: B's own guards.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -450,6 +453,34 @@ const MUTANTS = [
   { id: "F5", what: "167 C a row that left active or executing: its fill not recorded at all (the second request removed)", file: "executor.js",
     edits: [["  return patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })\n", "  return res\n"]],
     tests: ["fill-keeps-closed-status.test.mjs"] },
+  // [goal 167 B] G1 to G6 are the six faults 164-details.md names, in its order; G7 to G9 plant B's own guards.
+  { id: "G1", what: "167 B the rule applied to an ordinary order (the leg check removed)", file: "executor.js",
+    edits: [["  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null\n  const cause = unfundedCauseOf(", "  const cause = unfundedCauseOf("]],
+    tests: ["basket-leg-unfunded.test.mjs", "leg-send-ordinary-differential.test.mjs"] },
+  { id: "G2", what: "167 B the miss counted on the 8-miss ladder", file: "executor.js",
+    edits: [["    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))\n", "    await patchOrderRow(dbOrder.id, { ...buildInfraMissPatch(new Date().toISOString(), reason), consecutive_failures: Number(dbOrder.consecutive_failures ?? 0) + 1 })\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G3", what: "167 B the leg marked failed after 3 unfunded misses in a row", file: "executor.js",
+    edits: [["  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1\n", "  if (infra.streak >= 3) await patchOrderRow(dbOrder.id, { status: \"failed\", error: `insufficient_${cause}` })\n  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G4", what: "167 B the rule widened to every other permanent cause (a nonce text read as a shortfall)", file: "leg-unfunded.js",
+    edits: [["  if (terminal && reason === FAILURE_REASON.INSUFFICIENT_ALLOWANCE) return \"allowance\"\n", "  if (terminal && reason === FAILURE_REASON.INSUFFICIENT_ALLOWANCE) return \"allowance\"\n  if (terminal) return \"balance\"\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G5", what: "167 B the alert sent once per basket and CYCLE (not per process)", file: "executor.js",
+    edits: [["  if (pick && !legUnfundedAlerted.has(pick.basketId)) {\n    legUnfundedAlerted.add(pick.basketId)\n", "  if (pick && !legUnfundedAlerted.has(`${pick.basketId}:${pick.cycle}`)) {\n    legUnfundedAlerted.add(`${pick.basketId}:${pick.cycle}`)\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G6", what: "167 B the stored reason never cleared (a later fill does not end it)", file: "leg-unfunded.js",
+    edits: [["  return Number.isFinite(last) && last >= at ? null : cause\n", "  return cause\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G7", what: "167 B a sent transaction read as unfunded (the txSent guard removed)", file: "leg-unfunded.js",
+    edits: [["  if (txSent || err == null) return null", "  if (err == null) return null"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G8", what: "167 B an expired leg read as unfunded (expiry first removed)", file: "leg-unfunded.js",
+    edits: [["  if (Number.isFinite(expiry) && expiry > 0 && Number.isFinite(nowSec) && expiry < nowSec) return null", "  if (false) return null"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G9", what: "167 B the two selectors swapped (a balance shortfall stored as allowance)", file: "leg-unfunded.js",
+    edits: [["  [selectorOf(\"InsufficientBalance()\")]: \"balance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"allowance\",\n", "  [selectorOf(\"InsufficientBalance()\")]: \"allowance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"balance\",\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

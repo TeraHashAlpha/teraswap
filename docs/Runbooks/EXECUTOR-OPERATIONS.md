@@ -625,14 +625,15 @@ own phase, never a rollback tool.
 | `Order <id>... the search for its missing fill(s) is not finished -- it goes on next cycle` | The log search for a `chain_ahead` leg reads at most 20 chunks of 10 000 blocks a cycle, from the order's last recorded fill (or its creation) less 600 s; `not answered`: a chunk failed twice. The leg is not sent meanwhile. |
 | `Order <id>... Split DCA leg: the executor counts C fill(s), the database D after a lost receipt -- the missing fill(s) are recorded from the chain` | A leg's last transaction was sent and its receipt not read, and its row is `active` (the hold for reconcile lived in the process that sent it). Read once per such miss and process, while the leg is picked; the leg's last chunk is never sent again, so this is how its fill gets recorded. |
 | `Split DCA leg NOT sent: not a V3 order` | A leg whose executor is not the V3 one: never sent. |
+| `Order <id>... Split DCA leg NOT bought: its owner's balance is short (unfunded:balance) -- not counted, the chunk stays due, tried again in ~Ns` | Goal 167 B: the leg's owner was short of balance (or `allowance`) when its transaction was built: the V3 executor's `InsufficientBalance()` / `InsufficientAllowance()` at the gas estimate, or a node's text naming the shortfall. No transaction was sent. The order stays `active` (its `last_infra_miss_reason` says `unfunded:balance` or `unfunded:allowance` until the leg's next fill), nothing is counted on the 8-miss ladder, the chunk stays due and is tried again after the infrastructure back-off (30 s doubling to 30 min). Nothing to do: the owner funds the wallet or approves again, and the chunk is bought. An ordinary order with the same miss is decided exactly as before (a text naming the shortfall fails it, the executor's own error counts 1 of 8). |
 | `Order <id>... is no longer active or executing: its fill is recorded, its status is kept` | Goal 167 C, any order: a fill landed on an order the user cancelled, or the keeper expired or failed, while its transaction was in flight. The count, the transaction and the execution row are recorded; the status stays. For a leg: the basket was cancelled, nothing to do. |
 
 ### The `scan` line, with the tables there (or not confirmed)
 
 ```
-scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12 decided=3 picks=4 blocked=0 held=32 stopped=1 chain_ahead=0 basket_read_errors=0
-scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12? decided=0 picks=0 blocked=0 held=36 stopped=0 chain_ahead=0 basket_read_errors=1
-scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=20 decided=2 picks=3 blocked=18 held=57 stopped=0 chain_ahead=0 basket_read_errors=0 basket_deadline=1
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12 decided=3 picks=4 blocked=0 held=32 stopped=1 chain_ahead=0 unfunded=0 basket_read_errors=0
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=12? decided=0 picks=0 blocked=0 held=36 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=1
+scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 executed=5 failed_unexecutable=0 read_errors=0 baskets=20 decided=2 picks=3 blocked=18 held=57 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0 basket_deadline=1
 ```
 
 The second line is a cycle whose basket read failed: `baskets=12?` is the count of the last good read (`baskets=0?` before
@@ -648,6 +649,7 @@ any), never "no baskets". The third is a cycle whose basket step reached its 15 
 | `held` | rows kept out of the scan as legs this cycle (legs that are not a pick of this cycle) | |
 | `stopped` | legs of the active baskets with chunks left whose order is `cancelled`, `expired` or `failed` (goal 162): never bought while so, out of the basket's calendar; the basket's other legs go on. 0 in a cycle that did not read the leg rows | it grows without a user having cancelled: the orders' `error` column says why a leg is `failed` |
 | `chain_ahead` | Split DCA legs whose V3 executor counts more fills than the database, read just before a leg's send or after a lost receipt (goal 167 A): nothing is sent for them; their missing fills are found in the executor's `OrderExecuted` logs and recorded, each once (reconcile.js). 0 in a cycle with no leg to send | above 0 for the same leg cycle after cycle: its `NOT sent` lines, and the alert `basket-leg-fill-unrecorded` |
+| `unfunded` | Split DCA legs whose owner was short of balance or allowance when their transaction was built this cycle (goal 167 B): no transaction, not failed, not counted on the ladder, the chunk stays due. 0 in a cycle with no leg to send | nothing to do: the owner's wallet decides; the alert `basket-leg-unfunded` says it once per basket |
 | `basket_read_errors` | failed basket or journal reads this cycle (the probe's included while the tables are `unknown` or `drift`) | above 0: the `FAILED` line names the kind; 10 cycles in a row, or 5 minutes of failed reads, is the alert `basket-read-failing` |
 | `basket_deadline` | `1`: the basket step reached its 15 s deadline this cycle (absent otherwise) | every cycle: the `deadline` line above |
 
@@ -660,14 +662,14 @@ an active order. Its only request more than the ordinary idle cycle is the baske
 tick makes the same basket read once a minute, only to keep `basket_capable` on evidence (above): one GET a minute, no
 other basket work.
 
-The line has these eight numbers while the tables are `present`, `unknown` or `drift` (and `basket_deadline=1` after them in a cycle whose basket step reached its deadline). With the tables missing the line ends at `read_errors` (exactly as in § 9).
+The line has these nine numbers while the tables are `present`, `unknown` or `drift` (and `basket_deadline=1` after them in a cycle whose basket step reached its deadline). With the tables missing the line ends at `read_errors` (exactly as in § 9).
 A failed basket read counts in `basket_read_errors`, never in `read_errors` (that is § 9's count of the order reads).
 Ordinary orders never wait for a basket read: before the first good read of a process only the rows with `basket_id` are
 held; after one, also a row whose computed order hash is a leg's in that read (a copy of a leg stored again).
 
 `GET /health` has the same numbers under `stats.baskets`: `tables` (`missing` / `present` / `unknown` / `drift` / `off`),
 `capable` (what this process last stored: true, false, or null for nothing), `capableAt` (that write's stamp), `baskets`, `fresh` (false: `baskets` is the last good read's), `decided`, `picks`,
-`blocked`, `held`, `stopped`, `chainAhead`, `basketReadErrors`, `failingCycles` (cycles in a row whose basket read failed), `basketDeadline` (1: this
+`blocked`, `held`, `stopped`, `chainAhead`, `unfunded`, `basketReadErrors`, `failingCycles` (cycles in a row whose basket read failed), `basketDeadline` (1: this
 cycle's basket step reached its deadline, else 0), `blockedTotal` (baskets
 blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `reason`, `since`, `ticks` in a row) and `at`.
 
@@ -682,6 +684,7 @@ blocked now), `lastBlocked` (the longest-blocked first, 50 at most: `basket`, `r
 | `basket-leg-without-pick` | a leg's row counts more fills than the journal has picks for it, after the journal was read again | Never held back. A leg ran outside a decision: stop the keeper (`pm2 stop`), keep the logs, open an incident. |
 | `basket-leg-chain-behind` | Just before a leg's send, the V3 executor counted fewer fills than the database (goal 167 A). The leg is not sent while so (nothing counted on the ladder). Once per order and process, never held back. It names the basket, the order and the two counts | The database records a fill the chain does not have: compare the order's `order_executions` with its `OrderExecuted` logs; do not edit the row by hand. |
 | `basket-leg-fill-unrecorded` | The executor counts more fills than the database, and the order's `OrderExecuted` logs since its last recorded fill hold a different number of the missing ones: nothing is recorded and the leg is not sent. Once per order and process, never held back | `scripts/list-missing-fills.mjs`, then `backfill-execution.mjs` for each missing fill; the leg goes on by itself once the counts agree. |
+| `basket-leg-unfunded` | A leg's owner was short of balance or allowance when the leg's transaction was built (goal 167 B): nothing was sent, the order stays active, nothing is counted, the chunk stays due. Once per basket and process, the first time, never held back (a restart says it once more). It names the basket, the leg index and which of the two, nothing else | Nothing: the operator does nothing. The owner funds the wallet or approves again and the chunk is bought (at most 2 chunks of a leg a tick); never funded, the basket ends `expired` after its last grace tick, as any basket short of its counts. |
 | `🆕 New Split DCA basket` (Telegram, not an ops alert) | one message per new basket (its three legs are never announced as DCA orders) | |
 
 ---

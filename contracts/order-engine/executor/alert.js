@@ -389,8 +389,9 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
  * [goal 162 C] `basket-leg-stopped`: sent once per basket and process, so one held back would be lost, not late.
  * [goal 167 A] `basket-leg-chain-behind` (the executor counts fewer fills of a leg than the database) and
  * `basket-leg-fill-unrecorded` (it counts more and the missing fills were not found in the logs): once per order and process.
+ * [goal 167 B] `basket-leg-unfunded` (a leg's owner short of balance or allowance before its send): once per basket and process.
  */
-export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick", "basket-leg-chain-behind", "basket-leg-fill-unrecorded"])
+export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded"])
 
 /**
  * OPS_ALERT_COOLDOWN_MS from the env: a non-negative integer number of milliseconds (0 ⇒ every alert sends, the

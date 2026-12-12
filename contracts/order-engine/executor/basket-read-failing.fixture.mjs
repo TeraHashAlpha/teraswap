@@ -273,7 +273,8 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
           // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
           // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT): 0 HERE, THE LEG ROWS ARE NOT READ
           // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-          assert.equal(x.scanLine, `${m.scanLine} baskets=0? decided=0 picks=0 blocked=0 held=${3 * baskets} stopped=0 chain_ahead=0 basket_read_errors=1`, `cycle ${c}: the scan line`)
+          // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+          assert.equal(x.scanLine, `${m.scanLine} baskets=0? decided=0 picks=0 blocked=0 held=${3 * baskets} stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=1`, `cycle ${c}: the scan line`)
           // /health says the same
           const h = x.extra
           assert.deepEqual(

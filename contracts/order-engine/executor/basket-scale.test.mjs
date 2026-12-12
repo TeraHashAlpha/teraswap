@@ -9,7 +9,8 @@
 // order), every other database request but the basket tables', every eth_call, every transaction, the swap and price
 // API requests, every Telegram message, every log line, and the ADR-028 numbers of the scan line (this tree's line
 // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-// with the tables present ends with ` baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 basket_read_errors=0`; that tail is the
+// [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+// with the tables present ends with ` baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0`; that tail is the
 // only difference). The
 // basket tables cost one time-limited read of `baskets` per cycle when present, and nothing when missing.
 //
@@ -104,9 +105,10 @@ async function runCycles(world, table) {
       telegram: world.telegram.slice(mark.tg).map((m) => m.replace(/^Time: .*$/m, "Time: (wall clock)")),
       // the ADR-028 numbers: the scan line up to its basket tail
       // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-      adr028: scan.map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ basket_read_errors=\d+$/, "")),
-      tail: scan.map((l) => (l.match(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ basket_read_errors=\d+$/) ?? [""])[0]),
-      logs: world.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ basket_read_errors=\d+$/, "")),
+      // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+      adr028: scan.map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/, "")),
+      tail: scan.map((l) => (l.match(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/) ?? [""])[0]),
+      logs: world.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/, "")),
     })
   }
   return out
@@ -170,7 +172,8 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
           // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
           // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT): 0 WITH NO BASKET
           // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-          assert.deepEqual(present.cycles[c].tail, [" baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 basket_read_errors=0"])
+          // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+          assert.deepEqual(present.cycles[c].tail, [" baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0"])
           assert.deepEqual(missing.cycles[c].tail, [""])
           fills += m.fills.length
         }

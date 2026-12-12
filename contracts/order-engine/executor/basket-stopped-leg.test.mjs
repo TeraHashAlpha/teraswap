@@ -60,7 +60,8 @@ describe("[162 C] a whole basket with a stopped leg, through the shipped cycle",
           const logsFrom = world.logs.length
           await cycleAt(world, t0, tick, offset)
           // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-          assert.match(world.lastLine("scan "), / baskets=1 .* blocked=0 .* stopped=1 chain_ahead=0 basket_read_errors=0$/, `tick ${tick}`)
+          // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+          assert.match(world.lastLine("scan "), / baskets=1 .* blocked=0 .* stopped=1 chain_ahead=0 unfunded=0 basket_read_errors=0$/, `tick ${tick}`)
           if (world.logs.slice(logsFrom).some((l) => l.includes("No active orders"))) idleChain += 1
         }
       }
@@ -154,7 +155,8 @@ describe("[162 C] what the operator sees", () => {
     await cycleAt(world, t0, 0, 100)
     assert.equal(opsAlerts(world, "basket-leg-stopped").length, 2)
     // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-    assert.match(world.lastLine("scan "), / baskets=2 decided=2 .* blocked=0 .* stopped=3 chain_ahead=0 basket_read_errors=0$/)
+    // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+    assert.match(world.lastLine("scan "), / baskets=2 decided=2 .* blocked=0 .* stopped=3 chain_ahead=0 unfunded=0 basket_read_errors=0$/)
     assert.equal(world.mod.stats.baskets.stopped, 3)
   })
 

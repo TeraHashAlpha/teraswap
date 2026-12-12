@@ -66,7 +66,8 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
     // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
     // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT), BETWEEN `held` AND `basket_read_errors`; HERE AND BELOW.
     // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-    assert.match(world.lastLine("scan "), / baskets=1 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 basket_read_errors=0$/)
+    // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+    assert.match(world.lastLine("scan "), / baskets=1 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0$/)
   })
 
   test("past its end with legs that did not finish (expired rows): the basket is expired in that cycle", async () => {
@@ -129,7 +130,8 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
           requests: w.db.requests.slice(mark.req).map((r) => `${r.method} ${r.table}${r.search}`),
           rpc: rpc[name].slice(mark.rpc),
           // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-          logs: w.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ basket_read_errors=\d+$/, "")),
+          // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+          logs: w.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/, "")),
           telegram: w.telegram.slice(mark.tg).map((m) => m.replace(/^Time: .*$/m, "Time: (wall clock)")),
         }
       }
@@ -151,7 +153,8 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
         assert.deepEqual(w.telegram, m.telegram, `cycle ${c}: alerts`)
       }
       // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-      assert.match(runs.present.lastLine("scan "), / baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 basket_read_errors=0$/)
+      // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+      assert.match(runs.present.lastLine("scan "), / baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0$/)
     }
   })
 
@@ -160,7 +163,8 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
     world.db.fail = (req) => (req.table === "baskets" ? { status: 503 } : null)
     for (let c = 0; c < 10; c++) await world.cycle()
     // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
-    assert.match(world.lastLine("scan "), / baskets=0\? decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 basket_read_errors=1$/)
+    // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+    assert.match(world.lastLine("scan "), / baskets=0\? decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=1$/)
     assert.equal(world.telegram.filter((t) => t.includes("Ops issue: basket-read-failing")).length, 1)
   })
 })
