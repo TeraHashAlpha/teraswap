@@ -166,7 +166,8 @@ test("[168] § 11: the missing-fills script, the search window, the held fills, 
     assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes(kind))
     assert.ok(s.includes(`\`${kind}\``), `§ 11 names ${kind}`)
   }
-  assert.ok(!/once per (basket|order) and process/.test(s.slice(s.indexOf("### Alerts"))), "no leg alert is said to be once per process")
+  // any case: a row's own sentence starts with a capital ("Once per basket and process", mutant J4)
+  assert.ok(!/once per (basket|order) and process/i.test(s.slice(s.indexOf("### Alerts"))), "no leg alert is said to be once per process")
 })
 
 // [goal 162 D, audit A118c R3-1] The slow step, as § 11 says it.
