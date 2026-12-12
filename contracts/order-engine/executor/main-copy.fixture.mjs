@@ -7,6 +7,8 @@
 // branch, so the same text as main's), else the package this directory resolves. executor.js is then loaded from there
 // by the cycle fixture (loadExecutor `source`), so the main keeper runs main's modules, never this tree's changes.
 // main-copy.test.mjs checks that every changed module has its copy.
+// [goal 168] The same for origin/main 08c697db (PR #773, when goal 168's branch was cut): fixtures/main-08c697db/ holds its
+// text of every keeper module goal 168 changes; `mainExecutorSource(MAIN_SHA_168)` loads that keeper.
 
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { builtinModules } from "node:module"
@@ -15,18 +17,20 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
 export const MAIN_SHA = "8ebeac6e"
-const FROZEN = new URL(`./fixtures/main-${MAIN_SHA}/`, import.meta.url)
+export const MAIN_SHA_168 = "08c697db"
+const frozenDir = (sha) => new URL(`./fixtures/main-${sha}/`, import.meta.url)
 const HERE = new URL("./", import.meta.url)
 
 /** The module names main's copies exist for (e.g. "executor.js"). */
-export const frozenNames = () => readdirSync(FROZEN).filter((f) => f.endsWith(".js.txt")).map((f) => f.slice(0, -".txt".length)).sort()
+export const frozenNames = (sha = MAIN_SHA) => readdirSync(frozenDir(sha)).filter((f) => f.endsWith(".js.txt")).map((f) => f.slice(0, -".txt".length)).sort()
 
-let made = null
-/** The file URL of main's executor.js in the scratch directory (written once per process). */
-export function mainExecutorSource() {
-  if (made) return made
-  const names = frozenNames()
-  const dir = mkdtempSync(join(tmpdir(), `keeper-main-${MAIN_SHA}-`))
+const made = new Map()
+/** The file URL of main's executor.js in the scratch directory (written once per process and SHA). */
+export function mainExecutorSource(sha = MAIN_SHA) {
+  if (made.has(sha)) return made.get(sha)
+  const FROZEN = frozenDir(sha)
+  const names = frozenNames(sha)
+  const dir = mkdtempSync(join(tmpdir(), `keeper-main-${sha}-`))
   const resolve = (spec) => {
     if (spec.startsWith("./")) {
       const name = spec.slice(2)
@@ -43,6 +47,6 @@ export function mainExecutorSource() {
     )
     writeFileSync(join(dir, name), src)
   }
-  made = pathToFileURL(join(dir, "executor.js"))
-  return made
+  made.set(sha, pathToFileURL(join(dir, "executor.js")))
+  return made.get(sha)
 }

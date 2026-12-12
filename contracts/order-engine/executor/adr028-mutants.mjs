@@ -34,6 +34,8 @@
 // [goal 167 round 2, audit A122] H1: S-1, the router's text inside SwapFailed read by the shortfall rule again. H2 to H4:
 // S-6, the Auditor's surviving mutants MA1, MA5 and MC2 (its own texts), which have a realistic input; FEEDBACK (Round 2)
 // says why MA2, MA3 and MB3 have none, so no test plants them here.
+//
+// [goal 168] I1 to I9: the follow-ups of A122 and A122b, at least one per commit (the commit is in each `what`).
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -494,8 +496,10 @@ const MUTANTS = [
     edits: [["  [selectorOf(\"InsufficientBalance()\")]: \"balance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"allowance\",\n", "  [selectorOf(\"InsufficientBalance()\")]: \"allowance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"balance\",\n"]],
     tests: ["basket-leg-unfunded.test.mjs"] },
   // [goal 167 round 2, audit A122 S-1]
+  // [goal 168 commit 2] H1 RETARGETED: since R2-1's guard (SwapFailed data answers null first) `swapReason` reaches the text
+  // rules only without that guard (the loop sets it only for SwapFailed data), so S-1's fault is planted with the guard removed.
   { id: "H1", what: "167 B r2 (A122 S-1) the router's text inside SwapFailed (`swapReason`) read by the shortfall rule again", file: "leg-unfunded.js",
-    edits: [["  const { terminal, reason } = classifyFailure({ err, swapReason: null })\n", "  const { terminal, reason } = classifyFailure({ err, swapReason })\n"]],
+    edits: [["    if (selector === SWAP_FAILED) return null", "    if (false) return null"], ["  const { terminal, reason } = classifyFailure({ err, swapReason: null })\n", "  const { terminal, reason } = classifyFailure({ err, swapReason })\n"]],
     tests: ["basket-leg-unfunded.test.mjs"] },
   // [goal 167 round 2, audit A122 S-6]
   { id: "H2", what: "167 A r2 (A122 MA1) the missing fills not put in chain order (the sort removed)", file: "leg-chain-count.js",
@@ -507,6 +511,10 @@ const MUTANTS = [
   { id: "H4", what: "167 C r2 (A122 MC2) an unreadable answer to the fill's first PATCH taken as landed (no second request)", file: "executor.js",
     edits: [["  if (Array.isArray(rows) && rows.length > 0) return res\n", "  if (!Array.isArray(rows) || rows.length > 0) return res\n"]],
     tests: ["fill-keeps-closed-status.test.mjs"] },
+  // ── [goal 168] ──
+  { id: "I1", what: "168 commit 2 (A122b R2-1) SwapFailed data read by the text rules again (the selector check removed)", file: "leg-unfunded.js",
+    edits: [["    if (selector === SWAP_FAILED) return null", "    if (false) return null"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
