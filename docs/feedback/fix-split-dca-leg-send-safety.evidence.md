@@ -179,6 +179,7 @@ C1 also: after the cancel no leg of the basket is sent through ticks 1-5; the ba
 | 10 | `src/app/api/orders/[id]/route.ts:174` cancel | `status=eq.active` | cancelled | unchanged (`src/`) |
 | 11 | `src/app/api/orders/route.ts` create | insert | active | unchanged (`src/`) |
 | 12 | `backfill-execution.mjs:88` (operator) | from active / executing / null only | executed / active | unchanged (already kept closed rows) |
+| 13 | `executor.js:1451` `legUnfundedMiss` → `patchOrderRow` (`buildInfraMissPatch`) | id only | active, with `last_infra_miss_at` / `_reason` `unfunded:balance` or `unfunded:allowance` | **B** (commit 5, added in Round 2 by A122 S-3: this table was written before B): a leg's miss at its send's estimate, after the keeper's own lock (as 4 and 5) |
 
 ### §4.3 Mutants (`adr028-mutants.mjs F1..F5`)
 | id | fault planted | file | tests run | result |

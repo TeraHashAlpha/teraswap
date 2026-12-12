@@ -93,6 +93,21 @@ line), `basket-coordinator.js:655` (`executablePicks`), `basket-wiring.js:609` (
   cycle (`leg-chain-count.js:73`). Bounded by the order's life (a leg lives at most (N+3)T + 1 h). A fill older than the last
   recorded one is not looked for (it is recorded). If the logs hold a different number than missing: nothing recorded, the leg
   not sent, alert `basket-leg-fill-unrecorded` once per order and process (operator: `list-missing-fills.mjs`).
+- **CORRECTED in Round 2 (A122 S-2; the bullet above is kept as written, and its "from the order's last recorded fill" and
+  "a fill older than the last recorded one is not looked for" are wrong):** the window starts at the TIME the order's last fill
+  was RECORDED, less 600 s, not at that fill. `dca_last_exec` is written when the keeper records a fill (the loop's patch after
+  the receipt; the reconcile's at the time of recording, `reconcile.js:138`), which can be long after the fill was mined. And
+  `recordChainAhead` records the fills it found one by one: when a write does not land it holds THAT fill for the reconcile and
+  drops the others found with it (`executor.js:1533-1537`). The held fill is recorded the next cycle, with that cycle's time as
+  `dca_last_exec`; the next search starts there less 600 s, so a dropped fill mined earlier is not found: `incomplete`.
+  Reachable only with the chain two or more fills ahead (fills made outside this keeper: the gate keeps it at most one ahead).
+  **What the operator sees:** `... -- fill #N is not recorded yet (<outcome>): the order is held and the next cycle records it`,
+  then `Reconciled order ...: the chain's fill #N is recorded`, then at the leg's next attempt `the chain's logs since its last
+  recorded fill hold F fill(s), the database misses M -- nothing recorded` with the alert `basket-leg-fill-unrecorded` (once
+  per order and process); the leg is not sent while so (`chain_ahead=1` each attempt). **What the operator does:**
+  `list-missing-fills.mjs --from-ts <the order's created_at>` (never from its `dca_last_exec`: the keeper's own search started
+  there), then `backfill-execution.mjs` with its output; the leg goes on by itself once the counts agree. The search's code is
+  unchanged (a later goal: keep the found fills, or start at the last recorded fill's block). Runbook § 11 says the same.
 - **A.7 on an ordinary order: unchanged** (Do NOT). Main records the last fills of an ordinary DCA order the same way it loses
   them (evidence §1.3); the catch-up and the write order apply to legs only.
 - **Requests per send:** a leg's send cycle 20 calls on main, 21 here (one `dcaExecutions`, just before `writeContract`); idle 3,
@@ -130,6 +145,8 @@ behaves as on main: the selector miss counts 1 of 8 on the ladder, a text naming
 - An `executed` row that receives a later fill (not possible by the contract) keeps `executed` too (it is not active).
 
 ### Concern
+- **Round 2 (A122 S-3):** the list below had 12 writers; B (commit 5) added a 13th, `legUnfundedMiss` (`executor.js:1451`, id
+  only, `active` with the `unfunded:*` trail), after it was written: evidence §4.2 row 13.
 - Writers of `orders.status`, what each does now (evidence §4.2). Only the three fill writers changed. `updateOrderStatus` and
   `handleExecutionFailure`'s patch still write by id alone; they run only on a row this keeper locked, and the cancel takes only
   `active` rows. A row the stale unlock returned to `active` and the user then cancelled could still be moved by them if its
@@ -196,7 +213,8 @@ behaves as on main: the selector miss counts 1 of 8 on the ladder, a text naming
    on main; §4.2 the writers); docs b6bd79e3; **B 7bc1241c** (§5.1 file:line; §5.2: 13 tests, the 8 of B pass here and fail
    on main, the 5 "as before" pass on both); mutant harness 21c21973; B's SPEC 4fd7b4f2.
 3. **A.3 log search:** from the last recorded fill (else creation) less 600 s to the latest block, ≤20 calls of 10 000 blocks a
-   cycle, continued next cycle; found ≠ missing: nothing recorded, leg not sent, alert. **A.7 ordinary order:** main loses the
+   cycle, continued next cycle; found ≠ missing: nothing recorded, leg not sent, alert. (**Round 2, A122 S-2:** from the TIME
+   the last fill was recorded, not the fill; a held write drops the other fills found with it: commit 2's corrected concern.) **A.7 ordinary order:** main loses the
    fill (4 on chain, 3 in the database, `expired`), unchanged here. **Requests per leg send:** 20 on main, 21 here; idle 3 = 3.
    **B, never funded (T3):** 7 then 2 send attempts an hour; 550 / 499 RPC requests an hour, 134 / 124 naming a leg, 120 of
    those the scan's multicall (§5.3). The miss is found by the send's gas estimate, before any transaction (Feedback commit 5).
