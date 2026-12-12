@@ -91,6 +91,29 @@ describe("[167 A] the executor's count, read just before a leg's send", () => {
     assert.ok(world.logs.some((l) => / chain_ahead=1 /.test(l)), "the scan line counts the leg once")
   })
 
+  // [goal 167 round 2, audit A122 S-6, mutant MA1] The provider answers eth_getLogs out of order (newest first).
+  test("A3c: the chain ahead by 2, its logs answered newest first: both fills recorded once, numbered in chain order", async () => {
+    const { world, made, t0 } = await legWorld()
+    const leg0 = made[0].legs[0]
+    world.clock.now = (t0 - 50) * 1000
+    const first = await fillElsewhere(world, leg0)
+    world.clock.now = (t0 + T / 2 - 40) * 1000
+    const second = await fillElsewhere(world, leg0)
+    const getLogs = world.chain.publicClient.getLogs
+    let outOfOrder = 0
+    world.chain.publicClient.getLogs = async (args) => {
+      const logs = await getLogs(args)
+      if (logs.length > 1) outOfOrder++
+      return [...logs].reverse()
+    }
+    for (const offset of [100, T / 2 + 100, T - 20, T - 10]) await cycleAt(world, t0, 0, offset)
+    assert.ok(outOfOrder >= 1, "control: a search was answered with both fills, newest first")
+    assert.equal(sendsOf(world, leg0).length, 2, "nothing sent by the keeper")
+    assert.deepEqual(executionsOf(world, leg0).map((e) => [e.execution_number, e.tx_hash]), [[1, first], [2, second]])
+    assert.equal(world.db.row(leg0.id).dca_executed, 2)
+    assert.equal(world.db.row(leg0.id).tx_hash, second, "the row's transaction is the chain's last fill")
+  })
+
   test("A3b: one fill recorded, one more made elsewhere: only the new one is recorded, as #2", async () => {
     const { world, made, t0 } = await legWorld()
     const leg0 = made[0].legs[0]
@@ -166,6 +189,34 @@ describe("[167 A] the executor's count, read just before a leg's send", () => {
     assert.equal(world.db.row(leg0.id).consecutive_failures ?? 0, 0)
     assert.equal(world.db.row(leg0.id).status, "active")
     assert.equal(world.db.row(leg0.id).dca_executed, 1, "the database is not changed")
+  })
+
+  // [goal 167 round 2, audit A122 S-6, mutant MA5] Each of A's two alerts is once per order AND kind: one leg can meet both
+  // problems in one process (the keeper runs for weeks, a leg for its basket's whole schedule).
+  test("A5b: one leg, the fill-unrecorded alert, then the chain-behind one: one alert of each kind", async () => {
+    const { world, made, t0 } = await legWorld()
+    const leg0 = made[0].legs[0]
+    world.clock.now = (t0 - 50) * 1000
+    const elsewhere = await fillElsewhere(world, leg0)
+    // the provider does not serve the order's logs for a while (a pruned or lagging node): the search finds none of them
+    const getLogs = world.chain.publicClient.getLogs
+    world.chain.publicClient.getLogs = async () => []
+    for (const offset of [100, T / 2 + 100]) await cycleAt(world, t0, 0, offset)
+    assert.equal(opsAlertsOf(world, "basket-leg-fill-unrecorded").length, 1, "the first problem: alerted")
+    assert.equal(world.db.row(leg0.id).dca_executed, 0)
+    // the logs are served again: the next attempt records the fill
+    world.chain.publicClient.getLogs = getLogs
+    await cycleAt(world, t0, 0, T / 2 + 400)
+    assert.deepEqual(executionsOf(world, leg0).map((e) => [e.execution_number, e.tx_hash]), [[1, elsewhere]])
+    assert.equal(world.db.row(leg0.id).dca_executed, 1)
+    // later the executor answers 0 for the order (a reorganised block, a wrong executor), as in A5: leg 0's next pick (tick 3)
+    world.chain.dcaCount.set(chainHashOf(world, leg0), 0)
+    for (const tick of [1, 2]) await cycleAt(world, t0, tick, 100)
+    for (const offset of [100, 400]) await cycleAt(world, t0, 3, offset)
+    assert.ok(world.logs.some((l) => l.includes("Split DCA leg NOT sent: the executor counts 0 fill(s), the pick 1")), "control: the chain is behind")
+    assert.equal(opsAlertsOf(world, "basket-leg-chain-behind").length, 1, "the second problem: alerted too")
+    assert.equal(opsAlertsOf(world, "basket-leg-fill-unrecorded").length, 1, "the first not again")
+    assert.equal(sendsOf(world, leg0).length, 1, "the keeper sent nothing (the one fill is the one made elsewhere)")
   })
 })
 

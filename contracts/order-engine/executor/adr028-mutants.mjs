@@ -31,7 +31,9 @@
 // G6: part B, the six faults 164-details.md names, in its order (G1b: G1 against the ordinary-order differential alone); G7
 // to G9: B's own guards.
 //
-// [goal 167 round 2, audit A122] H1: S-1, the router's text inside SwapFailed read by the shortfall rule again.
+// [goal 167 round 2, audit A122] H1: S-1, the router's text inside SwapFailed read by the shortfall rule again. H2 to H4:
+// S-6, the Auditor's surviving mutants MA1, MA5 and MC2 (its own texts), which have a realistic input; FEEDBACK (Round 2)
+// says why MA2, MA3 and MB3 have none, so no test plants them here.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -495,6 +497,16 @@ const MUTANTS = [
   { id: "H1", what: "167 B r2 (A122 S-1) the router's text inside SwapFailed (`swapReason`) read by the shortfall rule again", file: "leg-unfunded.js",
     edits: [["  const { terminal, reason } = classifyFailure({ err, swapReason: null })\n", "  const { terminal, reason } = classifyFailure({ err, swapReason })\n"]],
     tests: ["basket-leg-unfunded.test.mjs"] },
+  // [goal 167 round 2, audit A122 S-6]
+  { id: "H2", what: "167 A r2 (A122 MA1) the missing fills not put in chain order (the sort removed)", file: "leg-chain-count.js",
+    edits: [["  sorted.sort((a, b) => {\n", "  if (false) sorted.sort((a, b) => {\n"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "H3", what: "167 A r2 (A122 MA5) A's two alerts deduplicated per order only (one kind hides the other)", file: "executor.js",
+    edits: [["  const key = `${kind}:${dbOrder.id}`\n  if (legChainAlerted.has(key)) return", "  const key = `${dbOrder.id}`\n  if (legChainAlerted.has(key)) return"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "H4", what: "167 C r2 (A122 MC2) an unreadable answer to the fill's first PATCH taken as landed (no second request)", file: "executor.js",
+    edits: [["  if (Array.isArray(rows) && rows.length > 0) return res\n", "  if (!Array.isArray(rows) || rows.length > 0) return res\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

@@ -92,6 +92,30 @@ describe("[167 C] a fill recorded on a row that left active or executing", () =>
     assert.equal(world.db.tables.baskets.find((b) => b.id === made[0].basket.id).status, "cancelled")
   })
 
+  // [goal 167 round 2, audit A122 S-6, mutant MC2] The first (conditioned) PATCH's answer cannot be read: a 200 whose body
+  // was cut short (the connection dropped while it was read). Nothing tells the keeper whether the row moved, so the
+  // second request is made (harmless on a row that did move: it names only the statuses the first one did not).
+  test("C1b: a leg moved to cancelled in flight, the first PATCH's answer cut short: the fill is still recorded, the leg stays cancelled", async () => {
+    const { world, made, t0 } = await legWorld()
+    const leg0 = made[0].legs[0]
+    duringReceiptWait(world, leg0.id, (row) => { row.status = "cancelled" })
+    let cut = 0
+    world.db.fail = (req) => {
+      if (cut > 0 || req.method !== "PATCH" || req.table !== "orders" || !req.search.includes("status=in.(active,executing)") || !("tx_hash" in (req.body ?? {}))) return null
+      cut++
+      return { status: 200, body: '[{"id":"' } // the row is cancelled: PostgREST would have answered [] (no row moved)
+    }
+    await cycleAt(world, t0, 0, 100)
+    assert.equal(cut, 1, "control: the fill's conditioned PATCH was answered with an unreadable body")
+    const kept = world.db.requests.filter((r) => r.method === "PATCH" && r.table === "orders" && r.search.includes("status=not.in.(active,executing)"))
+    assert.equal(kept.length, 1, "the second request was made")
+    assert.equal(sendsOf(world, leg0).length, 1)
+    assert.equal(world.db.row(leg0.id).status, "cancelled", "not moved back")
+    assert.equal(world.db.row(leg0.id).dca_executed, 1, "the fill is counted")
+    assert.equal(world.db.row(leg0.id).tx_hash, sendsOf(world, leg0)[0].hash)
+    assert.deepEqual(executionsOf(world, leg0).map((e) => e.execution_number), [1], "its execution row")
+  })
+
   test("C2a: an ordinary DCA order cancelled after its receipt was lost: the reconcile records the fill, the row stays cancelled", async () => {
     const dca = makeRow(1, { type: "dca", dcaTotal: 4 })
     const world = await ordinaryWorld([dca])
