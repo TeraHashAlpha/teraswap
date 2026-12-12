@@ -433,6 +433,23 @@ const MUTANTS = [
   { id: "E10", what: "167 A the gate applied to ordinary orders too", file: "executor.js",
     edits: [["      if (basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null) && (!isV3 ||", "      if ((dbOrder.order_type === \"dca\" || basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) && (!isV3 ||"]],
     tests: ["leg-send-ordinary-differential.test.mjs"] },
+  // [goal 167 C] recording a fill never moves a row out of cancelled, expired or failed: the two faults 167-details
+  // names (F1, F2), then each writer of a fill taken back to the unconditioned patch (F3, F4, F5).
+  { id: "F1", what: "167 C a fill moving a cancelled row to active (a fill that is not the last lands with its status)", file: "executor.js",
+    edits: [["async function patchFillRow(orderId, patch) {\n", "async function patchFillRow(orderId, patch) {\n  if (patch.status === \"active\") return patchOrderRow(orderId, patch)\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F2", what: "167 C a fill moving a cancelled row to executed (the last fill lands with its status)", file: "executor.js",
+    edits: [["async function patchFillRow(orderId, patch) {\n", "async function patchFillRow(orderId, patch) {\n  if (patch.status === \"executed\") return patchOrderRow(orderId, patch)\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F3", what: "167 C the reconcile's fill patch unconditioned (as on main)", file: "executor.js",
+    edits: [["    patchOrder: (orderId, patch) => patchFillRow(orderId, patch),", "    patchOrder: (orderId, patch) => patchOrderRow(orderId, patch),"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F4", what: "167 C the order loop's Limit fill patch unconditioned (as on main)", file: "executor.js",
+    edits: [["          await fill.patch(patchFillRow(dbOrder.id, {", "          await fill.patch(patchOrderRow(dbOrder.id, {"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F5", what: "167 C a row that left active or executing: its fill not recorded at all (the second request removed)", file: "executor.js",
+    edits: [["  return patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })\n", "  return res\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

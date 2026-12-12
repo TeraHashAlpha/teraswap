@@ -1228,7 +1228,7 @@ function reconcileDeps(publicClient) {
     readDcaExecutions: ({ address, orderHash }) =>
       publicClient.readContract({ address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [orderHash] }),
     recordExecution: (row) => recordExecutionRow(supabaseFetch, row),
-    patchOrder: (orderId, patch) => patchOrderRow(orderId, patch),
+    patchOrder: (orderId, patch) => patchFillRow(orderId, patch), // [goal 167 C] never out of cancelled, expired or failed
   }
 }
 
@@ -1750,11 +1750,12 @@ async function updateOrderStatus(orderId, status) {
 // never touches `retryStateAvailability` — that sensor is about the retry-state columns only.
 const retryStateAvailability = createRetryStateAvailability()
 let infraMissColumnsWarned = false
-async function patchOrderRow(orderId, patch) {
+async function patchOrderRow(orderId, patch, { where = "", prefer = "return=minimal" } = {}) {
+  // [goal 167 C] `where`: a further condition on the row (patchFillRow's status condition); `prefer`: what the answer holds
   const send = (body) =>
-    supabaseFetch(`orders?id=eq.${orderId}`, {
+    supabaseFetch(`orders?id=eq.${orderId}${where}`, {
       method: "PATCH",
-      headers: { Prefer: "return=minimal" },
+      headers: { Prefer: prefer },
       body: JSON.stringify(body),
     })
   const carriesRetryState = (p) => Object.keys(stripRetryStateColumns(p)).length < Object.keys(p).length
@@ -1819,6 +1820,34 @@ async function patchOrderRow(orderId, patch) {
   }
   console.error(`  Order ${orderId.slice(0, 8)}... orders PATCH FAILED (${res.status}: ${body.slice(0, 160)}) — patch keys: ${Object.keys(patch).join(",")}`)
   return res
+}
+
+/** [goal 167 C] The statuses a recorded fill may move a row out of: the keeper's own two. */
+const FILL_MAY_MOVE = "&status=in.(active,executing)&select=id"
+const FILL_KEEPS_STATUS = "&status=not.in.(active,executing)"
+
+/**
+ * [goal 167 C] The order patch of a recorded fill: the order loop's two (DCA, Limit / Stop-Loss) and the reconcile's
+ * (reconcile.js, through reconcileDeps). Recording a fill never moves a row out of `cancelled`, `expired` or `failed`
+ * (A121: a cancel made while the transaction was in flight was undone by the fill). The whole patch, status included,
+ * lands only on a row still `active` or `executing`: one request, as before, for that usual case. A row in any other
+ * status gets the same patch WITHOUT `status` and `executed_at` (a second request): the fill's count, transaction,
+ * time and retry reset are recorded, the status stays the user's or the keeper's (a cancelled row keeps its true
+ * count). Resolves to the last Response, as patchOrderRow does.
+ */
+async function patchFillRow(orderId, patch) {
+  const res = await patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })
+  if (!res.ok) return res
+  let rows = null
+  try {
+    rows = await res.clone().json()
+  } catch { /* no readable answer: the second request below is harmless either way */ }
+  if (Array.isArray(rows) && rows.length > 0) return res
+  const kept = { ...patch }
+  delete kept.status
+  delete kept.executed_at
+  log(`  Order ${String(orderId).slice(0, 8)}... is no longer active or executing: its fill is recorded, its status is kept`)
+  return patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })
 }
 
 // [chore/dca-resilience] Single failure handler for BOTH the no-route path and a
@@ -3507,10 +3536,10 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             ...resetRetryStateFields(),
           }
           if (next.complete) orderPatch.executed_at = now
-          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchOrderRow(dbOrder.id, orderPatch)))
+          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchFillRow(dbOrder.id, orderPatch)))
         } else {
           // Limit / Stop-Loss: single execution
-          await fill.patch(patchOrderRow(dbOrder.id, {
+          await fill.patch(patchFillRow(dbOrder.id, {
             status: "executed",
             executed_at: now,
             tx_hash: txHash,

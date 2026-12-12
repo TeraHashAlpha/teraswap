@@ -15,6 +15,7 @@ import { contractGate } from "./basket-leg-send.fixture.mjs"
 import { mulberry32 } from "./basket-leg-send.property.fixture.mjs"
 import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { MAIN_SHA, mainExecutorSource } from "./main-copy.fixture.mjs"
+import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
 
 const START = Date.parse("2026-12-01T00:00:00.000Z")
 const SEEDS = 8
@@ -83,8 +84,12 @@ describe(`[167] ordinary orders: this tree = origin/main ${MAIN_SHA}, no fault`,
         const a = await runKeeper(main, seed, baskets)
         const b = await runKeeper(head, seed, baskets)
         const req = (w) => w.db.requests.map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
+        // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id`
+        // (fill-condition.fixture.mjs): taken off here, and counted against main's fill patches
+        const headReq = (w) => w.db.requests.map(undoFillCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
         assert.deepEqual(b.db.unexpected, [])
-        assert.deepEqual(req(b), req(a), `seed ${seed}: the database requests differ`)
+        assert.deepEqual(headReq(b), req(a), `seed ${seed}: the database requests differ`)
+        assert.deepEqual([conditionedFillPatches(b.db.requests), conditionedFillPatches(a.db.requests)], [fillPatches(a.db.requests), 0], `seed ${seed}: every fill patch here carries the fill condition`)
         assert.deepEqual(b.chain.fills.map((f) => [f.nonce, f.hash]), a.chain.fills.map((f) => [f.nonce, f.hash]), `seed ${seed}: the transactions differ`)
         assert.deepEqual(b.rpc, a.rpc, `seed ${seed}: the RPC calls differ`)
         assert.deepEqual(b.db.tables.orders, a.db.tables.orders, `seed ${seed}: the rows differ`)

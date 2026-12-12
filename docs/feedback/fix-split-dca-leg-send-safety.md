@@ -18,9 +18,9 @@ rules. A mined revert stays on the 8-miss ladder as today (that is its bound). O
       race after them; every writer of `orders.status`.
 - [x] 2. A: the contract's count is read before a leg's send (equal: send; higher: no send, missing fill recorded once through
       the reconcile path; lower or failed read: no send this cycle, nothing on the ladder).
-- [ ] 3. B: 164's rule for the race (by selector, owner decision above): order stays active, not counted, chunk stays due,
+- [ ] 3. **NOT BUILT, blocked by 164 rule 5 (no field fits; owner decision needed, see below).** B: 164's rule for the race (by selector, owner decision above): order stays active, not counted, chunk stays due,
       reason stored, one alert per basket.
-- [ ] 4. C: recording a fill never moves a row out of cancelled, expired or failed; the fill is still recorded.
+- [x] 4. C: recording a fill never moves a row out of cancelled, expired or failed; the fill is still recorded.
 - [ ] 5. Docs: SPEC §4 and §6, the runbook's basket section, an ADR-028 note if its request numbers change.
 - [ ] Tests: A1-A5, the property run, B T1-T7, C1-C3, the differential for ordinary orders, the RPC budget, every mutant of the
       two details files, through the shipped keeper with timers faked.
@@ -90,3 +90,37 @@ line), `basket-coordinator.js:655` (`executablePicks`), `basket-wiring.js:609` (
   unchanged; after a lost receipt, one more read in one cycle (and the reconcile's own). Ordinary orders: identical calls
   (differential, 320 orders).
 - A read error at the gate counts in the scan's `read_errors` (as the scan's own failed reads do), not in `basket_read_errors`.
+
+## Feedback — B NOT BUILT: 164-details rule 5 has no field to store the reason in (stop and report)
+164 rule 5: "the reason is stored where the API and the closing report can read it (the field an ADR-024 skipped cycle
+already uses, if one fits; no migration; if nothing fits, stop and report)". Nothing fits (evidence §3):
+- an ADR-024 skipped cycle stores nothing: it is counted in memory (`recordQuorumSkip`) and the row is left untouched;
+- `orders.error`: the API returns it, but v1 and v2 show any non-null `error` in red as the order's failure, on every status
+  (`src/ui/v2/orders/OrdersTab.tsx:159`, `src/components/OrderDashboard.tsx:401`, `LimitOrderPanel.tsx:1038`,
+  `ConditionalOrderPanel.tsx:911`); `insufficient_balance` there reads "top up and create a new order to continue";
+- `orders.last_infra_miss_reason` (ADR-026's standing, which rule 2 names): the API withholds it
+  (`src/app/api/orders/order-read-columns.ts:12`, owner decision S-13) and the schema documents it as never reset
+  (`schema.sql:89-92`), against "cleared by the leg's next fill";
+- `basket_ticks.idle_reason`: a CHECK list without such a value (a migration), and rule 3 forbids writing the journal;
+- `baskets`: no reason column. The closing report itself does not exist yet (SPEC §9; no basket API under `src/app/api`).
+Each way out needs `src/` or a migration (both Do NOT). **Owner decision needed** (see the report). Until then a leg's race
+behaves as on main: the selector miss counts 1 of 8 on the ladder, a text naming the shortfall fails the order at once.
+
+## Feedback — commit 3 (C: a fill never moves a row out of cancelled, expired or failed)
+
+### Edge case
+- The three writers that record a fill now go through `patchFillRow` (`executor.js:1838`): the order loop's DCA patch
+  (`:3539`, through `legRowFirst` for a leg), its Limit / Stop-Loss patch (`:3542`) and the reconcile's (`:1231`, which the
+  boot reconcile also uses). One request as before when the row is `active` or `executing` (`&status=in.(active,executing)
+  &select=id`, `:1826`); when it matched no row, a second request writes the same patch without `status` and `executed_at`
+  on a row in any other status (`:1827`): the count, the transaction, the times, the retry reset.
+- `patchOrderRow` gained two optional arguments (`:1753`), defaults = main's request; only `patchFillRow` passes them
+  (`execution-path-unchanged.test.mjs` pins it, CHANGED EXPECTATION). Four differentials against main keepers take the fill
+  condition off and count it (`fill-condition.fixture.mjs`, CHANGED EXPECTATION): every fill patch has it, nothing else differs.
+- An `executed` row that receives a later fill (not possible by the contract) keeps `executed` too (it is not active).
+
+### Concern
+- Writers of `orders.status`, what each does now (evidence §4.2). Only the three fill writers changed. `updateOrderStatus` and
+  `handleExecutionFailure`'s patch still write by id alone; they run only on a row this keeper locked, and the cancel takes only
+  `active` rows. A row the stale unlock returned to `active` and the user then cancelled could still be moved by them if its
+  path were still running: reported, not changed (Do NOT: any other failure cause).

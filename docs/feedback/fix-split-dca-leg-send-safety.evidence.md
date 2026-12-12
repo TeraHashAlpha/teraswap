@@ -133,3 +133,56 @@ row, execution row, alert (wall-clock stamp aside) and log line equal; with the 
 
 Control: the 3 test files pass on the unmutated copy (12 pass). Keeper suite at this commit by hand: 3263 tests, 3261 pass, 0
 fail, 2 skipped (`BASKET_DOUBLES_DSN`, `BASE_FORK_RPC_URL` unset).
+
+## §3 B: where a leg's "unfunded" reason could be stored (164 rule 5), measured at 8ebeac6e
+| Candidate | API returns it | Closing report | Clearable by a fill | Blocker |
+|---|---|---|---|---|
+| ADR-024 skipped cycle's field | — | — | — | none exists: `recordQuorumSkip` is in memory, the row is untouched (`executor.js` quorum skip, "Order untouched") |
+| `orders.error` | yes (`order-read-columns.ts:27`) | yes | yes (a write) | v1/v2 render any non-null `error` in red as the failure on every status (`OrdersTab.tsx:159`, `OrderDashboard.tsx:401`, `LimitOrderPanel.tsx:1038`, `ConditionalOrderPanel.tsx:911`); changing that is `src/` |
+| `orders.last_infra_miss_reason` / `_at` | no: withheld (`order-read-columns.ts:12`, S-13) | no | only by reading `_at` against `dca_last_exec` (the column is "never reset", `schema.sql:89-92`) | the API allow-list is `src/` |
+| `basket_ticks.idle_reason` | n/a (no basket API) | yes (the journal feeds it) | no | CHECK list (`20261116120000_baskets_split_dca.sql:273-274`) = migration; rule 3: nothing journaled |
+| `baskets` | n/a | yes | — | no reason column = migration |
+
+## §4 Commit 3 (C)
+
+### §4.1 Tests (`fill-keeps-closed-status.test.mjs`), here and on origin/main 8ebeac6e
+| Test | Writer | Here | main |
+|---|---|---|---|
+| C1 basket cancelled, leg's receipt lost, reconcile records | reconcile | pass | FAIL "the fill did not undo the cancel" (row `active`) |
+| C2a ordinary DCA, cancelled after a lost receipt | reconcile | pass | FAIL (row `active`) |
+| C2b ordinary DCA, LAST chunk in flight, cancelled | loop DCA | pass | FAIL (row `executed`) |
+| C2c ordinary DCA, middle chunk in flight, cancelled | loop DCA | pass | FAIL (row `active`) |
+| C2d ordinary Limit in flight, cancelled | loop Limit | pass | FAIL (row `executed`) |
+| C3 expired / failed, by the reconcile | reconcile | pass ×2 | FAIL ×2 |
+| C3 expired / failed, by the loop (DCA, Limit) | loop | pass ×2 | FAIL ×2 |
+| an active order moves as before, one request with the condition | all | pass | FAIL (no condition) |
+
+C1 also: after the cancel no leg of the basket is sent through ticks 1-5; the basket stays `cancelled`.
+
+### §4.2 Every writer of `orders.status` (line numbers at commit 3)
+| # | Where | Condition | Sets | Now |
+|---|---|---|---|---|
+| 1 | `executor.js:1074` scan expiry | `status=eq.active`, `expiry=lt.now`, not held | expired | unchanged |
+| 2 | `executor.js:1518` `failUnexecutable` | `status=eq.active` | failed | unchanged |
+| 3 | `executor.js:1704` `lockOrder` | `status=eq.active` | executing | unchanged |
+| 4 | `executor.js:1724` `updateOrderStatus` | id only | expired (`:2932`), active (unlocks; A's `legNotSent`, `legSendRefusal`) | unchanged; runs after the keeper's own lock |
+| 5 | `executor.js:1912` `handleExecutionFailure` → `patchOrderRow` | id only | failed / active / expired | unchanged; after the keeper's own lock |
+| 6 | `executor.js:3539` DCA fill → `patchFillRow` | `status=in.(active,executing)`, else not in | active / executed, else none | **C**: never out of cancelled / expired / failed |
+| 7 | `executor.js:3542` Limit fill → `patchFillRow` | same | executed, else none | **C** |
+| 8 | `reconcile.js` patch via `executor.js:1231` → `patchFillRow` (reconcile list and boot reconcile) | same | active / executed, else none | **C** |
+| 9 | `executor.js:2187` `unlockStaleOrders` | `status=eq.executing`, stale, not held | active | unchanged |
+| 10 | `src/app/api/orders/[id]/route.ts:174` cancel | `status=eq.active` | cancelled | unchanged (`src/`) |
+| 11 | `src/app/api/orders/route.ts` create | insert | active | unchanged (`src/`) |
+| 12 | `backfill-execution.mjs:88` (operator) | from active / executing / null only | executed / active | unchanged (already kept closed rows) |
+
+### §4.3 Mutants (`adr028-mutants.mjs F1..F5`)
+| id | fault planted | file | tests run | result |
+|---|---|---|---|---|
+| F1 | 167 C a fill moving a cancelled row to active (a fill that is not the last lands with its status) | executor.js | fill-keeps-closed-status.test.mjs | KILLED (8 failing) |
+| F2 | 167 C a fill moving a cancelled row to executed (the last fill lands with its status) | executor.js | fill-keeps-closed-status.test.mjs | KILLED (5 failing) |
+| F3 | 167 C the reconcile's fill patch unconditioned (as on main) | executor.js | fill-keeps-closed-status.test.mjs | KILLED (4 failing) |
+| F4 | 167 C the order loop's Limit fill patch unconditioned (as on main) | executor.js | fill-keeps-closed-status.test.mjs | KILLED (4 failing) |
+| F5 | 167 C a row that left active or executing: its fill not recorded at all (the second request removed) | executor.js | fill-keeps-closed-status.test.mjs | KILLED (9 failing) |
+
+Control: the test file passes on the unmutated copy (10 pass). Keeper suite at this commit by hand: 3273 tests, 3271 pass,
+0 fail, 2 skipped (`BASKET_DOUBLES_DSN`, `BASE_FORK_RPC_URL` unset).

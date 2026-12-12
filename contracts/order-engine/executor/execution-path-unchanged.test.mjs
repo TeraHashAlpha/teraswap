@@ -65,6 +65,9 @@ const ADDED_LINES = [
 // leaves the row `executing`, where a restart's boot reconcile finds it); an ordinary order gets the patch as before. The
 // execution row's line then takes the leg's result (`fill.legRec`) instead of writing the row again; an ordinary order has
 // none and writes it as before.
+// [goal 167 C] CHANGED EXPECTATION: THE TWO FILL PATCHES GO THROUGH patchFillRow (SAME PATCH, SAME ARGUMENTS): THE STATUS
+// LANDS ONLY ON A ROW STILL `active` OR `executing`; A ROW THE USER OR THE KEEPER MOVED TO `cancelled`, `expired` OR
+// `failed` KEEPS ITS STATUS AND GETS THE REST OF THE PATCH (fill-keeps-closed-status.test.mjs).
 const REWRITTEN = [
   [
     "          await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.pinnedRouteUnusable }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
@@ -74,8 +77,8 @@ const REWRITTEN = [
     "            await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.routerDataMismatch }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
     '            await updateOrderStatus(dbOrder.id, "active") // Unlock',
   ],
-  ["          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchOrderRow(dbOrder.id, orderPatch)))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
-  ["          await fill.patch(patchOrderRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
+  ["          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchFillRow(dbOrder.id, orderPatch)))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
+  ["          await fill.patch(patchFillRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
   ["          }))", "          })"],
   ["        const rec = fill.legRec ?? (await fill.record(recordExecutionRow(supabaseFetch, execRow)))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
 ]
@@ -138,7 +141,6 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     "async function supabaseFetch(path, options = {}) {",
     "async function lockOrder(orderId) {",
     "async function updateOrderStatus(orderId, status) {",
-    "async function patchOrderRow(orderId, patch) {",
     "async function handleExecutionFailure(dbOrder, {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
@@ -155,6 +157,29 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
       assert.equal(functionText(NOW, declaration), functionText(MAIN, declaration))
     })
   }
+
+  // [goal 167 C] CHANGED EXPECTATION: patchOrderRow TAKES TWO OPTIONAL ARGUMENTS, `where` (A FURTHER CONDITION ON THE ROW)
+  // AND `prefer` (WHAT THE ANSWER HOLDS), FOR patchFillRow. THEIR DEFAULTS ARE MAIN'S REQUEST ("" AND "return=minimal"), AND
+  // EVERY CALLER BUT patchFillRow PASSES NEITHER. Undoing exactly these lines gives main's function, byte for byte.
+  test("async function patchOrderRow(orderId, patch): origin/main's, plus two optional arguments whose defaults are main's request", () => {
+    const rewritten = [
+      ['async function patchOrderRow(orderId, patch, { where = "", prefer = "return=minimal" } = {}) {', "async function patchOrderRow(orderId, patch) {"],
+      ["    supabaseFetch(`orders?id=eq.${orderId}${where}`, {", "    supabaseFetch(`orders?id=eq.${orderId}`, {"],
+      ["      headers: { Prefer: prefer },", '      headers: { Prefer: "return=minimal" },'],
+    ]
+    let now = functionText(NOW, rewritten[0][0])
+    const added = now.split("\n").filter((line) => line.includes("[goal 167 C]"))
+    assert.deepEqual(added, ["  // [goal 167 C] `where`: a further condition on the row (patchFillRow's status condition); `prefer`: what the answer holds"])
+    now = now.split("\n").filter((line) => !line.includes("[goal 167 C]")).join("\n")
+    for (const [after, before] of rewritten) {
+      assert.equal(now.split(after).length - 1, 1, `expected exactly one rewritten line: ${after}`)
+      now = now.replace(after, before)
+    }
+    assert.equal(now, functionText(MAIN, "async function patchOrderRow(orderId, patch) {"))
+    // only patchFillRow passes the third argument
+    const calls = [...NOW.matchAll(/patchOrderRow\([^()]*(?:\([^()]*\)[^()]*)*\)/g)].map((m) => m[0]).filter((c) => c.includes("{ where:"))
+    assert.deepEqual(calls, ['patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })', "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })"])
+  })
 
   test("the two executor ABIs and the price-feed ABI are origin/main's", () => {
     const abis = (src) => src.slice(src.indexOf("const ORDER_EXECUTOR_ABI = ["), src.indexOf("// ---- Types ---"))
