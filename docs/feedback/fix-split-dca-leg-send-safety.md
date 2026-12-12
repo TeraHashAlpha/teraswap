@@ -22,9 +22,9 @@ rules. A mined revert stays on the 8-miss ladder as today (that is its bound). O
       reason stored, one alert per basket.
 - [x] 4. C: recording a fill never moves a row out of cancelled, expired or failed; the fill is still recorded.
 - [x] 5. Docs: SPEC §4 and §6, the runbook's basket section (A and C; B not built), the ADR-028 note (in this file: the ADR is not in the repo).
-- [ ] Tests: A1-A5, the property run, B T1-T7, C1-C3, the differential for ordinary orders, the RPC budget, every mutant of the
-      two details files, through the shipped keeper with timers faked.
-- [ ] Keeper suite by hand; ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; push.
+- [x] Tests: A1-A5, the property run, B T1-T7, C1-C3, the differential for ordinary orders, the RPC budget, every mutant of the
+      two details files, through the shipped keeper with timers faked. (A and C ones; B's T1-T7, 164 property and six mutants NOT built with B)
+- [x] Keeper suite by hand; ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; push.
 
 ## Further reads (beyond the goal's list)
 `reconcile.js` (the reconcile list's own patch), `revert-decode.js` (which errors it decodes), `scan-housekeeping.js` (the scan
@@ -139,3 +139,25 @@ behaves as on main: the selector miss counts 1 of 8 on the ladder, a text naming
 - `contracts/order-engine/CLAUDE.md` said the loop differs from main "for 7 added lines"; it was already 9 before this branch
   and is 10 now. The sentence now points at the test's list instead of a count.
 - B's docs (SPEC "unfunded", runbook `unfunded=`, `basket-leg-unfunded`) are not written: B is not built.
+
+## Evidence (one screen; tables in `fix-split-dca-leg-send-safety.evidence.md`)
+1. **Commit 1 (333e6d87), main measured:** the double send reproduces (A1: chain 2, database 1); a standing shortfall is never
+   sent; only a shortfall between the send's own gas estimate and the block is mined and reverts; on a V3 leg the estimate's
+   miss is counted 1 of 8 (selector, no text); 12 writers of `orders.status` (§1).
+2. **Per commit:** A b85b6c75 (§2.1 file:line, §2.2: 9 tests pass here, all 9 fail on main); C 1042475c (§4.1: 10 tests pass
+   here, all 10 fail on main; §4.2 the writers); docs b6bd79e3. B not built (§3, owner decision needed).
+3. **A.3 log search:** from the last recorded fill (else creation) less 600 s to the latest block, ≤20 calls of 10 000 blocks a
+   cycle, continued next cycle; found ≠ missing: nothing recorded, leg not sent, alert. **A.7 ordinary order:** main loses the
+   fill (4 on chain, 3 in the database, `expired`), unchanged here. **Requests per leg send:** 20 on main, 21 here; idle 3 = 3.
+4. **Property** 300 seeds: 0 violations here, 73 in 41 seeds on main. **Differential** 8 × 40 ordinary orders, 12 cycles,
+   tables absent and present: identical to main's own modules (fill condition counted). **Mutants:** E1-E10 10/10, F1-F5 5/5.
+5. **Verify** (one run): `scripts/agent-verify.sh --codeql --keeper` on b6bd79e3, base origin/main 8ebeac6e (fetched just
+   before: unchanged), `node -v` v22.23.5, load `{ 1.53 1.82 1.89 }` (gate self-tested: 15.66 waits, 9.5 goes). RESULT: PASS:
+   suite 13124/0 (628 files), lint-delta +0/+0, tsc 0, build ok, v1-css ok, v1v2-parity 126/0, rpc-budget 36/0, CodeQL
+   security-extended new 0 (head 4, base 4; pack 2.5.0, CLI 2.27.5), keeper Node 20 3271/0 and Node 22 3271/0.
+   Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-send-safety
+
+**NOT verified:** a real PostgREST's answer to `PATCH ... &select=id` with `Prefer: return=representation` (the fake's only);
+a real Base node and the V3 executor (the fork test needs `BASE_FORK_RPC_URL`, unset); `BASKET_DOUBLES_DSN` (unset);
+Telegram; GitHub's own CodeQL; production. B entirely, and its report-only pace of the other legs. ADR-028's note is not in
+the ADR (architect pack).
