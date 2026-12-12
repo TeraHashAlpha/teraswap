@@ -37,7 +37,8 @@ export function createReconcileList() {
   const entries = new Map()
   return {
     /**
-     * @param {{ orderId: string, txHash: string, kind: "fill"|"receipt", execAddress: string, atIso: string, nextBestOut?: string|null, nextBestSource?: string|null }} e
+     * @param {{ orderId: string, txHash: string, kind: "fill"|"receipt", execAddress: string, atIso: string, nextBestOut?: string|null, nextBestSource?: string|null, executionNumber?: number }} e
+     *   executionNumber: [goal 167 A.3] the fill's own number (a fill found behind the chain's count); else the chain's count
      */
     add(e) {
       entries.set(e.orderId, { ...e, cycles: 0 })
@@ -113,8 +114,12 @@ export async function reconcileEntry(entry, deps) {
     if (isDca) {
       const count = Number(await deps.readDcaExecutions({ address: entry.execAddress, orderHash: decoded.orderHash }))
       if (!Number.isInteger(count) || count < 1) return waiting()
-      executionNumber = count
-      status = count >= Math.max(Number(row.dca_total) || 1, 1) ? "executed" : "active"
+      // [goal 167 A.3] A fill found behind the chain's count (the database missed more than one) carries its own
+      // number, from its place among the order's fills; never above the chain's count.
+      const own = Number.isSafeInteger(entry.executionNumber) && entry.executionNumber >= 1 ? entry.executionNumber : null
+      if (own !== null && own > count) return waiting()
+      executionNumber = own ?? count
+      status = executionNumber >= Math.max(Number(row.dca_total) || 1, 1) ? "executed" : "active"
     }
   } catch {
     return { done: false, outcome: "unreadable" }

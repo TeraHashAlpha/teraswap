@@ -8,7 +8,9 @@
 // (a fake PGRST205). For every cycle, the three must agree on every request to `orders` (method, query, body, in
 // order), every other database request but the basket tables', every eth_call, every transaction, the swap and price
 // API requests, every Telegram message, every log line, and the ADR-028 numbers of the scan line (this tree's line
-// with the tables present ends with ` baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=0`; that tail is the
+// [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
+// [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+// with the tables present ends with ` baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0`; that tail is the
 // only difference). The
 // basket tables cost one time-limited read of `baskets` per cycle when present, and nothing when missing.
 //
@@ -21,6 +23,7 @@
 //
 // Run: node --test contracts/order-engine/executor/basket-scale.test.mjs
 
+import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
@@ -88,7 +91,11 @@ async function runCycles(world, table) {
     const reqs = world.db.requests.slice(mark.req)
     const scan = world.logs.slice(mark.logs).filter((l) => l.includes("  scan trusted="))
     out.push({
-      orders: reqs.filter((r) => r.table === "orders").map((r) => ({ method: r.method, search: r.search, body: r.body })),
+      // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id` (fill-condition.fixture.mjs):
+      // taken off here and counted (`fillConditioned`, `fillPatches`); compared with main's fill patches below
+      orders: reqs.filter((r) => r.table === "orders").map(undoFillCondition).map((r) => ({ method: r.method, search: r.search, body: r.body })),
+      fillConditioned: conditionedFillPatches(reqs),
+      fillPatches: fillPatches(reqs),
       other: reqs.filter((r) => r.table !== "orders" && !BASKET_TABLES.has(r.table)).map((r) => ({ method: r.method, table: r.table, search: r.search, body: r.body })),
       basket: reqs.filter((r) => BASKET_TABLES.has(r.table)).map((r) => ({ method: r.method, table: r.table, limited: r.limited })),
       calls: world.chain.calls.slice(mark.calls),
@@ -97,9 +104,11 @@ async function runCycles(world, table) {
       // alert.js stamps a message with the test process's own wall clock (not the fixture's): that line is not a decision
       telegram: world.telegram.slice(mark.tg).map((m) => m.replace(/^Time: .*$/m, "Time: (wall clock)")),
       // the ADR-028 numbers: the scan line up to its basket tail
-      adr028: scan.map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/, "")),
-      tail: scan.map((l) => (l.match(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/) ?? [""])[0]),
-      logs: world.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ basket_read_errors=\d+$/, "")),
+      // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
+      // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+      adr028: scan.map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/, "")),
+      tail: scan.map((l) => (l.match(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/) ?? [""])[0]),
+      logs: world.logs.slice(mark.logs).map((l) => l.replace(/ baskets=\d+\?? decided=\d+ picks=\d+ blocked=\d+ held=\d+ stopped=\d+ chain_ahead=\d+ unfunded=\d+ basket_read_errors=\d+$/, "")),
     })
   }
   return out
@@ -139,6 +148,7 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
           const m = main.cycles[c]
           for (const [name, run] of [["present", present], ["missing", missing]]) {
             const x = run.cycles[c]
+            assert.deepEqual([x.fillConditioned, m.fillConditioned], [m.fillPatches, 0], `cycle ${c}, tables ${name}: every fill patch here carries the fill condition`)
             for (const part of ["orders", "calls", "fills", "api", "telegram", "adr028", "logs"]) {
               assert.deepEqual(x[part], m[part], `cycle ${c}, tables ${name}: ${part} differ from origin/main's`)
             }
@@ -161,7 +171,9 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
           // out of the scan, the failed basket reads); with no basket and a good read they are 0, and nothing else changed
           // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS
           // CANCELLED, EXPIRED OR FAILED WITH CHUNKS LEFT): 0 WITH NO BASKET
-          assert.deepEqual(present.cycles[c].tail, [" baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=0"])
+          // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
+          // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+          assert.deepEqual(present.cycles[c].tail, [" baskets=0 decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0"])
           assert.deepEqual(missing.cycles[c].tail, [""])
           fills += m.fills.length
         }

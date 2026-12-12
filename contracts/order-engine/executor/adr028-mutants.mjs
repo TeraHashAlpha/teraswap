@@ -26,6 +26,14 @@
 // its order; D8 and D9 plant the same decisions' other half (a stored pick of a stopped leg; the refresh of a slow step).
 // [goal 162 round 2, audit A121] D10 to D15 are S-1's lines: the reference branch of isDue, then each member of STILL_DUE
 // removed in turn; D16 is S-5's other line (the journal read of the cycle not kept for isDue). S-5's :181 is D12.
+//
+// [goal 167] E1 to E10: part A (a stored pick never sent twice); F1 to F5: part C (a closed row keeps its status); G1 to
+// G6: part B, the six faults 164-details.md names, in its order (G1b: G1 against the ordinary-order differential alone); G7
+// to G9: B's own guards.
+//
+// [goal 167 round 2, audit A122] H1: S-1, the router's text inside SwapFailed read by the shortfall rule again. H2 to H4:
+// S-6, the Auditor's surviving mutants MA1, MA5 and MC2 (its own texts), which have a realistic input; FEEDBACK (Round 2)
+// says why MA2, MA3 and MB3 have none, so no test plants them here.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -293,7 +301,8 @@ const MUTANTS = [
     edits: [["      const again = await db.readJournals([basket.id])\n      if (late()) return // [goal 158c §2] answered after the step's deadline: the step has returned; checked next cycle\n      picks = picksOf(again.get(basket.id) ?? [])", ""]],
     tests: ["basket-visibility.test.mjs"] },
   { id: "B19", what: "158 commit 5 basket-leg-without-pick held back by the ops-alert cooldown", file: "alert.js",
-    edits: [['"long-cycle", "basket-leg-without-pick"]', '"long-cycle"]']],
+    // [goal 167 A] RETARGETED: goal 167 adds its kinds after this one in OPS_ALERT_NEVER_SUPPRESSED
+    edits: [['"long-cycle", "basket-leg-without-pick", ', '"long-cycle", ']],
     tests: ["basket-visibility.test.mjs"] },
   { id: "B20", what: "158 commit 5 the legs of a new basket announced as DCA positions (three alerts, not one)", file: "executor.js",
     edits: [["  for (const id of legIds) seenDcaOrderIds.add(id)", ""]],
@@ -402,6 +411,102 @@ const MUTANTS = [
   { id: "D16", what: "162 D (A121 S-5 :493) the cycle's journal read not kept for isDue (every open tick read as due)", file: "basket-wiring.js",
     edits: [["      seen.journals = journals\n", ""]],
     tests: ["basket-step-slow.test.mjs"] },
+  // [goal 167 A] a leg's send path: the five faults 167-details names (E1 to E5), then the rest of A (E6 to E10).
+  { id: "E1", what: "167 A the chain count read removed (a leg is sent on the database's count)", file: "executor.js",
+    // [goal 167 B] RETARGETED: the gate moved into legSendRefusal before A's commit (its first table ran on the tree before that)
+    edits: [["  const verdict = await legChainGate(publicClient, dbOrder, execAddress)\n  return verdict === \"send\" ? null : verdict\n", "  return null\n"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E2", what: "167 A `>=` for `>` in rule 3 (an equal count read as the chain ahead)", file: "leg-chain-count.js",
+    edits: [["if (chainCount > pickCount) return \"ahead\"", "if (chainCount >= pickCount) return \"ahead\""]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E3", what: "167 A sent on a failed read", file: "executor.js",
+    edits: [["    await legNotSent(dbOrder, \"chain-count-unread\")\n    return \"unread\"", "    return \"send\""]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E4", what: "167 A a missing fill recorded twice (the fills already recorded counted among the missing)", file: "leg-chain-count.js",
+    edits: [["  const after = sorted.slice(at + 1)", "  const after = sorted"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E5", what: "167 A the failed read counted on the 8-miss ladder", file: "executor.js",
+    edits: [["  await updateOrderStatus(dbOrder.id, \"active\")\n  recordInfraMiss(orderInfraMisses, dbOrder.id, { reason, nowMs: Date.now() })", "  await handleExecutionFailure(dbOrder, { err: Object.assign(new Error(`execution reverted ${reason}`), { name: \"ContractFunctionExecutionError\" }) })"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E6", what: "167 A the missing fills numbered with the chain's count (reconcile.js ignores a fill's own number)", file: "reconcile.js",
+    edits: [["      executionNumber = own ?? count\n", "      executionNumber = count\n"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E7", what: "167 A the lost-receipt catch-up removed (a leg's last chunk stays unrecorded)", file: "executor.js",
+    edits: [["  await catchUpLegFills(publicClient, legRowsNow ?? [], readyBatch)\n", ""]],
+    tests: ["basket-leg-chain-count.test.mjs", "basket-leg-send.property.test.mjs"] },
+  { id: "E8", what: "167 A a leg's fill: the order patch before the execution row (as an ordinary order's)", file: "executor.js",
+    // [goal 167 B] RETARGETED: the leg's row-first order moved into legRowFirst before A's commit
+    edits: [["  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return patch()\n", "  return patch()\n"]],
+    tests: ["basket-leg-chain-count.test.mjs", "basket-leg-send.property.test.mjs"] },
+  { id: "E9", what: "167 A the chain behind alerted at every attempt", file: "executor.js",
+    edits: [["  if (legChainAlerted.has(key)) return\n", ""]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "E10", what: "167 A the gate applied to ordinary orders too", file: "executor.js",
+    // [goal 167 B] RETARGETED: the gate moved into legSendRefusal before A's commit
+    edits: [["  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null\n  if (!isV3) {\n", "  if (!(dbOrder.order_type === \"dca\" || basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null))) return null\n  if (!isV3) {\n"]],
+    tests: ["leg-send-ordinary-differential.test.mjs"] },
+  // [goal 167 C] recording a fill never moves a row out of cancelled, expired or failed: the two faults 167-details
+  // names (F1, F2), then each writer of a fill taken back to the unconditioned patch (F3, F4, F5).
+  { id: "F1", what: "167 C a fill moving a cancelled row to active (a fill that is not the last lands with its status)", file: "executor.js",
+    edits: [["async function patchFillRow(orderId, patch) {\n", "async function patchFillRow(orderId, patch) {\n  if (patch.status === \"active\") return patchOrderRow(orderId, patch)\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F2", what: "167 C a fill moving a cancelled row to executed (the last fill lands with its status)", file: "executor.js",
+    edits: [["async function patchFillRow(orderId, patch) {\n", "async function patchFillRow(orderId, patch) {\n  if (patch.status === \"executed\") return patchOrderRow(orderId, patch)\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F3", what: "167 C the reconcile's fill patch unconditioned (as on main)", file: "executor.js",
+    edits: [["    patchOrder: (orderId, patch) => patchFillRow(orderId, patch),", "    patchOrder: (orderId, patch) => patchOrderRow(orderId, patch),"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F4", what: "167 C the order loop's Limit fill patch unconditioned (as on main)", file: "executor.js",
+    edits: [["          await fill.patch(patchFillRow(dbOrder.id, {", "          await fill.patch(patchOrderRow(dbOrder.id, {"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  { id: "F5", what: "167 C a row that left active or executing: its fill not recorded at all (the second request removed)", file: "executor.js",
+    edits: [["  return patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })\n", "  return res\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
+  // [goal 167 B] G1 to G6 are the six faults 164-details.md names, in its order; G7 to G9 plant B's own guards.
+  { id: "G1", what: "167 B the rule applied to an ordinary order (the leg check removed)", file: "executor.js",
+    edits: [["  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null\n  const cause = unfundedCauseOf(", "  const cause = unfundedCauseOf("]],
+    tests: ["basket-leg-unfunded.test.mjs", "leg-send-ordinary-differential.test.mjs"] },
+  { id: "G1b", what: "167 B G1 again, seen by the ordinary-order differential alone (errors at the send, head = main)", file: "executor.js",
+    edits: [["  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null\n  const cause = unfundedCauseOf(", "  const cause = unfundedCauseOf("]],
+    tests: ["leg-send-ordinary-differential.test.mjs"] },
+  { id: "G2", what: "167 B the miss counted on the 8-miss ladder", file: "executor.js",
+    edits: [["    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))\n", "    await patchOrderRow(dbOrder.id, { ...buildInfraMissPatch(new Date().toISOString(), reason), consecutive_failures: Number(dbOrder.consecutive_failures ?? 0) + 1 })\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G3", what: "167 B the leg marked failed after 3 unfunded misses in a row", file: "executor.js",
+    edits: [["  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1\n", "  if (infra.streak >= 3) await patchOrderRow(dbOrder.id, { status: \"failed\", error: `insufficient_${cause}` })\n  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G4", what: "167 B the rule widened to every other permanent cause (a nonce text read as a shortfall)", file: "leg-unfunded.js",
+    edits: [["  if (terminal && reason === FAILURE_REASON.INSUFFICIENT_ALLOWANCE) return \"allowance\"\n", "  if (terminal && reason === FAILURE_REASON.INSUFFICIENT_ALLOWANCE) return \"allowance\"\n  if (terminal) return \"balance\"\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G5", what: "167 B the alert sent once per basket and CYCLE (not per process)", file: "executor.js",
+    edits: [["  if (pick && !legUnfundedAlerted.has(pick.basketId)) {\n    legUnfundedAlerted.add(pick.basketId)\n", "  if (pick && !legUnfundedAlerted.has(`${pick.basketId}:${pick.cycle}`)) {\n    legUnfundedAlerted.add(`${pick.basketId}:${pick.cycle}`)\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G6", what: "167 B the stored reason never cleared (a later fill does not end it)", file: "leg-unfunded.js",
+    edits: [["  return Number.isFinite(last) && last >= at ? null : cause\n", "  return cause\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G7", what: "167 B a sent transaction read as unfunded (the txSent guard removed)", file: "leg-unfunded.js",
+    edits: [["  if (txSent || err == null) return null", "  if (err == null) return null"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G8", what: "167 B an expired leg read as unfunded (expiry first removed)", file: "leg-unfunded.js",
+    edits: [["  if (Number.isFinite(expiry) && expiry > 0 && Number.isFinite(nowSec) && expiry < nowSec) return null", "  if (false) return null"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  { id: "G9", what: "167 B the two selectors swapped (a balance shortfall stored as allowance)", file: "leg-unfunded.js",
+    edits: [["  [selectorOf(\"InsufficientBalance()\")]: \"balance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"allowance\",\n", "  [selectorOf(\"InsufficientBalance()\")]: \"allowance\",\n  [selectorOf(\"InsufficientAllowance()\")]: \"balance\",\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  // [goal 167 round 2, audit A122 S-1]
+  { id: "H1", what: "167 B r2 (A122 S-1) the router's text inside SwapFailed (`swapReason`) read by the shortfall rule again", file: "leg-unfunded.js",
+    edits: [["  const { terminal, reason } = classifyFailure({ err, swapReason: null })\n", "  const { terminal, reason } = classifyFailure({ err, swapReason })\n"]],
+    tests: ["basket-leg-unfunded.test.mjs"] },
+  // [goal 167 round 2, audit A122 S-6]
+  { id: "H2", what: "167 A r2 (A122 MA1) the missing fills not put in chain order (the sort removed)", file: "leg-chain-count.js",
+    edits: [["  sorted.sort((a, b) => {\n", "  if (false) sorted.sort((a, b) => {\n"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "H3", what: "167 A r2 (A122 MA5) A's two alerts deduplicated per order only (one kind hides the other)", file: "executor.js",
+    edits: [["  const key = `${kind}:${dbOrder.id}`\n  if (legChainAlerted.has(key)) return", "  const key = `${dbOrder.id}`\n  if (legChainAlerted.has(key)) return"]],
+    tests: ["basket-leg-chain-count.test.mjs"] },
+  { id: "H4", what: "167 C r2 (A122 MC2) an unreadable answer to the fill's first PATCH taken as landed (no second request)", file: "executor.js",
+    edits: [["  if (Array.isArray(rows) && rows.length > 0) return res\n", "  if (!Array.isArray(rows) || rows.length > 0) return res\n"]],
+    tests: ["fill-keeps-closed-status.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
@@ -441,7 +546,9 @@ function runKeeperTests(dir, tests) {
   const count = (word) => Number(new RegExp(`^(?:ℹ|#) ${word} (\\d+)`, "m").exec(out)?.[1] ?? 0)
   const fail = count("fail") + count("cancelled") || (r.status === 0 ? 0 : 1)
   const timedOut = (out.match(/test timed out after/g) ?? []).length
-  return { fail, pass: count("pass"), timedOut, ok: r.status === 0 }
+  // [goal 167 B] the failing tests by name (TAP's `not ok N - name`, the innermost first: a describe's own line comes after its tests)
+  const failing = [...new Set([...out.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map((m) => m[1].trim()))]
+  return { fail, pass: count("pass"), timedOut, ok: r.status === 0, failing }
 }
 
 function runAppTests(tests) {
@@ -502,7 +609,8 @@ try {
     }
     const killed = !result.ok && result.fail > 0
     if (!killed) survived++
-    const how = killed ? `KILLED (${result.fail} failing${result.timedOut ? `; a test hangs and was ended by the ${TEST_TIMEOUT_MS / 1000} s limit` : ""})` : "SURVIVED"
+    const named = result.failing && result.failing.length > 0 ? `: ${result.failing.slice(0, 3).map((n) => n.replace(/\|/g, "/").slice(0, 90)).join("; ")}${result.failing.length > 3 ? "; ..." : ""}` : ""
+    const how = killed ? `KILLED (${result.fail} failing${result.timedOut ? `; a test hangs and was ended by the ${TEST_TIMEOUT_MS / 1000} s limit` : ""}${named})` : "SURVIVED"
     console.log(`| ${m.id} | ${m.what} | ${m.file} | ${m.tests.join(", ")} | ${how} |`)
   }
 } finally {

@@ -131,12 +131,18 @@ describe("D.2: the scan line and /health", () => {
     const before = "scan trusted=3 asked=3 untrusted=0 asked=0 pool=0/400 ready=1 executed=1 failed_unexecutable=0 read_errors=0"
     assert.equal(formatScanLine(s), before)
     assert.equal(formatScanLine(s, null), before)
-    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, stopped: 2, basketReadErrors: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 stopped=2 basket_read_errors=0`)
-    assert.equal(formatScanLine(s, { baskets: 12, fresh: false, decided: 0, picks: 0, blocked: 0, held: 36, basketReadErrors: 1 }), `${before} baskets=12? decided=0 picks=0 blocked=0 held=36 stopped=0 basket_read_errors=1`)
-    assert.equal(formatScanLine(s, { baskets: 0, fresh: false, basketReadErrors: 1 }), `${before} baskets=0? decided=0 picks=0 blocked=0 held=0 stopped=0 basket_read_errors=1`)
+    // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
+    // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, stopped: 2, chainAhead: 3, basketReadErrors: 0 }).includes(" stopped=2 chain_ahead=3 unfunded=0 basket_read_errors=0"), true)
+    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, stopped: 2, chainAhead: 0, unfunded: 2, basketReadErrors: 0 }).includes(" chain_ahead=0 unfunded=2 basket_read_errors=0"), true)
+    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, stopped: 2, basketReadErrors: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 stopped=2 chain_ahead=0 unfunded=0 basket_read_errors=0`)
+    assert.equal(formatScanLine(s, { baskets: 12, fresh: false, decided: 0, picks: 0, blocked: 0, held: 36, basketReadErrors: 1 }), `${before} baskets=12? decided=0 picks=0 blocked=0 held=36 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=1`)
+    assert.equal(formatScanLine(s, { baskets: 0, fresh: false, basketReadErrors: 1 }), `${before} baskets=0? decided=0 picks=0 blocked=0 held=0 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=1`)
     // [goal 158c §2] the step reached its deadline: ` basket_deadline=1` last; absent otherwise (0 or no field)
-    assert.equal(formatScanLine(s, { baskets: 20, fresh: true, decided: 2, picks: 3, blocked: 18, held: 57, basketReadErrors: 0, deadline: 1 }), `${before} baskets=20 decided=2 picks=3 blocked=18 held=57 stopped=0 basket_read_errors=0 basket_deadline=1`)
-    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, basketReadErrors: 0, deadline: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 stopped=0 basket_read_errors=0`)
+    // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
+    // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+    assert.equal(formatScanLine(s, { baskets: 20, fresh: true, decided: 2, picks: 3, blocked: 18, held: 57, basketReadErrors: 0, deadline: 1 }), `${before} baskets=20 decided=2 picks=3 blocked=18 held=57 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0 basket_deadline=1`)
+    assert.equal(formatScanLine(s, { baskets: 2, fresh: true, decided: 1, picks: 3, blocked: 1, held: 4, basketReadErrors: 0, deadline: 0 }), `${before} baskets=2 decided=1 picks=3 blocked=1 held=4 stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0`)
   })
 
   test("tables present: the cycle's line ends with the basket numbers; /health stats.baskets has them and the capability", async () => {
@@ -149,12 +155,16 @@ describe("D.2: the scan line and /health", () => {
     // [goal 158b §2] CHANGED EXPECTATION: THE TAIL ENDS `held=N basket_read_errors=0`; /health HAS `fresh`, `held`,
     // `basketReadErrors` (WAS `readErrors`) AND `failingCycles`. The three legs: the picks go to the scan, the rest held.
     // [goal 162 C] CHANGED EXPECTATION: `stopped=0` ON THE LINE AND `stopped: 0` IN /health
-    assert.ok(line.endsWith(` baskets=1 decided=1 picks=${picks} blocked=0 held=${3 - picks} stopped=0 basket_read_errors=0`), line)
+    // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
+    // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
+    assert.ok(line.endsWith(` baskets=1 decided=1 picks=${picks} blocked=0 held=${3 - picks} stopped=0 chain_ahead=0 unfunded=0 basket_read_errors=0`), line)
     const b = world.mod.stats.baskets
     // [goal 158b §3] CHANGED EXPECTATION: /health ALSO HAS `capableAt`, the stamp of what this process last stored
     assert.match(b.capableAt, /^2026-12-01T/)
     // [goal 158c §2] CHANGED EXPECTATION: /health ALSO HAS `basketDeadline` (0: the step did not reach its deadline)
-    assert.deepEqual({ ...b, at: undefined, capableAt: undefined }, { tables: "present", capable: true, capableAt: undefined, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, stopped: 0, basketReadErrors: 0, failingCycles: 0, basketDeadline: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
+    // [goal 167 A.6] CHANGED EXPECTATION: /health ALSO HAS `chainAhead` (0: no leg found with the chain ahead this cycle)
+    // [goal 167 B] CHANGED EXPECTATION: /health ALSO HAS `unfunded` (0: no leg's owner short at its send this cycle)
+    assert.deepEqual({ ...b, at: undefined, capableAt: undefined }, { tables: "present", capable: true, capableAt: undefined, baskets: 1, fresh: true, decided: 1, picks, blocked: 0, held: 3 - picks, stopped: 0, chainAhead: 0, unfunded: 0, basketReadErrors: 0, failingCycles: 0, basketDeadline: 0, blockedTotal: 0, lastBlocked: [], at: undefined })
   })
 
   test("tables missing: the line is exactly the one before (no basket field); /health says only the tables' state", async () => {

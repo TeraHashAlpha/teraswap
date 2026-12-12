@@ -38,16 +38,26 @@ function loopBody(src, header) {
 // [goal 158 F.1] CHANGED EXPECTATION: THAT LINE NOW AWAITS THE CHECK, WHICH READS A PICK'S ROW AGAIN JUST BEFORE THE LOCK
 // (the path's rows are read once before the loop; the property test's two processes ran one pick twice through that
 // gap). A ROW THAT IS NOT A PICK IS NOT READ AGAIN.
+// [goal 167 A] CHANGED EXPECTATION: ONE MORE ADDED LINE, JUST BEFORE THE SEND: A SPLIT DCA LEG IS SENT ONLY WHEN THE V3
+// EXECUTOR'S OWN COUNT FOR IT, READ WITH THE ROW LOCKED, EQUALS ITS PICK'S (leg-chain-count.js); OTHERWISE NOTHING IS SENT
+// AND NOTHING IS COUNTED ON THE LADDER. A ROW THAT IS NOT A LEG GETS null AND GOES ON EXACTLY AS BEFORE (the
+// differential: leg-send-ordinary-differential.test.mjs).
+// [goal 167 B] CHANGED EXPECTATION: ONE MORE ADDED LINE, IN THE CATCH, JUST BEFORE THE FAILURE HANDLER: A SPLIT DCA LEG
+// WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE BEFORE ANY TRANSACTION (THE EXECUTOR'S TWO SELECTORS, OR THE TEXT RULES) IS
+// NOT FAILED AND NOT COUNTED: THE ROW STAYS ACTIVE WITH THE ADR-026 TRAIL (owner decisions 2026-12-12). A ROW THAT IS NOT A
+// LEG, AND ANY OTHER MISS, GET null AND GO TO THE HANDLER EXACTLY AS BEFORE (leg-unfunded.test.mjs T5, the differential).
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
   "if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
   'if (gasTier.tier === "SKIP") pathStoppedAt = dbOrder.id // [ADR-028 §4.5] this row and the rows after it keep their place',
+  "if ((await legSendRefusal(publicClient, dbOrder, execAddress, isV3)) !== null) { skipped++; continue } // [ADR-028 / goal 167 A] a Split DCA leg is sent only when the executor's own count, read now with the row locked, equals the pick's: else nothing is sent and nothing is counted",
   "const fill = fillWrites() // [ADR-028 §4.7] the two writes below record this fill; no time limit; a failed one is reconciled from the chain",
   "if (!fill.ok()) holdForReconcile(dbOrder, { txHash, kind: RECONCILE_FILL, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }) // [ADR-028 §4.7]",
   "pathFilled.add(dbOrder.id) // [ADR-028 §4.5] executed: it leaves the ready list",
   "if (sentTxHash !== null) holdForReconcile(dbOrder, { txHash: sentTxHash, kind: RECONCILE_RECEIPT }) // [ADR-028 §4.7] sent, outcome unread: the chain is asked first next cycle (owner answer 4a)",
+  "if ((await legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null })) !== null) continue // [ADR-028 / goal 167 B] a Split DCA leg short of balance or allowance before any transaction: not failed, not counted, the chunk stays due",
 ]
 
 // The lines this change REWRITES inside the loop: the three writes that record a confirmed fill are the same
@@ -55,6 +65,14 @@ const ADDED_LINES = [
 // [goal 150b R5.2] CHANGED EXPECTATION: TWO MORE REWRITTEN LINES, THE ONE CHANGED DECISION OF THE PATH. An order whose
 // own stored route can never be used (a pinned route that does not hash to the signed hash, or a built route that
 // does not) went straight back to `active`; it now walks the retry ladder (an `order` miss: backoff, failed at the cap).
+// [goal 167 A.3] CHANGED EXPECTATION: TWO OF THE FILL'S REWRITTEN LINES CHANGE. A DCA fill's patch goes through
+// legRowFirst: for a Split DCA leg the execution row is written FIRST and the patch only once it has landed (a failed write
+// leaves the row `executing`, where a restart's boot reconcile finds it); an ordinary order gets the patch as before. The
+// execution row's line then takes the leg's result (`fill.legRec`) instead of writing the row again; an ordinary order has
+// none and writes it as before.
+// [goal 167 C] CHANGED EXPECTATION: THE TWO FILL PATCHES GO THROUGH patchFillRow (SAME PATCH, SAME ARGUMENTS): THE STATUS
+// LANDS ONLY ON A ROW STILL `active` OR `executing`; A ROW THE USER OR THE KEEPER MOVED TO `cancelled`, `expired` OR
+// `failed` KEEPS ITS STATUS AND GETS THE REST OF THE PATCH (fill-keeps-closed-status.test.mjs).
 const REWRITTEN = [
   [
     "          await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.pinnedRouteUnusable }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
@@ -64,10 +82,10 @@ const REWRITTEN = [
     "            await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.routerDataMismatch }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
     '            await updateOrderStatus(dbOrder.id, "active") // Unlock',
   ],
-  ["          await fill.patch(patchOrderRow(dbOrder.id, orderPatch))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
-  ["          await fill.patch(patchOrderRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
+  ["          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchFillRow(dbOrder.id, orderPatch)))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
+  ["          await fill.patch(patchFillRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
   ["          }))", "          })"],
-  ["        const rec = await fill.record(recordExecutionRow(supabaseFetch, execRow))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
+  ["        const rec = fill.legRec ?? (await fill.record(recordExecutionRow(supabaseFetch, execRow)))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
 ]
 
 describe("the order loop is origin/main's, plus the listed lines", () => {
@@ -128,7 +146,6 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     "async function supabaseFetch(path, options = {}) {",
     "async function lockOrder(orderId) {",
     "async function updateOrderStatus(orderId, status) {",
-    "async function patchOrderRow(orderId, patch) {",
     "async function handleExecutionFailure(dbOrder, {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
@@ -145,6 +162,29 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
       assert.equal(functionText(NOW, declaration), functionText(MAIN, declaration))
     })
   }
+
+  // [goal 167 C] CHANGED EXPECTATION: patchOrderRow TAKES TWO OPTIONAL ARGUMENTS, `where` (A FURTHER CONDITION ON THE ROW)
+  // AND `prefer` (WHAT THE ANSWER HOLDS), FOR patchFillRow. THEIR DEFAULTS ARE MAIN'S REQUEST ("" AND "return=minimal"), AND
+  // EVERY CALLER BUT patchFillRow PASSES NEITHER. Undoing exactly these lines gives main's function, byte for byte.
+  test("async function patchOrderRow(orderId, patch): origin/main's, plus two optional arguments whose defaults are main's request", () => {
+    const rewritten = [
+      ['async function patchOrderRow(orderId, patch, { where = "", prefer = "return=minimal" } = {}) {', "async function patchOrderRow(orderId, patch) {"],
+      ["    supabaseFetch(`orders?id=eq.${orderId}${where}`, {", "    supabaseFetch(`orders?id=eq.${orderId}`, {"],
+      ["      headers: { Prefer: prefer },", '      headers: { Prefer: "return=minimal" },'],
+    ]
+    let now = functionText(NOW, rewritten[0][0])
+    const added = now.split("\n").filter((line) => line.includes("[goal 167 C]"))
+    assert.deepEqual(added, ["  // [goal 167 C] `where`: a further condition on the row (patchFillRow's status condition); `prefer`: what the answer holds"])
+    now = now.split("\n").filter((line) => !line.includes("[goal 167 C]")).join("\n")
+    for (const [after, before] of rewritten) {
+      assert.equal(now.split(after).length - 1, 1, `expected exactly one rewritten line: ${after}`)
+      now = now.replace(after, before)
+    }
+    assert.equal(now, functionText(MAIN, "async function patchOrderRow(orderId, patch) {"))
+    // only patchFillRow passes the third argument
+    const calls = [...NOW.matchAll(/patchOrderRow\([^()]*(?:\([^()]*\)[^()]*)*\)/g)].map((m) => m[0]).filter((c) => c.includes("{ where:"))
+    assert.deepEqual(calls, ['patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })', "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })"])
+  })
 
   test("the two executor ABIs and the price-feed ABI are origin/main's", () => {
     const abis = (src) => src.slice(src.indexOf("const ORDER_EXECUTOR_ABI = ["), src.indexOf("// ---- Types ---"))

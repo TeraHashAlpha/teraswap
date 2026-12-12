@@ -51,7 +51,10 @@ describe("one alert of a kind per cooldown", () => {
     // LEG FOUND EXECUTED WITH NO STORED PICK: A LEG THAT TOOK THE ORDINARY PATH). The keeper sends it once per leg and fill
     // count (basket-wiring.js), so the cooldown has nothing to hold back.
     // [goal 162 C] CHANGED EXPECTATION: AND `basket-leg-stopped` (ONCE PER BASKET AND PROCESS: ONE HELD BACK WOULD BE LOST).
-    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["basket-leg-stopped", "basket-leg-without-pick", "boot-reconcile-unresolved", "dca-deviation", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
+    // [goal 167 A] CHANGED EXPECTATION: AND `basket-leg-chain-behind` AND `basket-leg-fill-unrecorded` (ONCE PER ORDER AND
+    // PROCESS: ONE HELD BACK WOULD BE LOST).
+    // [goal 167 B] CHANGED EXPECTATION: AND `basket-leg-unfunded` (ONCE PER BASKET AND PROCESS).
+    assert.deepEqual([...OPS_ALERT_NEVER_SUPPRESSED].sort(), ["basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-stopped", "basket-leg-unfunded", "basket-leg-without-pick", "boot-reconcile-unresolved", "dca-deviation", "dca-frozen", "long-cycle", "pinned-route-revert", "reconcile-pending", "reconcile-unresolved"])
     const { g, sent } = gate()
     for (const kind of OPS_ALERT_NEVER_SUPPRESSED) for (let i = 0; i < 3; i++) await g.alert({ kind, detail: `${kind} ${i}` }, 1)
     assert.equal(sent.length, OPS_ALERT_NEVER_SUPPRESSED.length * 3)

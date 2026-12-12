@@ -207,6 +207,7 @@ import {
   FAILURE_REASON,
   buildOrderFailurePatch,
   MISS_CAUSE,
+  buildInfraMissPatch, // [goal 167 B] a leg's unfunded miss records the ADR-026 trail
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -248,7 +249,9 @@ import { createCycleQuoteContext } from "./price-sources.js"
 // fill cap to keeper_runtime_config — logged, never fatal, tolerates the table not existing yet.
 import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publishPausedState } from "./runtime-config.js"
 // [goal 158] Split DCA: the basket tables' adapter (details C) and the keeper's side of the coordinator (B, C.3, D).
-import { createBasketDb, errorName } from "./basket-db.js"
+import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
+import { LEG_CHAIN_READ_TIMEOUT_MS, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
+import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
@@ -454,7 +457,18 @@ const scanState = {
 // basketStep    one basket read, the decisions and the picks of each cycle (B.3 to B.8); basketCycle: the last answer
 const basketTables = createBasketTables({ log, nowMs: () => Date.now(), chainId: CHAIN_ID })
 const basketClock = createBasketClock(() => Date.now())
-const basketDb = createBasketDb({ supabaseFetch, chainId: CHAIN_ID })
+// [goal 167 A] legRowsNow: the leg rows the basket step read this cycle, whole (`select=*`), kept for the lost-receipt
+// catch-up (catchUpLegFills), which makes no request of its own for them. null until the step reads them this cycle.
+let legRowsNow = null
+const basketDbRaw = createBasketDb({ supabaseFetch, chainId: CHAIN_ID })
+const basketDb = {
+  ...basketDbRaw,
+  readLegRows: async (orderHashes) => {
+    const rows = await basketDbRaw.readLegRows(orderHashes)
+    legRowsNow = rows
+    return rows
+  },
+}
 const basketStep = createBasketStep({
   db: basketDb,
   tables: basketTables,
@@ -1104,14 +1118,14 @@ function reportScan(executed) {
   // [goal 158b §2, A118 S-3] In every state the basket code runs in (present, unknown, drift) the line ends with six
   // numbers, so a failed read never looks like "no baskets": `baskets=12?` is the last good count when this cycle has no
   // good read of its own (its read failed, or the step did not run), and `basket_read_errors` counts the failed reads.
-  const baskets = basketTables.active() ? (basketStatsNow ?? { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, stopped: 0, basketReadErrors: 0, failingCycles: basketStep.failingCycles }) : null
+  const baskets = basketTables.active() ? (basketStatsNow ?? { baskets: basketStep.lastGoodCount ?? 0, fresh: false, decided: 0, picks: 0, blocked: 0, held: 0, stopped: 0, chainAhead: 0, unfunded: 0, basketReadErrors: 0, failingCycles: basketStep.failingCycles }) : null
   const blocked = basketStep.blockedReport()
   stats.baskets = {
     tables: basketTables.state,
     capable: basketCapability.stored,
     capableAt: basketCapability.storedAt,
     // [goal 158c §2] basketDeadline: 1 when the basket step reached its deadline this cycle, else 0
-    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, stopped: baskets.stopped, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles, basketDeadline: baskets.deadline === 1 ? 1 : 0 }),
+    ...(baskets === null ? {} : { baskets: baskets.baskets, fresh: baskets.fresh, decided: baskets.decided, picks: baskets.picks, blocked: baskets.blocked, held: baskets.held, stopped: baskets.stopped, chainAhead: baskets.chainAhead ?? 0, unfunded: baskets.unfunded ?? 0, basketReadErrors: baskets.basketReadErrors, failingCycles: baskets.failingCycles, basketDeadline: baskets.deadline === 1 ? 1 : 0 }),
     blockedTotal: blocked.total,
     lastBlocked: blocked.list,
     at: new Date().toISOString(),
@@ -1194,6 +1208,32 @@ function holdForReconcile(dbOrder, { txHash, kind, execAddress = null, nextBestO
   )
 }
 
+/** [ADR-028 §4.7] The reads and writes of reconcile.js reconcileEntry, on this chain. */
+function reconcileDeps(publicClient) {
+  return {
+    fetchRow: async (orderId) => {
+      const r = await supabaseFetch(`orders?id=eq.${orderId}&chain_id=eq.${CHAIN_ID}&select=*`)
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const rows = await r.json()
+      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null
+    },
+    getReceipt: async (hash) => {
+      try {
+        return await publicClient.getTransactionReceipt({ hash })
+      } catch (err) {
+        if (err?.name === "TransactionReceiptNotFoundError") return null
+        throw err
+      }
+    },
+    getOrderExecutedLogs: ({ address, orderHash, blockNumber }) =>
+      publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash }, fromBlock: blockNumber, toBlock: blockNumber }),
+    readDcaExecutions: ({ address, orderHash }) =>
+      publicClient.readContract({ address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [orderHash] }),
+    recordExecution: (row) => recordExecutionRow(supabaseFetch, row),
+    patchOrder: (orderId, patch) => patchFillRow(orderId, patch), // [goal 167 C] never out of cancelled, expired or failed
+  }
+}
+
 /**
  * [ADR-028 §4.7 / details B.6] Before anything else touches those rows: for every order on the reconcile
  * list, read the chain (the receipt, the executor's OrderExecuted events for that order hash, the DCA
@@ -1205,28 +1245,7 @@ async function reconcilePending(publicClient) {
     const tag = `${entry.orderId.slice(0, 8)}... tx ${String(entry.txHash).slice(0, 10)}...`
     let res
     try {
-      res = await reconcileEntry(entry, {
-        fetchRow: async (orderId) => {
-          const r = await supabaseFetch(`orders?id=eq.${orderId}&chain_id=eq.${CHAIN_ID}&select=*`)
-          if (!r.ok) throw new Error(`HTTP ${r.status}`)
-          const rows = await r.json()
-          return Array.isArray(rows) && rows.length > 0 ? rows[0] : null
-        },
-        getReceipt: async (hash) => {
-          try {
-            return await publicClient.getTransactionReceipt({ hash })
-          } catch (err) {
-            if (err?.name === "TransactionReceiptNotFoundError") return null
-            throw err
-          }
-        },
-        getOrderExecutedLogs: ({ address, orderHash, blockNumber }) =>
-          publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash }, fromBlock: blockNumber, toBlock: blockNumber }),
-        readDcaExecutions: ({ address, orderHash }) =>
-          publicClient.readContract({ address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [orderHash] }),
-        recordExecution: (row) => recordExecutionRow(supabaseFetch, row),
-        patchOrder: (orderId, patch) => patchOrderRow(orderId, patch),
-      })
+      res = await reconcileEntry(entry, reconcileDeps(publicClient))
     } catch {
       res = { done: false, outcome: "unreadable" }
     }
@@ -1277,6 +1296,252 @@ async function reconcilePending(publicClient) {
       }
     }
   }
+}
+
+// [goal 167 A] The searches for a leg's missing fills (leg-chain-count.js), and the orders already alerted in this process.
+const legFillSearch = createFillSearch({ chainId: CHAIN_ID })
+const legChainAlerted = new Set()
+const legCatchUpDone = new Map() // order id -> the last_infra_miss_at its catch-up read has settled (once per miss and process)
+
+/**
+ * [goal 167 A] A Split DCA leg, locked, immediately before its transaction is sent: the V3 executor's own count for the
+ * order against the pick's (leg-chain-count.js). "send" only when they are equal. Otherwise nothing is sent and nothing
+ * is counted on the 8-miss ladder: the chain ahead records the fills the database misses (reconcile.js); the chain
+ * behind is logged and alerted once per order and process; a read that fails or does not answer within
+ * LEG_CHAIN_READ_TIMEOUT_MS is logged. The row is unlocked to `active` unless a fill was recorded (the reconcile's
+ * patch has set it) or is held for reconcile. Never throws.
+ */
+async function legChainGate(publicClient, dbOrder, execAddress) {
+  const tag = `Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT sent`
+  const pick = basketCycle ? basketCycle.picks.get(dbOrder.id) : undefined
+  const pickCount = pick ? pick.done : dbOrder.dca_executed
+  let target = null
+  let chainCount = null
+  try {
+    target = orderTargetOf(dbOrder)
+    if (!target) throw new Error("no order hash")
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: execAddress, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [target.orderHash] }),
+    )
+    chainCount = typeof raw === "bigint" && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null
+  } catch (err) {
+    const kind = errorName(err)
+    scanState.now.readErrors++
+    log(`  ${tag}: the executor's count could not be read (${kind}) -- not counted, tried again next cycle`)
+    await legNotSent(dbOrder, "chain-count-unread")
+    return "unread"
+  }
+  const verdict = legChainVerdict({ chainCount, pickCount })
+  if (verdict === "send") return "send"
+  if (verdict === "unread") {
+    log(`  ${tag}: the executor's count is not a whole number -- not counted, tried again next cycle`)
+    await legNotSent(dbOrder, "chain-count-unread")
+    return verdict
+  }
+  if (verdict === "behind") {
+    log(`  ${tag}: the executor counts ${chainCount} fill(s), the pick ${pickCount}`)
+    await legChainAlert(dbOrder, "basket-leg-chain-behind", `the executor counts ${chainCount} fill(s) and the database ${pickCount}. The leg is not sent while the chain is behind the database.`)
+    await legNotSent(dbOrder, "chain-behind")
+    return verdict
+  }
+  if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
+  log(`  ${tag}: the executor counts ${chainCount} fill(s), the pick ${pickCount} -- the missing fill(s) are recorded from the chain`)
+  const recorded = await recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount })
+  if (recorded === null) await legNotSent(dbOrder, "chain-ahead")
+  return verdict
+}
+
+/**
+ * [goal 167 A] The legs picked this cycle that the scan did not find ready and whose row says its last transaction's
+ * receipt could not be read AFTER its last recorded fill (`last_infra_miss_reason` receipt-unavailable, its time later
+ * than `dca_last_exec`): the hold for reconcile lived in memory and this process may not have it. A pick whose chunk
+ * is the leg's last is never sent again (the contract says it is complete), so the gate before the send never sees it.
+ * The executor's count is read once per order and miss in this process; ahead, the missing fills are recorded as at
+ * the gate (recordChainAhead). Rows held for reconcile are left to it. Never throws.
+ */
+async function catchUpLegFills(publicClient, rows, readyBatch) {
+  if (!basketCycle || basketCycle.picks.size === 0 || !Array.isArray(rows)) return
+  const ready = new Set(readyBatch.map((r) => r.id))
+  const held = new Set(scanState.reconcile.ids())
+  for (const row of rows) {
+    if (!basketCycle.picks.has(row.id) || ready.has(row.id) || held.has(row.id) || row.status !== "active") continue
+    if (row.last_infra_miss_reason !== "receipt-unavailable") continue
+    const missMs = Date.parse(row.last_infra_miss_at ?? "")
+    const lastMs = Date.parse(row.dca_last_exec ?? "")
+    if (!Number.isFinite(missMs) || (Number.isFinite(lastMs) && missMs <= lastMs)) continue
+    if (legCatchUpDone.get(row.id) === row.last_infra_miss_at) continue
+    const tag = `Order ${String(row.id).slice(0, 8)}...`
+    let target = null
+    let chainCount = null
+    try {
+      target = orderTargetOf(row)
+      if (!target) throw new Error("no order hash")
+      const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+        publicClient.readContract({ address: target.address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [target.orderHash] }),
+      )
+      chainCount = typeof raw === "bigint" && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null
+    } catch (err) {
+      const kind = errorName(err)
+      scanState.now.readErrors++
+      log(`  ${tag} Split DCA leg: the executor's count could not be read after a lost receipt (${kind}) -- asked again next cycle`)
+      continue
+    }
+    const verdict = legChainVerdict({ chainCount, pickCount: row.dca_executed })
+    if (verdict !== "ahead") {
+      legCatchUpDone.set(row.id, row.last_infra_miss_at)
+      continue
+    }
+    if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
+    log(`  ${tag} Split DCA leg: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} after a lost receipt -- the missing fill(s) are recorded from the chain`)
+    const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount })
+    if (recorded !== null) legCatchUpDone.set(row.id, row.last_infra_miss_at)
+  }
+}
+
+/**
+ * [goal 167 A] The path's question just before it sends: null (send) for an ordinary order, and for a Split DCA leg
+ * whose executor counts what its pick counts (legChainGate); else why it was not sent (the row is unlocked, or its
+ * missing fills recorded, by the gate). A leg on a V2 executor is never sent. Never throws.
+ */
+async function legSendRefusal(publicClient, dbOrder, execAddress, isV3) {
+  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null
+  if (!isV3) {
+    log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT sent: not a V3 order`)
+    await updateOrderStatus(dbOrder.id, "active")
+    return "not a V3 order"
+  }
+  const verdict = await legChainGate(publicClient, dbOrder, execAddress)
+  return verdict === "send" ? null : verdict
+}
+
+/**
+ * [goal 167 A.3] The order patch of a confirmed DCA fill (`patch`), for a Split DCA leg only once its execution row has
+ * landed: the row is written FIRST, so a write that fails leaves the order `executing` (held for reconcile; after a
+ * restart the boot reconcile reads it) instead of `active` with a fill and no row. The row's result is kept on `fill`
+ * (`fill.legRec`) for the path's line that would write it. An ordinary order: the patch, as before.
+ */
+async function legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut, nextBestSource }, patch) {
+  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return patch()
+  const rec = await fill.record(
+    recordExecutionRow(supabaseFetch, buildExecutionRow({ dbOrder, txHash, receipt, decoded: decodeOrderExecuted(receipt.logs, execAddress), nextBestOut, nextBestSource })),
+  )
+  fill.legRec = rec
+  if (rec.recorded === true || rec.reason === "duplicate") return patch()
+  return { ok: false, status: 0 } // nothing patched: the reconcile records this fill, the row stays locked meanwhile
+}
+
+const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket-leg-unfunded` in this process
+
+/**
+ * [goal 167 B] A Split DCA leg's miss, from the order loop's catch, BEFORE the ladder: when its owner was short of
+ * balance or allowance at the send's own gas estimate (leg-unfunded.js: the executor's two selectors, or the text rules),
+ * no transaction was sent and the miss is the wallet's, not the order's. The row stays `active` with the ADR-026 trail
+ * (`last_infra_miss_reason` `unfunded:balance` / `unfunded:allowance`: the stored reason, current until the leg's next
+ * fill), nothing is counted on the 8-miss ladder, the chunk stays due (nothing is journaled), and the in-memory infra
+ * streak spaces the next attempt (30 s doubling to 30 min). One `basket-leg-unfunded` alert per basket and process: its
+ * id, the leg index and the cause, nothing else. Returns the cause, or null for any other order or miss (decided as
+ * before). Never throws.
+ */
+async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent }) {
+  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null
+  const cause = unfundedCauseOf({ dbOrder, err, swapReason, executorErrorName, txSent, paused: rpcAuthMonitor ? rpcAuthMonitor.state().paused : null, nowSec: Math.floor(Date.now() / 1000) })
+  if (cause === null) return null
+  const reason = unfundedReason(cause)
+  try {
+    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))
+  } catch { /* the stale unlock returns the row; nothing is counted either way */ }
+  const infra = recordInfraMiss(orderInfraMisses, dbOrder.id, { reason, nowMs: Date.now() })
+  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1
+  log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT bought: its owner's ${cause} is short (${reason}) -- not counted, the chunk stays due, tried again in ~${Math.round(infra.backoffMs / 1000)}s`)
+  const pick = basketCycle ? basketCycle.picks.get(dbOrder.id) : undefined
+  if (pick && !legUnfundedAlerted.has(pick.basketId)) {
+    legUnfundedAlerted.add(pick.basketId)
+    try {
+      await alertOps({ kind: "basket-leg-unfunded", detail: `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}` }, TIER_WARN_THRESHOLD)
+    } catch { /* alert is best-effort */ }
+  }
+  return cause
+}
+
+/** [goal 167 A] Unlock a leg that was not sent; the in-memory infra streak spaces its next attempt (counts nothing). */
+async function legNotSent(dbOrder, reason) {
+  await updateOrderStatus(dbOrder.id, "active")
+  recordInfraMiss(orderInfraMisses, dbOrder.id, { reason, nowMs: Date.now() })
+}
+
+/** [goal 167 A] One ops alert per order and process (never held back: alert.js OPS_ALERT_NEVER_SUPPRESSED). */
+async function legChainAlert(dbOrder, kind, what) {
+  const key = `${kind}:${dbOrder.id}`
+  if (legChainAlerted.has(key)) return
+  legChainAlerted.add(key)
+  try {
+    await alertOps(
+      { kind, detail: `Split DCA basket ${basketCycle?.picks.get(dbOrder.id)?.basketId ?? "(unknown)"} on chain ${CHAIN_ID}, leg order ${dbOrder.id}: ${what} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11.` },
+      TIER_WARN_THRESHOLD,
+    )
+  } catch { /* alert is best-effort */ }
+}
+
+/**
+ * [goal 167 A.3] The chain holds fills of a leg the database does not: find them (this order's OrderExecuted logs since
+ * its last recorded fill) and record each through reconcile.js, in order, exactly once. "recorded" (the row now says
+ * what the chain says), "held" (a write did not land: the reconcile list records it next cycle), or null (not found
+ * yet: the search goes on next cycle, or found incomplete: alerted once). Never throws.
+ */
+async function recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount }) {
+  const id8 = String(dbOrder.id).slice(0, 8)
+  const rowCount = Number(dbOrder.dca_executed)
+  const fromMs = Date.parse(dbOrder.dca_last_exec ?? "") || Date.parse(dbOrder.created_at ?? "") || 0
+  let r
+  try {
+    r = await legFillSearch.step(
+      dbOrder.id,
+      { fromSec: Math.floor(fromMs / 1000), rowTxHash: typeof dbOrder.tx_hash === "string" ? dbOrder.tx_hash : null, rowCount, chainCount },
+      {
+        getBlockNumber: () => publicClient.getBlockNumber(),
+        getLogs: ({ fromBlock, toBlock }) => publicClient.getLogs({ address: execAddress, event: ORDER_EXECUTED_EVENT, args: { orderHash: target.orderHash }, fromBlock, toBlock }),
+        nowSec: () => Math.floor(Date.now() / 1000),
+      },
+    )
+  } catch {
+    r = { outcome: "error" }
+  }
+  if (r.outcome === "pending" || r.outcome === "error") {
+    if (r.outcome === "error") scanState.now.readErrors++
+    log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === "error" ? "not answered" : "not finished"} -- it goes on next cycle`)
+    return null
+  }
+  if (r.outcome === "incomplete") {
+    log(`  Order ${id8}... the chain's logs since its last recorded fill hold ${r.found} fill(s), the database misses ${r.need} -- nothing recorded`)
+    await legChainAlert(dbOrder, "basket-leg-fill-unrecorded", `the executor counts ${chainCount} fill(s), the database ${rowCount}, and the logs since the last recorded fill hold ${r.found} of the ${r.need} missing. The leg is not sent until they agree: list-missing-fills.mjs / backfill-execution.mjs.`)
+    return null
+  }
+  const atIso = new Date().toISOString()
+  for (const f of r.fills) {
+    const entry = { orderId: dbOrder.id, txHash: f.txHash, kind: RECONCILE_FILL, execAddress, atIso, nextBestOut: null, nextBestSource: null, cycles: 0, executionNumber: f.executionNumber }
+    let res
+    try {
+      res = await reconcileEntry(entry, reconcileDeps(publicClient))
+    } catch {
+      res = { done: false, outcome: "unreadable" }
+    }
+    if (res.outcome === "recorded") {
+      stats.reconciled++
+      log(`  Reconciled order ${id8}... tx ${String(f.txHash).slice(0, 10)}...: the chain's fill #${res.executionNumber} is recorded (status ${res.status})`)
+      continue
+    }
+    if (!res.done) {
+      scanState.reconcile.add(entry)
+      scanState.ready.remove(dbOrder.id)
+      log(`  Order ${id8}... tx ${String(f.txHash).slice(0, 10)}... -- fill #${f.executionNumber} is not recorded yet (${res.outcome}): the order is held and the next cycle records it`)
+      return "held"
+    }
+    log(`  Order ${id8}... tx ${String(f.txHash).slice(0, 10)}... -- ${res.outcome}: nothing recorded`)
+    return null
+  }
+  orderRetries.delete(dbOrder.id)
+  clearInfraMisses(orderInfraMisses, dbOrder.id)
+  return "recorded"
 }
 
 /**
@@ -1520,11 +1785,12 @@ async function updateOrderStatus(orderId, status) {
 // never touches `retryStateAvailability` — that sensor is about the retry-state columns only.
 const retryStateAvailability = createRetryStateAvailability()
 let infraMissColumnsWarned = false
-async function patchOrderRow(orderId, patch) {
+async function patchOrderRow(orderId, patch, { where = "", prefer = "return=minimal" } = {}) {
+  // [goal 167 C] `where`: a further condition on the row (patchFillRow's status condition); `prefer`: what the answer holds
   const send = (body) =>
-    supabaseFetch(`orders?id=eq.${orderId}`, {
+    supabaseFetch(`orders?id=eq.${orderId}${where}`, {
       method: "PATCH",
-      headers: { Prefer: "return=minimal" },
+      headers: { Prefer: prefer },
       body: JSON.stringify(body),
     })
   const carriesRetryState = (p) => Object.keys(stripRetryStateColumns(p)).length < Object.keys(p).length
@@ -1589,6 +1855,34 @@ async function patchOrderRow(orderId, patch) {
   }
   console.error(`  Order ${orderId.slice(0, 8)}... orders PATCH FAILED (${res.status}: ${body.slice(0, 160)}) — patch keys: ${Object.keys(patch).join(",")}`)
   return res
+}
+
+/** [goal 167 C] The statuses a recorded fill may move a row out of: the keeper's own two. */
+const FILL_MAY_MOVE = "&status=in.(active,executing)&select=id"
+const FILL_KEEPS_STATUS = "&status=not.in.(active,executing)"
+
+/**
+ * [goal 167 C] The order patch of a recorded fill: the order loop's two (DCA, Limit / Stop-Loss) and the reconcile's
+ * (reconcile.js, through reconcileDeps). Recording a fill never moves a row out of `cancelled`, `expired` or `failed`
+ * (A121: a cancel made while the transaction was in flight was undone by the fill). The whole patch, status included,
+ * lands only on a row still `active` or `executing`: one request, as before, for that usual case. A row in any other
+ * status gets the same patch WITHOUT `status` and `executed_at` (a second request): the fill's count, transaction,
+ * time and retry reset are recorded, the status stays the user's or the keeper's (a cancelled row keeps its true
+ * count). Resolves to the last Response, as patchOrderRow does.
+ */
+async function patchFillRow(orderId, patch) {
+  const res = await patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })
+  if (!res.ok) return res
+  let rows = null
+  try {
+    rows = await res.clone().json()
+  } catch { /* no readable answer: the second request below is harmless either way */ }
+  if (Array.isArray(rows) && rows.length > 0) return res
+  const kept = { ...patch }
+  delete kept.status
+  delete kept.executed_at
+  log(`  Order ${String(orderId).slice(0, 8)}... is no longer active or executing: its fill is recorded, its status is kept`)
+  return patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })
 }
 
 // [chore/dca-resilience] Single failure handler for BOTH the no-route path and a
@@ -2510,6 +2804,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
   basketTables.hourly()
   basketStatsNow = null
+  legRowsNow = null
   // [goal 158b §3] The capability's refresh, on every tick whatever path the cycle takes (at most once a minute; never
   // throws): a keeper that is alive and capable keeps basket_capable_at under 5 minutes old.
   // [goal 158c §2, A118b R2-3] Sent, never awaited: a write that does not answer never holds the cycle.
@@ -2622,6 +2917,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 150b R3.1] The scan holds records, not rows: the rows the path gets are read again, whole, by id.
   const { batch: readyRecords } = await scanOrders(publicClient, scanRows, scanRead.complete, present)
   const readyBatch = await readRowsForPath(readyRecords)
+  // [goal 167 A] A leg pick the scan did not find ready, whose last miss was a sent transaction with no readable receipt
+  // after its last recorded fill: its fill may be on the chain unrecorded. One read of the executor's count.
+  await catchUpLegFills(publicClient, legRowsNow ?? [], readyBatch)
 
   // [ADR-024 / feat/keeper-price-quorum] ONE price-quote context per cycle: the off-chain sources
   // are fetched once for every DCA token of the rows the path gets this cycle (one DefiLlama + one
@@ -3214,6 +3512,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
       const txWalletClient = usePrivateRelay ? flashbotsWalletClient : walletClient
       const txPublicClient = usePrivateRelay ? flashbotsPublicClient : publicClient
 
+      if ((await legSendRefusal(publicClient, dbOrder, execAddress, isV3)) !== null) { skipped++; continue } // [ADR-028 / goal 167 A] a Split DCA leg is sent only when the executor's own count, read now with the row locked, equals the pick's: else nothing is sent and nothing is counted
       const txHash = await txWalletClient.writeContract({
         address: execAddress,
         abi: execAbi,
@@ -3272,10 +3571,10 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             ...resetRetryStateFields(),
           }
           if (next.complete) orderPatch.executed_at = now
-          await fill.patch(patchOrderRow(dbOrder.id, orderPatch))
+          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchFillRow(dbOrder.id, orderPatch)))
         } else {
           // Limit / Stop-Loss: single execution
-          await fill.patch(patchOrderRow(dbOrder.id, {
+          await fill.patch(patchFillRow(dbOrder.id, {
             status: "executed",
             executed_at: now,
             tx_hash: txHash,
@@ -3301,7 +3600,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
           nextBestOut: dcaNextBestOut,
           nextBestSource: dcaNextBestSource,
         })
-        const rec = await fill.record(recordExecutionRow(supabaseFetch, execRow))
+        const rec = fill.legRec ?? (await fill.record(recordExecutionRow(supabaseFetch, execRow)))
         if (rec.recorded) {
           log(`  Recorded execution #${execRow.execution_number} for order ${dbOrder.id.slice(0, 8)}...`)
         } else if (rec.reason === "duplicate") {
@@ -3416,6 +3715,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
       // branch above by construction) is failed as min_output_unreachable, not no-route.
       // [ADR-026] txSent tells the plan whether this is a receipt we could not read (infra) or an
       // attempt that died before any tx (classified by what threw).
+      if ((await legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null })) !== null) continue // [ADR-028 / goal 167 B] a Split DCA leg short of balance or allowance before any transaction: not failed, not counted, the chunk stays due
       await handleExecutionFailure(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null }, obsCtx)
     }
   }
