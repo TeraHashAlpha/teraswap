@@ -27,7 +27,9 @@ describe('audit-gate: a slow reader still gets the whole failure report', () => 
         { via: [{ severity: 'high', name: `pkg-${i}`, source: 1000 + i, url: `https://github.com/advisories/GHSA-test-${String(i).padStart(4, '0')}`, title: `Prototype pollution in pkg-${i}` }] },
       ]))
       const fake = path.join(bin, 'npm')
-      writeFileSync(fake, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify({ vulnerabilities }))})\nprocess.exitCode = 1\n`)
+      // the 3,000 are the root lockfile's; the executor's audit answers clean
+      const clean = JSON.stringify(JSON.stringify({ vulnerabilities: {} }))
+      writeFileSync(fake, `#!/usr/bin/env node\nconst root = !process.cwd().endsWith('executor')\nprocess.stdout.write(root ? ${JSON.stringify(JSON.stringify({ vulnerabilities }))} : ${clean})\nprocess.exitCode = root ? 1 : 0\n`)
       chmodSync(fake, 0o755)
 
       const r = await runWithHeldBackOutput({
@@ -38,7 +40,7 @@ describe('audit-gate: a slow reader still gets the whole failure report', () => 
       })
       const err = r.stderr.toString('utf8')
       const out = r.stdout.toString('utf8')
-      expect(err.split('\n').filter((l) => l === '  NOT allowlisted:').length).toBe(N)
+      expect(err.split('\n').filter((l) => l === '[package-lock.json]   NOT allowlisted:').length).toBe(N)
       expect(err).toContain(`audit-gate FAILED — ${N} problems:`)
       expect(err).toContain(`GHSA-test-${String(N - 1).padStart(4, '0')}`) // the LAST advisory
       expect(err.trimEnd().endsWith('Architect review).')).toBe(true) // the instructions after the list
