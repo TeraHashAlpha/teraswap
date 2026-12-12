@@ -95,11 +95,14 @@ line), `basket-coordinator.js:655` (`executablePicks`), `basket-wiring.js:609` (
   not sent, alert `basket-leg-fill-unrecorded` once per order and process (operator: `list-missing-fills.mjs`).
 - **CORRECTED in Round 2 (A122 S-2; the bullet above is kept as written, and its "from the order's last recorded fill" and
   "a fill older than the last recorded one is not looked for" are wrong):** the window starts at the TIME the order's last fill
-  was RECORDED, less 600 s, not at that fill. `dca_last_exec` is written when the keeper records a fill (the loop's patch after
-  the receipt; the reconcile's at the time of recording, `reconcile.js:138`), which can be long after the fill was mined. And
-  `recordChainAhead` records the fills it found one by one: when a write does not land it holds THAT fill for the reconcile and
-  drops the others found with it (`executor.js:1533-1537`). The held fill is recorded the next cycle, with that cycle's time as
-  `dca_last_exec`; the next search starts there less 600 s, so a dropped fill mined earlier is not found: `incomplete`.
+  was RECORDED, less 600 s, not at that fill. `dca_last_exec` is the keeper's time for the fill's record: the loop's patch after
+  the receipt, or, for a fill the reconcile records, the time stamped on its held entry, when the keeper held it after a lost
+  receipt or when its search found it (`reconcile.js:138`, `executor.js:1202`, `:1519`); never the block's time, and it can be
+  long after the fill was mined. And `recordChainAhead` records the fills it found one by one: when a write does not land it
+  holds THAT fill for the reconcile and drops the others found with it (`executor.js:1533-1537`). The held fill is recorded the
+  next cycle with the time of the search that found it as `dca_last_exec`; the next search starts there less 600 s, so a dropped
+  fill mined more than 600 s before that search is not found: `incomplete`. (Wording corrected after a2973a6c, which said the
+  held fill gets the next cycle's time.)
   Reachable only with the chain two or more fills ahead (fills made outside this keeper: the gate keeps it at most one ahead).
   **What the operator sees:** `... -- fill #N is not recorded yet (<outcome>): the order is held and the next cycle records it`,
   then `Reconciled order ...: the chain's fill #N is recorded`, then at the leg's next attempt `the chain's logs since its last
