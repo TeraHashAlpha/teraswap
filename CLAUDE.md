@@ -199,6 +199,7 @@ always qualify by chain. Operational status and the checks behind each row are i
   entry blocks (`audit-allowlist.json` `$comment`; `scripts/audit-gate-lib.mjs:4-11`). Measured 2026-12-11: the file holds
   1 entry, zod `GHSA-mrhx-c7xc-m3w5` (no 3.x patch; the only fix is wagmi 3, forbidden), `expires` 2027-01-21, so the gate turns red
   on 2027-01-22 unless the entry is renewed or the advisory is fixed. The uuid and elliptic entries (expired 2026-12-06) were deleted.
+  2026-12-12: the gate audits the root lockfile and the keeper's (`contracts/order-engine/executor/package-lock.json`); an entry covers only its `lockfile` (absent: root); the Hardhat folder `contracts/order-engine` is deliberately not gated.
 - **Force-MEV retired (owner decision 2026-11-06):** the toggle, its notice and the "Use Gasless Route" CTA are gone from v1 and v2; CoW
   stays an ordinary, ranked source. The test header records why: CoW's free quote API has answered 429 to our servers since 2026-10-29
   (`src/ui/v2/swap/retire-force-mev.swap.test.tsx:3-7`).
