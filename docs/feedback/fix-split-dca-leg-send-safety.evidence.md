@@ -134,6 +134,11 @@ row, execution row, alert (wall-clock stamp aside) and log line equal; with the 
 Control: the 3 test files pass on the unmutated copy (12 pass). Keeper suite at this commit by hand: 3263 tests, 3261 pass, 0
 fail, 2 skipped (`BASKET_DOUBLES_DSN`, `BASE_FORK_RPC_URL` unset).
 
+**CORRECTION (2026-12-12, found while running B's mutants):** this table ran at 09:13 on the UNCOMMITTED tree, before the
+gate's lines moved into `legSendRefusal` and `legRowFirst` (which the loop-text test required). At commit b85b6c75 itself
+E1, E8 and E10 no longer matched their text: the harness stops on such a mutant before any test, so the table above was not
+reproducible at that commit. Retargeted in 21c21973 (same faults, where the code is) and rerun on 7bc1241c: all killed (§5.6).
+
 ## §3 B: where a leg's "unfunded" reason could be stored (164 rule 5), measured at 8ebeac6e
 | Candidate | API returns it | Closing report | Clearable by a fill | Blocker |
 |---|---|---|---|---|
@@ -186,3 +191,92 @@ C1 also: after the cancel no leg of the basket is sent through ticks 1-5; the ba
 
 Control: the test file passes on the unmutated copy (10 pass). Keeper suite at this commit by hand: 3273 tests, 3271 pass,
 0 fail, 2 skipped (`BASKET_DOUBLES_DSN`, `BASE_FORK_RPC_URL` unset).
+
+## §5 Commit 5 (B, 7bc1241c): a leg short of balance or allowance at its send (owner decisions 2026-12-12)
+
+### §5.1 Where (line numbers at 7bc1241c)
+| what | file:line |
+|---|---|
+| the decision, pure: the executor's two selectors computed from their signatures (`0xf4d678b8`, `0x13be252b`, length 10 each, printed by the run), the text rules, and what stays as before (sent, expired, a miss already ours, any other cause) | `leg-unfunded.js:23-30` (selectors), `:40` `unfundedCauseOf` |
+| the stored reason's reader: current while `last_infra_miss_at` is later than `dca_last_exec` | `leg-unfunded.js:68` `unfundedReasonOf` |
+| apply it, for a leg only: ADR-026 patch, in-memory infra streak (back-off), `unfunded` count, log line, one alert per basket and process | `executor.js:1433` (the alerted set), `:1445` `legUnfundedMiss`, `:1460` the alert |
+| the one loop line, in the catch, right before the failure handler | `executor.js:3718` (`execution-path-unchanged.test.mjs` ADDED_LINES) |
+| imports | `executor.js:210` (`buildInfraMissPatch`), `:254` |
+| scan line `unfunded=N`, /health `unfunded` | `scan-housekeeping.js:106`; `executor.js:1121`, `:1128` |
+| never held back by the ops cooldown | `alert.js:394` |
+| the race in tests: canExecute passes, the estimate reverts (viem's own error, no broadcast) or a node's text | `basket-leg-send.fixture.mjs:170` `RACE_TEXTS`, `:184` `raceShort` |
+
+### §5.2 Tests (`basket-leg-unfunded.test.mjs`), on 7bc1241c and on origin/main 8ebeac6e
+| test | here | main | main's failure |
+|---|---|---|---|
+| the selectors are viem's own (positive) and nothing else is (negative: another executor error, router, nonce, sent, expired, paused, provider page) | pass | FAIL | `leg-unfunded.js` does not exist |
+| the stored reason is current only until the leg's next fill | pass | FAIL | `leg-unfunded.js` does not exist |
+| T1 short one tick, funded before the next: active, bought next tick (≤ 2), basket `completed`, every leg at n | pass | FAIL | ladder `[1, 0, 0]` after the first short cycle |
+| T2 short 3 ticks then funded: same end, never failed, ladder 0 throughout | pass | FAIL | ladder `[1, 0, 0]` |
+| T3 never funded: never failed, basket `expired` after its last grace tick, attempts within the back-off | pass | FAIL | a leg `failed` |
+| T4 allowance revoked, all three legs short in one cycle: `unfunded=3`, ONE alert (basket, leg, cause; no order id, no wallet) | pass | FAIL | no `unfunded=3` |
+| T6 short one tick, router revert the next: the second counts 1 on the ladder | pass | FAIL | the short tick counted 7 |
+| T7 reason stored, readable after a restart, cleared by the fill; a TEXT shortfall does not fail a leg | pass | FAIL | the leg `failed` |
+| a leg's other causes as today (nonce text: `failed`, `nonce_invalid`; no alert) | pass | pass | (unchanged) |
+| T5 ordinary order, `text-balance`: `failed`, `insufficient_balance`, count 1 | pass | pass | (unchanged) |
+| T5 ordinary order, `text-allowance`: `failed`, `insufficient_allowance`, count 1 | pass | pass | (unchanged) |
+| T5 ordinary order, executor's `InsufficientBalance()`: `active`, 1 of 8 | pass | pass | (unchanged) |
+| T5 ordinary order, executor's `InsufficientAllowance()`: `active`, 1 of 8 | pass | pass | (unchanged) |
+
+T5's count of 1 on a text failure is main's measured value (the failure patch writes the count with the status), not a guess:
+the first draft said 0 and failed on both trees.
+
+### §5.3 T3: requests for a basket never funded (first two hours of a tick, a cycle every 30 s, 120 cycles an hour)
+| hour | send attempts, leg 0 | RPC requests, all | of which name a leg's nonce |
+|---|---|---|---|
+| 1 | 7 | 550 | 134 |
+| 2 | 2 (the 30 min cap) | 499 | 124 |
+Of the leg-naming requests, 120 an hour are the scan's `canExecute` multicall (one per cycle, as any active order has); the
+rest (14, then 4) is 2 per attempt. 7 and 2 are what the back-off's arithmetic gives (30 s doubling to the 30 min cap: attempts
+at 0, 30, 90, 210, 450, 930, 1 890 s, then every 1 800 s); only the counts per hour were measured.
+
+### §5.4 The 164 property run (`basket-leg-unfunded.property.test.mjs`, 300 seeds, 8 cycles a tick, ticks 0-8 and the end)
+| tree | cycles | short leg-cycles | estimates reached short | restarts | sends | baskets completed | violations |
+|---|---|---|---|---|---|---|---|
+| here 7bc1241c | 21 600 | 18 320 | 3 091 | 1 075 | 1 775 | 276 / 300 | **0** |
+| main 8ebeac6e | 21 600 | 18 320 | 1 204 | 1 075 | 1 499 | 118 / 300 | **20 099 in 213 seeds, all Q4** (failed or counted) |
+Q1 (≤ n), Q2 (≤ 2 a tick), Q3 (≤ the journal's picks a tick), Q5 (completed iff every leg at n): 0 on both trees.
+
+**Report only, the pace of the other two legs** in the ticks where exactly one leg was short throughout (988 ticks, 1 976
+other-leg ticks), against the same basket with no shortfall: same 1 851, more 122, fewer 3 (main: 1 852 / 69 / 55). Counted
+per tick only; why a given tick differs (a leg's own earlier shortfall, a restart) was not traced.
+
+### §5.5 The differential for ordinary orders with errors at the send (`leg-send-ordinary-differential.test.mjs`, 2nd describe)
+| tables | orders | sends that met an error | orders failed | misses counted on the ladder | head vs main |
+|---|---|---|---|---|---|
+| absent | 480 (12 seeds × 40) | 435 | 145 | 165 | identical: status writes, every request, RPC, rows, alerts, log lines |
+| present | 480 | 427 | 149 | 161 | identical (scan line: new fields at 0 taken off) |
+Errors drawn per order and cycle (half the sends): the two executor errors (viem's own), the two shortfall texts, a nonce
+text, a router revert, the keeper's own gas, a provider's 502 page.
+
+### §5.6 Mutants (`adr028-mutants.mjs`), all of goal 167, rerun on 7bc1241c (Node v22.23.5)
+| id | fault planted | killed by (first failing tests) |
+|---|---|---|
+| G1 | the rule applied to an ordinary order | T5 text-balance, T5 text-allowance, T5 balance (6 failing) |
+| G1b | G1, seen by the differential alone | both "12 seeds × 40 orders" differentials with errors |
+| G2 | the miss counted on the 8-miss ladder | T1, T2, T6 |
+| G3 | the leg marked failed after 3 misses in a row | T1, T2, T3 (5 failing) |
+| G4 | the rule widened to every other permanent cause | the selectors test, a leg's other causes |
+| G5 | the alert once per basket and CYCLE | T4 |
+| G6 | the stored reason never cleared | the stored-reason test, T7 |
+| G7 | a sent transaction read as unfunded | the selectors test |
+| G8 | an expired leg read as unfunded | the selectors test |
+| G9 | the two selectors swapped | the selectors test, T1 (3 failing) |
+| E1-E10, F1-F5 | §2.4 and §4.3 (E1, E8, E10 retargeted, see the correction) | all killed, each by the tests its row names |
+**25 of 25 killed** (control: 5 test files, 37 pass). B19 (goal 158; its text named the never-suppressed list's old end) was
+retargeted too and is killed. All 132 mutant texts are in their files exactly once (the harness's pre-check, run alone).
+
+### §5.7 What shares the ADR-026 infra-miss path with an unfunded leg miss
+| shared | effect for `unfunded:*` |
+|---|---|
+| `buildInfraMissPatch` (`retry-policy.js:83`): `status active`, `last_attempt_at`, `last_infra_miss_at`, `last_infra_miss_reason` | the same patch; the reason is a new label |
+| `recordInfraMiss` streak and back-off (`retry-policy.js:249`), read by `inRetryBackoff` (`executor.js`) | the same spacing as receipt-unavailable, rpc-auth, keeper-gas, rpc-transport, swap-api; `unfunded:*` is not in `UNRECOGNISED_INFRA_REASONS`, so no infra-miss-streak alert |
+| `catchUpLegFills` reads `receipt-unavailable` | an unfunded miss can only follow a send whose count read said "equal" (A), so a lost receipt before it is already recorded: overwriting that label loses nothing, by A's rule. NOT tested together: no property run draws lost receipts AND shortfalls |
+| the daily keeper report's 24 h head count (`src/lib/keeper-health-monitor.ts:249`, live orders with `last_infra_miss_at` in 24 h) | **counts an unfunded leg as an order held up by our infrastructure** (report only: `src/` is Do NOT) |
+| the column's own comment and the migration header list the labels (`20261104120000_orders_infra_miss.sql:17-20`, `:58-59`) | `unfunded:*` is not listed there (a migration, Do NOT) |
+| the API (`order-read-columns.ts:12`) withholds the trail | the reason is stored, not yet readable through the API (owner decision 2 says so) |

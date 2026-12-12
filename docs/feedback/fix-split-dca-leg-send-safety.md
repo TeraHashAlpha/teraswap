@@ -13,18 +13,27 @@ reads text. Answer: **"A, C, B by selector"**. Build A and C as written. B appli
 executor's two error selectors (`InsufficientBalance()` 0xf4d678b8, `InsufficientAllowance()` 0x13be252b) or by the text
 rules. A mined revert stays on the 8-miss ladder as today (that is its bound). Ordinary orders are unchanged.
 
+## Owner decision 2 (2026-12-12, asked after B stopped on 164 rule 5: no field fits; it supersedes rule 5's "stop and report")
+Answer, verbatim: **"Infra-miss trail (Recommended)"**. The option as asked: "Keeper-only, no src/, no migration: write
+last_infra_miss_reason = 'unfunded:balance' or 'unfunded:allowance' (with _at), as an ADR-026 miss. It is current while _at is
+later than the leg's last fill, so no reset write is needed. The API cannot read it until a later goal adds it to the
+allow-list." B is built that way (commit 5, 7bc1241c).
+
 ## Checklist
 - [x] 1. Measure, change nothing: the double send as a failing test; the balance and allowance checks before a send and the
       race after them; every writer of `orders.status`.
 - [x] 2. A: the contract's count is read before a leg's send (equal: send; higher: no send, missing fill recorded once through
       the reconcile path; lower or failed read: no send this cycle, nothing on the ladder).
-- [ ] 3. **NOT BUILT, blocked by 164 rule 5 (no field fits; owner decision needed, see below).** B: 164's rule for the race (by selector, owner decision above): order stays active, not counted, chunk stays due,
-      reason stored, one alert per basket.
+- [x] 3. B: 164's rule for the race (by selector, owner decision 1): order stays active, not counted, chunk stays due,
+      reason stored (owner decision 2: the infra-miss trail), one alert per basket. Built AFTER C and the docs (7bc1241c, then
+      its SPEC text 4fd7b4f2): the order of commits differs from the goal's (new commits only, no rebase).
 - [x] 4. C: recording a fill never moves a row out of cancelled, expired or failed; the fill is still recorded.
-- [x] 5. Docs: SPEC §4 and §6, the runbook's basket section (A and C; B not built), the ADR-028 note (in this file: the ADR is not in the repo).
+- [x] 5. Docs: SPEC §4 and §6, the runbook's basket section (A, C, and B's rows with its code), the ADR-028 note (in this file: the ADR is not in the repo).
 - [x] Tests: A1-A5, the property run, B T1-T7, C1-C3, the differential for ordinary orders, the RPC budget, every mutant of the
-      two details files, through the shipped keeper with timers faked. (A and C ones; B's T1-T7, 164 property and six mutants NOT built with B)
+      two details files, through the shipped keeper with timers faked. (B's: T1-T7, the 164 property, the differential with
+      errors, G1-G9; built with B.)
 - [x] Keeper suite by hand; ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; push.
+      (Run 1 on b6bd79e3 before B; run 2 on 4fd7b4f2, after B: both listed below.)
 
 ## Further reads (beyond the goal's list)
 `reconcile.js` (the reconcile list's own patch), `revert-decode.js` (which errors it decodes), `scan-housekeeping.js` (the scan
@@ -92,6 +101,7 @@ line), `basket-coordinator.js:655` (`executablePicks`), `basket-wiring.js:609` (
 - A read error at the gate counts in the scan's `read_errors` (as the scan's own failed reads do), not in `basket_read_errors`.
 
 ## Feedback — B NOT BUILT: 164-details rule 5 has no field to store the reason in (stop and report)
+**SUPERSEDED 2026-12-12 by owner decision 2 (above): B is built on the infra-miss trail, commit 5. Kept as written.**
 164 rule 5: "the reason is stored where the API and the closing report can read it (the field an ADR-024 skipped cycle
 already uses, if one fits; no migration; if nothing fits, stop and report)". Nothing fits (evidence §3):
 - an ADR-024 skipped cycle stores nothing: it is counted in memory (`recordQuorumSkip`) and the row is left untouched;
@@ -138,26 +148,76 @@ behaves as on main: the selector miss counts 1 of 8 on the ladder, a text naming
   > and, only when the order left `active` / `executing`, a second request (goal 167 C).
 - `contracts/order-engine/CLAUDE.md` said the loop differs from main "for 7 added lines"; it was already 9 before this branch
   and is 10 now. The sentence now points at the test's list instead of a count.
-- B's docs (SPEC "unfunded", runbook `unfunded=`, `basket-leg-unfunded`) are not written: B is not built.
+- B's docs (SPEC "unfunded", runbook `unfunded=`, `basket-leg-unfunded`) are not written: B is not built. **SUPERSEDED: written
+  with B (runbook rows in 7bc1241c, SPEC in 4fd7b4f2).**
+
+## Feedback — commit 5 (B, 7bc1241c: a leg short of balance or allowance at its send)
+
+### Edge case
+- **Where the miss is found (164 rule 4, measured):** before any transaction. A wallet short when the keeper looks fails the
+  scan's and the path's `canExecute`: nothing is attempted (main and here alike). One that turns short after the path's check
+  is found at the send's own gas estimate (viem's `writeContract` with a local account estimates before signing): the
+  executor's `InsufficientBalance()` / `InsufficientAllowance()`, selector only, no broadcast (`simulationRevert` asserts it;
+  T1-T4 send 0 transactions while short). Only the estimate-to-block window (about one Base block) can mine a revert, and
+  that stays on the ladder (owner decision 1; T6's router revert, the unit test's `txSent`).
+- **One loop line** (`executor.js:3718`, in the catch, before `handleExecutionFailure`): `legUnfundedMiss` (`:1445`) returns
+  null for a row that is not a leg and for any other miss, so everything else reaches the handler exactly as before
+  (differential with errors, G1/G1b). It decides through `leg-unfunded.js:40`: a sent transaction, an expired order (expiry
+  first, as the handler) and a miss already ours (ADR-026 `infra`) are left alone; then the executor's two selectors
+  (computed from their signatures), then the ladder's own text rules for the two causes.
+- **Not counted, how (164 rule 2):** it IS an ADR-026 infrastructure miss: `buildInfraMissPatch` (status `active`, the trail)
+  and `recordInfraMiss` (the in-memory streak that spaces the next attempt, 30 s doubling to 30 min); `consecutive_failures`
+  is never written. What else shares that path, and the two places that now read an unfunded leg as ours: evidence §5.7.
+- **The stored reason (rule 5, owner decision 2):** `last_infra_miss_reason` = `unfunded:balance` / `unfunded:allowance`;
+  `unfundedReasonOf` (`leg-unfunded.js:68`) reads it as current while `last_infra_miss_at` is later than `dca_last_exec`, so
+  the next fill ends it with no write (T7, after a restart too). The trail itself is never reset (ADR-026).
+- **One alert per basket and process** (`basket-leg-unfunded`, `:1460`): `Split DCA basket <id>: leg <i> short of <cause>`,
+  nothing else (T4 checks no order id and no wallet); never held back by the ops cooldown (`alert.js:394`), like the other
+  once-per-process basket alerts. A restart says it once more.
+- T5 first expected `consecutive_failures` 0 on an ordinary order's text failure; main writes 1 with the failure. The value
+  is main's, measured on the scratch main tree (the test is new: nothing loosened).
+
+### Concern
+- **The daily keeper report now counts an unfunded leg as an order held up by our infrastructure**
+  (`src/lib/keeper-health-monitor.ts:249`, live orders with `last_infra_miss_at` in 24 h). `src/` is Do NOT: report only.
+- The column comment and the migration header list the trail's labels (`20261104120000_orders_infra_miss.sql:17-20`, `:58-59`);
+  `unfunded:*` is not there (a migration: Do NOT). The API does not return the trail yet (owner decision 2 says so).
+- `catchUpLegFills` reads the label `receipt-unavailable`; an unfunded miss overwrites it. By A's rule an unfunded miss can
+  only follow an "equal" count read, so nothing is lost; no property run draws both faults at once (NOT tested together).
+- **Mutant table correction:** commit 2's E1-E10 table ran on the tree before the gate moved into `legSendRefusal` /
+  `legRowFirst`; at b85b6c75 E1, E8 and E10 no longer matched. Retargeted (21c21973), with B19 (goal 158's text, stale since
+  A's alert kinds), and rerun: 25/25 of goal 167 killed, B19 killed (evidence §2.4 correction, §5.6).
 
 ## Evidence (one screen; tables in `fix-split-dca-leg-send-safety.evidence.md`)
 1. **Commit 1 (333e6d87), main measured:** the double send reproduces (A1: chain 2, database 1); a standing shortfall is never
    sent; only a shortfall between the send's own gas estimate and the block is mined and reverts; on a V3 leg the estimate's
    miss is counted 1 of 8 (selector, no text); 12 writers of `orders.status` (§1).
-2. **Per commit:** A b85b6c75 (§2.1 file:line, §2.2: 9 tests pass here, all 9 fail on main); C 1042475c (§4.1: 10 tests pass
-   here, all 10 fail on main; §4.2 the writers); docs b6bd79e3. B not built (§3, owner decision needed).
+2. **Per commit:** A b85b6c75 (§2.1, §2.2: 9 tests pass here, all 9 fail on main); C 1042475c (§4.1: 10 pass here, all 10 fail
+   on main; §4.2 the writers); docs b6bd79e3; **B 7bc1241c** (§5.1 file:line; §5.2: 13 tests, the 8 of B pass here and fail
+   on main, the 5 "as before" pass on both); mutant harness 21c21973; B's SPEC 4fd7b4f2.
 3. **A.3 log search:** from the last recorded fill (else creation) less 600 s to the latest block, ≤20 calls of 10 000 blocks a
    cycle, continued next cycle; found ≠ missing: nothing recorded, leg not sent, alert. **A.7 ordinary order:** main loses the
    fill (4 on chain, 3 in the database, `expired`), unchanged here. **Requests per leg send:** 20 on main, 21 here; idle 3 = 3.
-4. **Property** 300 seeds: 0 violations here, 73 in 41 seeds on main. **Differential** 8 × 40 ordinary orders, 12 cycles,
-   tables absent and present: identical to main's own modules (fill condition counted). **Mutants:** E1-E10 10/10, F1-F5 5/5.
-5. **Verify** (one run): `scripts/agent-verify.sh --codeql --keeper` on b6bd79e3, base origin/main 8ebeac6e (fetched just
-   before: unchanged), `node -v` v22.23.5, load `{ 1.53 1.82 1.89 }` (gate self-tested: 15.66 waits, 9.5 goes). RESULT: PASS:
-   suite 13124/0 (628 files), lint-delta +0/+0, tsc 0, build ok, v1-css ok, v1v2-parity 126/0, rpc-budget 36/0, CodeQL
-   security-extended new 0 (head 4, base 4; pack 2.5.0, CLI 2.27.5), keeper Node 20 3271/0 and Node 22 3271/0.
+   **B, never funded (T3):** 7 then 2 send attempts an hour; 550 / 499 RPC requests an hour, 134 / 124 naming a leg, 120 of
+   those the scan's multicall (§5.3). The miss is found by the send's gas estimate, before any transaction (Feedback commit 5).
+4. **Properties:** A 300 seeds, 0 violations here, 73 in 41 seeds on main; B 300 seeds (21 600 cycles, 18 320 short
+   leg-cycles), 0 here, 20 099 in 213 seeds on main (all Q4: failed or counted). **Differentials:** 8 × 40 ordinary orders
+   without faults, and 12 × 40 with errors at the send (tables absent / present: 435 / 427 errors, 145 / 149 failed, 165 / 161 counted): identical to
+   main's own modules. **Mutants:** goal 167's 25 (E1-E10, F1-F5, G1-G9, G1b) killed on 7bc1241c, each by named tests (§5.6);
+   E1, E8, E10 and B19 retargeted (their old text was stale, §2.4 correction). Pace of the other legs (report only): §5.4.
+5. **Verify**, two runs, `scripts/agent-verify.sh --codeql --keeper`, base origin/main 8ebeac6e (fetched before each: unchanged),
+   gate self-tested before each (15.66 waits, 9.5 goes), `node -v` v22.23.5:
+   - run 1 on b6bd79e3 (before B), load `{ 1.53 1.82 1.89 }`: PASS: suite 13124/0 (628 files), lint-delta +0/+0, tsc 0,
+     build ok, v1-css ok, v1v2-parity 126/0, rpc-budget 36/0, CodeQL new 0 (head 4, base 4; pack 2.5.0, CLI 2.27.5), keeper
+     Node 20 3271/0 and Node 22 3271/0.
+   - run 2 on 4fd7b4f2 (last code commit 21c21973, then B's SPEC), load `{ 1.10 1.78 1.89 }`: PASS: suite 13124/0 (628 files),
+     lint-delta +0/+0 (head 0/87, base 0/87), tsc 0, build ok, v1-css ok, v1v2-parity 126/0, rpc-budget 36/0, CodeQL new 0
+     (head 4, base 4; pack 2.5.0, CLI 2.27.5), keeper Node 20 3287/0 and Node 22 3287/0.
    Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-send-safety
 
 **NOT verified:** a real PostgREST's answer to `PATCH ... &select=id` with `Prefer: return=representation` (the fake's only);
-a real Base node and the V3 executor (the fork test needs `BASE_FORK_RPC_URL`, unset); `BASKET_DOUBLES_DSN` (unset);
-Telegram; GitHub's own CodeQL; production. B entirely, and its report-only pace of the other legs. ADR-028's note is not in
-the ADR (architect pack).
+a real Base node and the V3 executor, so viem's error for `InsufficientBalance()` comes from a modelled node, not a fork (the
+fork test needs `BASE_FORK_RPC_URL`, unset); `BASKET_DOUBLES_DSN` (unset); Telegram; GitHub's own CodeQL; production. Lost
+receipts and shortfalls in one property run. The mutants of other goals (only their texts were checked, and B19 run). ADR-028's
+and ADR-026's notes are not in the ADRs (ADR-028 is in the architect pack; ADR-026 is the Architect's: its label list now has
+`unfunded:balance` / `unfunded:allowance`, see the concerns of commit 5).
