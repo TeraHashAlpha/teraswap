@@ -12,7 +12,7 @@ in `fix-split-dca-leg-followups.evidence.md` beside this file.
 - [x] 3. S-2: the search for a leg's missing fills ends with the database equal to the chain (window start; fills after a held one).
 - [x] 4. A leg whose remainder was filled elsewhere is reconciled: the count is read for a picked leg even when canExecute says no.
 - [x] 5. S-5: one alert per basket or order across a restart loop, only if a cooldown that survives a restart exists.
-- [ ] 6. R2-2 and docs (runbook § 11, SPEC-BASKET-DCA §4).
+- [x] 6. R2-2 and docs (runbook § 11, SPEC-BASKET-DCA §4).
 - [ ] Tests failing on origin/main first, one mutant per change killed by a named test, the property (300+ seeds) and the
       differentials (300+ each, ordinary orders and baskets with no fault).
 - [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first on PATH, load gate); result here; push.
@@ -122,3 +122,25 @@ to print the text, for the raw-UTF-8 shape. Commit 2 closes it whatever the node
 - Concern: one small file per kind and basket or order, never pruned. To hear an alert again, the operator removes the
   `leg-alert-*` files (the name is a hash, so all of them). Two keepers of one chain on one machine share the marks, as
   they share the boot gate's file.
+
+## Commit 6: R2-2 and docs
+- R2-2 (A122b, runbook :626 and :688 of 08c697db). `docs/Runbooks/EXECUTOR-OPERATIONS.md:692`: the command is now
+  `node contracts/order-engine/executor/list-missing-fills.mjs --from-ts <the order's created_at, in unix seconds>`. The
+  script is in the keeper's directory, not `scripts/`, and its usage says `--from-ts <unix>`. Line `:626` is rewritten for
+  commit 3: the fills before the held one are recorded, and the fills AFTER it are kept with it, not dropped.
+- Commits 3-5 in § 11:
+  - the search window starts at the block of the last recorded fill (`:625`);
+  - the held fill and the K found after it (`:626`);
+  - the picked-not-ready read, both lines (`:628`), the boot line (`:630`) and the "already sent" line;
+  - the `chain_ahead` field;
+  - the four leg alerts are now once per basket or order across restarts;
+  - a new subsection "The leg alerts and restarts" (`:696`): the mark file, no expiry, how to hear the alerts again, and
+    that a failed send is not retried by a later process.
+- `docs/Prompts/SPEC-BASKET-DCA.md:103` (§4): a paragraph "The database ends equal to the chain (goal 168)", and the goal-167
+  sentence says the chain-behind alert is once per order across restarts.
+- Tests: `runbook-basket-section.test.mjs:138` `[168]` ties each new runbook line to executor.js's own text and the
+  script's usage, and checks that the old wrong texts are gone. CHANGED EXPECTATION at `:129`: WAS "ONCE PER BASKET AND
+  PROCESS, NEVER HELD BACK". With 08c697db's runbook and spec and this branch's keeper, exactly these two fail (20 pass).
+- Mutants J1-J4 (the old wrong texts planted back into a scratch copy of the runbook) KILLED (evidence §2).
+- Further read (noted per the goal): `docs/Prompts/SPEC-BASKET-DCA.md` §4, and `list-missing-fills.mjs`'s usage, read for
+  R2-2.

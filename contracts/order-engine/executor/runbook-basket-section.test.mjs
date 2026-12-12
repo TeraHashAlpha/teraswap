@@ -126,8 +126,47 @@ test("[162 C] the stopped leg: § 11 names the three statuses, what still blocks
   assert.ok(s.includes("chunks left whose order is `cancelled`, `expired` or `failed`"))
   assert.ok(s.includes("has a stopped leg: leg L (<status>)"))
   assert.ok(EXECUTOR.includes('has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on.'))
-  assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes("basket-leg-stopped") && s.includes("once per basket and process, never held back"))
+  // [goal 168 S-5] CHANGED EXPECTATION: WAS "ONCE PER BASKET AND PROCESS, NEVER HELD BACK"; A RESTART ON THE SAME MACHINE NO
+  // LONGER SAYS IT AGAIN (executor.js legAlertSentBefore).
+  assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes("basket-leg-stopped") && s.includes("once per basket, never held back, and a restart on the same machine does not say it again"))
   assert.ok(s.includes("`executed` with chunks left"), "what still refuses the basket")
+})
+
+// [goal 168, audits A122 and A122b] § 11 says what goal 168's keeper does, in its own words: the operator's script by its
+// real path and argument (R2-2), the search window and the held fills (S-2), the read of a picked leg not ready (commit 4),
+// the boot line, and the leg alerts across restarts (S-5).
+test("[168] § 11: the missing-fills script, the search window, the held fills, the picked leg's read, the restart marks", () => {
+  const s = section11()
+  // R2-2: the script is in the keeper's directory, and --from-ts takes unix seconds (the script's own usage)
+  const SCRIPT = readFileSync(new URL("./list-missing-fills.mjs", import.meta.url), "utf-8")
+  assert.ok(SCRIPT.includes("--from-ts <unix>"), "the script's usage")
+  assert.ok(s.includes("`node contracts/order-engine/executor/list-missing-fills.mjs --from-ts <the order's created_at, in unix seconds>`"))
+  assert.ok(!s.includes("scripts/list-missing-fills.mjs"), "no path under scripts/: the script is not there")
+  assert.ok(!s.includes("--from-ts <the order's created_at>`"), "no ISO date for --from-ts")
+  // S-2: the window starts at the block of the last recorded fill; the fills found after a held one are kept with it
+  assert.ok(EXECUTOR.includes("rowTxHash: typeof dbOrder.tx_hash === \"string\" ? dbOrder.tx_hash : null"))
+  assert.ok(s.includes("from the BLOCK the order's last recorded fill was mined in (the row's `tx_hash`"))
+  assert.ok(!s.includes("the OTHER fills found with it are dropped"), "no found fill is dropped")
+  assert.ok(EXECUTOR.includes("(rest.length > 0 ? ` and the ${rest.length} found after it` : \"\")"))
+  assert.ok(s.includes("(`and the K found after it` at its end)") && s.includes("Fill #N is held for the reconcile WITH the K fills found after it"))
+  // commit 4: the read of a picked leg the scan did not find ready, and the boot line
+  const lines = [
+    ["Split DCA leg picked, not ready: the executor counts C fill(s), the database D -- the missing fill(s) are recorded from the chain", "Split DCA leg picked, not ready: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} -- the missing fill(s) are recorded from the chain"],
+    ["Split DCA leg picked, not ready: the executor's count could not be read (<kind>) -- asked again next cycle", "Split DCA leg picked, not ready: the executor's count could not be read (${kind}) -- asked again next cycle"],
+    ["was left executing and the chain counts C fill(s), the database D -- every missing fill is recorded from the chain (tx <hash>... is the latest)", "was left executing and the chain counts ${chainCount} fill(s), the database ${rowCount} -- every missing fill is recorded from the chain (tx ${String(f.txHash).slice(0, 10)}... is the latest)"],
+    ["Split DCA <kind> for <id>... was already sent by an earlier keeper process -- not sent again", "Split DCA ${kind} for ${String(id).slice(0, 8)}... was already sent by an earlier keeper process -- not sent again"],
+  ]
+  for (const [inRunbook, inSource] of lines) {
+    assert.ok(EXECUTOR.includes(inSource), `executor.js lacks ${inSource}`)
+    assert.ok(s.includes(inRunbook), `§ 11 lacks ${inRunbook}`)
+  }
+  // S-5: the four leg alerts, once per basket or order across restarts; the mark's file
+  assert.ok(EXECUTOR.includes("`leg-alert-${CHAIN_ID}-${digest}.json`") && s.includes("`~/.teraswap-keeper/leg-alert-<chain>-<hash>.json`"))
+  for (const kind of ["basket-leg-stopped", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded"]) {
+    assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes(kind))
+    assert.ok(s.includes(`\`${kind}\``), `§ 11 names ${kind}`)
+  }
+  assert.ok(!/once per (basket|order) and process/.test(s.slice(s.indexOf("### Alerts"))), "no leg alert is said to be once per process")
 })
 
 // [goal 162 D, audit A118c R3-1] The slow step, as § 11 says it.
