@@ -7,14 +7,15 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryStatus, evaluateAllowlist, isIsoDate, readAuditReport } from "./audit-gate-lib.mjs";
+import { LOCKFILES, entryStatus, evaluateAllowlist, isIsoDate, readAuditReport, splitByLockfile } from "./audit-gate-lib.mjs";
 
 const TODAY = "2026-11-02";
 const ROOT_LF = "package-lock.json";
 const EXECUTOR_DIR = "contracts/order-engine/executor";
+const EXECUTOR_LF = `${EXECUTOR_DIR}/package-lock.json`;
 const ID = "GHSA-aaaa-bbbb-cccc";
 
 describe("audit-gate-lib", () => {
@@ -318,5 +319,150 @@ describe("audit-gate script — the audit did not run", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(DID_NOT_RUN);
     expect(r.stdout).not.toContain("audit-gate PASSED");
+  });
+});
+
+// [ci/audit-gate-keeper-lockfile] The gate reads two lockfiles: the root and the one the production keeper runs from.
+const report = (pkg) =>
+  JSON.stringify({
+    vulnerabilities: {
+      [pkg]: { via: [{ name: pkg, severity: "high", url: `https://github.com/advisories/${ID}`, title: "bad thing", source: 1 }] },
+    },
+  });
+
+const calls = () => readFileSync(join(tree, "calls.log"), "utf8").split("\n").filter(Boolean);
+const lines = (r) => `${r.out}\n${r.err}`.split("\n").filter(Boolean);
+const valid = (over) => entry({ expires: "2026-11-22", ...over });
+
+describe("audit-gate-lib splitByLockfile", () => {
+  it("an entry goes to the lockfile it names, the root one when it names none", () => {
+    const { byLockfile, refused } = splitByLockfile([{ id: "a" }, { id: "b", lockfile: ROOT_LF }, { id: "c", lockfile: EXECUTOR_LF }]);
+    expect([...byLockfile.keys()]).toEqual(LOCKFILES);
+    expect(LOCKFILES).toEqual([ROOT_LF, EXECUTOR_LF]);
+    expect(byLockfile.get(ROOT_LF).map((e) => e.id)).toEqual(["a", "b"]);
+    expect(byLockfile.get(EXECUTOR_LF).map((e) => e.id)).toEqual(["c"]);
+    expect(refused).toEqual([]);
+  });
+
+  it.each([["contracts/order-engine/package-lock.json"], ["./package-lock.json"], [""], [null], [7], ["__proto__"]])(
+    "refuses an entry naming %j",
+    (lockfile) => {
+      const { byLockfile, refused } = splitByLockfile([{ id: "a", lockfile }]);
+      expect(refused).toEqual([expect.objectContaining({ id: "a" })]);
+      expect([...byLockfile.values()].flat()).toEqual([]);
+    },
+  );
+});
+
+describe("audit-gate script — two lockfiles", () => {
+  beforeAll(() => {
+    writeFileSync(join(tree, "root-high.json"), report("rootpkg"));
+    writeFileSync(join(tree, "exec-high.json"), report("execpkg"));
+  });
+
+  it("audits the root as before and the executor from its lockfile alone", () => {
+    const r = runGate([], { auditFile: "audit-none.json" });
+    expect(r.code).toBe(0);
+    expect(calls()).toEqual(["root audit --json", "executor audit --json --package-lock-only"]);
+    for (const lf of LOCKFILES) {
+      expect(r.out).toContain(`[${lf}] audit-gate: 0 high/critical advisories present, 0 allowlisted, 0 blocking.`);
+      expect(r.out).toContain(`[${lf}] audit-gate PASSED`);
+    }
+  });
+
+  it.each([
+    ["root", ROOT_LF, EXECUTOR_LF, { auditFile: "root-high.json" }, "rootpkg"],
+    ["executor", EXECUTOR_LF, ROOT_LF, { auditFile: "audit-none.json", executorFile: "exec-high.json" }, "execpkg"],
+  ])("a high advisory in the %s lockfile blocks and names it", (_name, lf, other, files, pkg) => {
+    const r = runGate([], files);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`[${lf}] audit-gate FAILED — 1 problem:`);
+    expect(r.err).toContain(`[${lf}]   HIGH  ${pkg} (${ID}) — bad thing`);
+    expect(r.err).not.toContain(`[${other}]`);
+    expect(r.out).not.toContain("audit-gate PASSED");
+  });
+
+  it.each([["no `lockfile`", {}], ["the root `lockfile`", { lockfile: ROOT_LF }]])(
+    "an entry with %s does not cover the executor",
+    (_name, over) => {
+      const r = runGate([valid(over)], { auditFile: "root-high.json", executorFile: "exec-high.json" });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`[${ROOT_LF}]   ALLOWLISTED`);
+      expect(r.out).not.toContain(`[${EXECUTOR_LF}]   ALLOWLISTED`);
+      expect(r.err).toContain(`[${EXECUTOR_LF}]   NOT allowlisted:`);
+      expect(r.err).toContain(`"lockfile": "${EXECUTOR_LF}"`);
+      expect(r.err).not.toContain(`[${ROOT_LF}]`);
+    },
+  );
+
+  it("an executor entry covers the executor and not the root", () => {
+    const mine = valid({ lockfile: EXECUTOR_LF });
+    const ok = runGate([mine], { auditFile: "audit-none.json", executorFile: "exec-high.json" });
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain(`[${EXECUTOR_LF}]   ALLOWLISTED`);
+    const no = runGate([mine], { auditFile: "root-high.json", executorFile: "exec-high.json" });
+    expect(no.code).toBe(1);
+    expect(no.err).toContain(`[${ROOT_LF}]   NOT allowlisted:`);
+  });
+
+  it("an expired executor entry blocks, on the executor", () => {
+    const r = runGate([entry({ lockfile: EXECUTOR_LF, expires: "2026-11-01" })], {
+      auditFile: "audit-none.json",
+      executorFile: "exec-high.json",
+    });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`[${EXECUTOR_LF}]   EXPIRED allowlist entry ${ID} (expired 2026-11-01)`);
+  });
+
+  it("an entry naming a lockfile the gate does not read is refused, even when both audits are clean", () => {
+    const r = runGate([valid({ lockfile: "contracts/order-engine/package-lock.json" })], { auditFile: "audit-none.json" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      `INVALID allowlist entry ${ID} — \`lockfile\` "contracts/order-engine/package-lock.json" is not a lockfile this gate reads (${ROOT_LF}, ${EXECUTOR_LF})`,
+    );
+    expect(r.out).not.toContain("audit-gate PASSED");
+  });
+
+  it.each([
+    ["an error report", "error.json"],
+    ["nothing", "empty.json"],
+    ["text that is not JSON", "garbage.txt"],
+  ])("the executor's audit printing %s fails the gate; the root is still checked", (_name, executorFile) => {
+    writeFileSync(join(tree, "empty.json"), "");
+    writeFileSync(join(tree, "error.json"), JSON.stringify({ error: { code: "ENOLOCK" } }));
+    writeFileSync(join(tree, "garbage.txt"), "npm ERR!\n");
+    const r = runGate([valid()], { executorFile, env: { AUDIT_GATE_TEST_EXECUTOR_EXIT: "1" } });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`[${EXECUTOR_LF}] ${DID_NOT_RUN}`);
+    expect(r.out).toContain(`[${ROOT_LF}]   ALLOWLISTED`);
+    expect(r.out).not.toContain("audit-gate PASSED");
+  });
+
+  // npm looks upward for a package.json: run in a folder without its own files it audits the ROOT tree and reports that.
+  it.each(["package.json", "package-lock.json"])("without the executor's %s the audit did not run, and npm is not asked", (file) => {
+    const path = join(tree, EXECUTOR_DIR, file);
+    renameSync(path, `${path}.off`);
+    try {
+      const r = runGate([], { auditFile: "audit-none.json" });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain(`[${EXECUTOR_LF}] ${DID_NOT_RUN} ${EXECUTOR_DIR}/${file} is missing.`);
+      expect(calls()).toEqual(["root audit --json"]);
+      expect(r.out).not.toContain("audit-gate PASSED");
+    } finally {
+      renameSync(`${path}.off`, path);
+    }
+  });
+
+  it("every line names a lockfile (or the allowlist file, for an entry that names no lockfile the gate reads)", () => {
+    const runs = [
+      runGate([valid(), valid({ id: "GHSA-gone-gone-gone", lockfile: EXECUTOR_LF, ageInOn: "2026-01-01" })]),
+      runGate([entry({}), valid({ lockfile: "nope" })], { auditFile: "root-high.json", executorFile: "exec-high.json" }),
+      runGate([], { executorFile: "no-such-file.json", env: { CI: "true", AUDIT_GATE_TODAY: "2026-01-01" } }),
+    ];
+    const prefixes = [...LOCKFILES, "audit-allowlist.json"].map((n) => `[${n}] `);
+    for (const r of runs) {
+      expect(lines(r).length).toBeGreaterThan(0);
+      for (const line of lines(r)) expect(prefixes.some((p) => line.startsWith(p)), line).toBe(true);
+    }
   });
 });
