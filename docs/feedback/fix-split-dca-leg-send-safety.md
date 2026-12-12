@@ -242,3 +242,80 @@ fork test needs `BASE_FORK_RPC_URL`, unset); `BASKET_DOUBLES_DSN` (unset); Teleg
 receipts and shortfalls in one property run. The mutants of other goals (only their texts were checked, and B19 run). ADR-028's
 and ADR-026's notes are not in the ADRs (ADR-028 is in the architect pack; ADR-026 is the Architect's: its label list now has
 `unfunded:balance` / `unfunded:allowance`, see the concerns of commit 5).
+
+## Round 2 (audit A122, blocked 0C/1H): S-1 fixed, S-6 pinned, S-2 and S-3 documented
+
+`audits/A122-leg-send-safety-round1-findings.md` S-1 to S-7 read. `git pull --ff-only` first: up to date at d9650bb5; no other
+session in this worktree; origin/main 8ebeac6e (fetched, unchanged, NOT merged). Node 22 first on PATH, `npm ci` at the root and
+in the executor (exit 0 both). Commits: S-1 **9c8e9c24**; S-6 **13d8b12a** (tests only: the LAST CODE COMMIT); S-2/S-3 a2973a6c
+(docs); its S-2 wording corrected in f16a12f8 (docs: a2973a6c's message and text said a held fill gets the next cycle's time; it
+gets the time of the search that found it); this section (docs). S-4, S-5, S-7, the count read, part C, the coordinator, the
+selection module and the capability rules are untouched.
+
+### Checklist
+- [x] 1. S-1: the shortfall rule reads the executor's own error only (its two selectors, the text rules on the outer error),
+      never `swapReason`; tests through the shipped keeper with viem's own errors, failing on d9650bb5 first; mutant H1.
+- [x] 2. S-6: one test per surviving mutant with a realistic input (MA1, MA5, MC2); MA2, MA3, MB3 have none (evidence 2).
+- [x] 3. S-2, S-3: the feedback's and runbook § 11's sentences on where the log search starts and what a held fill drops (what
+      the operator sees and does); the 13th status writer in evidence §4.2. The search's code is unchanged.
+- [x] Targeted tests, then ONE `scripts/agent-verify.sh --codeql --keeper`; this section; push.
+
+### Further reads (beyond the goal's list)
+The Auditor's own mutant script (`a122-mutants.mjs`, left in the A122 session's scratchpad: the exact texts of MA1 to MC3, used
+for H2 to H4); `executor-cycle.fixture.mjs`, `basket-cycle.fixture.mjs`, `basket.fixture.mjs:164` (a leg is signed with
+`dcaInterval` = cadence / 2), `main-copy.fixture.mjs`; `revert-decode.js` (`decodeSwapFailed`); `boot-reconcile.js:29-35` (the
+600 s margin, block times); `reconcile.js:128-142` and `executor.js:1202`, `:1519` (the time a held fill is recorded with);
+`list-missing-fills.mjs` (its `--from-ts`); `executor.js` beyond the call (`legChainGate`, `catchUpLegFills`, `recordChainAhead`,
+`legChainAlert`, `patchFillRow`); `fill-keeps-closed-status.test.mjs`; the evidence file; a grep of `supabase/` and `src/` for
+`dca_executed` / `dcaInterval` (nothing concluded from it).
+
+## Feedback — Round 2, S-1 (9c8e9c24)
+
+### Edge case
+- `classifyMissCause` still receives `swapReason` (`leg-unfunded.js:44`, unchanged): it decides "ours or the order's" as the
+  failure handler does on main, so a SwapFailed miss stays the order's, reaches the text rules, and they now skip the router text.
+- The differential with main leaves out two stamps no keeper writes: a journal row's `created_at` (the fake database's default,
+  the real wall clock, `executor-cycle.fixture.mjs:449`) and alert.js's `Time:` line (as `leg-send-ordinary-differential` does).
+
+### Concern
+- On a V3 leg a text rule on the outer error matches only an executor revert that carries `Error(string)` outside SwapFailed
+  (e.g. a token's own text); the contract checks the owner with its custom errors first (`:511-515`), so in practice the selectors
+  decide. Kept, as the goal says ("a text rule on the outer error still recognised").
+
+## Evidence, Round 2
+1. **S-1:** `leg-unfunded.js:61` `classifyFailure({ err, swapReason: null })` (why: `:58-60`, header `:10-11`). Tests
+   `basket-leg-unfunded.test.mjs:288-374`, viem's own errors from a node's code-3 answer (`nodeRevert` in the fixture). On
+   d9650bb5's `leg-unfunded.js` 4 of 22 fail: `S1 router-exceeds-balance`, `S1 router-exceeds-allowance`,
+   `S1 router-insufficient-allowance` (there `active` + `unfunded:*`, expected `failed` + `insufficient_balance` /
+   `insufficient_allowance`) and the pure `unfundedCauseOf with what the order loop passes`. Fixed: 22/22. Each S1 router test
+   runs this tree and origin/main's own keeper (8ebeac6e) on one basket: order rows, basket, journal, execution rows, every
+   database write, every alert and the transactions equal. Still a shortfall: both selectors, `Error(string)` on the outer error
+   (4 tests). **Mutant H1** (`swapReason` passed to the rule again): KILLED by those 4.
+2. **S-6** (`adr028-mutants.mjs` H2-H4 = the Auditor's texts; H1-H4 run at 13d8b12a: 4/4 killed, control 44 pass; all 136 mutant
+   texts found once each): MA1 → H2 KILLED by `A3c` (`basket-leg-chain-count.test.mjs:95`, logs answered newest first); MA5 → H3
+   KILLED by `A5b` (`:196`, one leg: fill-unrecorded, then chain-behind); MC2 → H4 KILLED by `C1b`
+   (`fill-keeps-closed-status.test.mjs:98`, the first PATCH answered 200, body cut short). **No realistic input:**
+   - MA2, the 600 s margin (`leg-chain-count.js:101`): it adds only fills mined in the 600 s before the window's start. Alone,
+     this keeper sends a leg's next fill only after its last one is recorded, so a missing fill is mined after that start. Two
+     missing at once (S-2's path) needs fills made elsewhere, and their search runs only once `canExecute` passes, a leg's
+     interval (cadence / 2) after the chain's last fill: the held fill's time is that far after the dropped one. Not under 600 s.
+   - MA3, `Number()` of any count answer (`leg-chain-count.js:35`): the executor passes a safe integer or null (`executor.js:1327`,
+     `:1383`). viem decodes the uint256 as a bigint; an answer that is not one throws first (`unread`); null comes only from a
+     bigint above 2^53, which a count bounded by `dcaTotal` never is. `pickCount` is a pick's count or the row's integer column.
+   - MB3, `>=` to `>` (`leg-unfunded.js:81`): a fill's time equal to the unfunded miss's to the millisecond. The miss is stamped
+     when a send was refused (nothing sent); a fill's time comes from a later send, hold or search, in another cycle (the back-off
+     spaces attempts at least 30 s). Equal only on a frozen test clock.
+3. **`git diff --stat d9650bb5 HEAD -- contracts/order-engine/executor`**: 6 files, 262 insertions, 6 deletions. Product:
+   `leg-unfunded.js` +6 −1. Tests: `basket-leg-unfunded.test.mjs` +122 −1, `basket-leg-chain-count.test.mjs` +51,
+   `fill-keeps-closed-status.test.mjs` +24, fixture `basket-leg-send.fixture.mjs` +41 −4, mutation tool `adr028-mutants.mjs` +18.
+4. **Verify**, one run, `scripts/agent-verify.sh --codeql --keeper` on a2973a6c (last code commit 13d8b12a; a2973a6c is docs),
+   `node -v` v22.23.5, base origin/main 8ebeac6e (fetched before: unchanged), gate self-tested (15.66 waits, 9.5 goes), load
+   `{ 1.52 5.36 5.16 }`, 17:06-17:22Z: **PASS**: suite 13124/0 (628 files), lint-delta +0/+0 (head 0/87, base 0/87), tsc 0, build
+   ok, v1-css ok, v1v2-parity 126/0, rpc-budget 36/0, CodeQL new 0 (head 4, base 4; pack 2.5.0, CLI 2.27.5), keeper Node 20 3299/0
+   and Node 22 3299/0 (round 1: 3287; +12 = the new tests). f16a12f8 then changed only the runbook and this file: the three
+   runbook tests rerun on it, 21/0, 6/0, 3/0 (no test reads this file).
+   Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-send-safety
+
+**NOT verified (Round 2):** a real node's answer for SwapFailed and Error(string) (`nodeRevert` models code 3 with the data);
+a real PostgREST answer cut mid-body; a provider answering eth_getLogs out of order; the real `dcaInterval` the API signs a leg
+with (the fixture's cadence / 2 is assumed in MA2's reason); GitHub's own CodeQL; production.
