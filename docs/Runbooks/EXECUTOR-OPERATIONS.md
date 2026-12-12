@@ -343,7 +343,7 @@ scan trusted=1234 asked=1234 untrusted=398 asked=25 pool=400/400 ready=7 execute
 | `ready` | orders that answered "executable" and are waiting to be executed | it grows cycle after cycle while `executed` stays 0 |
 | `executed` | fills this cycle (5 at most) | |
 | `failed_unexecutable` | orders marked `failed` / `unexecutable_token` this cycle | an honest token is being failed: check that token's `balanceOf` / feed on-chain |
-| `read_errors` | reads that failed this cycle: a page of orders, the registry, a batch, a single call, a reconcile read | above 0 for many cycles in a row: Supabase or the RPC |
+| `read_errors` | reads that failed this cycle: a page of orders, the registry, a batch, a single call, a reconcile read, a Split DCA leg's count read before its send or the search of its missing fills (goal 167 A) | above 0 for many cycles in a row: Supabase or the RPC |
 
 The same numbers are in `GET /health` under `stats.scan` (with `at`, the time of that cycle), plus:
 `scanReadErrors` (since the process started), `failedUnexecutable`, `reconciled`, `reconcileUnresolved`,
@@ -625,6 +625,7 @@ own phase, never a rollback tool.
 | `Order <id>... the search for its missing fill(s) is not finished -- it goes on next cycle` | The log search for a `chain_ahead` leg reads at most 20 chunks of 10 000 blocks a cycle, from the order's last recorded fill (or its creation) less 600 s; `not answered`: a chunk failed twice. The leg is not sent meanwhile. |
 | `Order <id>... Split DCA leg: the executor counts C fill(s), the database D after a lost receipt -- the missing fill(s) are recorded from the chain` | A leg's last transaction was sent and its receipt not read, and its row is `active` (the hold for reconcile lived in the process that sent it). Read once per such miss and process, while the leg is picked; the leg's last chunk is never sent again, so this is how its fill gets recorded. |
 | `Split DCA leg NOT sent: not a V3 order` | A leg whose executor is not the V3 one: never sent. |
+| `Order <id>... is no longer active or executing: its fill is recorded, its status is kept` | Goal 167 C, any order: a fill landed on an order the user cancelled, or the keeper expired or failed, while its transaction was in flight. The count, the transaction and the execution row are recorded; the status stays. For a leg: the basket was cancelled, nothing to do. |
 
 ### The `scan` line, with the tables there (or not confirmed)
 

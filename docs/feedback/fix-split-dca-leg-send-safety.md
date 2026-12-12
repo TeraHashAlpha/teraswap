@@ -21,7 +21,7 @@ rules. A mined revert stays on the 8-miss ladder as today (that is its bound). O
 - [ ] 3. **NOT BUILT, blocked by 164 rule 5 (no field fits; owner decision needed, see below).** B: 164's rule for the race (by selector, owner decision above): order stays active, not counted, chunk stays due,
       reason stored, one alert per basket.
 - [x] 4. C: recording a fill never moves a row out of cancelled, expired or failed; the fill is still recorded.
-- [ ] 5. Docs: SPEC §4 and §6, the runbook's basket section, an ADR-028 note if its request numbers change.
+- [x] 5. Docs: SPEC §4 and §6, the runbook's basket section (A and C; B not built), the ADR-028 note (in this file: the ADR is not in the repo).
 - [ ] Tests: A1-A5, the property run, B T1-T7, C1-C3, the differential for ordinary orders, the RPC budget, every mutant of the
       two details files, through the shipped keeper with timers faked.
 - [ ] Keeper suite by hand; ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; result here; push.
@@ -124,3 +124,18 @@ behaves as on main: the selector miss counts 1 of 8 on the ladder, a text naming
   `handleExecutionFailure`'s patch still write by id alone; they run only on a row this keeper locked, and the cancel takes only
   `active` rows. A row the stale unlock returned to `active` and the user then cancelled could still be moved by them if its
   path were still running: reported, not changed (Do NOT: any other failure cause).
+
+## Feedback — commit 4 (docs)
+
+### Edge case
+- **ADR-028 is not in this repo** (`docs/ADR` ends at ADR-027; the file is `adr/ADR-028-keeper-order-scan.md` of the architect
+  pack, which the Code Agent does not edit). Its request numbers change, so the dated note is here for the Architect to add:
+  > **2026-12-12 (goal 167 A, C).** "The execution path" in the RPC bound grows by one read per Split DCA leg send
+  > (`dcaExecutions`, just before the transaction): a leg's send cycle is 21 calls where it was 20; ordinary orders and the idle
+  > cycle are unchanged. Counted apart, like the reconcile reads: for a leg whose executor counts more fills than the database,
+  > one `getBlockNumber` and at most 20 `getLogs` of 10 000 blocks per cycle until its missing fills are found; after a lost
+  > receipt on a leg's last chunk, one count read per lost receipt and process. A fill's order patch carries a status condition
+  > and, only when the order left `active` / `executing`, a second request (goal 167 C).
+- `contracts/order-engine/CLAUDE.md` said the loop differs from main "for 7 added lines"; it was already 9 before this branch
+  and is 10 now. The sentence now points at the test's list instead of a count.
+- B's docs (SPEC "unfunded", runbook `unfunded=`, `basket-leg-unfunded`) are not written: B is not built.
