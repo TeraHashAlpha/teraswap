@@ -70,6 +70,29 @@ export function evaluateAllowlist(allow, found, today) {
   return { allowlisted, blocking, invalidEntries };
 }
 
+// [ci/audit-gate-keeper-lockfile] The lockfiles the gate audits, by repo path: the site's, and the one the production keeper runs from.
+export const ROOT_LOCKFILE = "package-lock.json";
+export const EXECUTOR_LOCKFILE = "contracts/order-engine/executor/package-lock.json";
+export const LOCKFILES = [ROOT_LOCKFILE, EXECUTOR_LOCKFILE];
+
+/**
+ * An allowlist entry applies ONLY to the lockfile it names in `lockfile`; with no such field it is about the root one. An entry naming
+ * any other value is refused: it would read as covering something while the gate never looks at it.
+ *
+ * @param {Array<object>} allow  audit-allowlist.json `allow`
+ * @returns {{byLockfile: Map<string, object[]>, refused: Array<{id: string, detail: string}>}}
+ */
+export function splitByLockfile(allow) {
+  const byLockfile = new Map(LOCKFILES.map((name) => [name, []]));
+  const refused = [];
+  for (const entry of allow) {
+    const name = entry.lockfile === undefined ? ROOT_LOCKFILE : entry.lockfile;
+    if (byLockfile.has(name)) byLockfile.get(name).push(entry);
+    else refused.push({ id: entry.id, detail: `\`lockfile\` ${JSON.stringify(name)} is not a lockfile this gate reads (${LOCKFILES.join(", ")})` });
+  }
+  return { byLockfile, refused };
+}
+
 export function expiredLine(id, date) {
   return `EXPIRED allowlist entry ${id} (expired ${date}) — pin the patch or renew with Architect review`;
 }

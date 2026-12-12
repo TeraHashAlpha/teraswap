@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { entryStatus, evaluateAllowlist, isIsoDate, readAuditReport } from "./audit-gate-lib.mjs";
 
 const TODAY = "2026-11-02";
+const ROOT_LF = "package-lock.json";
+const EXECUTOR_DIR = "contracts/order-engine/executor";
 const ID = "GHSA-aaaa-bbbb-cccc";
 
 describe("audit-gate-lib", () => {
@@ -71,8 +73,24 @@ beforeAll(() => {
   mkdirSync(join(tree, "scripts"));
   mkdirSync(join(tree, "bin"));
   for (const f of ["audit-gate.mjs", "audit-gate-lib.mjs"]) copyFileSync(join(here, f), join(tree, "scripts", f));
-  // Stub npm: print the canned audit JSON and exit non-zero like the real `npm audit` (AUDIT_GATE_TEST_AUDIT_EXIT overrides the code).
-  writeFileSync(join(tree, "bin", "npm"), '#!/bin/sh\ncat "$AUDIT_GATE_TEST_AUDIT_JSON"\nexit "${AUDIT_GATE_TEST_AUDIT_EXIT:-1}"\n');
+  mkdirSync(join(tree, EXECUTOR_DIR), { recursive: true });
+  for (const f of ["package.json", "package-lock.json"]) writeFileSync(join(tree, EXECUTOR_DIR, f), "{}");
+  // Stub npm: print the canned audit JSON for the folder it runs in and exit non-zero like the real `npm audit`
+  // (AUDIT_GATE_TEST_AUDIT_EXIT / _EXECUTOR_EXIT override the codes). Each call is logged with its folder and arguments.
+  writeFileSync(
+    join(tree, "bin", "npm"),
+    [
+      "#!/bin/sh",
+      'case "$PWD" in',
+      '  */contracts/order-engine/executor) who=executor; file="$AUDIT_GATE_TEST_EXECUTOR_JSON"; code="${AUDIT_GATE_TEST_EXECUTOR_EXIT:-0}" ;;',
+      '  *) who=root; file="$AUDIT_GATE_TEST_AUDIT_JSON"; code="${AUDIT_GATE_TEST_AUDIT_EXIT:-1}" ;;',
+      "esac",
+      'echo "$who $*" >> "$AUDIT_GATE_TEST_CALLS"',
+      'cat "$file"',
+      'exit "$code"',
+      "",
+    ].join("\n"),
+  );
   chmodSync(join(tree, "bin", "npm"), 0o755);
   writeFileSync(
     join(tree, "audit.json"),
@@ -87,8 +105,9 @@ beforeAll(() => {
 
 afterAll(() => rmSync(tree, { recursive: true, force: true }));
 
-function runGate(allow, { auditFile = "audit.json", env = {} } = {}) {
+function runGate(allow, { auditFile = "audit.json", executorFile = "audit-none.json", env = {} } = {}) {
   writeFileSync(join(tree, "audit-allowlist.json"), JSON.stringify({ allow }));
+  writeFileSync(join(tree, "calls.log"), "");
   const base = { ...process.env };
   delete base.CI;
   delete base.AUDIT_GATE_TODAY;
@@ -98,6 +117,8 @@ function runGate(allow, { auditFile = "audit.json", env = {} } = {}) {
       ...base,
       PATH: `${join(tree, "bin")}:${process.env.PATH}`,
       AUDIT_GATE_TEST_AUDIT_JSON: join(tree, auditFile),
+      AUDIT_GATE_TEST_EXECUTOR_JSON: join(tree, executorFile),
+      AUDIT_GATE_TEST_CALLS: join(tree, "calls.log"),
       AUDIT_GATE_TODAY: TODAY,
       ...env,
     },
@@ -193,10 +214,10 @@ describe("audit-gate script — allowlist expiry", () => {
     expect(runGate([], { auditFile: "audit-lower.json" }).code).toBe(0);
   });
 
-  it("RESOLVED says which lockfile was audited: an entry may be about another one", () => {
+  it("RESOLVED says which lockfile was audited", () => {
     const r = runGate([entry({ expires: "2026-11-22" })], { auditFile: "audit-none.json" });
     expect(r.out).toContain(
-      `RESOLVED  pkgx (${ID}) no longer appears in npm audit of the root lockfile — delete this allowlist entry. The gate audits no other lockfile: if the entry names one, check it first.`,
+      `[${ROOT_LF}]   ⓘ RESOLVED  pkgx (${ID}) no longer appears in npm audit of ${ROOT_LF} — delete this allowlist entry.`,
     );
     expect(r.out).not.toContain("NOT BLOCKING");
   });
