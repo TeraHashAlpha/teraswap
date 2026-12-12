@@ -13,9 +13,9 @@ in `fix-split-dca-leg-followups.evidence.md` beside this file.
 - [x] 4. A leg whose remainder was filled elsewhere is reconciled: the count is read for a picked leg even when canExecute says no.
 - [x] 5. S-5: one alert per basket or order across a restart loop, only if a cooldown that survives a restart exists.
 - [x] 6. R2-2 and docs (runbook § 11, SPEC-BASKET-DCA §4).
-- [ ] Tests failing on origin/main first, one mutant per change killed by a named test, the property (300+ seeds) and the
+- [x] Tests failing on origin/main first, one mutant per change killed by a named test, the property (300+ seeds) and the
       differentials (300+ each, ordinary orders and baskets with no fault).
-- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first on PATH, load gate); result here; push.
+- [x] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first on PATH, load gate); result here; push.
 
 ## Further reads (beyond the goal's list)
 - `contracts/order-engine/TeraSwapOrderExecutorV3.sol:505-575`: re-checked that the owner's balance (:513) and allowance (:515)
@@ -144,3 +144,60 @@ to print the text, for the raw-UTF-8 shape. Commit 2 closes it whatever the node
 - Mutants J1-J4 (the old wrong texts planted back into a scratch copy of the runbook) KILLED (evidence §2).
 - Further read (noted per the goal): `docs/Prompts/SPEC-BASKET-DCA.md` §4, and `list-missing-fills.mjs`'s usage, read for
   R2-2.
+- Test gap found by J4 (it survived): the `[168]` runbook check was lower case only. Fixed in a1c53f0e (the check ignores
+  case), then J1-J4 4 of 4 killed at a1c53f0e.
+
+## Evidence (goal 168, one screen; tables in `fix-split-dca-leg-followups.evidence.md`)
+1. **Commit 1's node answers.** Four public Base endpoints (mainnet.base.org, base-rpc.publicnode.com, base.drpc.org,
+   1rpc.io/base). For SwapFailed around the router's text, in both shapes, eth_call and eth_estimateGas: code 3,
+   `execution reverted`, data equal to the planted payload. No node printed the text. The control (`Error(string)` alone)
+   printed it on all four (§1).
+2. **Per commit** (file:line at HEAD; failing first on 08c697db; mutants run on the committed tree a1c53f0e, §2):
+
+| # | SHA | Change | file:line | Tests | Fails on 08c697db | Mutants KILLED |
+|---|---|---|---|---|---|---|
+| 1 | 62a10be7 | measurement | `measure-swapfailed-node.mjs` | none | none | none |
+| 2 | f2937b9e | R2-1 | `leg-unfunded.js:37`, `:62` | `basket-leg-unfunded.test.mjs` `[168 R2-1]` | 8 of 9 (1 control) | I1, H1 (RETARGETED); G4, G9 still killed |
+| 3 | 94fa48d0 | S-2 | `leg-chain-count.js:111`; `executor.js:1264`, `:1564`, `:1611`, `:2381`, `:2441` | `basket-leg-fill-search.test.mjs`, `.property.test.mjs` | 6 of 6; property 181 violations | I2-I6 |
+| 4 | ea5fe3e1 | remainder filled elsewhere | `executor.js:1377`, `:1419` | `basket-leg-pick-count.test.mjs`, widened property | 3 of 4 (1 control); 442 violations | I7-I9 |
+| 5 | 690b29fc | S-5 | `executor.js:1493`, `:1529`, `:1549`, `:2286` | `basket-leg-alert-restart.test.mjs`; `basket-stopped-leg.test.mjs` CHANGED | 5 of 5, and 1 | I10-I13 |
+| 6 | c65fd55d, a1c53f0e | R2-2, docs | runbook `:625-632`, `:689-705`; spec `:103` | `runbook-basket-section.test.mjs` `[168]`; `:129` CHANGED | 2 of 22 with 08c697db's docs | J1-J4 |
+
+   The keeper mutants: 16 of 16 killed at a1c53f0e (G4 G9 H1 I1-I13, 16.6 s). The docs mutants: 4 of 4 (scratch
+   `git archive`).
+3. **Property and differentials** (§3). The S-2 property, 300 seeds with 1 to n fills made elsewhere (the whole remainder
+   in 110): 0 violations, lag max 20 (bound 20). On 08c697db it has 442 violations, on commit 3's tree 330. The
+   differentials against 08c697db with no fault are identical:
+   - ordinary orders, 320 with the basket tables absent and 320 with them present: RPC 3 212 = 3 212 and 3 208 = 3 208;
+   - baskets, 300: RPC 27 440 = 27 440, `dcaExecutions` 1 325 = 1 325, database 33 814 = 33 814.
+
+   Requests before and after:
+   - an unfunded picked leg: 0 `dcaExecutions` before, 1 per pick and process after;
+   - the send and idle cycles: unchanged;
+   - S-5: no RPC, one owned-file read and write per alert and process.
+4. **Verify.** Run 1, the only run, on a1c53f0e7349c28b9486969757535dc06cead562. `node -v` v22.23.5 (npm 10.9.9,
+   `/opt/homebrew/opt/node@22/bin/node`). Load gate: self-test 15.66 WAIT and 9.5 GO; field 1.81 at launch.
+   2026-12-12T20:22:25Z to 20:38:49Z, exit 0, **RESULT: PASS**:
+   - suite 13 124 passed, 0 failed (628 files);
+   - lint-delta errors +0, warnings +0;
+   - tsc 0;
+   - build ok;
+   - v1-css PASS;
+   - v1v2-parity 126/0;
+   - rpc-budget 36/0;
+   - CodeQL security-extended: head 4, base 4, 0 new (pack 2.5.0, CLI 2.27.5);
+   - keeper Node 20 and Node 22: 3 329 pass, 0 fail each.
+
+   Also by hand before the verify: the keeper suite on a1c53f0e, 3 331 tests, 3 329 pass, 0 fail, 2 skipped.
+   SHAs: the last code commit a1c53f0e (verified); the FEEDBACK commit is the branch head, docs only
+   (`git diff a1c53f0e..` touches only `docs/feedback/`).
+   Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
+   **NOT verified:**
+   - CI (not polled);
+   - nodes other than the four measured: anvil's raw-UTF-8 path is covered by the fixture with viem's own error, not by
+     running anvil;
+   - the restart marks on the production keeper's `$HOME` (they follow the boot gate's owned-directory rules: they work
+     where the boot gate works, otherwise the alert is sent);
+   - Telegram delivery;
+   - any chain but Base in the fixtures;
+   - the ordinary DCA boot gap (pre-existing, out of scope, commit 3's concern).

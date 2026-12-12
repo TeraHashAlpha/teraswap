@@ -160,3 +160,43 @@ side with no fault: a pick is sent the first time it is examined, and a sent pic
 | idle cycle | `getBalance, latestRoundData, getBalance` | same |
 | unfunded leg picked, 8 cycles of its tick | 0 dcaExecutions | 1 (first cycle), then 0; 1 more after a restart |
 | the cycle that records a remainder filled elsewhere | nothing recorded, ever | 21 calls: 1 count read; search: getBlockNumber, 1 receipt, 1 range; per fill (2): receipt, one-block range, count read |
+
+### Requests, commit 5 (S-5)
+No RPC request. Per leg alert and process, once, right after the in-process set says "first": one read and one write of
+an owned file in `~/.teraswap-keeper` (createBootAlertGate). No-fault differentials: identical (no leg alert fires there).
+
+## §4 Mutants on the committed tree, and the verify
+
+### Keeper mutants at a1c53f0e (`node adr028-mutants.mjs G4 G9 H1 I1 … I13`, Node v22.23.5, 16.6 s)
+Control: 5 keeper test files, 54 pass, 0 fail. G4, G9, H1, I1, I2, I3, I4, I5, I6, I7, I8, I9, I10, I11, I12, I13: all
+KILLED. **16 of 16.**
+
+### Docs mutants at a1c53f0e (scratchpad `docs-mutants.mjs`)
+It works from a `git archive HEAD` of the keeper directory, the runbook, the spec, `supabase/` and `schema.sql`, never the
+worktree, and runs `runbook-basket-section.test.mjs`. Control: 22 pass. J1 (the script under `scripts/`), J2 (`--from-ts`
+given `created_at` with no unit), J3 (the fills after a held one dropped), J4 (unfunded "Once per basket and process"): all
+KILLED, **4 of 4**. J4 had SURVIVED at c65fd55d (a lower-case-only check); a1c53f0e fixed the check.
+
+### Runs
+| Run | Tree | Node | Result |
+|---|---|---|---|
+| keeper suite by hand (`node --test`) | a1c53f0e | v22.23.5 | 3 331 tests, 3 329 pass, 0 fail, 2 skipped, 183 s |
+| `scripts/agent-verify.sh --codeql --keeper`, run 1 (the only one) | a1c53f0e7349c28b9486969757535dc06cead562 | v22.23.5 (npm 10.9.9) | **RESULT: PASS** (below) |
+
+Load gate before run 1: self-test `{ 15.66 3 3 }` WAIT, `{ 9.5 3 3 }` GO (also with a decimal comma); live field 1.81 GO.
+Started 2026-12-12T20:22:25Z, ended 20:38:49Z, exit 0.
+
+```
+suite:       PASS 13124 tests passed, 0 failed, 628 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1328 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3329-pass/0-fail/0-cancelled node22:3329-pass/0-fail/0-cancelled
+RESULT: PASS
+```
+Before the run: origin/main fetched, still 08c697db (HEAD's base: no merge needed); `git worktree list --porcelain` 5 920
+bytes; no other verify running.
