@@ -51,7 +51,9 @@ const TARGETS = [
   {
     lockfile: EXECUTOR_LOCKFILE,
     folder: "contracts/order-engine/executor/",
-    args: ["audit", "--json"],
+    // Nothing installs this folder in the audit jobs: the lockfile is audited as written (same report as after `npm ci`, measured
+    // 2026-12-12, docs/feedback/ci-audit-gate-keeper-lockfile.md).
+    args: ["audit", "--json", "--package-lock-only"],
     needs: ["package.json", "package-lock.json"],
   },
 ];
