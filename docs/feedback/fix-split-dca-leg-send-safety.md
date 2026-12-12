@@ -14,9 +14,9 @@ executor's two error selectors (`InsufficientBalance()` 0xf4d678b8, `Insufficien
 rules. A mined revert stays on the 8-miss ladder as today (that is its bound). Ordinary orders are unchanged.
 
 ## Checklist
-- [ ] 1. Measure, change nothing: the double send as a failing test; the balance and allowance checks before a send and the
+- [x] 1. Measure, change nothing: the double send as a failing test; the balance and allowance checks before a send and the
       race after them; every writer of `orders.status`.
-- [ ] 2. A: the contract's count is read before a leg's send (equal: send; higher: no send, missing fill recorded once through
+- [x] 2. A: the contract's count is read before a leg's send (equal: send; higher: no send, missing fill recorded once through
       the reconcile path; lower or failed read: no send this cycle, nothing on the ladder).
 - [ ] 3. B: 164's rule for the race (by selector, owner decision above): order stays active, not counted, chunk stays due,
       reason stored, one alert per basket.
@@ -60,3 +60,33 @@ line), `basket-coordinator.js:655` (`executablePicks`), `basket-wiring.js:609` (
   last chunk can be up to `dcaTotal - 1` wei larger than the check. Report only (the contract is out of scope).
 - **Writers of `orders.status`** (evidence §1.4): six write by id alone, with no status condition. Of those, C changes the three
   that record a fill; the unlock and failure writes take a row the keeper itself locked (`executing`), and are reported only.
+
+## Feedback — commit 2 (A: the executor's count before a leg's send)
+
+### Edge case
+- **The rule as written leaves a leg's LAST chunk unrecorded.** A pick sent, its receipt lost, a restart: rule A's read happens
+  only before a send, and the contract refuses the last chunk's next send (`canExecute` false: the order is complete), so the
+  gate never runs for it. The property run found it (P3). Added `catchUpLegFills` (`executor.js:1360`, called at `:2858`): a leg
+  picked this cycle, not ready, `active`, whose `last_infra_miss_reason` is `receipt-unavailable` and later than its last fill,
+  has its count read ONCE per miss and process; ahead, the missing fills are recorded as at the gate. The scan's lean records
+  lack those columns, so it reads the basket step's own whole-row leg read (`legRowsNow`, `:466`). Test A6.
+- **A leg's execution row that fails to write, then a restart, lost the row for good.** The order patch (count +1, `active`)
+  came before the row; a restart then had nothing `executing` to reconcile. For a LEG only, the row is now written first and the
+  patch only once it landed (`legRowFirst`, `:1421`, called at `:3510`; `:3539` takes its result): a failed write leaves the row
+  `executing`, which the boot reconcile reads. Test A7. Ordinary orders write as before (differential).
+- **`reconcile.js` numbered every fill with the chain's CURRENT count** (`:119-122`): two missing fills would both be numbered 2.
+  A fill found by the log search carries its own number (`executionNumber`); a number above the chain's count waits. Mutant E6.
+- The gate is two lines in the order loop (`execution-path-unchanged.test.mjs` lists them, CHANGED EXPECTATION).
+
+### Concern
+- **Log-search depth (A.3):** from the order's last recorded fill (`dca_last_exec`, else `created_at`) less 600 s, to the latest
+  block; blocks estimated with `MIN_BLOCK_TIME_S` (Base 2 s), 10 000 blocks a call, at most 20 calls a cycle, continued next
+  cycle (`leg-chain-count.js:73`). Bounded by the order's life (a leg lives at most (N+3)T + 1 h). A fill older than the last
+  recorded one is not looked for (it is recorded). If the logs hold a different number than missing: nothing recorded, the leg
+  not sent, alert `basket-leg-fill-unrecorded` once per order and process (operator: `list-missing-fills.mjs`).
+- **A.7 on an ordinary order: unchanged** (Do NOT). Main records the last fills of an ordinary DCA order the same way it loses
+  them (evidence §1.3); the catch-up and the write order apply to legs only.
+- **Requests per send:** a leg's send cycle 20 calls on main, 21 here (one `dcaExecutions`, just before `writeContract`); idle 3,
+  unchanged; after a lost receipt, one more read in one cycle (and the reconcile's own). Ordinary orders: identical calls
+  (differential, 320 orders).
+- A read error at the gate counts in the scan's `read_errors` (as the scan's own failed reads do), not in `basket_read_errors`.

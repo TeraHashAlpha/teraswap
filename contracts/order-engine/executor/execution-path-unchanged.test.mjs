@@ -38,12 +38,17 @@ function loopBody(src, header) {
 // [goal 158 F.1] CHANGED EXPECTATION: THAT LINE NOW AWAITS THE CHECK, WHICH READS A PICK'S ROW AGAIN JUST BEFORE THE LOCK
 // (the path's rows are read once before the loop; the property test's two processes ran one pick twice through that
 // gap). A ROW THAT IS NOT A PICK IS NOT READ AGAIN.
+// [goal 167 A] CHANGED EXPECTATION: ONE MORE ADDED LINE, JUST BEFORE THE SEND: A SPLIT DCA LEG IS SENT ONLY WHEN THE V3
+// EXECUTOR'S OWN COUNT FOR IT, READ WITH THE ROW LOCKED, EQUALS ITS PICK'S (leg-chain-count.js); OTHERWISE NOTHING IS SENT
+// AND NOTHING IS COUNTED ON THE LADDER. A ROW THAT IS NOT A LEG GETS null AND GOES ON EXACTLY AS BEFORE (the
+// differential: leg-send-ordinary-differential.test.mjs).
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
   "if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
   'if (gasTier.tier === "SKIP") pathStoppedAt = dbOrder.id // [ADR-028 §4.5] this row and the rows after it keep their place',
+  "if ((await legSendRefusal(publicClient, dbOrder, execAddress, isV3)) !== null) { skipped++; continue } // [ADR-028 / goal 167 A] a Split DCA leg is sent only when the executor's own count, read now with the row locked, equals the pick's: else nothing is sent and nothing is counted",
   "const fill = fillWrites() // [ADR-028 §4.7] the two writes below record this fill; no time limit; a failed one is reconciled from the chain",
   "if (!fill.ok()) holdForReconcile(dbOrder, { txHash, kind: RECONCILE_FILL, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }) // [ADR-028 §4.7]",
   "pathFilled.add(dbOrder.id) // [ADR-028 §4.5] executed: it leaves the ready list",
@@ -55,6 +60,11 @@ const ADDED_LINES = [
 // [goal 150b R5.2] CHANGED EXPECTATION: TWO MORE REWRITTEN LINES, THE ONE CHANGED DECISION OF THE PATH. An order whose
 // own stored route can never be used (a pinned route that does not hash to the signed hash, or a built route that
 // does not) went straight back to `active`; it now walks the retry ladder (an `order` miss: backoff, failed at the cap).
+// [goal 167 A.3] CHANGED EXPECTATION: TWO OF THE FILL'S REWRITTEN LINES CHANGE. A DCA fill's patch goes through
+// legRowFirst: for a Split DCA leg the execution row is written FIRST and the patch only once it has landed (a failed write
+// leaves the row `executing`, where a restart's boot reconcile finds it); an ordinary order gets the patch as before. The
+// execution row's line then takes the leg's result (`fill.legRec`) instead of writing the row again; an ordinary order has
+// none and writes it as before.
 const REWRITTEN = [
   [
     "          await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.pinnedRouteUnusable }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
@@ -64,10 +74,10 @@ const REWRITTEN = [
     "            await handleExecutionFailure(dbOrder, { noRoute: true, noRouteCause: OWN_REFUSAL.routerDataMismatch }, obsCtx) // [A114 R5.2] the order's own refusal: the retry ladder (backoff, then failed)",
     '            await updateOrderStatus(dbOrder.id, "active") // Unlock',
   ],
-  ["          await fill.patch(patchOrderRow(dbOrder.id, orderPatch))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
+  ["          await fill.patch(legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }, () => patchOrderRow(dbOrder.id, orderPatch)))", "          await patchOrderRow(dbOrder.id, orderPatch)"],
   ["          await fill.patch(patchOrderRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
   ["          }))", "          })"],
-  ["        const rec = await fill.record(recordExecutionRow(supabaseFetch, execRow))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
+  ["        const rec = fill.legRec ?? (await fill.record(recordExecutionRow(supabaseFetch, execRow)))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
 ]
 
 describe("the order loop is origin/main's, plus the listed lines", () => {

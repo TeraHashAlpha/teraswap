@@ -41,12 +41,13 @@ test("the example `scan` line has the shape formatScanLine writes with the table
   const example = section11().split("\n").find((line) => line.startsWith("scan trusted="))
   assert.ok(example, "no example scan line in § 11")
   const shape = (line) => line.replace(/\d+/g, "N")
-  const written = formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 3, fresh: true, decided: 1, picks: 2, blocked: 0, held: 4, stopped: 1, basketReadErrors: 0 })
+  const written = formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 3, fresh: true, decided: 1, picks: 2, blocked: 0, held: 4, stopped: 1, chainAhead: 0, basketReadErrors: 0 })
   assert.equal(shape(example), shape(written))
   // [goal 158b §2] CHANGED EXPECTATION: SIX BASKET FIELDS (`held`, `basket_read_errors` ADDED), AND § 11 SHOWS THE LINE OF A
   // FAILED READ (`baskets=N?`) AS formatScanLine WRITES IT
   // [goal 162 C] CHANGED EXPECTATION: SEVEN, `stopped` ADDED
-  for (const field of ["baskets", "decided", "picks", "blocked", "held", "stopped", "basket_read_errors"]) assert.ok(section11().includes(`| \`${field}\` |`), `§ 11 has no row for ${field}`)
+  // [goal 167 A.6] CHANGED EXPECTATION: EIGHT, `chain_ahead` ADDED
+  for (const field of ["baskets", "decided", "picks", "blocked", "held", "stopped", "chain_ahead", "basket_read_errors"]) assert.ok(section11().includes(`| \`${field}\` |`), `§ 11 has no row for ${field}`)
   const failing = section11().split("\n").filter((line) => line.startsWith("scan trusted="))[1]
   assert.ok(failing, "no example of a failed basket read in § 11")
   assert.equal(shape(failing), shape(formatScanLine({ ...emptyScanStats(UNTRUSTED_POOL_MAX), trusted: 7, trustedAsked: 7 }, { baskets: 12, fresh: false, held: 36, basketReadErrors: 1 })))
@@ -62,6 +63,10 @@ test("every basket alert kind the keeper sends has a row in § 11, and the new-b
   // [goal 162 C, D] CHANGED EXPECTATION: TWO MORE KINDS, `basket-leg-stopped` AND `basket-step-slow`
   assert.deepEqual(kinds, ["basket-blocked", "basket-leg-stopped", "basket-leg-without-pick", "basket-read-failing", "basket-step-slow"])
   for (const kind of kinds) assert.ok(section11().includes(`| \`${kind}\` |`), `§ 11 has no row for the alert ${kind}`)
+  // [goal 167 A] the two alerts of a leg's send path are sent through one function (legChainAlert), by name: each has its row
+  const legKinds = [...new Set([...EXECUTOR.matchAll(/legChainAlert\(dbOrder, "(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
+  assert.deepEqual(legKinds, ["basket-leg-chain-behind", "basket-leg-fill-unrecorded"])
+  for (const kind of legKinds) assert.ok(section11().includes(`| \`${kind}\` |`), `§ 11 has no row for the alert ${kind}`)
   assert.ok(section11().includes(`refused in ${BLOCKED_TICKS_TO_ALERT} ticks in a row`))
   const alertSrc = readFileSync(new URL("./alert.js", import.meta.url), "utf-8")
   assert.ok(alertSrc.includes("New Split DCA basket") && section11().includes("New Split DCA basket"))
@@ -74,7 +79,8 @@ test("every stats.baskets field of /health is named in § 11", () => {
   // [goal 158b §3] CHANGED EXPECTATION: `capableAt` ADDED (the stamp of what this process last stored)
   // [goal 158c §2] CHANGED EXPECTATION: `basketDeadline` ADDED (1: the basket step reached its deadline this cycle)
   // [goal 162 C] CHANGED EXPECTATION: `stopped` ADDED (the legs of the line's `stopped=N`)
-  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "stopped", "basketReadErrors", "failingCycles", "basketDeadline", "blockedTotal", "lastBlocked", "at"])
+  // [goal 167 A.6] CHANGED EXPECTATION: `chainAhead` ADDED (the legs of the line's `chain_ahead=N`)
+  assert.deepEqual(fields, ["tables", "capable", "capableAt", "baskets", "fresh", "decided", "picks", "blocked", "held", "stopped", "chainAhead", "basketReadErrors", "failingCycles", "basketDeadline", "blockedTotal", "lastBlocked", "at"])
   for (const field of fields) assert.ok(section11().includes(`\`${field}\``), `§ 11 does not name the /health field ${field}`)
   // lastBlocked's entries and its size
   const report = WIRING.slice(WIRING.indexOf("blockedReport() {"), WIRING.indexOf("return { total: blocked.size, list }"))

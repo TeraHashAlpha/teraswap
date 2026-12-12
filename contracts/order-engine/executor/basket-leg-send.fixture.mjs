@@ -14,7 +14,7 @@
 import { createWalletClient, custom, keccak256, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 
-import { FAKE_API_URL, loadExecutor } from "./executor-cycle.fixture.mjs"
+import { FAKE_API_URL, V3_EXECUTOR, loadExecutor } from "./executor-cycle.fixture.mjs"
 import { BASKET_EXPORTS, basketWorld, cycleOnFakeTimers, loadedAt } from "./basket-cycle.fixture.mjs"
 import { makeBasket } from "./basket.fixture.mjs"
 
@@ -153,3 +153,15 @@ export async function simulationRevert(abi, signature) {
   }
   throw new Error("writeContract did not throw")
 }
+
+/**
+ * A fill of `row` made by someone other than this keeper (another process, an operator): the same transaction on the
+ * same executor, mined at the world's clock. The database knows nothing of it. Returns its hash.
+ */
+export async function fillElsewhere(world, row) {
+  world.chain.gate.world = world
+  return world.chain.walletClient.writeContract({ address: V3_EXECUTOR, functionName: "executeOrder", args: [buildStruct(row.order_data), row.signature, "0x"] })
+}
+
+/** The ops alerts of one kind sent to Telegram. */
+export const opsAlertsOf = (world, kind) => world.telegram.filter((t) => t.includes(`Ops issue: ${kind}`))

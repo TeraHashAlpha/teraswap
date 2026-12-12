@@ -73,3 +73,63 @@ The three id-only writers that record a fill (6, 7, 8) are the ones that can tak
 (the row went there while the transaction was in flight, or while the order was held for reconcile). C changes them.
 4 and 5 write after the keeper's own lock (`executing`), and nothing else moves a locked row (the cancel takes only `active`);
 they are reported, not changed (Do NOT: any other failure cause).
+
+## §2 Commit 2 (A): line numbers at commit 2
+
+### §2.1 Where
+| Rule | file:line |
+|---|---|
+| 1 the read, 5 s limit | `executor.js:1312` `legChainGate` (`withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS)`), called through `legSendRefusal` `:1404` from the order loop `:3451`, the line before `writeContract` |
+| 2-4 the verdict | `leg-chain-count.js:34` `legChainVerdict` (`>` ahead, `<` behind, equal send, anything else unread) |
+| 3 missing fills found, recorded once each | `leg-chain-count.js:47` `missingFills`, `:73` `createFillSearch`; `executor.js:1456` `recordChainAhead` → `reconcile.js:119-122` (the fill's own number) |
+| 3 a lost receipt on a leg's last chunk | `executor.js:1360` `catchUpLegFills`, `:2858` |
+| 3 a leg's execution row before its patch | `executor.js:1421` `legRowFirst`, `:3510`, `:3539` |
+| 4 one alert per order and process | `executor.js:1438` `legChainAlert`; `alert.js:393` never held back |
+| 5 not on the ladder | `executor.js:1432` `legNotSent` (unlock + in-memory infra streak, as an ADR-026 infra miss) |
+| 6 `chain_ahead=N` | `scan-housekeeping.js:98-104`; `/health` `stats.baskets.chainAhead` `executor.js:1126` |
+
+### §2.2 Tests (`basket-leg-chain-count.test.mjs` unless named), on this commit and on origin/main 8ebeac6e
+| Test | Here | main |
+|---|---|---|
+| A1 receipt lost, restart before the next cycle | pass | FAIL `2 !== 1` (the pick sent twice) |
+| A2 restart inside the half tick; two restarts | pass | FAIL `2 !== 1` |
+| A3 chain ahead by 2 | pass | FAIL `3 !== 2` (sent anyway) |
+| A3b one recorded, one more elsewhere | pass | FAIL (fill #2 never recorded) |
+| A4 read fails 3 cycles ("error", "no answer") | pass | FAIL `1 !== 0` (sent on no read) |
+| A5 chain behind | pass | FAIL `2 !== 1` |
+| A6 last chunk, receipt lost, restart | pass | FAIL `0 !== 2` (never read, never recorded) |
+| A7 execution row fails, restart | pass | FAIL (patched `active` before the row) |
+| RPC budget | pass | FAIL (no read before the send) |
+| Property `basket-leg-send.property.test.mjs`, 300 seeds | 0 violations | 73 violations in 41 seeds: P1 14, P2 0, P3 59 |
+| Differential `leg-send-ordinary-differential.test.mjs` (8 seeds × 40 ordinary orders, 12 cycles, tables absent and present) | identical | (the reference) |
+
+Property faults over the 300 seeds (this commit): 13 500 cycles, 1 556 lost receipts, 457 failed miss writes, 1 057 failed fill
+patches, 1 032 failed execution rows, 1 238 restarts, 1 800 sends. Differential: every database request, RPC call, transaction,
+row, execution row, alert (wall-clock stamp aside) and log line equal; with the tables present the scan line differs only by
+` chain_ahead=0`. Main's keeper there is `fixtures/main-8ebeac6e/*.js.txt` (main's text of every module this branch changes;
+`main-copy.test.mjs` checks the list).
+
+### §2.3 RPC per cycle (fake chain, the keeper's own calls)
+| Cycle | main | here |
+|---|---|---|
+| a leg's send | 20 | 21 (`readContract:dcaExecutions` before `writeContract:send`) |
+| idle (no active order) | 3 | 3 |
+| first cycle after a lost receipt on a leg's last chunk | 0 reads of the count | 2 (the catch-up's, the reconcile's), none after |
+| ordinary orders, 8 seeds × 40 | n | identical, call for call |
+
+### §2.4 Mutants (`adr028-mutants.mjs E1..E10`)
+| id | fault planted | file | tests run | result |
+|---|---|---|---|---|
+| E1 | 167 A the chain count read removed (a leg is sent on the database's count) | executor.js | basket-leg-chain-count.test.mjs | KILLED (5 failing) |
+| E2 | 167 A `>=` for `>` in rule 3 (an equal count read as the chain ahead) | leg-chain-count.js | basket-leg-chain-count.test.mjs | KILLED (8 failing) |
+| E3 | 167 A sent on a failed read | executor.js | basket-leg-chain-count.test.mjs | KILLED (1 failing) |
+| E4 | 167 A a missing fill recorded twice (the fills already recorded counted among the missing) | leg-chain-count.js | basket-leg-chain-count.test.mjs | KILLED (1 failing) |
+| E5 | 167 A the failed read counted on the 8-miss ladder | executor.js | basket-leg-chain-count.test.mjs | KILLED (1 failing) |
+| E6 | 167 A the missing fills numbered with the chain's count | reconcile.js | basket-leg-chain-count.test.mjs | KILLED (1 failing) |
+| E7 | 167 A the lost-receipt catch-up removed | executor.js | basket-leg-chain-count, basket-leg-send.property | KILLED (2 failing) |
+| E8 | 167 A a leg's fill: the order patch before the execution row | executor.js | basket-leg-chain-count, basket-leg-send.property | KILLED (2 failing) |
+| E9 | 167 A the chain behind alerted at every attempt | executor.js | basket-leg-chain-count.test.mjs | KILLED (1 failing) |
+| E10 | 167 A the gate applied to ordinary orders too | executor.js | leg-send-ordinary-differential.test.mjs | KILLED (2 failing) |
+
+Control: the 3 test files pass on the unmutated copy (12 pass). Keeper suite at this commit by hand: 3263 tests, 3261 pass, 0
+fail, 2 skipped (`BASKET_DOUBLES_DSN`, `BASE_FORK_RPC_URL` unset).
