@@ -539,6 +539,18 @@ const MUTANTS = [
   { id: "I9", what: "168 commit 4 the picked leg's count read, the chain ahead not recorded", file: "executor.js",
     edits: [["  if (legChainVerdict({ chainCount, pickCount: row.dca_executed }) !== \"ahead\") {\n    legPickRead.set(row.id, key)\n", "  if (true) {\n    legPickRead.set(row.id, key)\n"]],
     tests: ["basket-leg-pick-count.test.mjs"] },
+  { id: "I10", what: "168 commit 5 (A122 S-5) the mark of an earlier process never consulted: once per process again", file: "executor.js",
+    edits: [["    if (createBootAlertGate({ chainId: CHAIN_ID, cooldownMs: Infinity, now: () => Date.now(), file }).check().send) return false\n", "    if (true) return false\n"]],
+    tests: ["basket-leg-alert-restart.test.mjs", "basket-stopped-leg.test.mjs"] },
+  { id: "I11", what: "168 commit 5 the mark expires after the boot alert's hour (cooldown 1 h, not none)", file: "executor.js",
+    edits: [["createBootAlertGate({ chainId: CHAIN_ID, cooldownMs: Infinity, now: () => Date.now(), file })", "createBootAlertGate({ chainId: CHAIN_ID, now: () => Date.now(), file })"]],
+    tests: ["basket-leg-alert-restart.test.mjs"] },
+  { id: "I12", what: "168 commit 5 one mark per alert kind, not per basket or order (the id left out of the file's name)", file: "executor.js",
+    edits: [["update(`${CHAIN_ID}:${kind}:${id}`)", "update(`${CHAIN_ID}:${kind}`)"]],
+    tests: ["basket-leg-alert-restart.test.mjs"] },
+  { id: "I13", what: "168 commit 5 basket-leg-stopped left out: once per process again", file: "executor.js",
+    edits: [["        if (legAlertSentBefore(\"basket-leg-stopped\", e.basketId)) continue\n", ""]],
+    tests: ["basket-leg-alert-restart.test.mjs", "basket-stopped-leg.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {

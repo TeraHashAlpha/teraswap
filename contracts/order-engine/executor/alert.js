@@ -390,6 +390,9 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
  * [goal 167 A] `basket-leg-chain-behind` (the executor counts fewer fills of a leg than the database) and
  * `basket-leg-fill-unrecorded` (it counts more and the missing fills were not found in the logs): once per order and process.
  * [goal 167 B] `basket-leg-unfunded` (a leg's owner short of balance or allowance before its send): once per basket and process.
+ * [goal 168 S-5] These four leg kinds (`basket-leg-stopped`, `-chain-behind`, `-fill-unrecorded`, `-unfunded`) are also
+ * not sent again by a later process on the same machine (a pm2 restart loop): executor.js legAlertSentBefore keeps a mark
+ * per kind and basket or order under ~/.teraswap-keeper. Never held back here: what is not sent is not sent at all.
  */
 export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded"])
 

@@ -11,7 +11,7 @@ in `fix-split-dca-leg-followups.evidence.md` beside this file.
 - [x] 2. R2-1: the shortfall rule answers null whenever the revert data's selector is SwapFailed.
 - [x] 3. S-2: the search for a leg's missing fills ends with the database equal to the chain (window start; fills after a held one).
 - [x] 4. A leg whose remainder was filled elsewhere is reconciled: the count is read for a picked leg even when canExecute says no.
-- [ ] 5. S-5: one alert per basket or order across a restart loop, only if a cooldown that survives a restart exists.
+- [x] 5. S-5: one alert per basket or order across a restart loop, only if a cooldown that survives a restart exists.
 - [ ] 6. R2-2 and docs (runbook § 11, SPEC-BASKET-DCA §4).
 - [ ] Tests failing on origin/main first, one mutant per change killed by a named test, the property (300+ seeds) and the
       differentials (300+ each, ordinary orders and baskets with no fault).
@@ -93,3 +93,32 @@ to print the text, for the raw-UTF-8 shape. Commit 2 closes it whatever the node
   search, and a receipt, a one-block range and a count read per fill recorded.
 - Edge case: a leg the chain counts BEHIND the database while not ready is not alerted here (the gate alerts it before any
   send); the read is silent when the counts agree.
+
+## Commit 5: S-5, the leg alerts across a restart loop
+- What exists: a cooldown that survives a restart, `rpc-auth.js:412-447` `createBootAlertGate` (the boot auth alert's: an
+  owned state file under `~/.teraswap-keeper`, 0700 / 0600, never via a link; missing, corrupt or future means "send").
+  Used as is: `executor.js:1493` `legAlertSentBefore(kind, id)`, one file per chain, kind and basket or order
+  (`leg-alert-<chain>-<sha256 of chain:kind:id, 32 hex>.json`), asked once per alert and process, right after the
+  in-process set says "first". Call sites: `basket-leg-unfunded` `:1529`, `basket-leg-chain-behind` and
+  `basket-leg-fill-unrecorded` (the chain-ahead alert: no separate kind exists) `:1549`, `basket-leg-stopped` `:2286`.
+- Decision: no expiry (`cooldownMs: Infinity`), not the boot alert's hour: the goal says one per basket or order across a
+  restart loop, and the in-process sets are already once per process for the keeper's whole life (weeks). With an hour, a
+  loop longer than an hour says it once an hour (mutant I11). The gate takes the keeper's own clock (`now: () => Date.now()`
+  in executor.js), so a test's clock is the one it reads.
+- Tests: `basket-leg-alert-restart.test.mjs`, 5 tests: a restart loop of 20 for each kind (one alert; 42, 21, 21, 21 on
+  08c697db), and a mark that cannot be read means "send". All 5 fail on 08c697db.
+- CHANGED EXPECTATION: `basket-stopped-leg.test.mjs:118-151`, A NEW PROCESS ON THE SAME MACHINE NO LONGER SAYS IT ONCE MORE
+  (WAS 2 ALERTS AFTER THE RESTART, NOW 1); a positive control added (the mark removed: said again, with the legs it sees now).
+  It fails on 08c697db.
+- Mutants I10 (mark never consulted), I11 (an hour's expiry), I12 (one mark per kind, not per id), I13 (stopped left out)
+  KILLED.
+- Fixture: each test world has its own `$HOME` (`executor-cycle.fixture.mjs:788`, made at its first cycle, kept by a
+  restart, removed at exit); the real `~/.teraswap-keeper` was checked absent after the whole keeper suite ran.
+- Edge case: commit 5 changes `alert.js` (its comment on these four kinds only), so `fixtures/main-08c697db/alert.js.txt`
+  holds 08c697db's text (`git show`, sha256 equal: `4cc74d59…de1de3`, 21 081 bytes); `main-copy.test.mjs` `[168]` caught it.
+- Concern: the mark is written when the gate is asked, before the send (the boot gate's own order). A Telegram send that
+  fails is lost on this machine for good, where before a restart would say it again. The send is best-effort in both
+  versions.
+- Concern: one small file per kind and basket or order, never pruned. To hear an alert again, the operator removes the
+  `leg-alert-*` files (the name is a hash, so all of them). Two keepers of one chain on one machine share the marks, as
+  they share the boot gate's file.

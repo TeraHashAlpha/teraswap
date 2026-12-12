@@ -782,12 +782,18 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     other.push(`${init.method || "GET"} ${url.origin}${url.pathname}`)
     return json(501, { message: "fixture: host not modelled" })
   }
+  // [goal 168 S-5] The machine's home: the keeper keeps state files under $HOME/.teraswap-keeper (rpc-auth.js
+  // keeperStateDir; a leg alert's "sent by an earlier process" mark is one). Each world has a home of its own, made the
+  // first time a cycle runs in it; a restart (`from`) is the same machine: the same home. Never the real one.
+  const machine = from ? from.machine : { home: null }
+  let realHome
   const world = {
     db,
     chain,
     api,
     telegram,
     other,
+    machine,
     logs: loaded.logs,
     clock: loaded.clock,
     mod: loaded.mod,
@@ -797,10 +803,14 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     install() {
       globalThis.fetch = fakeFetch
       process.memoryUsage.rss = () => world.rss
+      if (machine.home === null) machine.home = scratchDir("keeper-world-home-")
+      realHome = process.env.HOME
+      process.env.HOME = machine.home
     },
     uninstall() {
       globalThis.fetch = realFetch
       process.memoryUsage.rss = realRss
+      process.env.HOME = realHome
     },
     /** [goal 158] Run `fn(mod)` inside this world (its fetch installed), e.g. an exported boot step. */
     async run(fn) {

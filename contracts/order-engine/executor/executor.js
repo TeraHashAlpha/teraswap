@@ -102,6 +102,8 @@ import {
   hashStruct,
 } from "viem"
 import { createServer } from "http"
+import { createHash } from "crypto" // [goal 168 S-5] the name of a leg alert's state file
+import { join } from "path" // [goal 168 S-5]
 import { createExecutorAccount } from "./kms-signer.js"  // [C-02/B-01] HSM/KMS support
 import { startEventWatcher } from "./event-watcher.js"
 // [PERF-KEEPER-IDLE-BACKOFF] Orders-driven idle backoff for RPC work (pure, unit-tested in
@@ -177,7 +179,7 @@ import { redactError, redactUrl } from "./redact.js"
 // boot says `rpc: AUTH REJECTED …` and alerts (rate-limited across pm2 restarts); at runtime 3
 // consecutive auth errors ⇒ ONE high-urgency alert + `paused: rpc-auth` on /health, /metrics and
 // keeper_runtime_config. Reporting only — no gate, no change to what a cycle executes.
-import { classifyRpcError, createRpcAuthMonitor, createBootAlertGate, RPC_AUTH, PAUSED_RPC_AUTH } from "./rpc-auth.js"
+import { classifyRpcError, createRpcAuthMonitor, createBootAlertGate, keeperStateDir, RPC_AUTH, PAUSED_RPC_AUTH } from "./rpc-auth.js"
 // [chore/dca-resilience] Transient-vs-permanent failure classification + retry
 // decision + reason-bearing orders patches (pure, unit-tested in
 // retry-policy.test.mjs). Replaces the old blunt MAX_RETRIES=3 → 'failed' (no
@@ -1479,6 +1481,28 @@ async function legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBe
 const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket-leg-unfunded` in this process
 
 /**
+ * [goal 168 S-5, A122] Was this Split DCA leg alert (`kind`, for the basket or order `id`) already sent by an EARLIER
+ * keeper process on this machine? The in-process sets say once per process; a pm2 restart loop (20 restarts: 20 alerts)
+ * is caught here with the keeper's own cooldown that survives a restart: rpc-auth.js createBootAlertGate (the boot auth
+ * alert's), one owned state file per alert and id under ~/.teraswap-keeper (0700 / 0600, never via a link), with NO
+ * expiry, so a restart is as if the process had lived on: once per basket or order, as within a process. The id is
+ * hashed into the file's name (never a path from a row). Asked once per alert and process, right after the in-process
+ * set says "first". A file that cannot be read or written means "not sent": louder, never quieter. Never throws.
+ * @returns {boolean} true: an earlier process sent it (not sent again)
+ */
+function legAlertSentBefore(kind, id) {
+  try {
+    const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
+    const file = join(keeperStateDir(), `leg-alert-${CHAIN_ID}-${digest}.json`)
+    if (createBootAlertGate({ chainId: CHAIN_ID, cooldownMs: Infinity, now: () => Date.now(), file }).check().send) return false
+    log(`  Split DCA ${kind} for ${String(id).slice(0, 8)}... was already sent by an earlier keeper process -- not sent again`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * [goal 167 B] A Split DCA leg's miss, from the order loop's catch, BEFORE the ladder: when its owner was short of
  * balance or allowance at the send's own gas estimate (leg-unfunded.js: the executor's two selectors, or the text rules),
  * no transaction was sent and the miss is the wallet's, not the order's. The row stays `active` with the ADR-026 trail
@@ -1502,9 +1526,11 @@ async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, tx
   const pick = basketCycle ? basketCycle.picks.get(dbOrder.id) : undefined
   if (pick && !legUnfundedAlerted.has(pick.basketId)) {
     legUnfundedAlerted.add(pick.basketId)
-    try {
-      await alertOps({ kind: "basket-leg-unfunded", detail: `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}` }, TIER_WARN_THRESHOLD)
-    } catch { /* alert is best-effort */ }
+    if (!legAlertSentBefore("basket-leg-unfunded", pick.basketId)) {
+      try {
+        await alertOps({ kind: "basket-leg-unfunded", detail: `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}` }, TIER_WARN_THRESHOLD)
+      } catch { /* alert is best-effort */ }
+    }
   }
   return cause
 }
@@ -1520,6 +1546,7 @@ async function legChainAlert(dbOrder, kind, what) {
   const key = `${kind}:${dbOrder.id}`
   if (legChainAlerted.has(key)) return
   legChainAlerted.add(key)
+  if (legAlertSentBefore(kind, dbOrder.id)) return // [goal 168 S-5]
   try {
     await alertOps(
       { kind, detail: `Split DCA basket ${basketCycle?.picks.get(dbOrder.id)?.basketId ?? "(unknown)"} on chain ${CHAIN_ID}, leg order ${dbOrder.id}: ${what} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11.` },
@@ -2255,6 +2282,8 @@ async function basketAlerts(events, obsCtx) {
       } else if (e.kind === "basket-step-slow") {
         await alertOps({ kind: "basket-step-slow", detail: `The Split DCA basket step on chain ${CHAIN_ID} has hit its ${BASKET_STEP_DEADLINE_MS / 1000} s deadline for ${Math.floor(e.forMs / 60_000)} minute(s) with no due basket decided. basket_capable is not refreshed until a due basket is decided (or none is due): it expires by itself. ${runbook}` }, TIER_WARN_THRESHOLD)
       } else if (e.kind === "basket-leg-stopped") {
+        // [goal 168 S-5] once per basket across restarts too (the wiring's set says once per process)
+        if (legAlertSentBefore("basket-leg-stopped", e.basketId)) continue
         // the basket, the leg and its order's status (the coordinator's three words): nothing else of the order
         const which = e.legs.map((l) => `leg ${l.leg} (${l.status})`).join(", ")
         await alertOps({ kind: "basket-leg-stopped", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on. ${runbook}` }, TIER_WARN_THRESHOLD)

@@ -10,6 +10,8 @@
 
 import { test, describe, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
+import { readdirSync, rmSync, statSync } from "node:fs"
+import { join } from "node:path"
 
 import { FAKE_API_URL, loadExecutor } from "./executor-cycle.fixture.mjs"
 import { BASE, makeBasket } from "./basket.fixture.mjs"
@@ -113,7 +115,10 @@ describe("[162 C] a whole basket with a stopped leg, through the shipped cycle",
 })
 
 describe("[162 C] what the operator sees", () => {
-  test("one basket-leg-stopped alert per basket in this process, whatever the legs do next; a new process says it once more; the text is the basket, the legs and their status, nothing else", async () => {
+  // [goal 168 S-5] CHANGED EXPECTATION: A NEW PROCESS ON THE SAME MACHINE NO LONGER SAYS IT ONCE MORE (WAS: 2 ALERTS AFTER
+  // THE RESTART, NOW 1): the mark of the first alert survives the restart (executor.js legAlertSentBefore). Removing the
+  // mark (the operator's way to hear it again) brings the alert back.
+  test("one basket-leg-stopped alert per basket in this process, whatever the legs do next; A NEW PROCESS ON THE SAME MACHINE DOES NOT SAY IT AGAIN; the text is the basket, the legs and their status, nothing else", async () => {
     const { world, made, t0 } = await worldOf()
     const rowOf = (i) => world.db.row(made[0].legs[i].id)
     rowOf(1).status = "cancelled"
@@ -139,12 +144,25 @@ describe("[162 C] what the operator sees", () => {
     await cycleAt(world, t0, 2, 100)
     assert.match(world.lastLine("scan "), / stopped=2 /)
     assert.equal(opsAlerts(world, "basket-leg-stopped").length, 1)
-    // a new process on the same database says it once
+    // a new process on the same database AND THE SAME MACHINE: NOT SAID AGAIN [goal 168 S-5]
     const loaded = await loadExecutor({ exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: world.clock.now })
     const next = await basketWorld({ loaded, from: world })
     for (const offset of [200, 300]) await cycleAt(next, t0, 2, offset)
-    assert.equal(opsAlerts(next, "basket-leg-stopped").length, 2)
-    assert.ok(opsAlerts(next, "basket-leg-stopped")[1].includes("has 2 stopped legs: leg 1 (failed), leg 2 (cancelled)."))
+    assert.equal(opsAlerts(next, "basket-leg-stopped").length, 1) // CHANGED EXPECTATION: WAS 2
+    assert.ok(next.logs.some((l) => /basket-leg-stopped for .* was already sent by an earlier keeper process -- not sent again/.test(l)))
+    // the mark: one owned file in the machine's keeper state directory (0700), 0600
+    const dir = join(next.machine.home, ".teraswap-keeper")
+    const marks = readdirSync(dir).filter((f) => /^leg-alert-8453-[0-9a-f]{32}\.json$/.test(f))
+    assert.equal(marks.length, 1, `marks: ${readdirSync(dir).join(", ")}`)
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    assert.equal(statSync(join(dir, marks[0])).mode & 0o777, 0o600)
+    // positive control: the mark removed, a new process says it once more, with what it sees now
+    rmSync(join(dir, marks[0]))
+    const loaded3 = await loadExecutor({ exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: next.clock.now })
+    const third = await basketWorld({ loaded: loaded3, from: next })
+    for (const offset of [400, 500]) await cycleAt(third, t0, 2, offset)
+    assert.equal(opsAlerts(third, "basket-leg-stopped").length, 2)
+    assert.ok(opsAlerts(third, "basket-leg-stopped")[1].includes("has 2 stopped legs: leg 1 (failed), leg 2 (cancelled)."))
   })
 
   test("two baskets found with a stopped leg in the same cycle: two alerts (the ops cooldown never holds this kind back); `stopped` counts legs, in the line and in /health", async () => {

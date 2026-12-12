@@ -113,6 +113,23 @@ Mutants: `node contracts/order-engine/executor/adr028-mutants.mjs <ids>` (a scra
 | I8 | read every cycle | KILLED, 2 failing |
 | I9 | read, the chain ahead not recorded | KILLED, 1 failing |
 
+### Commit 5 (S-5)
+| Test | 08c697db | branch |
+|---|---|---|
+| restart loop of 20, `basket-leg-unfunded`, 2 baskets | FAIL, 42 alerts | pass, 2 |
+| restart loop of 20, `basket-leg-stopped` | FAIL, 21 | pass, 1 |
+| restart loop of 20, `basket-leg-chain-behind` (loop > 1 h) | FAIL, 21 | pass, 1 |
+| restart loop of 20, `basket-leg-fill-unrecorded` | FAIL, 21 | pass, 1 |
+| a mark that cannot be read: said again | FAIL (no mark exists) | pass |
+| basket-stopped-leg.test.mjs, CHANGED EXPECTATION | FAIL, 2 after the restart | pass, 1; mark removed: 2 |
+
+| Mutant | Planted | Result |
+|---|---|---|
+| I10 | the mark of an earlier process never consulted | KILLED, 6 failing |
+| I11 | the mark expires after an hour (the boot alert's cooldown) | KILLED, 2 failing |
+| I12 | one mark per kind, not per basket or order | KILLED, 1 failing |
+| I13 | `basket-leg-stopped` left out | KILLED, 3 failing |
+
 ## §3 Property and differentials
 
 ### S-2 property at commit 3 (300 seeds, each fill elsewhere leaves the keeper a chunk)
