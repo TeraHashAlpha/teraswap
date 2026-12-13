@@ -201,3 +201,23 @@ to print the text, for the raw-UTF-8 shape. Commit 2 closes it whatever the node
    - Telegram delivery;
    - any chain but Base in the fixtures;
    - the ordinary DCA boot gap (pre-existing, out of scope, commit 3's concern).
+
+---
+
+# Round 2 (goal 168b, after audit A123: blocked 0C/1H)
+
+Spec: `goals/168b-leg-followups-round2.txt` and `audits/A123-leg-followups-round1-findings.md` (S-1 to S-6) of the
+architect pack. Branch at 8dc89e4e (b365caa8 plus the owner's merge of main 27a9f607, PR #774, no keeper code). Pulled
+`--ff-only`; Node 22 first on PATH (`/opt/homebrew/opt/node@22/bin`, v22.23.5); `npm ci` at the root and in the executor
+folder, both exit 0. One session: no other process in the worktree before starting (checked with `ps` and `lsof`).
+
+## Checklist (round 2)
+- [ ] 1. S-1 (H): an unfinished or failed boot search goes on every cycle until it records every fill or gives up; bound
+      stated; give up = one alert and the latest fill to the ordinary reconcile; the Auditor's four cases; property 300+.
+- [ ] 2. S-2: a leg alert's mark only after Telegram answered OK; retried by the same process at most once every 10 min;
+      every failed send logs one line with kind and basket or order id; 429, 502, network error, unconfigured, restarts.
+- [ ] 3. S-3: the not-ready leg's search backs off on errors exactly as the boot search does.
+- [ ] 4. S-6: tests for the surviving mutants that have a realistic input.
+- [ ] 5. S-4, S-5: docs (recovery command from the executor folder with EXECUTOR_ENV_FILE; runbook :628, :630, SPEC §4 :103).
+- [ ] Differentials (300+ ordinary orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
+- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; push; Round 2 evidence.

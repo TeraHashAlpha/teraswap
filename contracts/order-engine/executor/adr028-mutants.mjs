@@ -36,6 +36,8 @@
 // says why MA2, MA3 and MB3 have none, so no test plants them here.
 //
 // [goal 168] I1 and on: the follow-ups of A122 and A122b, at least one per commit (the commit is in each `what`).
+//
+// [goal 168b] K1 and on: round 2 of goal 168 after audit A123, at least one per commit.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -551,6 +553,22 @@ const MUTANTS = [
   { id: "I13", what: "168 commit 5 basket-leg-stopped left out: once per process again", file: "executor.js",
     edits: [["        if (legAlertSentBefore(\"basket-leg-stopped\", e.basketId)) continue\n", ""]],
     tests: ["basket-leg-alert-restart.test.mjs", "basket-stopped-leg.test.mjs"] },
+  // ── [goal 168b] round 2 of goal 168 (audit A123): K1 and on, at least one per commit (the commit is in each `what`) ──
+  { id: "K1", what: "168b commit 1 (A123 S-1) the boot search runs once, at boot: not continued every cycle", file: "executor.js",
+    edits: [["  if (legBootSearches.size > 0) await continueLegBootSearches(publicClient)\n", "  if (false) await continueLegBootSearches(publicClient)\n  if (legBootSearches.size > 0 && !scanState.boot.done()) await continueLegBootSearches(publicClient)\n"]],
+    tests: ["basket-leg-boot-search.test.mjs"] },
+  { id: "K2", what: "168b commit 1 the row of a boot search not held: unlocked to active while the search goes on", file: "executor.js",
+    edits: [["...bootHeld, ...legBootSearches.keys()])]", "...bootHeld])]"]],
+    tests: ["basket-leg-boot-search.test.mjs"] },
+  { id: "K3", what: "168b commit 1 giving up hands nothing to the ordinary reconcile (the latest fill never recorded)", file: "executor.js",
+    edits: [["  scanState.reconcile.add({ orderId: id, txHash: s.fill.txHash,", "  if (false) scanState.reconcile.add({ orderId: id, txHash: s.fill.txHash,"]],
+    tests: ["basket-leg-boot-search.test.mjs"] },
+  { id: "K4", what: "168b commit 1 no back-off between a boot search's failed steps (10 failures in 10 cycles)", file: "executor.js",
+    edits: [["    if (legSearchWaits(id, nowMs)) continue\n", "    if (false) continue\n"]],
+    tests: ["basket-leg-boot-search.test.mjs"] },
+  { id: "K5", what: "168b commit 1 a failed step gives up at once (the bound 1, not 10)", file: "executor.js",
+    edits: [["const LEG_BOOT_SEARCH_MAX_ERRORS = 10\n", "const LEG_BOOT_SEARCH_MAX_ERRORS = 1\n"]],
+    tests: ["basket-leg-boot-search.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
