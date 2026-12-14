@@ -265,3 +265,57 @@ Verify runs (`scripts/agent-verify.sh --codeql --keeper`, load gate awk `$2+0 < 
    RESULT PASS.
 SHAs: last code commit 47b743bc; base origin/main 27a9f607.
 Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
+
+---
+
+# Round 3 (goal 168c, after re-check A123b: blocked 0C/2H)
+
+Spec: `goals/168c-details.md` (BINDING) and `audits/A123b-pr775-round2-findings.md` of the architect pack. Branch at
+bacd3dd7 (audited head; last code commit 47b743bc), `git pull --ff-only`: already up to date; origin/main 27a9f607, not
+merged. Node 22 first on PATH (`/opt/homebrew/opt/node@22/bin`, v22.23.5); `npm ci` at the root and in the executor folder,
+both exit 0. One session: `ps` and `lsof` on the worktree showed no other process before starting.
+
+## Checklist (round 3)
+- [ ] 0. Before coding: every in-memory value of the two leg searches and of the leg alerts a restart would lose, each
+      stored now or safe to lose and why (below).
+- [ ] 1. R2-1: a leg's row stays `executing` until every found fill is recorded; a held found fill is found again after a
+      restart; never fewer fills than origin/main (H1, H5, H6, H8; property 340+ seeds per tree).
+- [ ] 2. R2-2: the give-up bound by the wall clock from a stored time (restarts every hour).
+- [ ] 3. R2-3: a leg alert whose send failed is pending on disk and sent at boot, then at most once every 10 minutes, the
+      one-shot give-up alert included (429, 502, network, hang, unconfigured, 1 to 20 restarts: delivered once).
+- [ ] 4. R2-4: pending alerts never hold the cycle (a hang: at most one send timeout in total; before and after).
+- [ ] 5. R2-5 and docs: backfill reads RPC_URL from the env file and never defaults to Base; the runbook's recovery steps
+      run as written against a local stub, with BACKFILL_APPLY=1 named; runbook :630, :693, SPEC §4 :103.
+- [ ] Each change: a test failing on bacd3dd7 first and a mutant killed by a named test; differentials (300+ ordinary
+      orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
+- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
+
+## Further reads (beyond the goal's list)
+- `contracts/order-engine/executor/reconcile.js` (the order patch's status: `active` for any fill below the total, so the
+  FIRST found fill released the row: the root of R2-1) and `boot-reconcile.js` (its window: from the row's `updated_at`
+  less 600 s, so a held fill older than the row's last patch is not in it).
+- `executor.js` `patchFillRow` (part C, unchanged: status moves only from `active`/`executing`), `lockOrder`,
+  `unlockStaleOrders`, the cycle's order (`executeCycle`: retry, boot reconcile, reconcile list, boot searches, unlock).
+- `rpc-auth.js` `keeperStateDir`, `readOwnedState`, `writeOwnedState` (the marks' owned-file rules, reused).
+- The Auditor's probes of A123b (another session's scratchpad, copied to mine, run read-only on scratch trees):
+  `s1cases.mjs` (H1-H8, L1), `s1prop.mjs` + `propcmp.py` (the property), `s2probe.mjs` (parts B and C). On bacd3dd7 they
+  reproduce: H1, H5, H6, H8 end `dca_executed=2` against main's 3; part B delivers 0 give-up alerts with 1 or 3 restarts.
+
+## The in-memory list (before coding; executor.js lines at bacd3dd7)
+
+Boot search (legBootFill :2520 → continueLegBootSearches :1705 → giveUpLegBootSearch :1726), the not-ready search
+(legPickCount :1423, catchUpLegFills :1370, both through recordChainAhead :1613 with `backoff`), and the found fills they
+record (recordFoundFills :1746, the reconcile list's held entry with `rest` :1764, reconcilePending :1245).
+
+| # | value | lost at a restart | verdict |
+|---|---|---|---|
+| M1 | `legBootSearches` :1692 `{row, target, execAddress, chainCount, fill}`: which legs are searched | the search | NOT STORED on R2-1's path: its row is `executing` only until the FIRST found fill lands (reconcile.js writes `active`). Commit 1: the row stays `executing` until the last found fill is recorded, and every leg row left `executing` has its count read at boot (also when the boot reconcile's window holds no fill), so the next process rebuilds the entry from the row and the chain |
+| M2 | the reconcile list's held found fill + `rest` :1764 | the held fill and the fills after it | NOT STORED (R2-1, A123b H1/H6/H8). Commit 1: the row stays `executing` while one is held (and a not-ready leg's row is locked before its found fills are recorded), so a restart's boot search finds them again from the row's last recorded fill |
+| M3 | `legSearchErrors` :1673 `{errors, lastErrorAt}` | the give-up count and the back-off spacing | the give-up count: NOT STORED (R2-2: hourly restarts held a row 30 h). Commit 2: the start of the run of failed reads is a file in the keeper's state folder; the give-up is by the wall clock from it. The back-off spacing: safe to lose (a new process reads once at boot, then backs off again; it bounds RPC load, decides nothing) |
+| M4 | `legFillSearch` (leg-chain-count.js :80) `{key, cursor, toBlock, logs}` | the search's progress | safe to lose: re-derived from the row (the range starts at the block of the row's last recorded fill); a restart re-reads the range; a search that keeps failing is bounded by M3's stored clock |
+| M5 | `s.fill` of M1: the latest fill the boot reconcile found (the give-up records it) | it | safe to lose: the next boot reconcile finds it again; when its window holds none (commit 1's count read), the give-up records nothing, as origin/main records nothing for that released row |
+| M6 | `bootLegRows` :2508 | the leg rows read `executing` | safe: read again at every boot |
+| M7 | `legPickRead` :1413, `legCatchUpDone` :1311: "read once per pick / per lost receipt and process" | the read-done marks | safe to lose: a new process reads the count once more (one read per restart) |
+| M8 | `legAlertRetry` :1500 `{kind, id, detail, lastTryMs}`: leg alerts not delivered | the alert itself | NOT STORED (R2-3: the one-shot give-up alert, lost for good after a restart). Commit 3: pending in the keeper's state folder, written before the first send, removed only once Telegram answered OK; sent at boot, then at most once every 10 minutes |
+| M9 | `legChainAlerted` :1310, `legUnfundedAlerted` :1486: once per process | the "raised" marks | safe to lose: the mark (delivered) and the pending file (not delivered) on disk decide across restarts |
+| M10 | `orderInfraMisses` :400 for a leg not sent (legNotSent) | the infra streak | safe: spacing only, the ADR-026 design (in memory on origin/main too); decides nothing on the ladder |
