@@ -53,10 +53,23 @@ function scoreLines(score) {
 }
 
 /**
- * Send a Telegram alert message. Never throws.
- * @param {string} message — Alert body (HTML allowed)
+ * [goal 168b S-2, A123] One line for a Telegram send that did not deliver: the alert's kind and its basket or order id
+ * ("none" when the alert has neither), and why (an HTTP status, the redacted error, or "not configured").
  */
-export async function sendTelegramAlert(message) {
+function sendFailedLine(level, { kind, id }, why) {
+  console[level](`[ALERT] Telegram send failed: kind=${kind} id=${id ?? "none"} (${why})`)
+}
+
+/**
+ * Send a Telegram alert message. Never throws.
+ * [goal 168b S-2, A123] Resolves true only when Telegram answered OK (an HTTP 2xx); false when it answered anything
+ * else, the request failed, or Telegram is not configured, each with ONE line naming the alert's `kind` and its basket
+ * or order `id`. Before, the answer was never read: a 429 or a 502 counted as sent.
+ * @param {string} message — Alert body (HTML allowed)
+ * @param {{ kind?: string, id?: string|null }} [what] — the alert's kind and its basket or order id, for that line
+ * @returns {Promise<boolean>}
+ */
+export async function sendTelegramAlert(message, { kind = "unnamed", id = null } = {}) {
   const token = process.env.TELEGRAM_BOT_TOKEN
   const chatId = process.env.TELEGRAM_CHAT_ID
   // [KEEPER-ENV-ORDER] Read at SEND time, like token/chatId above — a module-scope
@@ -68,8 +81,8 @@ export async function sendTelegramAlert(message) {
   const chainId = process.env.CHAIN_ID || "unset"
 
   if (!token || !chatId) {
-    console.warn("[ALERT] Telegram not configured, skipping alert")
-    return
+    sendFailedLine("warn", { kind, id }, "Telegram not configured, alert skipped")
+    return false
   }
 
   const now = new Date().toISOString()
@@ -98,20 +111,29 @@ export async function sendTelegramAlert(message) {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 10_000)
 
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        parse_mode: "HTML",
-      }),
-      signal: controller.signal,
-    })
-
-    clearTimeout(timeout)
+    let res
+    try {
+      res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+        }),
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timeout)
+    }
+    if (!res || !res.ok) {
+      sendFailedLine("error", { kind, id }, `HTTP ${res ? Number(res.status) : "no answer"}`)
+      return false
+    }
+    return true
   } catch (err) {
-    console.error("[ALERT] Telegram send failed:", redactError(err)) // the bot token is in the URL path
+    sendFailedLine("error", { kind, id }, redactError(err)) // the bot token is in the URL path
+    return false
   }
 }
 
@@ -130,7 +152,7 @@ export async function sendTelegramHeartbeat(stats) {
     `Last cycle: ${stats.lastCycleAt || "never"}`,
   ].join(" — ")
 
-  await sendTelegramAlert(msg)
+  await sendTelegramAlert(msg, { kind: "heartbeat" })
 }
 
 // ─── Freeze-observability alert builders ────────────────────────────────────
@@ -162,7 +184,7 @@ export async function alertNewDcaPosition(
     ...scoreLines(score),
   ].join("\n")
 
-  await sendTelegramAlert(body)
+  await sendTelegramAlert(body, { kind: "new-dca-position" })
   return body
 }
 
@@ -170,11 +192,12 @@ export async function alertNewDcaPosition(
  * [goal 158 details D.3] A new Split DCA basket: ONE alert for the basket, not one per leg (its three leg orders are
  * never announced by alertNewDcaPosition). Built from the leg rows: the token sold, the capital (the three legs'
  * amounts), and what each leg buys.
- * @param {{ tokenInSymbol: string, capitalHuman: string, legs: Array<{ symbol: string, parts: number }>, cadence: number, cycles: number }} p
+ * @param {{ tokenInSymbol: string, capitalHuman: string, legs: Array<{ symbol: string, parts: number }>, cadence: number, cycles: number, basketId?: string|null }} p
+ *   basketId: [goal 168b S-2] named in the line a failed send logs (it is not in the alert's text)
  * @param {number} score
  * @returns {Promise<string>} the HTML body that was sent
  */
-export async function alertNewSplitDcaBasket({ tokenInSymbol, capitalHuman, legs, cadence, cycles }, score) {
+export async function alertNewSplitDcaBasket({ tokenInSymbol, capitalHuman, legs, cadence, cycles, basketId = null }, score) {
   const body = [
     `🆕 <b>New Split DCA basket</b>`,
     `Sells: ${esc(capitalHuman)} ${esc(tokenInSymbol)}`,
@@ -184,7 +207,7 @@ export async function alertNewSplitDcaBasket({ tokenInSymbol, capitalHuman, legs
     ...scoreLines(score),
   ].join("\n")
 
-  await sendTelegramAlert(body)
+  await sendTelegramAlert(body, { kind: "new-split-dca-basket", id: basketId })
   return body
 }
 
@@ -272,7 +295,7 @@ export function createLowGasAlerter({ cooldownMs } = {}) {
       lastSentAt = 0
       suppressed = 0
       suppressedSince = 0
-      await sendTelegramAlert(body)
+      await sendTelegramAlert(body, { kind: "gas-recovered" })
       return body
     }
 
@@ -294,7 +317,7 @@ export function createLowGasAlerter({ cooldownMs } = {}) {
     lastSentAt = now
     suppressed = 0
     suppressedSince = 0
-    await sendTelegramAlert(body)
+    await sendTelegramAlert(body, { kind: "low-gas" })
     return body
   }
 
@@ -329,7 +352,7 @@ export async function alertUnexplainedOutflow({ outflowEth, thresholdEth, wallet
     ...scoreLines(score),
   ].join("\n")
 
-  await sendTelegramAlert(body)
+  await sendTelegramAlert(body, { kind: "unexplained-outflow" })
   return body
 }
 
@@ -364,7 +387,7 @@ export async function alertRpcAuth({ phase, chainId, source, signal, consecutive
           `Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § Changing an RPC key`,
         ]
   const text = body.join("\n")
-  await sendTelegramAlert(text)
+  await sendTelegramAlert(text, { kind: `rpc-auth-${phase}` })
   return text
 }
 
@@ -391,8 +414,10 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
  * `basket-leg-fill-unrecorded` (it counts more and the missing fills were not found in the logs): once per order and process.
  * [goal 167 B] `basket-leg-unfunded` (a leg's owner short of balance or allowance before its send): once per basket and process.
  * [goal 168 S-5] These four leg kinds (`basket-leg-stopped`, `-chain-behind`, `-fill-unrecorded`, `-unfunded`) are also
- * not sent again by a later process on the same machine (a pm2 restart loop): executor.js legAlertSentBefore keeps a mark
- * per kind and basket or order under ~/.teraswap-keeper. Never held back here: what is not sent is not sent at all.
+ * not sent again by a later process on the same machine (a restart loop): executor.js keeps a mark per kind and basket
+ * or order under ~/.teraswap-keeper. [goal 168b S-2] The mark is written only once Telegram answered OK; a send that
+ * failed is tried again by the same process every 10 minutes, and a later process sends it. They go through
+ * deliverOpsAlert, not this gate; never held back here either.
  */
 export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded"])
 
@@ -417,8 +442,10 @@ export function createOpsAlertGate({ send = (p, score) => alertOps(p, score), co
   /** kind → { at: when the last one was sent, suppressed: how many since, since: when the first of those was } */
   const last = new Map()
   return {
-    async alert({ kind, detail }, score) {
-      if (cooldownMs <= 0 || neverSuppressed.includes(kind)) return send({ kind, detail }, score)
+    async alert(p, score) {
+      // [goal 168b S-2] the alert whole (its `id`, when it has one, names it in a failed send's line), as before otherwise
+      const { kind, detail } = p
+      if (cooldownMs <= 0 || neverSuppressed.includes(kind)) return send({ ...p }, score)
       const t = now()
       const s = last.get(kind)
       if (s && t - s.at < cooldownMs) {
@@ -431,7 +458,7 @@ export function createOpsAlertGate({ send = (p, score) => alertOps(p, score), co
           ? ` (${s.suppressed} more alert(s) of this kind were suppressed since ${hhmmUtc(s.since)}: one per ${Math.round(cooldownMs / 60_000)} min)`
           : ""
       last.set(kind, { at: t, suppressed: 0, since: 0 })
-      return send({ kind, detail: `${detail}${tail}` }, score)
+      return send({ ...p, detail: `${detail}${tail}` }, score)
     },
     suppressedOf(kind) {
       return last.get(kind)?.suppressed ?? 0
@@ -439,21 +466,36 @@ export function createOpsAlertGate({ send = (p, score) => alertOps(p, score), co
   }
 }
 
-/**
- * Alert: an operational issue (crash, RPC loss, failed exec, stale lock).
- * @param {{kind:'crash'|'rpc'|'failed-exec'|'stale-lock', detail:string}} p
- * @param {number} score — freeze-urgency score 0..20
- * @returns {Promise<string>} the HTML body that was sent
- */
-export async function alertOps({ kind, detail }, score) {
-  const body = [
+function opsBody({ kind, detail }, score) {
+  return [
     `🛠️ <b>Ops issue: ${esc(kind)}</b>`,
     // Redacted BEFORE escaping and in the RETURNED body too — callers interpolate error text here.
     `Detail: ${esc(redactUrl(detail))}`,
     ``,
     ...scoreLines(score),
   ].join("\n")
+}
 
-  await sendTelegramAlert(body)
+/**
+ * Alert: an operational issue (crash, RPC loss, failed exec, stale lock).
+ * @param {{kind:'crash'|'rpc'|'failed-exec'|'stale-lock', detail:string, id?:string|null}} p — id: [goal 168b S-2] the
+ *   basket or order the alert is about, named in the line a failed send logs
+ * @param {number} score — freeze-urgency score 0..20
+ * @returns {Promise<string>} the HTML body that was sent
+ */
+export async function alertOps({ kind, detail, id = null }, score) {
+  const body = opsBody({ kind, detail }, score)
+  await sendTelegramAlert(body, { kind, id })
   return body
+}
+
+/**
+ * [goal 168b S-2, A123] alertOps, answering whether Telegram took it (sendTelegramAlert's answer): a Split DCA leg
+ * alert's "sent" mark is written only then (executor.js).
+ * @param {{ kind: string, detail: string, id?: string|null }} p
+ * @param {number} score
+ * @returns {Promise<boolean>}
+ */
+export async function deliverOpsAlert({ kind, detail, id = null }, score) {
+  return sendTelegramAlert(opsBody({ kind, detail }, score), { kind, id })
 }

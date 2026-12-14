@@ -167,6 +167,7 @@ import {
   alertLowGas,
   alertUnexplainedOutflow,
   alertOps as sendOpsAlert,
+  deliverOpsAlert, // [goal 168b S-2] a leg alert's mark only once Telegram took it
   alertRpcAuth,
   createOpsAlertGate,
   readOpsAlertCooldownMs,
@@ -179,7 +180,7 @@ import { redactError, redactUrl } from "./redact.js"
 // boot says `rpc: AUTH REJECTED …` and alerts (rate-limited across pm2 restarts); at runtime 3
 // consecutive auth errors ⇒ ONE high-urgency alert + `paused: rpc-auth` on /health, /metrics and
 // keeper_runtime_config. Reporting only — no gate, no change to what a cycle executes.
-import { classifyRpcError, createRpcAuthMonitor, createBootAlertGate, keeperStateDir, RPC_AUTH, PAUSED_RPC_AUTH } from "./rpc-auth.js"
+import { classifyRpcError, createRpcAuthMonitor, createBootAlertGate, keeperStateDir, readOwnedState, writeOwnedState, RPC_AUTH, PAUSED_RPC_AUTH } from "./rpc-auth.js"
 // [chore/dca-resilience] Transient-vs-permanent failure classification + retry
 // decision + reason-bearing orders patches (pure, unit-tested in
 // retry-policy.test.mjs). Replaces the old blunt MAX_RETRIES=3 → 'failed' (no
@@ -1061,7 +1062,7 @@ async function flagUnroutable(dbOrder, which) {
   log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${which} order but ${variable} is unset on this keeper -- not asked, left active`)
   try {
     await alertOps(
-      { kind: "submission-blocked", detail: `${which} order ${dbOrder.id} received but ${variable} is unset for chain ${CHAIN_ID} -- it is not examined until that executor is configured` },
+      { kind: "submission-blocked", id: dbOrder.id, detail: `${which} order ${dbOrder.id} received but ${variable} is unset for chain ${CHAIN_ID} -- it is not examined until that executor is configured` },
       TIER_WARN_THRESHOLD,
     )
   } catch {}
@@ -1271,6 +1272,7 @@ async function reconcilePending(publicClient) {
           await alertOps(
             {
               kind: "reconcile-unresolved",
+              id: entry.orderId, // [ADR-028 / goal 168b S-2] named in a failed send's line
               detail:
                 `Order ${entry.orderId} on chain ${CHAIN_ID}: transaction ${entry.txHash} still has no receipt (or holds no fill of this order) after ${RECONCILE_MAX_CYCLES} cycles. ` +
                 `The order is released to the normal flow. If that transaction lands later, its fill is NOT recorded by the keeper: check it and use list-missing-fills.mjs / backfill-execution.mjs. ` +
@@ -1290,6 +1292,7 @@ async function reconcilePending(publicClient) {
           await alertOps(
             {
               kind: "reconcile-pending",
+              id: entry.orderId, // [ADR-028 / goal 168b S-2] named in a failed send's line
               detail:
                 `Order ${entry.orderId} on chain ${CHAIN_ID}: the record of transaction ${entry.txHash} is still owed after ${entry.tries} cycles (${res.outcome}). ` +
                 `The order is held (not examined, not executed) until it is recorded. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
@@ -1481,24 +1484,74 @@ async function legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBe
 const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket-leg-unfunded` in this process
 
 /**
- * [goal 168 S-5, A122] Was this Split DCA leg alert (`kind`, for the basket or order `id`) already sent by an EARLIER
- * keeper process on this machine? The in-process sets say once per process; a pm2 restart loop (20 restarts: 20 alerts)
- * is caught here with the keeper's own cooldown that survives a restart: rpc-auth.js createBootAlertGate (the boot auth
- * alert's), one owned state file per alert and id under ~/.teraswap-keeper (0700 / 0600, never via a link), with NO
- * expiry, so a restart is as if the process had lived on: once per basket or order, as within a process. The id is
- * hashed into the file's name (never a path from a row). Asked once per alert and process, right after the in-process
- * set says "first". A file that cannot be read or written means "not sent": louder, never quieter. Never throws.
- * @returns {boolean} true: an earlier process sent it (not sent again)
+ * [goal 168 S-5, A122] A Split DCA leg alert (`kind`, for the basket or order `id`) is said once per basket or order on
+ * a machine, across restarts: the in-process sets say once per process, and a mark that survives a restart says that
+ * an EARLIER process delivered it. One owned state file per alert and id under ~/.teraswap-keeper (rpc-auth.js
+ * readOwnedState / writeOwnedState: 0700 / 0600, never via a link), with no expiry; the id is hashed into the file's
+ * name (never a path from a row).
+ * [goal 168b S-2, A123] The mark is written only once Telegram answered OK (alert.js deliverOpsAlert). A send that
+ * failed, or Telegram not configured, writes nothing: the same process tries it again no more than once every
+ * LEG_ALERT_RETRY_MS (retryLegAlerts, every cycle), and a later process sends it. Before, the mark was written when the
+ * gate was asked, before the send, whose answer was never read: a failed first send was lost on that machine for good.
  */
-function legAlertSentBefore(kind, id) {
+const LEG_ALERT_RETRY_MS = 10 * 60_000
+const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTryMs }: the leg alerts not delivered yet
+function legAlertFile(kind, id) {
+  const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
+  return join(keeperStateDir(), `leg-alert-${CHAIN_ID}-${digest}.json`)
+}
+
+/**
+ * Did an earlier keeper process on this machine deliver this leg alert (its mark)? A mark that cannot be read, is not
+ * one, or is dated in the future means "no": louder, never quieter. Never throws.
+ */
+function legAlertSentBefore(kind, id, { quiet = false } = {}) {
+  let sent = false
   try {
-    const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
-    const file = join(keeperStateDir(), `leg-alert-${CHAIN_ID}-${digest}.json`)
-    if (createBootAlertGate({ chainId: CHAIN_ID, cooldownMs: Infinity, now: () => Date.now(), file }).check().send) return false
-    log(`  Split DCA ${kind} for ${String(id).slice(0, 8)}... was already sent by an earlier keeper process -- not sent again`)
-    return true
+    const parsed = JSON.parse(readOwnedState(legAlertFile(kind, id)))
+    sent = Boolean(parsed) && Number.isFinite(parsed.lastSentAt) && parsed.lastSentAt <= Date.now()
   } catch {
-    return false
+    sent = false
+  }
+  if (sent && !quiet) log(`  Split DCA ${kind} for ${String(id).slice(0, 8)}... was already sent by an earlier keeper process -- not sent again`)
+  return sent
+}
+
+/** One try of a leg alert: delivered, its mark (a mark that cannot be written: the next process says it again); else retried later. */
+async function tryLegAlert(kind, id, detail) {
+  let delivered = false
+  try {
+    delivered = (await deliverOpsAlert({ kind, detail, id }, TIER_WARN_THRESHOLD)) === true
+  } catch {
+    delivered = false
+  }
+  const key = `${kind}:${id}`
+  if (!delivered) {
+    legAlertRetry.set(key, { kind, id, detail, lastTryMs: Date.now() })
+    return
+  }
+  legAlertRetry.delete(key)
+  try {
+    writeOwnedState(legAlertFile(kind, id), JSON.stringify({ lastSentAt: Date.now(), suppressed: 0 }))
+  } catch { /* cannot persist: a later process says it again (louder, never quieter) */ }
+}
+
+/** A leg alert, first time in this process: sent unless an earlier process delivered it. Never throws. */
+async function sendLegAlert(kind, id, detail) {
+  if (legAlertSentBefore(kind, id)) return
+  await tryLegAlert(kind, id, detail)
+}
+
+/** [goal 168b S-2] Every cycle: each leg alert not delivered yet, again once LEG_ALERT_RETRY_MS has passed. Never throws. */
+async function retryLegAlerts() {
+  const nowMs = Date.now()
+  for (const r of [...legAlertRetry.values()]) {
+    if (nowMs - r.lastTryMs < LEG_ALERT_RETRY_MS) continue
+    if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
+      legAlertRetry.delete(`${r.kind}:${r.id}`) // another process on this machine delivered it meanwhile
+      continue
+    }
+    await tryLegAlert(r.kind, r.id, r.detail)
   }
 }
 
@@ -1526,11 +1579,7 @@ async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, tx
   const pick = basketCycle ? basketCycle.picks.get(dbOrder.id) : undefined
   if (pick && !legUnfundedAlerted.has(pick.basketId)) {
     legUnfundedAlerted.add(pick.basketId)
-    if (!legAlertSentBefore("basket-leg-unfunded", pick.basketId)) {
-      try {
-        await alertOps({ kind: "basket-leg-unfunded", detail: `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}` }, TIER_WARN_THRESHOLD)
-      } catch { /* alert is best-effort */ }
-    }
+    await sendLegAlert("basket-leg-unfunded", pick.basketId, `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}`) // [goal 168 S-5, 168b S-2]
   }
   return cause
 }
@@ -1546,13 +1595,8 @@ async function legChainAlert(dbOrder, kind, what) {
   const key = `${kind}:${dbOrder.id}`
   if (legChainAlerted.has(key)) return
   legChainAlerted.add(key)
-  if (legAlertSentBefore(kind, dbOrder.id)) return // [goal 168 S-5]
-  try {
-    await alertOps(
-      { kind, detail: `Split DCA basket ${basketCycle?.picks.get(dbOrder.id)?.basketId ?? "(unknown)"} on chain ${CHAIN_ID}, leg order ${dbOrder.id}: ${what} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11.` },
-      TIER_WARN_THRESHOLD,
-    )
-  } catch { /* alert is best-effort */ }
+  // [goal 168 S-5, 168b S-2] once per order across restarts; its mark only once Telegram took it
+  await sendLegAlert(kind, dbOrder.id, `Split DCA basket ${basketCycle?.picks.get(dbOrder.id)?.basketId ?? "(unknown)"} on chain ${CHAIN_ID}, leg order ${dbOrder.id}: ${what} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11.`)
 }
 
 /**
@@ -2116,6 +2160,7 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
       await alertOps(
         {
           kind: "failed-exec",
+          id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
           detail: `Order ${dbOrder.id.slice(0, 8)}… (${dbOrder.order_type}) hit ${plan.failures} consecutive transient failures — flagging FAILED (${plan.reason}). Completed chunks (dca_executed=${dbOrder.dca_executed ?? 0}) are kept.`,
         },
         scoreFromContext(obsCtx || {}),
@@ -2153,6 +2198,7 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
         await alertOps(
           {
             kind: "infra-miss-streak",
+            id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
             detail: `Order ${dbOrder.id} (${dbOrder.order_type}) on chain ${CHAIN_ID} missed ${infra.unrecognisedStreak} consecutive cycles for an UNRECOGNISED infra reason (${plan.causeReason}) over ~${Math.max(1, Math.round((Date.now() - infra.unrecognisedSince) / 60_000))} min. NOT counted against the order (ADR-026) — this points at the keeper or /api/swap, not the order: read this order's "infra miss" log lines; docs/Runbooks/EXECUTOR-OPERATIONS.md § 8. Next reminder in ≥ 1 h while it persists.`,
           },
           TIER_CRITICAL_THRESHOLD,
@@ -2355,7 +2401,7 @@ async function basketAlerts(events, obsCtx) {
       const basket = `${String(e.basketId ?? e.basket?.id).slice(0, 8)}...`
       if (e.kind === "new-basket") await announceBasket(e, obsCtx)
       else if (e.kind === "basket-blocked") {
-        await alertOps({ kind: "basket-blocked", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has been blocked in ${e.ticks} ticks in a row (last reason: ${e.reason}); none of its legs executes while it is. ${runbook}` }, TIER_WARN_THRESHOLD)
+        await alertOps({ kind: "basket-blocked", id: e.basketId ?? e.basket?.id ?? null, detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has been blocked in ${e.ticks} ticks in a row (last reason: ${e.reason}); none of its legs executes while it is. ${runbook}` }, TIER_WARN_THRESHOLD)
       } else if (e.kind === "basket-read-failing") {
         // [goal 158b §2, A118 S-1 / S-3] once per run of failed reads (10 cycles in a row, or column drift at once)
         // [goal 158c §1] or 5 minutes of failed reads by the clock: the run's length is said when that is what raised it
@@ -2366,13 +2412,13 @@ async function basketAlerts(events, obsCtx) {
       } else if (e.kind === "basket-step-slow") {
         await alertOps({ kind: "basket-step-slow", detail: `The Split DCA basket step on chain ${CHAIN_ID} has hit its ${BASKET_STEP_DEADLINE_MS / 1000} s deadline for ${Math.floor(e.forMs / 60_000)} minute(s) with no due basket decided. basket_capable is not refreshed until a due basket is decided (or none is due): it expires by itself. ${runbook}` }, TIER_WARN_THRESHOLD)
       } else if (e.kind === "basket-leg-stopped") {
-        // [goal 168 S-5] once per basket across restarts too (the wiring's set says once per process)
-        if (legAlertSentBefore("basket-leg-stopped", e.basketId)) continue
         // the basket, the leg and its order's status (the coordinator's three words): nothing else of the order
         const which = e.legs.map((l) => `leg ${l.leg} (${l.status})`).join(", ")
-        await alertOps({ kind: "basket-leg-stopped", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on. ${runbook}` }, TIER_WARN_THRESHOLD)
+        // [goal 168 S-5, 168b S-2] once per basket across restarts too (the wiring's set says once per process); its mark
+        // only once Telegram took it
+        await sendLegAlert("basket-leg-stopped", e.basketId, `Split DCA basket ${basket} on chain ${CHAIN_ID} has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on. ${runbook}`)
       } else if (e.kind === "basket-leg-without-pick") {
-        await alertOps({ kind: "basket-leg-without-pick", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID}: leg ${e.leg} has ${e.fills} fill(s) and ${e.picks} stored pick(s) -- a leg executed with no stored pick. ${runbook}` }, TIER_WARN_THRESHOLD)
+        await alertOps({ kind: "basket-leg-without-pick", id: e.basketId ?? e.basket?.id ?? null, detail: `Split DCA basket ${basket} on chain ${CHAIN_ID}: leg ${e.leg} has ${e.fills} fill(s) and ${e.picks} stored pick(s) -- a leg executed with no stored pick. ${runbook}` }, TIER_WARN_THRESHOLD)
       }
     } catch { /* alerts are best-effort */ }
   }
@@ -2395,6 +2441,7 @@ async function announceBasket({ basket, legs }, obsCtx) {
         legs: ordered.map((r) => ({ symbol: r.token_out_symbol || "?", parts: Number(r.dca_total) })),
         cadence: basket.cadence_s,
         cycles: basket.cycles,
+        basketId: basket.id, // [ADR-028 / goal 168b S-2] named in a failed send's line (not in the alert's text)
       },
       scoreFromContext(obsCtx),
     )
@@ -3032,6 +3079,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   basketCapability.update()
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
+  // [goal 168b S-2] A Split DCA leg alert Telegram did not take: again, once every 10 minutes at most.
+  if (legAlertRetry.size > 0) await retryLegAlerts()
 
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a
   // transaction was sent, or its receipt could not be read). The chain is asked what happened, and that is
@@ -3264,7 +3313,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${routing.reason}`)
         try {
           await alertOps(
-            { kind: "submission-blocked", detail: `v3 order ${dbOrder.id} received but ORDER_EXECUTOR_V3_ADDRESS is unset for chain ${CHAIN_ID} -- v3 not deployed/configured here yet` },
+            { kind: "submission-blocked", id: dbOrder.id, detail: `v3 order ${dbOrder.id} received but ORDER_EXECUTOR_V3_ADDRESS is unset for chain ${CHAIN_ID} -- v3 not deployed/configured here yet` },
             TIER_WARN_THRESHOLD,
           )
         } catch {}
@@ -3280,7 +3329,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         log(`  Order ${dbOrder.id.slice(0, 8)}... -- v2 order but ORDER_EXECUTOR_ADDRESS is unset on this keeper -- skipping, never mis-routed to v3`)
         try {
           await alertOps(
-            { kind: "submission-blocked", detail: `v2 order ${dbOrder.id} received but ORDER_EXECUTOR_ADDRESS is unset for chain ${CHAIN_ID} -- this keeper is v3-only` },
+            { kind: "submission-blocked", id: dbOrder.id, detail: `v2 order ${dbOrder.id} received but ORDER_EXECUTOR_ADDRESS is unset for chain ${CHAIN_ID} -- this keeper is v3-only` },
             TIER_WARN_THRESHOLD,
           )
         } catch {}
@@ -3396,7 +3445,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
           log(`  Order ${dbOrder.id.slice(0, 8)}... pinned route unusable -- ${pinned.reason}`)
           try {
             await alertOps(
-              { kind: "pinned-route-unusable", detail: `Order ${dbOrder.id}: ${pinned.reason}` },
+              { kind: "pinned-route-unusable", id: dbOrder.id, detail: `Order ${dbOrder.id}: ${pinned.reason}` },
               TIER_WARN_THRESHOLD,
             )
           } catch {}
@@ -3516,6 +3565,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
               await alertOps(
                 {
                   kind: "dca-price-quorum-skip",
+                  id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                   detail: `Order ${dbOrder.id} skipped ${skip.count} consecutive cycles: no price quorum on chain ${CHAIN_ID} (${skipReason}). Order untouched; resumes when sources return.`,
                 },
                 TIER_WARN_THRESHOLD,
@@ -3551,6 +3601,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "dca-floor-breach",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail: `Order ${dbOrder.id} DCA fill rejected by oracle floor: ${floorDecision.reason}; built=${swapData.toAmount}, floor=${floorDecision.floorOut ?? "n/a"} (band ${floorBps} bps, ${quorumMode}: in ${floorIn.sources.join("+")}, out ${floorOut.sources.join("+")})`,
               },
               TIER_WARN_THRESHOLD,
@@ -3581,6 +3632,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
               await alertOps(
                 {
                   kind: "dca-floor-delay",
+                  id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                   detail:
                     `Order ${dbOrder.id} DCA fill delayed: ${cap.reason}` +
                     (skip.alert
@@ -3599,6 +3651,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "dca-floor-single-source",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail: `Order ${dbOrder.id} DCA fill priced by a single source (in: ${floorIn.sources.join("+") || "-"}; out: ${floorOut.sources.join("+") || "-"}) on chain ${CHAIN_ID}; ${cap.reason}`,
               },
               0,
@@ -3664,6 +3717,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "dca-deviation",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail: `Order ${dbOrder.id} executed at window-end still deviated ${(deviation * 100).toFixed(2)}% vs best cross-agg quote`,
               },
               0,
@@ -3719,7 +3773,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         log(`  Order ${dbOrder.id.slice(0, 8)}... submission REFUSED -- ${submission.reason}`)
         try {
           await alertOps(
-            { kind: "submission-blocked", detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },
+            { kind: "submission-blocked", id: dbOrder.id, detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },
             TIER_WARN_THRESHOLD,
           )
         } catch {}
@@ -3913,6 +3967,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "pinned-route-revert",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail:
                   `Order ${dbOrder.id} (${dbOrder.order_type}) pinned route reverted ` +
                   `${consecutiveReverts}x consecutively: ${observedReason}. The order remains ACTIVE ` +

@@ -59,7 +59,9 @@ test("the example `scan` line has the shape formatScanLine writes with the table
 })
 
 test("every basket alert kind the keeper sends has a row in § 11, and the new-basket message is named", () => {
-  const kinds = [...new Set([...EXECUTOR.matchAll(/alertOps\(\{ kind: "(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
+  // [goal 168b S-2] CHANGED EXPECTATION: THE KINDS ARE READ FROM alertOps({ kind: ... }) AND FROM sendLegAlert("...", ...) (THE TWO
+  // PER-BASKET LEG ALERTS ARE SENT THROUGH IT NOW, ITS MARK WRITTEN ONLY AFTER TELEGRAM'S OK); THE LIST BELOW IS UNCHANGED
+  const kinds = [...new Set([...EXECUTOR.matchAll(/(?:alertOps\(\{ kind: |sendLegAlert\()"(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
   // [goal 158b §2] CHANGED EXPECTATION: ONE MORE KIND, `basket-read-failing`
   // [goal 162 C, D] CHANGED EXPECTATION: TWO MORE KINDS, `basket-leg-stopped` AND `basket-step-slow`
   // [goal 167 B] CHANGED EXPECTATION: ONE MORE KIND, `basket-leg-unfunded`

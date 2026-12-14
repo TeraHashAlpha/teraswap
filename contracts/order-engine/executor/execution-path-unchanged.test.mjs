@@ -46,17 +46,27 @@ function loopBody(src, header) {
 // WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE BEFORE ANY TRANSACTION (THE EXECUTOR'S TWO SELECTORS, OR THE TEXT RULES) IS
 // NOT FAILED AND NOT COUNTED: THE ROW STAYS ACTIVE WITH THE ADR-026 TRAIL (owner decisions 2026-12-12). A ROW THAT IS NOT A
 // LEG, AND ANY OTHER MISS, GET null AND GO TO THE HANDLER EXACTLY AS BEFORE (leg-unfunded.test.mjs T5, the differential).
+// [goal 168b S-2] CHANGED EXPECTATION: SIX MORE ADDED LINES, EACH `id: dbOrder.id` IN AN ALERT'S ARGUMENT (ID_LINE): A TELEGRAM
+// SEND THAT FAILS LOGS ONE LINE NAMING THE ALERT'S KIND AND ITS ORDER (alert.js sendFailedLine). THE ALERT'S MESSAGE, AND
+// EVERY DECISION OF THE PATH, ARE UNCHANGED (the message is built from kind and detail only: alert-send-failed.test.mjs).
+const ID_LINE = "id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line"
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
   "if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
+  ID_LINE,
+  ID_LINE,
+  ID_LINE,
+  ID_LINE,
+  ID_LINE,
   'if (gasTier.tier === "SKIP") pathStoppedAt = dbOrder.id // [ADR-028 §4.5] this row and the rows after it keep their place',
   "if ((await legSendRefusal(publicClient, dbOrder, execAddress, isV3)) !== null) { skipped++; continue } // [ADR-028 / goal 167 A] a Split DCA leg is sent only when the executor's own count, read now with the row locked, equals the pick's: else nothing is sent and nothing is counted",
   "const fill = fillWrites() // [ADR-028 §4.7] the two writes below record this fill; no time limit; a failed one is reconciled from the chain",
   "if (!fill.ok()) holdForReconcile(dbOrder, { txHash, kind: RECONCILE_FILL, execAddress, nextBestOut: dcaNextBestOut, nextBestSource: dcaNextBestSource }) // [ADR-028 §4.7]",
   "pathFilled.add(dbOrder.id) // [ADR-028 §4.5] executed: it leaves the ready list",
   "if (sentTxHash !== null) holdForReconcile(dbOrder, { txHash: sentTxHash, kind: RECONCILE_RECEIPT }) // [ADR-028 §4.7] sent, outcome unread: the chain is asked first next cycle (owner answer 4a)",
+  ID_LINE,
   "if ((await legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, txSent: sentTxHash !== null })) !== null) continue // [ADR-028 / goal 167 B] a Split DCA leg short of balance or allowance before any transaction: not failed, not counted, the chunk stays due",
 ]
 
@@ -86,6 +96,14 @@ const REWRITTEN = [
   ["          await fill.patch(patchFillRow(dbOrder.id, {", "          await patchOrderRow(dbOrder.id, {"],
   ["          }))", "          })"],
   ["        const rec = fill.legRec ?? (await fill.record(recordExecutionRow(supabaseFetch, execRow)))", "        const rec = await recordExecutionRow(supabaseFetch, execRow)"],
+  // [goal 168b S-2] CHANGED EXPECTATION: FOUR MORE REWRITTEN LINES, THE ONE-LINE ALERTS OF THE PATH WITH `id: dbOrder.id` AFTER
+  // THEIR KIND (the same reason as ID_LINE above); nothing else on the line changes
+  ...[
+    "{ kind: \"submission-blocked\", detail: `v3 order ${dbOrder.id} received but ORDER_EXECUTOR_V3_ADDRESS is unset for chain ${CHAIN_ID} -- v3 not deployed/configured here yet` },",
+    "{ kind: \"submission-blocked\", detail: `v2 order ${dbOrder.id} received but ORDER_EXECUTOR_ADDRESS is unset for chain ${CHAIN_ID} -- this keeper is v3-only` },",
+    "  { kind: \"pinned-route-unusable\", detail: `Order ${dbOrder.id}: ${pinned.reason}` },",
+    "{ kind: \"submission-blocked\", detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },",
+  ].map((main) => [`            ${main.replace(/^(\s*\{ kind: "[a-z-]+",) /, "$1 id: dbOrder.id, ")}`, `            ${main}`]),
 ]
 
 describe("the order loop is origin/main's, plus the listed lines", () => {
@@ -146,7 +164,6 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     "async function supabaseFetch(path, options = {}) {",
     "async function lockOrder(orderId) {",
     "async function updateOrderStatus(orderId, status) {",
-    "async function handleExecutionFailure(dbOrder, {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
     "function classifyOrderUrgency(dbOrder, orderStruct) {",
@@ -184,6 +201,15 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     // only patchFillRow passes the third argument
     const calls = [...NOW.matchAll(/patchOrderRow\([^()]*(?:\([^()]*\)[^()]*)*\)/g)].map((m) => m[0]).filter((c) => c.includes("{ where:"))
     assert.deepEqual(calls, ['patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })', "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })"])
+  })
+
+  // [goal 168b S-2] CHANGED EXPECTATION: handleExecutionFailure IS origin/main's PLUS TWO ADDED LINES, `id: dbOrder.id` IN ITS
+  // TWO ALERTS' ARGUMENTS (ID_LINE): a failed Telegram send names the order. Removing exactly them gives main's function.
+  test("async function handleExecutionFailure(dbOrder, {: origin/main's, plus two id lines in its alerts", () => {
+    const now = functionText(NOW, "async function handleExecutionFailure(dbOrder, {").split("\n")
+    const added = now.filter((line) => line.includes("[ADR-028 / goal 168b S-2]")).map((line) => line.trim())
+    assert.deepEqual(added, [ID_LINE, ID_LINE])
+    assert.equal(now.filter((line) => !line.includes("[ADR-028 / goal 168b S-2]")).join("\n"), functionText(MAIN, "async function handleExecutionFailure(dbOrder, {"))
   })
 
   test("the two executor ABIs and the price-feed ABI are origin/main's", () => {

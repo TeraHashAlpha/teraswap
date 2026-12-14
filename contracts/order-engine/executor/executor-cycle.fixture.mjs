@@ -754,6 +754,11 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     const url = new URL(typeof input === "string" ? input : input.url)
     if (url.origin === FAKE_SUPABASE_URL) return db.handle(url, init)
     if (url.host === "api.telegram.org") {
+      // [goal 168b S-2] `telegram.fault()` (a test's, shared by a restart): an HTTP status Telegram answers instead
+      // (429, 502), or "network" (fetch throws); null or unset: delivered
+      const fault = typeof telegram.fault === "function" ? telegram.fault() : null
+      if (fault === "network") throw new TypeError("fetch failed")
+      if (fault) return json(fault, { ok: false, error_code: fault, description: "fixture: Telegram refused" })
       telegram.push(JSON.parse(init.body || "{}").text ?? "")
       return json(200, { ok: true })
     }

@@ -285,7 +285,7 @@ export function startEventWatcher(publicClient, contracts, monitor = null, rpcAu
             ].join("\n")
 
             console.log(`[EVENT-WATCHER] [${log._contractLabel}] ${matchedName} at block ${log.blockNumber}`)
-            await sendTelegramAlert(message)
+            await sendTelegramAlert(message, { kind: `onchain-event-${matchedName}` }) // [goal 168b S-2] named in a failed send's line
 
             // Report to Prometheus monitor
             if (monitor?.onAdminEvent) {
@@ -323,7 +323,8 @@ export function startEventWatcher(publicClient, contracts, monitor = null, rpcAu
         // INC-2026-10-30-001. An auth error below the threshold still gets today's Degraded alert.
         if (verdict?.muted !== true) {
           await sendTelegramAlert(
-            `\u26A0\uFE0F <b>Event Watcher Degraded</b>\n${MAX_CONSECUTIVE_FAILURES} consecutive RPC failures.\nLast error: ${esc(redactError(err))}`
+            `\u26A0\uFE0F <b>Event Watcher Degraded</b>\n${MAX_CONSECUTIVE_FAILURES} consecutive RPC failures.\nLast error: ${esc(redactError(err))}`,
+            { kind: "event-watcher-degraded" },
           )
         }
         consecutiveFailures = 0
