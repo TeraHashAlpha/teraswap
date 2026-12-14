@@ -1008,3 +1008,11 @@ RESULT: PASS
 ## R5.7 NOT verified (round 5)
 - CodeQL was not run: the goal's command is `--keeper` only (runbook §9.b names `--codeql --keeper` for the batch build).
 - No transaction was sent, production was never called, CI was not polled and the PR was not touched.
+
+## R5.8 Two goal requirements NOT met as written (owner decision needed)
+This corrects the round 5 checklist: the ticks for `verify.ts` and for the Node 22 and 20 suites do not mean these two requirements were met.
+1. **"PASS for all 17 tokens": 16 passed.** `verify.ts` judges config rows, and enabled Base rows number 16 at the audited head, 15 on main and
+   16 after the merge (main's 15 plus VVV). Reaching 17 would need a new config row, which the goal forbids. DAI (R5.3) was read by hand and is
+   not a `verify.ts` PASS. The goal says to stop if the check fails; the run had no FAIL and the work went on, on that reading.
+2. **"Batch tests on Node 20 and 22": 9 of 228 fail on Node 20** (R5.4). Node 20.20.2 refuses `--experimental-strip-types` (`bad option`), so it
+   has no built-in way to load the `.ts` tools these tests start. A pass would need a changed test or tool, or an added loader; none was tried.
