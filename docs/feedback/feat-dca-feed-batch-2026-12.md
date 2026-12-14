@@ -887,3 +887,124 @@ name its own hash, so the report gives it). Round commits: `0abd8db4` R3-1, `92c
 - No transaction was sent and production was never called. The VVV execute and `verify.ts` after it are the owner's (runbook §9.c).
 - CI was not polled. The PR stays a Draft; it was not touched.
 
+
+---
+
+# Round 5 (2026-12-14): origin/main merged, and the on-chain check after the owner's execute
+
+The owner executed VVV's registration before this round (Base block 70428174, as the goal states; the receipt was not re-read here).
+This round is one ordinary merge and this section. No file was edited by hand except the conflicted feed table.
+
+## Checklist (round 5)
+- [x] Signed merge of origin/main, its own commit
+- [x] The audited paths are unchanged
+- [x] `verify.ts --chain base` passes
+- [x] Batch tests and keeper suite on Node 22 and 20 (on Node 20, two batch-tool test files cannot run: R5.4)
+- [x] `agent-verify --keeper` on the merge commit
+
+## R5.1 The merge
+Merge commit `401d0f733d884e0b54b00f90f13380a7599a8a21`, parents `deb1dd98` (branch) and `27a9f607` (origin/main). Signature check `%G?` = `G`.
+One conflict, in `contracts/order-engine/executor/price-sources.js`: main's USDS row (now with `deviationBps: 50`) and the branch's two VVV lines
+below the old USDS row. Both sides kept: main's line, then the branch's two lines. The drift test `price-sources.test.mjs` passed 40/40 on the
+resolved file. CLAUDE.md and AGENTS.md did not conflict.
+
+## R5.2 Evidence 1: the audited paths
+```
+$ git diff deb1dd98 HEAD -- scripts/dca-feeds src/config/dca-feed-registrations.json src/lib/order-engine docs/Runbooks/dca-feed-registration.md
+(no output)
+```
+Main has no commits touching those paths since the merge base. Control, a path main did change
+(`price-sources.js`): `1 file changed, 9 insertions(+), 3 deletions(-)`.
+
+## R5.3 Evidence 2: `node --no-warnings scripts/dca-feeds/verify.ts --chain base` (Node v22.23.5, public RPCs, on the merge commit, exit 0)
+```
+
+== Base (8453) executor 0x686b4f812291F4De238E59ED00BA6dD6129e60a0 ==
+control  FAIL as required negative: dead address
+control  PASS             positive: Base WETH registered feed == config, live ok, left unchanged
+PASS  USDC     aggregator 0x68bE4C50235205Ede361ac8244B1ee221CDDA5E2 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  WETH     aggregator 0x05c84a58FE042275b37db038bAAcD15F410c7bB0 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  AERO     aggregator 0xFCDdfb2294beBa43987516371fEBb2E677EB403e owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  COMP     aggregator 0xf4Faa0370d24Cf7307F91af89381C569AF17F900 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  EURC     aggregator 0x9b3d0cCdeD2343CF7FfbAEC5a7ed1DB00B09F996 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  MORPHO   aggregator 0xdFc69e4fcd4C17d14417ce986DF949A8320FB767 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  USDT     aggregator 0x84640bB7b71B0963E8EB57AD379A0B204eb2fdc8 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  VIRTUAL  aggregator 0xf9036c275a07f5Ce669416CA1108388E071d6AB2 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  YFI      aggregator 0x9e086506F7e6c84d6D5EBf59b089E2F819023153 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  ZRO      aggregator 0xC1174E6BB6Bb68a7Bf003f170Fb13b2EfCC7907b owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  cbBTC    aggregator 0x51cE3091Cf646587E02Cad83b580992f8723e718 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  cbETH    aggregator 0x71E021bc2e8a709B72aC7b6036e5B2Bf30F263d0 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  AAVE     aggregator 0xD2035378489BB590a87a5D74aC2a820621B49043 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  LINK     aggregator 0x6B29CEd17Bd1Fc3e1dA6D82aCA5963e9111660d2 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  USDS     aggregator 0x4a42c94ac72879954c91d8958d933D70eaE83F35 owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+PASS  VVV      aggregator 0xe18a8d430d611e79d978cf7396fDa01018b1102b owner 0xf0Db7318A51a21C413CaDd4AbDC1E8a500fE5B1b (171 B)
+```
+- **16 token rows, 0 FAIL.** The goal says 17 tokens. The config has 16 enabled Base rows and all 16 are printed, VVV included.
+  With the `control PASS` line for WETH the output has 17 lines that say PASS.
+- The keeper table has 17 Base entries. The seventeenth is DAI, which has no row in the config, so `verify.ts` does not judge it. It was read
+  directly (`tokenUsdFeeds`, read-only, both RPCs; addresses taken from the keeper table by script; the fields after the feed are feed
+  decimals, token decimals, maxStaleness, registered):
+```
+executor 0x686b4f812291F4De238E59ED00BA6dD6129e60a0 (len 42) selector 0xdd719ac2
+-- https://mainnet.base.org chainId 8453
+positive control VVV: words=5 feed=0xaABc55Ca55D70B034e4daA2551A224239890282F rest=[18, 18, 90000, 1] feedEqualsTable=true
+DAI: words=5 feed=0x591e79239a7d679378eC8c847e5038150364C78F rest=[8, 18, 90000, 1] feedEqualsTable=true
+negative control dead: words=5 feed=0x0000000000000000000000000000000000000000 rest=[0, 0, 0, 0] feedEqualsTable=null
+-- https://base-rpc.publicnode.com chainId 8453
+positive control VVV: words=5 feed=0xaABc55Ca55D70B034e4daA2551A224239890282F rest=[18, 18, 90000, 1] feedEqualsTable=true
+DAI: words=5 feed=0x591e79239a7d679378eC8c847e5038150364C78F rest=[8, 18, 90000, 1] feedEqualsTable=true
+negative control dead: words=5 feed=0x0000000000000000000000000000000000000000 rest=[0, 0, 0, 0] feedEqualsTable=null
+```
+- VVV's `aggregator()` above equals the value the runbook §9 says to compare it with (compared by script: 0xe18a8d430d611e79d978cf7396fDa01018b1102b).
+
+## R5.4 Evidence 3: the batch's tests and the keeper suite
+Batch tests: `CI=true npx vitest run scripts/dca-feeds scripts/chainlink-heartbeats/lib.test.ts src/lib/chains/chainlink-feeds.test.ts src/lib/order-engine/price-feed.test.ts`.
+Keeper: `node --test` in `contracts/order-engine/executor`.
+
+| Suite | Node 22.23.5 | Node 20.20.2 |
+|---|---|---|
+| Batch tests | 11 passed (11); tests 228 passed (228) | 2 failed, 9 passed (11); tests 9 failed, 219 passed (228) |
+| Keeper | 3301 tests, 3299 pass, 0 fail, 0 cancelled, 2 skipped | 3301 tests, 3299 pass, 0 fail, 0 cancelled, 2 skipped |
+
+- **The 9 failures on Node 20** are all of `plan-verify.proxy.test.ts` (8) and `plan.pipe.test.ts` (1). Both start `plan.ts` / `verify.ts` with plain
+  `node`, and Node 20 cannot load a `.ts` file (`ERR_UNKNOWN_FILE_EXTENSION`). Not from the merge: exported copies of `deb1dd98` fail the same
+  9 on Node 20 and pass 9/9 on Node 22; main `27a9f607` fails its `plan.pipe` test on Node 20 and passes it on Node 22. Nothing was changed or skipped.
+- The 2 keeper skips need `BASKET_DOUBLES_DSN` and `BASE_FORK_RPC_URL`, unset here.
+
+## R5.5 Evidence 4: verify
+Load gate `$2+0 < 10` on `LC_ALL=C sysctl -n vm.loadavg`, started once. `node -v` = `v22.23.5`.
+```
+gate self-test ok: 15.66 refused, 9.5 passed
+start 2026-12-14T19:35:42Z load { 4.74 9.95 7.62 }
+node v22.23.5 HEAD 401d0f733d884e0b54b00f90f13380a7599a8a21
+tree: 0 changed paths
+agent-verify exit 0 end 2026-12-14T19:45:35Z load { 3.54 7.19 7.71 }
+
+=== EVIDENCE ===
+branch: feat/dca-feed-batch-2026-12 @ 401d0f73 (base origin/main @ 27a9f607)
+suite:       PASS 13242 tests passed, 0 failed, 632 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1332 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      SKIP not requested (--codeql)
+keeper:      PASS node20:3299-pass/0-fail/0-cancelled node22:3299-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD:
+ 33 files changed, 4476 insertions(+), 96 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/dca-feed-batch-2026-12
+RESULT: PASS
+=== END EVIDENCE ===
+```
+
+## R5.6 Findings (round 5)
+### Test gap
+- `plan.pipe.test.ts` and `plan-verify.proxy.test.ts` cannot run on Node 20. CI runs vitest on Node 22, so CI is not affected.
+
+### Edge case
+- Base DAI is in the keeper's feed table with no row in `dca-feed-registrations.json`, so `verify.ts` never re-checks its registration.
+
+## R5.7 NOT verified (round 5)
+- CodeQL was not run: the goal's command is `--keeper` only (runbook §9.b names `--codeql --keeper` for the batch build).
+- No transaction was sent, production was never called, CI was not polled and the PR was not touched.
