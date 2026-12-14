@@ -284,9 +284,9 @@ both exit 0. One session: `ps` and `lsof` on the worktree showed no other proces
 - [x] 3. R2-3: a leg alert whose send failed is pending on disk and sent at boot, then at most once every 10 minutes, the
       one-shot give-up alert included (429, 502, network, hang, unconfigured, 1 to 20 restarts: delivered once).
 - [x] 4. R2-4: pending alerts never hold the cycle (a hang: at most one send timeout in total; before and after).
-- [ ] 5. R2-5 and docs: backfill reads RPC_URL from the env file and never defaults to Base; the runbook's recovery steps
+- [x] 5. R2-5 and docs: backfill reads RPC_URL from the env file and never defaults to Base; the runbook's recovery steps
       run as written against a local stub, with BACKFILL_APPLY=1 named; runbook :630, :693, SPEC §4 :103.
-- [ ] Each change: a test failing on bacd3dd7 first and a mutant killed by a named test; differentials (300+ ordinary
+- [x] Each change: a test failing on bacd3dd7 first and a mutant killed by a named test; differentials (300+ ordinary
       orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
 - [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
 
@@ -453,3 +453,52 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
   fail (P = 3: 30 000 ms, P = 10: 100 300 ms; P = 1: nothing pending on disk).
 - Mutant N23 (sequential sends) killed by `basket-leg-alert-hang.test.mjs` (P = 3, P = 10).
 - Full keeper suite: 3455 tests, 3453 pass, 0 fail, 2 skipped (env-gated).
+
+## Commit 5: R2-5 and docs, the recovery steps run as written; backfill never defaults to Base
+
+- backfill-execution.mjs:130-132 the RPC is `BACKFILL_RPC_URL || RPC_URL` (env.js loads the chain's env file that
+  EXECUTOR_ENV_FILE names, as for list-missing-fills.mjs and the keeper); :147 neither: `FATAL: RPC_URL must be set ...
+  -- there is no default RPC.`; :162 CHAIN_ID required (boot-config.js `parseChainIdEnv`, its own refusal); :189-194 the
+  RPC's `eth_chainId` must equal CHAIN_ID before the receipt is read (`REFUSING: the RPC answers chain X, CHAIN_ID is Y`).
+  Names and numbers only, never a URL. Base's public RPC is gone (`mainnet.base.org`: 0 in the file). Header usage: the
+  env file, the dry run, `BACKFILL_APPLY=1`.
+- Runbook § 11: :626 the row stays `executing` until the last found fill is recorded; :630 the bound, 2 hours by the
+  wall clock from the stored start (`~/.teraswap-keeper/leg-boot-searches-<chain>.json`), and 4 new rows :631-:634 (the
+  log lines of commits 1 and 2); :635 the give-up (`not finished 2 hours after it began`, what is recorded, when the row
+  leaves `executing`); :697 the alert row (the missing ` | `; the dry run, then `BACKFILL_APPLY=1 ...` for each hash in
+  the same order; both scripts read RPC_URL and CHAIN_ID from the env file and refuse without them); :711 pending alerts
+  on disk (`pending-leg-alerts-<chain>.json`), sent at a new process's first cycle, then every 10 min, together (one 10 s
+  limit); never remove that file to silence one. SPEC §4 :103: the held row, the wall-clock bound, the pending alerts.
+- Tests:
+  - `backfill-chain-rpc.test.mjs` (new, 7). C1: the env file's RPC_URL is asked (chain id first), a dry run, no outside
+    host. C2: no RPC, refused, nothing asked. C3: no CHAIN_ID, refused, the RPC never asked. C4: the RPC answers 42161,
+    CHAIN_ID 8453: refused after `eth_chainId` alone (positive control: CHAIN_ID 42161 passes). C5: BACKFILL_RPC_URL takes
+    RPC_URL's place and is checked the same way. RB: the alert row's commands, parsed from § 11 and run AS WRITTEN from a
+    copy of the repo's layout (`cd contracts/order-engine/executor`, list-missing-fills `--from-ts ... --out
+    missing.json`, the dry run per listed hash, then `BACKFILL_APPLY=1`), against a local JSON-RPC stub (2 fills, 1
+    recorded) and a PostgREST stub: the list gives the missing hash alone, the dry run writes nothing, the apply writes it
+    once as #2 and patches `dca_executed` to 2. RB negative control: CHAIN_ID 42161 against the 8453 RPC: both scripts
+    refuse, nothing written.
+  - `no-external-fetch.fixture.mjs` (new, preloaded into every CLI run there): a fetch to any host but 127.0.0.1 fails
+    and prints `no-external-fetch: refused <host>`.
+  - `runbook-basket-section.test.mjs` `[168c]` (new): the docs above, each pinned to the code that does it (reconcile.js's
+    hold, the bound constant, both state files, 10 log lines as executor.js writes them, every Alerts row has 3 cells,
+    `BACKFILL_APPLY`, `Promise.allSettled`).
+  - CHANGED EXPECTATIONS (CAPITALS in the file): `[168b]` THE BOUND TEXT (:630), THE FIRST GIVE-UP REASON (:635), SPEC'S
+    BOUND: from 10 failed reads to 2 hours by the clock (commit 2's change, in the docs now); `[168]` THE SCRIPT'S USAGE
+    NAMES THE CHAIN'S ENV FILE.
+  - CHANGED INPUTS (assertions unchanged): exit-drained.test.mjs's backfill stub answers `eth_chainId` (0x2105) and its
+    env names CHAIN_ID 8453; redact-a92-s1-cli.test.mjs's backfill cases answer `eth_chainId` (each fault then starts at
+    the receipt, as before).
+- Failing-first on bacd3dd7: backfill-chain-rpc 7 of 7 fail (C1-C4: `no-external-fetch: refused mainnet.base.org`; C5: the
+  receipt read before any chain id; RB and its control: the alert row has 2 cells, the ` | ` missing); `[168c]` fails.
+- Mutants (adr028-mutants.mjs), 4 of 4 killed: N24 (the old default RPC) by C1, C2, C4, RB (5 failing); N25 (no chain-id
+  check) by C4, C5; N26 (CHAIN_ID defaults to 8453) by C3; N27 (RPC_URL wins over BACKFILL_RPC_URL) by C5. Docs mutants
+  DM1-DM11, 11 of 11 killed in a scratch `git archive` tree with this tree laid over it: DM1-DM3 by RB (the ` | `
+  dropped; the `BACKFILL_APPLY=1` step dropped; the backfill without its env file); DM4, DM5, DM10 by `[168b]`; DM6-DM9 and
+  DM11 by `[168c]`.
+- CLI tests (backfill-execution, exit-drained, redact-a92-s1-cli, redact-a93-r2-1-cli, redact-a93-r2-2-cli-url,
+  runbook-basket-section): 134 of 134.
+- Full keeper suite: 3499 tests, 3497 pass, 0 fail, 2 skipped (env-gated), 230 s, Node v22.23.5.
+- Further reads: env.js, boot-config.js `parseChainIdEnv`, record-execution.js `recordExecutionRow` (the stub's writes),
+  list-missing-fills.mjs `main`, the four CLI test files above.
