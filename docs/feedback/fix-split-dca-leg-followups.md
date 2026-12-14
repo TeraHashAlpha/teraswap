@@ -220,7 +220,7 @@ folder, both exit 0. One session: no other process in the worktree before starti
 - [x] 4. S-6: tests for the surviving mutants that have a realistic input.
 - [x] 5. S-4, S-5: docs (recovery command from the executor folder with EXECUTOR_ENV_FILE; runbook :628, :630, SPEC §4 :103).
 - [x] Differentials (300+ ordinary orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
-- [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; push; Round 2 evidence.
+- [x] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; push; Round 2 evidence.
 
 ## Round 2 evidence (one screen)
 
@@ -260,5 +260,8 @@ Verify runs (`scripts/agent-verify.sh --codeql --keeper`, load gate awk `$2+0 < 
      the same tests take 11-34 s in node20 and in my own node22 suite.
    - suite: scripts/token-catalog/auto-merge-eligibility.test.ts, one case at its 5 s timeout; scripts/ identical to main;
      alone 38/38 pass.
+2. 47b743bc (owner's answer: one more run under `caffeinate -i`), load 1.50, `node -v` v22.23.5: suite 13145/0, lint-delta
+   +0/+0, tsc 0, build ok, v1-css, v1v2-parity 126/0, rpc-budget 36/0, codeql new 0, keeper node20 3405/0 and node22 3405/0:
+   RESULT PASS.
 SHAs: last code commit 47b743bc; base origin/main 27a9f607.
 Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
