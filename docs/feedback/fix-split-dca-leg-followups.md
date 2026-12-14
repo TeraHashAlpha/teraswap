@@ -283,7 +283,7 @@ both exit 0. One session: `ps` and `lsof` on the worktree showed no other proces
 - [x] 2. R2-2: the give-up bound by the wall clock from a stored time (restarts every hour).
 - [x] 3. R2-3: a leg alert whose send failed is pending on disk and sent at boot, then at most once every 10 minutes, the
       one-shot give-up alert included (429, 502, network, hang, unconfigured, 1 to 20 restarts: delivered once).
-- [ ] 4. R2-4: pending alerts never hold the cycle (a hang: at most one send timeout in total; before and after).
+- [x] 4. R2-4: pending alerts never hold the cycle (a hang: at most one send timeout in total; before and after).
 - [ ] 5. R2-5 and docs: backfill reads RPC_URL from the env file and never defaults to Base; the runbook's recovery steps
       run as written against a local stub, with BACKFILL_APPLY=1 named; runbook :630, :693, SPEC §4 :103.
 - [ ] Each change: a test failing on bacd3dd7 first and a mutant killed by a named test; differentials (300+ ordinary
@@ -432,3 +432,24 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
   N17 never read at boot (G), N18 loaded but not due at boot (G), N19 delivered entry kept (G), N20 marked entry sent
   again (M), N21 the path's raise sends a pending one (G2), N22 written after the send (W).
 - Full keeper suite: 3452 tests, 3450 pass, 0 fail, 2 skipped (env-gated).
+
+## Commit 4: R2-4, pending leg alerts never hold the cycle
+
+- executor.js:1615 retryLegAlerts collects the due pending alerts and sends them together (:1627 `Promise.allSettled`),
+  each with alert.js's own 10 s limit: a Telegram that does not answer holds the cycle's start for ONE limit in total.
+- Measured (fake-timer ms of the cycle, only the leg alerts hanging; basket-leg-alert-hang.test.mjs prints it):
+
+  | pending leg alerts (P) | 99c2bea3 boot cycle | this commit boot cycle | this commit 10-minute retry |
+  |---|---|---|---|
+  | 1 | 10 000 | 10 000 | 10 000 |
+  | 3 | 30 000 | 10 000 | 10 000 |
+  | 10 | 100 300 | 10 300 | 10 000 |
+
+  With every alert hanging, P = 10's boot cycle is 60 300 ms: the other 5 x 10 s are `new-split-dca-basket` sends (the
+  basket's first-sight announcement, not a leg alert, sent inline later in the cycle as on origin/main): NOT CHANGED
+  (outside this goal's leg alerts); stated here as the remaining hang cost.
+- Test: `basket-leg-alert-hang.test.mjs` (new, 3): H+R P = 1, 3, 10: the boot cycle and the 10-minute retry each 10 s to
+  11 s, every pending alert tried in both, exactly one cycle held per retry, then each delivered once. On bacd3dd7 all 3
+  fail (P = 3: 30 000 ms, P = 10: 100 300 ms; P = 1: nothing pending on disk).
+- Mutant N23 (sequential sends) killed by `basket-leg-alert-hang.test.mjs` (P = 3, P = 10).
+- Full keeper suite: 3455 tests, 3453 pass, 0 fail, 2 skipped (env-gated).

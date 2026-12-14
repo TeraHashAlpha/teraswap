@@ -1607,9 +1607,14 @@ async function sendLegAlert(kind, id, detail) {
   await tryLegAlert(kind, id, detail)
 }
 
-/** [goal 168b S-2] Every cycle: each leg alert not delivered yet, again once LEG_ALERT_RETRY_MS has passed. Never throws. */
+/**
+ * [goal 168b S-2] Every cycle: each leg alert not delivered yet, again once LEG_ALERT_RETRY_MS has passed. Never throws.
+ * [goal 168c R2-4, A123b] The due ones are sent together, not one after another: a Telegram that does not answer holds
+ * the cycle for one send's time limit (alert.js, 10 s) in total, whatever their number (on 99c2bea3: one limit each).
+ */
 async function retryLegAlerts() {
   const nowMs = Date.now()
+  const due = []
   for (const r of [...legAlertRetry.values()]) {
     if (nowMs - r.lastTryMs < LEG_ALERT_RETRY_MS) continue
     if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
@@ -1617,8 +1622,9 @@ async function retryLegAlerts() {
       saveLegAlertPending()
       continue
     }
-    await tryLegAlert(r.kind, r.id, r.detail)
+    due[due.length] = r
   }
+  await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
 }
 
 /**
