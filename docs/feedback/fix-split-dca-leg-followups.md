@@ -288,7 +288,7 @@ both exit 0. One session: `ps` and `lsof` on the worktree showed no other proces
       run as written against a local stub, with BACKFILL_APPLY=1 named; runbook :630, :693, SPEC §4 :103.
 - [x] Each change: a test failing on bacd3dd7 first and a mutant killed by a named test; differentials (300+ ordinary
       orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
-- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
+- [x] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
 
 ## Further reads (beyond the goal's list)
 - `contracts/order-engine/executor/reconcile.js` (the order patch's status: `active` for any fill below the total, so the
@@ -538,3 +538,47 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
   (the filter keeps every character), N31 (no "§": also S3).
 - Targeted (storable, pending, hang, restart, telegram, backfill-chain-rpc, runbook): 113/113. Full keeper suite: 3502
   tests, 3500 pass, 0 fail, 2 skipped (env-gated), 230 s.
+
+## Round 3 evidence (one screen)
+
+`node -v` v22.23.5 (`/opt/homebrew/opt/node@22/bin` first on PATH). Audited head bacd3dd7 (failing-first trees: bacd3dd7
+in a scratch copy); base origin/main 27a9f607, not merged. Every commit SSH-signed (`G`).
+
+1. In-memory list (§ "The in-memory list", with commit 2's corrections to M3 and M5): NOT stored at bacd3dd7 and stored now:
+   M1 + M2, the searched leg and its held found fills (the row stays `executing`, commit 1); M3, the search's start, and
+   M5, the first boot's fill (`~/.teraswap-keeper/leg-boot-searches-<chain>.json`, commit 2); M8, the leg alerts not
+   delivered (`pending-leg-alerts-<chain>.json`, commit 3). Safe to lose: M4, M6, M7 (re-derived from the row and the
+   chain at boot), M9 (the marks and the pending file decide), M10 (spacing only, as on origin/main).
+2. Per commit (lines at each commit; details in its section above):
+
+   | # | commit | where | new tests | fail on bacd3dd7 | mutants |
+   |---|---|---|---|---|---|
+   | R2-1 | 0e580272 | reconcile.js:126, :139-143 (hold); executor.js lock before record, released legs counted, one-behind number | basket-leg-held-fill-restart (8: H1 H1b H5 H6 H8 P N C) | 8/8 | N1-N6 6/6 |
+   | R2-2 | a1694115 | executor.js:1709 (2 h), :1731-:1805 (stored start + fill), :1831, :1909 | basket-leg-boot-search-bound (9, restarts every hour), restart property (340 seeds) | 8/9 (B6 a guard); property 47 + 29 violations | N7-N15 9/9 |
+   | R2-3 | 99c2bea3 | executor.js:1506-:1547 (pending file), :1577, :1603, :3388 (boot) | basket-leg-alert-pending (26: 429, 502, network, hang, unconfigured x 1/2/5/20 restarts, ...) | 26/26 | N16-N22 7/7 |
+   | R2-4 | ea64c461 | executor.js:1615, :1627 (`Promise.allSettled`) | basket-leg-alert-hang (3: P = 1, 3, 10) | 3/3 | N23 1/1 |
+   | R2-5 | 56d34756 | backfill-execution.mjs:130-:194; runbook :626, :630-:635, :697, :711; SPEC §4 :103 | backfill-chain-rpc (7; RB runs § 11's commands as written), runbook `[168c]` | 7/7 + `[168c]` | N24-N27 4/4, DM1-DM11 11/11 |
+   | verify fix | d52579c2 | executor.js:1516-:1544 (the pending file's alphabet); 2 test lines; runbook :711 | basket-leg-alert-storable (3: S1 S2 S3) | S1 on 56d34756, the code it fixes (S2 a guard, S3 the control) | N28-N31 4/4 |
+
+   R2-2 bound: 2 hours by the wall clock from the stored start; then the first boot's fill is recorded under its own number
+   (a newer one after it), the row leaves `executing` when the last lands, `basket-leg-fill-unrecorded` once (pending on
+   disk until Telegram takes it). Hourly restarts for 30 h: bacd3dd7 held the row 1800 cycles; this tree released it at
+   cycle 120 (2 h), 29 restarts, 1 alert. R2-4, the boot cycle with P pending and Telegram hanging: P = 10 100 300 ms
+   before, 10 300 ms after (P = 3: 30 000 to 10 000).
+3. At d52579c2, the full keeper suite (3502 tests, 0 fail, 2 skipped env-gated); the same numbers at 56d34756:
+   - restart property, 340 seeds with outside fills, faults and restarts at random, against origin/main 08c697db: 0 seeds
+     below main, 0 fills recorded twice, 0 fills lost on other legs; rows 1223 against 707; the database equals the chain in
+     281 seeds (main 0); longest hold 154 cycles (seeds 12, 296). Seed 5: the drawn leg sends one fewer than main (the
+     count-before-send rule, unchanged); its recorded fills are not fewer.
+   - differentials, no fault: 320 ordinary orders identical (tables absent and present); 300 baskets identical (1325
+     fills; RPC 27 440 = 27 440; DB 33 814 = 33 814); with errors (`[167 B]`) 480 orders identical.
+4. Verify runs (`caffeinate -i scripts/agent-verify.sh --codeql --keeper`; load gate `LC_ALL=C awk '$2+0 < 10'`, self-tested:
+   15.66 WAIT, 9.5 GO; logs `~/ts-worktrees/split-dca-leg-followups-r3.verify/` and `.verify2/`):
+   1. 56d34756, load 2.16, `node -v` v22.23.5, 20:29-20:46 UTC: suite 13145/0, lint-delta +0/+0, tsc 0, build ok, v1-css
+      ok, v1v2-parity 126/0, rpc-budget 36/0, keeper node20 3497/0 and node22 3497/0; codeql FAIL (head 7, base 4, 3 new:
+      section "Verify run 1"). A red that needed a code fix: d52579c2, then one new run.
+   2. d52579c2, load 2.04, `node -v` v22.23.5, 20:59-21:16 UTC: suite 13145/0, lint-delta +0/+0, tsc 0, build ok, v1-css
+      ok, v1v2-parity 126/0, rpc-budget 36/0, codeql head 4 = base 4 (new 0; pack 2.5.0, CLI 2.27.5), keeper node20
+      3500/0 and node22 3500/0: RESULT PASS.
+SHAs: last code commit d52579c2; base origin/main 27a9f607.
+Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
