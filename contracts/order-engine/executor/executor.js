@@ -1381,6 +1381,7 @@ async function catchUpLegFills(publicClient, rows, readyBatch) {
       continue
     }
     if (legCatchUpDone.get(row.id) === row.last_infra_miss_at) continue
+    if (legSearchWaits(row.id, Date.now())) continue // [goal 168b S-3] its search failed: the boot search's back-off
     const tag = `Order ${String(row.id).slice(0, 8)}...`
     let target = null
     let chainCount = null
@@ -1404,7 +1405,7 @@ async function catchUpLegFills(publicClient, rows, readyBatch) {
     }
     if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
     log(`  ${tag} Split DCA leg: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} after a lost receipt -- the missing fill(s) are recorded from the chain`)
-    const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount })
+    const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount }, { backoff: true })
     if (recorded !== null) legCatchUpDone.set(row.id, row.last_infra_miss_at)
   }
 }
@@ -1423,6 +1424,7 @@ async function legPickCount(publicClient, row) {
   const pick = basketCycle.picks.get(row.id)
   const key = `${pick.basketId}:${pick.tick}:${pick.slot}:${row.dca_executed}`
   if (legPickRead.get(row.id) === key) return
+  if (legSearchWaits(row.id, Date.now())) return // [goal 168b S-3] its search failed: the boot search's back-off
   const tag = `Order ${String(row.id).slice(0, 8)}...`
   let target = null
   let chainCount = null
@@ -1445,7 +1447,7 @@ async function legPickCount(publicClient, row) {
   }
   if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
   log(`  ${tag} Split DCA leg picked, not ready: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} -- the missing fill(s) are recorded from the chain`)
-  const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount })
+  const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount }, { backoff: true })
   if (recorded !== null) legPickRead.set(row.id, key)
 }
 
@@ -1604,9 +1606,13 @@ async function legChainAlert(dbOrder, kind, what) {
  * its last recorded fill) and record each through reconcile.js, in order, exactly once. "recorded" (the row now says
  * what the chain says), "held" (a write did not land: the reconcile list records it next cycle), or null (not found
  * yet: the search goes on next cycle, or found incomplete: alerted once). Never throws.
+ * [goal 168b S-3, A123] `backoff`: the search of a picked leg that is not ready (legPickCount, catchUpLegFills) notes
+ * its outcome, so a failed read is followed by the boot search's back-off (legSearchWaits, 30 s doubling to 30 min)
+ * instead of a read every cycle. The send gate passes nothing: its behaviour is unchanged.
  */
-async function recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount }) {
+async function recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount }, { backoff = false } = {}) {
   const r = await legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount })
+  if (backoff) legSearchNoted(dbOrder.id, r.outcome, Date.now())
   if (r.outcome === "incomplete") {
     log(`  Order ${String(dbOrder.id).slice(0, 8)}... the chain's logs since its last recorded fill hold ${r.found} fill(s), the database misses ${r.need} -- nothing recorded`)
     await legChainAlert(dbOrder, "basket-leg-fill-unrecorded", `the executor counts ${chainCount} fill(s), the database ${Number(dbOrder.dca_executed)}, and the logs since the last recorded fill hold ${r.found} of the ${r.need} missing. The leg is not sent until they agree: list-missing-fills.mjs / backfill-execution.mjs.`)
@@ -1661,7 +1667,8 @@ async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, c
  * [goal 168b S-1] The back-off of a leg's search after a failed read: retry-policy.js's (30 s doubling to 30 min), on
  * the failed steps in a row (`errors`, the last at `lastErrorAt`). A step that read its part of the range ends the run.
  * The boot search (continueLegBootSearches) and, [S-3], the search of a picked leg that is not ready (legPickCount,
- * catchUpLegFills) both use it, one state per order.
+ * catchUpLegFills, through recordChainAhead's `backoff`) both use it, one state per order. A not-ready search never
+ * gives up: its leg stays active, and the gate before any send reads the count again.
  */
 const legSearchErrors = new Map() // order id -> { errors, lastErrorAt }
 const legSearchWaits = (orderId, nowMs) => {

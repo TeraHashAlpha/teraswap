@@ -587,6 +587,15 @@ const MUTANTS = [
   { id: "K11", what: "168b commit 2 the failed send's line does not name the basket or order", file: "alert.js",
     edits: [["id=${id ?? \"none\"}", "id=none"]],
     tests: ["alert-send-failed.test.mjs", "basket-leg-alert-telegram.test.mjs"] },
+  { id: "K18", what: "168b commit 3 (A123 S-3) a picked leg that is not ready reads again every cycle after a failed search (no back-off)", file: "executor.js",
+    edits: [["  if (legSearchWaits(row.id, Date.now())) return // [goal 168b S-3]", "  if (false) return // [goal 168b S-3]"]],
+    tests: ["basket-leg-search-backoff.test.mjs"] },
+  { id: "K19", what: "168b commit 3 the lost-receipt catch-up reads again every cycle after a failed search (no back-off)", file: "executor.js",
+    edits: [["    if (legSearchWaits(row.id, Date.now())) continue // [goal 168b S-3]", "    if (false) continue // [goal 168b S-3]"]],
+    tests: ["basket-leg-search-backoff.test.mjs"] },
+  { id: "K20", what: "168b commit 3 the not-ready search's failures never noted (the back-off never starts)", file: "executor.js",
+    edits: [["  if (backoff) legSearchNoted(dbOrder.id, r.outcome, Date.now())", "  if (false) legSearchNoted(dbOrder.id, r.outcome, Date.now())"]],
+    tests: ["basket-leg-search-backoff.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
