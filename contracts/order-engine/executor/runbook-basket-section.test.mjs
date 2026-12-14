@@ -258,6 +258,9 @@ test("[168c] § 11 and SPEC §4: the held row, the 2-hour bound and its stored s
     ["Split DCA: N leg alert(s) an earlier keeper process could not deliver -- sent now, ...", "Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, "],
     ["Split DCA leg alerts not delivered yet could not be stored (<kind>)", "Split DCA leg alerts not delivered yet could not be stored (${kind})"],
     ["the leg alerts an earlier process left pending could not be read (<kind>)", "the leg alerts an earlier process left pending could not be read (${kind})"],
+    // [goal 168c, the verify's CodeQL fix] the pending file's alphabet, and the line of an id it cannot hold
+    ["Split DCA leg alert <kind>: its id has characters the pending file does not hold -- not stored, retried by this process only", "Split DCA leg alert ${r.kind}: its id has characters the pending file does not hold -- not stored, retried by this process only"],
+    ["The file holds printable ASCII and `§` only (what the keeper's leg alert texts are made of): any other character of a database value is stored as `?`.", "const LEG_ALERT_STORABLE = new Set([...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), \"§\"])"],
   ]
   for (const [inRunbook, inSource] of lines) {
     assert.ok(EXECUTOR.includes(inSource), `executor.js lacks ${inSource}`)
@@ -271,7 +274,9 @@ test("[168c] § 11 and SPEC §4: the held row, the 2-hour bound and its stored s
   // :693 the recovery commands: the dry run, then BACKFILL_APPLY=1, the chain's RPC from the env file, no default
   assert.ok(BACKFILL.includes('const APPLY = process.env.BACKFILL_APPLY === "1"'))
   assert.ok(s.includes("then `BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=<the same file> node backfill-execution.mjs <txHash>` for each, in the same order, to write them"))
-  assert.ok(BACKFILL.includes('const RPC_URL = process.env.BACKFILL_RPC_URL || process.env.RPC_URL || ""') && !BACKFILL.includes("mainnet.base.org"))
+  assert.ok(BACKFILL.includes('const RPC_URL = process.env.BACKFILL_RPC_URL || process.env.RPC_URL || ""'))
+  // no URL literal anywhere in the script: no default RPC of any chain (the old one was Base's public RPC)
+  assert.ok(!/["'`]https?:\/\//.test(BACKFILL), "a URL literal in backfill-execution.mjs")
   assert.ok(s.includes("Both scripts read the chain's `RPC_URL` and `CHAIN_ID` from that file and refuse to run without them"))
   // :707 the pending alerts on disk; SPEC §4 the same
   assert.ok(EXECUTOR.includes("`pending-leg-alerts-${CHAIN_ID}.json`") && s.includes("`~/.teraswap-keeper/pending-leg-alerts-<chain>.json`"))

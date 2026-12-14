@@ -93,7 +93,7 @@ async function rpcStub(chainId = "0x2105") {
     req.on("data", (c) => (body += c))
     req.on("end", () => {
       const call = JSON.parse(body)
-      seen[seen.length] = call.method
+      seen.push(call.method)
       const reply = (result) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }))
       const [p0] = call.params ?? []
       switch (call.method) {
@@ -134,7 +134,7 @@ async function supabaseStub() {
       const path = decodeURIComponent(req.url ?? "")
       const json = (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(value === undefined ? "" : JSON.stringify(value))
       if (req.method === "POST" || req.method === "PATCH") {
-        writes[writes.length] = { method: req.method, path, body: JSON.parse(body || "{}") }
+        writes.push({ method: req.method, path, body: JSON.parse(body || "{}") })
         return json(req.method === "POST" ? 201 : 204)
       }
       if (path.startsWith("/rest/v1/order_executions?select=tx_hash")) return json(200, [{ tx_hash: TX_A }])

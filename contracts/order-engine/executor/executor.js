@@ -1507,10 +1507,38 @@ const legAlertPendingFile = () => join(keeperStateDir(), `pending-leg-alerts-${C
 const LEG_ALERT_KIND = /^basket-leg-[a-z-]{1,40}$/
 let legAlertPendingLoaded = false
 
-/** [goal 168c R2-3] legAlertRetry to its file (kind, id, detail only); false (and one line) when it cannot be written. */
+/**
+ * [goal 168c, CodeQL js/http-to-file-access] The pending file holds text from ONE fixed alphabet: printable ASCII and "§",
+ * what every leg alert text is made of. A database value (an order or basket id, inside a detail) reaches the file only
+ * through this filter: any other character is stored as "?", the text cut at `max` (the loader's own bounds). The keeper's
+ * own texts pass unchanged.
+ */
+const LEG_ALERT_STORABLE = new Set([...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), "§"])
+function storableText(s, max) {
+  let out = ""
+  for (const ch of String(s).slice(0, max)) out += LEG_ALERT_STORABLE.has(ch) ? ch : "?"
+  return out
+}
+const legAlertNotStorable = new Set() // the keys whose id the filter would change: said once per process
+
+/**
+ * [goal 168c R2-3] legAlertRetry to its file (kind, id, detail only, through storableText); false (and one line) when it
+ * cannot be written. An id the filter would change is not stored (its mark's name is its hash, so a changed id would
+ * never find it): that alert is retried by this process only, with one line.
+ */
 function saveLegAlertPending() {
   const out = {}
-  for (const [key, r] of legAlertRetry) out[key] = { kind: r.kind, id: r.id, detail: r.detail }
+  for (const [key, r] of legAlertRetry) {
+    const id = storableText(r.id, 200)
+    if (id.length === 0 || id !== r.id) {
+      if (!legAlertNotStorable.has(key)) {
+        legAlertNotStorable.add(key)
+        log(`  Split DCA leg alert ${r.kind}: its id has characters the pending file does not hold -- not stored, retried by this process only`)
+      }
+      continue
+    }
+    out[`${r.kind}:${id}`] = { kind: r.kind, id, detail: storableText(r.detail, 8000) }
+  }
   try {
     writeOwnedState(legAlertPendingFile(), JSON.stringify(out))
     return true

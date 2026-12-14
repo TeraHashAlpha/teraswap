@@ -502,3 +502,39 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
 - Full keeper suite: 3499 tests, 3497 pass, 0 fail, 2 skipped (env-gated), 230 s, Node v22.23.5.
 - Further reads: env.js, boot-config.js `parseChainIdEnv`, record-execution.js `recordExecutionRow` (the stub's writes),
   list-missing-fills.mjs `main`, the four CLI test files above.
+
+## Verify run 1 (56d34756): red on CodeQL alone; the fix
+
+- Run 1: `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on 56d34756, `node -v` v22.23.5, load 2.16 (gate
+  `LC_ALL=C awk '$2+0 < 10'`: GO), 20:29-20:46 UTC. suite 13145/0, lint-delta +0/+0, tsc 0, build ok, v1-css ok,
+  v1v2-parity 126/0, rpc-budget 36/0, keeper node20 3497/0 and node22 3497/0; codeql FAIL: head 7, base 4, 3 new, all
+  from this round:
+  1. `js/http-to-file-access` rpc-auth.js:400 (`writeOwnedState`): commit 3's pending file wrote `id` and `detail` as built
+     from executor.js's Supabase fetch (:822, 3 flows, all through `saveLegAlertPending`). A real finding: the file held
+     database text unchecked.
+  2. `js/incomplete-url-substring-sanitization` runbook-basket-section.test.mjs:274: `!BACKFILL.includes("mainnet.base.org")`.
+  3. `js/remote-property-injection` backfill-chain-rpc.test.mjs:96: the stub's `seen[seen.length] = call.method`.
+- The fix (one commit):
+  - executor.js:1516-1521 `storableText`: each character must be in ONE fixed alphabet, printable ASCII and "§" (what
+    every leg alert text is made of: checked, every `sendLegAlert`/`legChainAlert` text and `runbook`); any other is
+    stored as "?", cut at the loader's own bounds (id 200, detail 8000). :1529 `saveLegAlertPending` stores every
+    entry through it; an id the filter would change is not stored (its mark's name is its hash: a changed id would never
+    find it), with one line (:1536, once per process) and retried by that process only. The keeper's own texts are
+    stored unchanged (S3). The cut is not reachable by a keeper-built text (the longest is under 600 characters): kept so
+    a save never writes what the load refuses; no test plants it.
+  - runbook-basket-section.test.mjs:279 the "no default RPC" assertion is now "no URL literal anywhere in the
+    backfill" (`!/["'`]https?:\/\//`): it holds for any default RPC, Base's included (its own new assertion of this round,
+    not on bacd3dd7). backfill-chain-rpc.test.mjs: `seen.push`, `writes.push` (no assertion changed).
+  - Runbook § 11 :711: the file's alphabet and the new line; `[168c]` pins both to the code (2 rows added).
+- Local CodeQL on the keeper folder (`gh codeql`, pack 2.5.0, `javascript-security-extended.qls`, as agent-verify runs
+  it): the 56d34756 copy has exactly the 3 alerts above (positive control); this tree has 0.
+- Tests: `basket-leg-alert-storable.test.mjs` (new, 3). S1: a pending file as an earlier process left it (A: a bell, a
+  tab, a snowman, a division sign and "§"; C plain; D an id with a bell). The first cycle delivers C; its save writes A
+  as `AAA bell ? tab ? snowman ? division ? section § 11 end` and leaves D out with one line. A restart, Telegram
+  answering: A is delivered exactly once with that text; D, never on disk, is not. S2: D is retried in its own process
+  and delivered once. S3 (control): ASCII and "§" are stored byte for byte. On 56d34756, S1 fails (the raw detail is on
+  disk); S2 (a guard) and S3 (the control) pass.
+- Mutants, 4 of 4 killed by `basket-leg-alert-storable.test.mjs`: N28 (detail unfiltered), N29 (a changed id stored), N30
+  (the filter keeps every character), N31 (no "§": also S3).
+- Targeted (storable, pending, hang, restart, telegram, backfill-chain-rpc, runbook): 113/113. Full keeper suite: 3502
+  tests, 3500 pass, 0 fail, 2 skipped (env-gated), 230 s.
