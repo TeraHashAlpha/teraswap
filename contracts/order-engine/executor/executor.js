@@ -1495,9 +1495,60 @@ const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket
  * failed, or Telegram not configured, writes nothing: the same process tries it again no more than once every
  * LEG_ALERT_RETRY_MS (retryLegAlerts, every cycle), and a later process sends it. Before, the mark was written when the
  * gate was asked, before the send, whose answer was never read: a failed first send was lost on that machine for good.
+ * [goal 168c R2-3, A123b] "A later process sends it" held only for an alert raised again: a one-shot alert (the boot
+ * search's give-up) was retried only in memory, and a restart lost it. Now every leg alert not delivered yet is PENDING
+ * ON DISK (legAlertPendingFile: written before its first send, the entry removed once Telegram answered OK and its mark is
+ * written); a new process loads it at its first cycle and sends it then, then at most once every LEG_ALERT_RETRY_MS, until
+ * Telegram answers OK. An alert pending already is never sent again by its path's raise (the retry owns it).
  */
 const LEG_ALERT_RETRY_MS = 10 * 60_000
 const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTryMs }: the leg alerts not delivered yet
+const legAlertPendingFile = () => join(keeperStateDir(), `pending-leg-alerts-${CHAIN_ID}.json`)
+const LEG_ALERT_KIND = /^basket-leg-[a-z-]{1,40}$/
+let legAlertPendingLoaded = false
+
+/** [goal 168c R2-3] legAlertRetry to its file (kind, id, detail only); false (and one line) when it cannot be written. */
+function saveLegAlertPending() {
+  const out = {}
+  for (const [key, r] of legAlertRetry) out[key] = { kind: r.kind, id: r.id, detail: r.detail }
+  try {
+    writeOwnedState(legAlertPendingFile(), JSON.stringify(out))
+    return true
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Split DCA leg alerts not delivered yet could not be stored (${kind}) -- a restart before Telegram takes them would not send them`)
+    return false
+  }
+}
+
+/**
+ * [goal 168c R2-3] Once per process, before its first leg alert or retry: the alerts an earlier process left pending,
+ * each due now (sent at this cycle's retry). An entry that is not one is skipped; a file that cannot be read or parsed
+ * holds none, with one line. Never throws.
+ */
+function loadLegAlertPending() {
+  legAlertPendingLoaded = true
+  let stored = {}
+  try {
+    const parsed = JSON.parse(readOwnedState(legAlertPendingFile()))
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = parsed
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      const kind = errorName(err)
+      log(`  Split DCA: the leg alerts an earlier process left pending could not be read (${kind}) -- none is sent from it`)
+    }
+  }
+  let n = 0
+  for (const r of Object.values(stored)) {
+    if (!r || typeof r !== "object" || typeof r.kind !== "string" || !LEG_ALERT_KIND.test(r.kind)) continue
+    if (typeof r.id !== "string" || r.id.length === 0 || r.id.length > 200 || typeof r.detail !== "string" || r.detail.length > 8000) continue
+    const key = `${r.kind}:${r.id}`
+    if (legAlertRetry.has(key)) continue
+    legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity })
+    n++
+  }
+  if (n > 0) log(`  Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
+}
 function legAlertFile(kind, id) {
   const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
   return join(keeperStateDir(), `leg-alert-${CHAIN_ID}-${digest}.json`)
@@ -1519,28 +1570,40 @@ function legAlertSentBefore(kind, id, { quiet = false } = {}) {
   return sent
 }
 
-/** One try of a leg alert: delivered, its mark (a mark that cannot be written: the next process says it again); else retried later. */
+/**
+ * One try of a leg alert: delivered, its mark (a mark that cannot be written: the next process says it again), then it
+ * leaves the pending file; else retried later. [goal 168c R2-3] Pending on disk BEFORE its first send.
+ */
 async function tryLegAlert(kind, id, detail) {
+  const key = `${kind}:${id}`
+  if (!legAlertRetry.has(key)) {
+    if (!legAlertPendingLoaded) loadLegAlertPending()
+    legAlertRetry.set(key, { kind, id, detail, lastTryMs: Date.now() })
+    saveLegAlertPending()
+  }
   let delivered = false
   try {
     delivered = (await deliverOpsAlert({ kind, detail, id }, TIER_WARN_THRESHOLD)) === true
   } catch {
     delivered = false
   }
-  const key = `${kind}:${id}`
   if (!delivered) {
-    legAlertRetry.set(key, { kind, id, detail, lastTryMs: Date.now() })
+    const r = legAlertRetry.get(key)
+    if (r) r.lastTryMs = Date.now()
     return
   }
-  legAlertRetry.delete(key)
   try {
     writeOwnedState(legAlertFile(kind, id), JSON.stringify({ lastSentAt: Date.now(), suppressed: 0 }))
   } catch { /* cannot persist: a later process says it again (louder, never quieter) */ }
+  legAlertRetry.delete(key)
+  saveLegAlertPending()
 }
 
 /** A leg alert, first time in this process: sent unless an earlier process delivered it. Never throws. */
 async function sendLegAlert(kind, id, detail) {
   if (legAlertSentBefore(kind, id)) return
+  if (!legAlertPendingLoaded) loadLegAlertPending()
+  if (legAlertRetry.has(`${kind}:${id}`)) return // [goal 168c R2-3] pending already: its retry sends it
   await tryLegAlert(kind, id, detail)
 }
 
@@ -1551,6 +1614,7 @@ async function retryLegAlerts() {
     if (nowMs - r.lastTryMs < LEG_ALERT_RETRY_MS) continue
     if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
       legAlertRetry.delete(`${r.kind}:${r.id}`) // another process on this machine delivered it meanwhile
+      saveLegAlertPending()
       continue
     }
     await tryLegAlert(r.kind, r.id, r.detail)
@@ -3320,6 +3384,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
   // [goal 168b S-2] A Split DCA leg alert Telegram did not take: again, once every 10 minutes at most.
+  // [goal 168c R2-3] In a new process, first: the ones an earlier process left pending on disk (sent now).
+  if (!legAlertPendingLoaded) loadLegAlertPending()
   if (legAlertRetry.size > 0) await retryLegAlerts()
 
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a

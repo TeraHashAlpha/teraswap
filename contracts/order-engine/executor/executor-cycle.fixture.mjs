@@ -756,8 +756,17 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     if (url.host === "api.telegram.org") {
       // [goal 168b S-2] `telegram.fault()` (a test's, shared by a restart): an HTTP status Telegram answers instead
       // (429, 502), or "network" (fetch throws); null or unset: delivered
-      const fault = typeof telegram.fault === "function" ? telegram.fault() : null
+      // [goal 168c R2-3] or "hang": no answer, the request ends only when the keeper aborts it (its 10 s time limit);
+      // fault() is given the message's text
+      const fault = typeof telegram.fault === "function" ? telegram.fault(JSON.parse(init.body || "{}").text ?? "") : null
       if (fault === "network") throw new TypeError("fetch failed")
+      if (fault === "hang") {
+        return new Promise((_, reject) => {
+          const abort = () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }))
+          if (init.signal?.aborted) abort()
+          else init.signal?.addEventListener("abort", abort, { once: true })
+        })
+      }
       if (fault) return json(fault, { ok: false, error_code: fault, description: "fixture: Telegram refused" })
       telegram.push(JSON.parse(init.body || "{}").text ?? "")
       return json(200, { ok: true })

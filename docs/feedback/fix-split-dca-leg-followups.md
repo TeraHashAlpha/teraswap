@@ -281,7 +281,7 @@ both exit 0. One session: `ps` and `lsof` on the worktree showed no other proces
 - [x] 1. R2-1: a leg's row stays `executing` until every found fill is recorded; a held found fill is found again after a
       restart; never fewer fills than origin/main (H1, H5, H6, H8; property 340+ seeds per tree).
 - [x] 2. R2-2: the give-up bound by the wall clock from a stored time (restarts every hour).
-- [ ] 3. R2-3: a leg alert whose send failed is pending on disk and sent at boot, then at most once every 10 minutes, the
+- [x] 3. R2-3: a leg alert whose send failed is pending on disk and sent at boot, then at most once every 10 minutes, the
       one-shot give-up alert included (429, 502, network, hang, unconfigured, 1 to 20 restarts: delivered once).
 - [ ] 4. R2-4: pending alerts never hold the cycle (a hang: at most one send timeout in total; before and after).
 - [ ] 5. R2-5 and docs: backfill reads RPC_URL from the env file and never defaults to Base; the runbook's recovery steps
@@ -407,3 +407,28 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
 - Residual: a leg held by its boot search delays its basket's tick decision by at most the 2 h bound (plus a held
   write); cadences are daily or longer (decision deadline T/2 >= 12 h), so a tick is missed only when the keeper boots
   within 2 h of an undecided tick's deadline and every search step fails for those 2 h.
+
+## Commit 3: R2-3, a leg alert Telegram did not take is pending on disk
+
+- executor.js:1506 `pending-leg-alerts-<chain>.json` in the keeper's state folder (`writeOwnedState`, 0600; not a
+  `leg-alert-` mark), `{ kind, id, detail }` per alert. tryLegAlert :1577 writes the entry BEFORE the first send (W); on
+  Telegram OK the mark is written, then the entry leaves the file. A failed send keeps it (memory and disk).
+- A new process loads it at its first cycle (:3388, loadLegAlertPending :1529, each entry due at once :1547), so it is
+  SENT AT BOOT, then by retryLegAlerts :1611 at most once every 10 minutes until Telegram answers OK; an entry whose mark
+  is on disk (delivered, stopped before the entry left) is dropped unsent (M). The path's own raise of an alert already
+  pending does not send it again (:1606: one try per process at its first cycle, G2). The one-shot give-up alert is one of
+  them: nothing special-cased. An unreadable file: one line, nothing sent from it (X).
+- Tests: `basket-leg-alert-pending.test.mjs` (new, 26): G 429 / 502 / network / hang / unconfigured x 1, 2, 5, 20
+  restarts before Telegram recovers: the give-up's alert tried at each process's first cycle (one failed line each),
+  delivered at the first cycle after the recovery, then never again across 3 more restarts (exactly once; the sends
+  that reached Telegram counted); G hang in one process (each try aborted at 10 s, delivered by the 10-minute retry);
+  G2 basket-leg-stopped raised by every process; S tried at 0, 10, 20 minutes; W on disk before the send; M; X.
+  On bacd3dd7: 26 of 26 fail (G: nothing pending on disk after the give-up; the delivery never comes after a restart).
+  The fake Telegram (executor-cycle.fixture.mjs:763) gained a `hang` mode (no answer until the keeper's abort) and passes
+  the message text to `fault()`; its other answers are unchanged.
+- The Auditor's part B (s2probe.mjs, the give-up's alert, Telegram failing from 10 min before it, R restarts, then OK):
+  a1694115 (commit 2) delivered 0 with R = 1 or 3 in all five modes; this commit 1 in every mode and R (0, 1, 3).
+- Mutants N16-N22 (adr028-mutants.mjs), all killed by `basket-leg-alert-pending.test.mjs`: N16 never written (25 tests),
+  N17 never read at boot (G), N18 loaded but not due at boot (G), N19 delivered entry kept (G), N20 marked entry sent
+  again (M), N21 the path's raise sends a pending one (G2), N22 written after the send (W).
+- Full keeper suite: 3452 tests, 3450 pass, 0 fail, 2 skipped (env-gated).
