@@ -7,9 +7,10 @@
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { getAddress } from "viem"
 
 import { CHAINLINK_USD_FEED_BY_CHAIN } from "./price-sources.js"
-import { CONTRACT_MAX_STALENESS_S, OWN_FEED_SOURCE, createBasketPriceResolver, readOwnFeed } from "./basket-prices.js"
+import { CONTRACT_MAX_STALENESS_S, OWN_FEED_SOURCE, PEG_MAX_AGE_MARGIN_S, createBasketPriceResolver, readOwnFeed, readPegFeed } from "./basket-prices.js"
 import { BASE, BASE_FEEDS } from "./basket.fixture.mjs"
 
 const NOW = 1_800_000_000
@@ -53,13 +54,29 @@ function quotes(table) {
 }
 
 describe("the deviation threshold comes from the keeper's feed table, pinned to SPEC §4a", () => {
-  test("Base USDT/USD and DAI/USD: 30 bps (0.3%); no other entry of any chain has one", () => {
+  // [goal 162 A, owner decision 2026-12-11] CHANGED EXPECTATION: FOUR BASE STABLES HAVE A THRESHOLD, NOT TWO. USDS / USD 0.5%
+  // AND EURC / USD 0.3% ARE ADDED (Chainlink's reference directory, the entries quoted in the goal's evidence file).
+  test("Base USDT, DAI and EURC / USD: 30 bps (0.3%), USDS / USD: 50 bps (0.5%); no other entry of any chain has one", () => {
     const spec = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf8")
     assert.match(spec, /USDT\/USD and DAI\/USD on Base: deviation threshold 0\.3%/)
-    assert.equal(CHAINLINK_USD_FEED_BY_CHAIN[8453][BASE.USDT].deviationBps, 30)
-    assert.equal(CHAINLINK_USD_FEED_BY_CHAIN[8453][BASE.DAI].deviationBps, 30)
-    const others = Object.entries(CHAINLINK_USD_FEED_BY_CHAIN).flatMap(([c, m]) => Object.entries(m).filter(([t, e]) => e.deviationBps !== undefined && !(c === "8453" && (t === BASE.USDT || t === BASE.DAI))))
-    assert.deepEqual(others, [])
+    const withOne = Object.entries(CHAINLINK_USD_FEED_BY_CHAIN).flatMap(([c, m]) => Object.entries(m).filter(([, e]) => e.deviationBps !== undefined).map(([t, e]) => [`${c} ${e.pair}`, t, e.deviationBps]))
+    assert.deepEqual(withOne.sort(), [
+      ["8453 DAI / USD", BASE.DAI, 30],
+      ["8453 EURC / USD", BASE.EURC, 30],
+      ["8453 USDS / USD", BASE.USDS, 50],
+      ["8453 USDT / USD", BASE.USDT, 30],
+    ])
+  })
+  test("one token of any chain has a peg: Base EURC, the EUR / USD feed, 10 bps (0.1%), heartbeat 3 600 s; its own feed is another contract", () => {
+    const pegged = Object.entries(CHAINLINK_USD_FEED_BY_CHAIN).flatMap(([c, m]) => Object.entries(m).filter(([, e]) => e.peg !== undefined).map(([t, e]) => [c, t, e]))
+    assert.deepEqual(pegged.map(([c, t]) => [c, t]), [["8453", BASE.EURC]])
+    const { feed, peg } = pegged[0][2]
+    assert.deepEqual({ ...peg, feed: "checked below" }, { feed: "checked below", decimals: 8, pair: "EUR / USD", deviationBps: 10, heartbeat: 3_600 })
+    assert.match(peg.feed, /^0x[0-9a-fA-F]{40}$/)
+    assert.equal(peg.feed, getAddress(peg.feed), "checksummed, as the directory gives it")
+    assert.notEqual(peg.feed.toLowerCase(), feed.toLowerCase())
+    const everyFeed = Object.values(CHAINLINK_USD_FEED_BY_CHAIN).flatMap((m) => Object.values(m).map((e) => e.feed.toLowerCase()))
+    assert.ok(!everyFeed.includes(peg.feed.toLowerCase()), "the peg's feed is no token's own feed")
   })
   test("the contract's MAX_STALENESS is 300 s (a feed registered with 0 uses it)", () => {
     const sol = readFileSync(new URL("../TeraSwapOrderExecutorV3.sol", import.meta.url), "utf8")
@@ -92,6 +109,82 @@ describe("readOwnFeed (SPEC §4a): the stable's own feed, up to its maxStaleness
     const usdc = client({ registry: { [BASE.USDC]: BASE_FEEDS[BASE.USDC] }, rounds: { [BASE_FEEDS[BASE.USDC]]: { answer: 100_000_000n } } })
     assert.equal(await read(usdc, BASE.USDC), null, "USDC has no deviationBps in the table: no own-feed price")
     assert.deepEqual(usdc.calls, [], "and nothing is read for it")
+  })
+})
+
+// [goal 162 A, owner decision 2026-12-11]
+const PEG = CHAINLINK_USD_FEED_BY_CHAIN[8453][BASE.EURC].peg
+const pegFeed = () => PEG.feed.toLowerCase()
+/** EURC's own feed at `own`, the EUR / USD feed at `peg` (round overrides; null = that feed answers nothing). */
+const eurcClient = ({ own = {}, peg = {}, ...opts } = {}) =>
+  client({
+    registry: { [BASE.EURC]: BASE_FEEDS[BASE.EURC] },
+    rounds: {
+      ...(own === null ? {} : { [BASE_FEEDS[BASE.EURC]]: { answer: 107_900_000n, ...own } }),
+      ...(peg === null ? {} : { [pegFeed()]: { answer: 107_850_000n, ...peg } }),
+    },
+    ...opts,
+  })
+
+describe("[162 A] readPegFeed: what a pegged token is worth when it is on its peg", () => {
+  const read = (pc, token = BASE.EURC) => readPegFeed({ token, chainId: 8453, publicClient: pc, nowSec: NOW })
+  test("a fresh round: the peg's price in USD and its own deviation threshold; a token with no peg entry is not read at all", async () => {
+    assert.deepEqual(await read(eurcClient()), { peg: 1.0785, bandAdd: 0.001 })
+    const pc = usdtClient()
+    assert.equal(await read(pc, BASE.USDT), undefined, "undefined: no peg entry, as opposed to null: a peg that cannot be used")
+    assert.deepEqual(pc.calls, [])
+  })
+  test("its largest age is its heartbeat + 3 600 s (7 200 s), not one second more; a round from the future is refused", async () => {
+    assert.equal(PEG_MAX_AGE_MARGIN_S, 3_600)
+    assert.ok(await read(eurcClient({ peg: { updatedAt: NOW - 7_200 } })))
+    assert.equal(await read(eurcClient({ peg: { updatedAt: NOW - 7_201 } })), null)
+    assert.equal(await read(eurcClient({ peg: { updatedAt: NOW + 1 } })), null)
+  })
+  test("the round checks of the own feed: an answer of 0 or less, a round not answered, a read error", async () => {
+    assert.equal(await read(eurcClient({ peg: { answer: 0n } })), null)
+    assert.equal(await read(eurcClient({ peg: { answer: -107_850_000n } })), null)
+    assert.equal(await read(eurcClient({ peg: { roundId: 6n, answeredInRound: 5n } })), null)
+    assert.equal(await read(eurcClient({ peg: null })), null)
+    assert.equal(await read(eurcClient({ fail: () => true })), null)
+  })
+  test("a peg entry that cannot be used (no threshold, no heartbeat, no decimals) is no peg, never 1", async () => {
+    const entry = CHAINLINK_USD_FEED_BY_CHAIN[8453][BASE.EURC]
+    for (const change of [{ deviationBps: undefined }, { deviationBps: 0 }, { heartbeat: undefined }, { heartbeat: 0 }, { decimals: undefined }, { feed: undefined }]) {
+      const feedTable = { 8453: { [BASE.EURC]: { ...entry, peg: { ...entry.peg, ...change } } } }
+      assert.equal(await readPegFeed({ token: BASE.EURC, chainId: 8453, publicClient: eurcClient(), nowSec: NOW, feedTable }), null, JSON.stringify(change))
+    }
+  })
+})
+
+describe("[162 A] a pegged stable leg's answer is { price, bandAdd, peg }", () => {
+  const STABLE = { stable: true, chainId: 8453 }
+  const QUORUM = { [BASE.EURC]: [{ source: "chainlink", price: 1.079 }, { source: "coingecko", price: 1.0795 }] }
+  const ask = (pc, table = {}, token = BASE.EURC, hint = STABLE) => createBasketPriceResolver({ chainId: 8453, publicClient: pc, v3Address: V3, nowSec: () => NOW, quoteContext: quotes(table) })(token, hint)
+  test("own feed and peg usable: the price in USD, the two thresholds added (0.3% + 0.1%), the peg", async () => {
+    assert.deepEqual(await ask(eurcClient()), { price: 1.079, source: OWN_FEED_SOURCE, bandAdd: 0.004, peg: 1.0785 })
+  })
+  test("own feed not usable, a quorum, the peg usable: the quorum's price, the peg's threshold alone, the peg", async () => {
+    assert.deepEqual(await ask(eurcClient({ own: { updatedAt: NOW - 90_001 } }), QUORUM), { price: 1.079, source: "quorum:chainlink+coingecko", bandAdd: 0.001, peg: 1.0785 })
+  })
+  test("the peg not usable, for any reason: NO price, with its own feed fine and a quorum there", async () => {
+    for (const [why, peg] of [["stale", { updatedAt: NOW - 7_201 }], ["no answer", null], ["an answer of 0", { answer: 0n }], ["a round not answered", { roundId: 6n }], ["from the future", { updatedAt: NOW + 1 }]]) {
+      assert.deepEqual(await ask(eurcClient({ peg }), QUORUM), { price: null }, why)
+    }
+  })
+  test("no own feed and no quorum: no price, whatever the peg", async () => {
+    assert.deepEqual(await ask(eurcClient({ own: null })), { price: null })
+  })
+  test("USDS: its own feed with its 0.5%, and no peg; a stable with no peg entry never carries the key", async () => {
+    const usds = client({ registry: { [BASE.USDS]: BASE_FEEDS[BASE.USDS] }, rounds: { [BASE_FEEDS[BASE.USDS]]: { answer: 99_990_000n } } })
+    const answer = await ask(usds, {}, BASE.USDS)
+    assert.deepEqual(answer, { price: 0.9999, source: OWN_FEED_SOURCE, bandAdd: 0.005 })
+    assert.ok(!("peg" in answer))
+    assert.deepEqual(usds.calls, ["tokenUsdFeeds", "latestRoundData"], "no read more than before")
+  })
+  test("EURC as an ordinary leg: the quorum, as any other leg, and no peg is read (no band is tested)", async () => {
+    const pc = eurcClient()
+    assert.deepEqual(await ask(pc, QUORUM, BASE.EURC, { stable: false, chainId: 8453 }), { price: 1.079, source: "quorum:chainlink+coingecko" })
+    assert.deepEqual(pc.calls, [])
   })
 })
 

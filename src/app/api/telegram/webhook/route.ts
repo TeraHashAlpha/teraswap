@@ -44,6 +44,7 @@ import type { AlertPayload } from '@/lib/alert-wrapper'
 import { sendTelegramAlert } from '@/lib/alert-channels/telegram'
 import { sendEmailAlert } from '@/lib/alert-channels/email'
 import { sendDiscordAlert } from '@/lib/alert-channels/discord'
+import { refuseFailedSecret } from '@/lib/route-limits'
 
 export const dynamic = 'force-dynamic'
 
@@ -752,6 +753,9 @@ export async function POST(req: Request): Promise<Response> {
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET
   if (!secret) {
     console.error('[TELEGRAM] TELEGRAM_WEBHOOK_SECRET not configured')
+    // [goal 144 §3] With no secret configured every request fails it: charged as a failed secret (below).
+    const refused = await refuseFailedSecret(req)
+    if (refused) return refused
     return NextResponse.json({ ok: true }, { status: 200 })
   }
 
@@ -759,6 +763,11 @@ export async function POST(req: Request): Promise<Response> {
   if (!verifyWebhookSecret(provided, secret)) {
     // Return 200 to avoid Telegram retries, but log the attempt
     console.warn('[TELEGRAM] Invalid webhook secret')
+    // [goal 144 §3, owner 2026-12-09 "secret first, failures limited"] The caller shares its address with strangers (a
+    // Cloudflare Worker subrequest; Telegram's servers): a correct secret is never limited. A failed one is charged to the
+    // per-client admin bucket (30/min) and answered 429 once that is spent.
+    const refused = await refuseFailedSecret(req)
+    if (refused) return refused
     return NextResponse.json({ ok: true }, { status: 200 })
   }
 

@@ -13,6 +13,10 @@
  * Each layer's checker is first shown to FAIL on what it is meant to catch, so the guard cannot pass vacuously.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -123,8 +127,8 @@ async function readAuth(): Promise<Record<string, string>> {
 }
 
 const READERS: Record<string, () => Promise<Response | unknown>> = {
-  'GET /api/stats': () => statsGet(),
-  'GET /api/analytics': () => analyticsGet(),
+  'GET /api/stats': () => statsGet(new Request('http://localhost/api/stats')),
+  'GET /api/analytics': () => analyticsGet(new Request('http://localhost/api/analytics')),
   'GET /api/analytics/export?wallet': () => exportGet(new NextRequest(`http://localhost/api/analytics/export?wallet=${WALLET}`)),
   'GET /api/analytics/personal?wallet': () => personalGet(new NextRequest(`http://localhost/api/analytics/personal?wallet=${WALLET}`)),
   'GET /api/monitor': () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer guard-monitor-secret-padded-to-32-characters' } })),

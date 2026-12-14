@@ -42,6 +42,9 @@ describe("F.1: the seeded property test", () => {
       concurrentRounds: sum("concurrentRounds"),
       duplicateInserts: sum("duplicateInserts"),
       refusedSends: sum("refusedSends"),
+      // [goal 162 C] a stopped leg no longer ends its basket: decisions stored and fills sent beside one
+      decisionsBesideStopped: sum("decisionsBesideStopped"),
+      fillsBesideStopped: sum("fillsBesideStopped"),
     }
     t.diagnostic(`fault mix over ${faulted.length} seeds: ${JSON.stringify(mix)}`)
     for (const [kind, n] of Object.entries(mix)) if (kind !== "refusedSends") assert.ok(n > 0, `no ${kind} in any seed`)

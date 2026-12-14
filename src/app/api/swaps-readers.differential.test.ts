@@ -13,6 +13,10 @@
  *   SWAPS_DIFF_WRITE_GOLDEN=/abs/path/swaps-readers.main.json npx vitest run src/app/api/swaps-readers.differential.test.ts
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -208,8 +212,8 @@ interface Captured {
 }
 
 const READERS: Record<string, { public: boolean; run: () => Promise<Response | unknown> }> = {
-  'GET /api/stats': { public: true, run: () => statsGet() },
-  'GET /api/analytics': { public: true, run: () => analyticsGet() },
+  'GET /api/stats': { public: true, run: () => statsGet(new Request('http://localhost/api/stats')) },
+  'GET /api/analytics': { public: true, run: () => analyticsGet(new Request('http://localhost/api/analytics')) },
   'GET /api/analytics/export?wallet': { public: true, run: () => exportGet(new NextRequest(`http://localhost/api/analytics/export?wallet=${WALLET}`)) },
   'GET /api/analytics/personal?wallet': { public: true, run: () => personalGet(new NextRequest(`http://localhost/api/analytics/personal?wallet=${WALLET}`)) },
   'GET /api/monitor': { public: true, run: () => monitorGet(new Request('http://localhost/api/monitor', { headers: { authorization: 'Bearer differential-monitor-secret-padded-to-32-characters' } })) },

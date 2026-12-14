@@ -3,6 +3,7 @@ import { getSupabase, isSupabaseEnabled } from '@/lib/supabase'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { errorDetailForLog } from '@/lib/sanitize-error'
+import { limitClient } from '@/lib/route-limits'
 
 /** [goal 143 §2] What a failed table read shows in the authed diagnostics: the database's text goes to the log. */
 const TABLE_READ_FAILED = 'read failed: detail in the server log'
@@ -17,6 +18,9 @@ const TABLE_READ_FAILED = 'read failed: detail in the server log'
  * Without a valid token, only returns basic status (no sample data).
  */
 export async function GET(request: NextRequest) {
+  // [goal 144 §1] Per-client limit, the sweep's rule for every public route (src/app/api/route-limits.sweep.test.ts).
+  const limited = await limitClient(request, 'health')
+  if (limited) return limited
   // ── Auth check ──
   // [goal 143 §5 / A85 SEC-16, A110 P-7] Bearer header only, through the shared constant-time check: the `?token=`
   // form is gone (a token in a URL lands in access logs and browser history), and so is safeCompare's length

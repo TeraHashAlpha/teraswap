@@ -59,6 +59,7 @@ import { PositionSummary, usePositionStats } from './PositionSummary'
 import { countdownView, nextBuyTarget } from './positions-model'
 import { formatHMS } from '@/lib/order-engine/dca-countdown'
 import { nextBuyAtMs } from '@/lib/order-engine'
+import { _resetPortfolioPricesClient } from '@/lib/portfolio-prices-client'
 
 const fetchMock = vi.fn(async (url: string) => {
   const json = (body: unknown) => ({ ok: true, json: async () => body }) as Response
@@ -84,6 +85,7 @@ beforeEach(() => {
   h.clip = []
   h.reduced = false
   installMatchMedia()
+  _resetPortfolioPricesClient() // the cards keep prices for 60 s, and every test here runs at the same instant
   fetchMock.mockClear()
   vi.stubGlobal('fetch', fetchMock)
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (t: string) => { h.clip.push(t) }) } })
@@ -324,6 +326,7 @@ describe('B7 · P&L: v2 = v1 for the same fixture (number equality, the lib is t
     expect(r.container.querySelector('[data-testid="position-pnl"] span')?.className).not.toMatch(/red/)
     cleanup()
 
+    _resetPortfolioPricesClient()
     fetchMock.mockImplementation(async () => ({ ok: true, json: async () => ({ prices: {} }) }) as Response)
     const v1None = render(<DCAPositionStats {...ARGS(A1)} fills={FILLS.a1} />)
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())

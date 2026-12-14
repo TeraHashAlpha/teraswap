@@ -11,12 +11,16 @@
 import { NextResponse } from 'next/server'
 import { kv } from '@/lib/kv'
 import { isInGracePeriodAsync } from '@/lib/grace-period'
+import { limitClient } from '@/lib/route-limits'
 
 export const dynamic = 'force-dynamic'
 
 const HEARTBEAT_STALE_SECONDS = 180 // 3 minutes — if tick is older, unhealthy
 
-export async function GET() {
+export async function GET(req: Request) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before the KV reads.
+  const limited = await limitClient(req, 'heartbeat')
+  if (limited) return limited
   try {
     const lastTickIso = await kv.get<string>('teraswap:monitor:lastTick')
 

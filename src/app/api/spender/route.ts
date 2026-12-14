@@ -3,12 +3,16 @@ import { fetchApproveSpender } from '@/lib/api'
 import { getChainStatus } from '@/lib/chains/activation'
 import type { AggregatorName } from '@/lib/constants'
 import { errorDetailForLog } from '@/lib/sanitize-error'
+import { limitClient } from '@/lib/route-limits'
 
 /**
  * Server-side proxy for fetching approve spender address.
  * Avoids CORS issues with 1inch, 0x, Velora spender endpoints.
  */
 export async function GET(req: NextRequest) {
+  // [goal 144 §1] Per-client limit, the sweep's rule for every public route (src/app/api/route-limits.sweep.test.ts).
+  const limited = await limitClient(req, 'spender')
+  if (limited) return limited
   const { searchParams } = req.nextUrl
   const source = searchParams.get('source') as AggregatorName | null
   // [P226] Optional chain — absent → mainnet (fetchApproveSpender default).

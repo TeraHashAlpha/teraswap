@@ -9,6 +9,7 @@ import { useActiveChainId } from '@/hooks/useChainId'
 import { DEFAULT_CHAIN_ID } from '@/lib/chains'
 import { getChainTokenList } from '@/lib/chains/tokens'
 import { isPortfolioSupportedChain } from '@/lib/portfolio-chains'
+import { PORTFOLIO_PRICES_MAX_TOKENS } from '@/lib/portfolio-prices-client'
 import { setVisibleInterval } from '@/lib/visible-interval'
 import { useTokenBalances } from './useTokenBalances'
 
@@ -40,7 +41,7 @@ export interface PortfolioData {
 
 const PRICES_REFRESH_MS = 60_000
 const DISCOVERY_REFRESH_MS = 60_000
-const PRICES_BATCH_SIZE = 100 // Mirrors the cap in /api/portfolio/prices
+const PRICES_BATCH_SIZE = PORTFOLIO_PRICES_MAX_TOKENS // The cap of /api/portfolio/prices, one constant for every caller
 
 /**
  * [P193] After this many consecutive non-503 discovery failures

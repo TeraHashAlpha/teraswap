@@ -137,6 +137,17 @@ function bumpUsage(keyId: string): void {
   })()
 }
 
+/**
+ * [goal 144c §5] What the /api/v1 failed-key gate (verifyApiKeyLimited, route-limits.ts) adds to {@link verifyApiKey}. Both
+ * receive the key's SHA-256, what `api_keys` and the per-key limits know it by: the key itself stays in this file.
+ */
+export interface VerifyApiKeyHooks {
+  /** Before the lookup. A failure answers the request, and the key is not looked up; null lets it go on. Not called without a key. */
+  beforeLookup?: (keyHash: string) => Promise<ApiAuthFailure | null>
+  /** The database accepted the key: found, active, not expired. Before the key's own limits, so also for a key over them. */
+  onAccepted?: (keyHash: string) => Promise<void>
+}
+
 // ── Main entry point ─────────────────────────────────────
 
 /**
@@ -152,7 +163,7 @@ function bumpUsage(keyId: string): void {
  *     (fail closed — we don't want unauth'd access if our auth store
  *     is dark, but we also don't make the client rotate keys)
  */
-export async function verifyApiKey(req: NextRequest): Promise<ApiAuthResult> {
+export async function verifyApiKey(req: NextRequest, hooks: VerifyApiKeyHooks = {}): Promise<ApiAuthResult> {
   const raw = req.headers.get(HEADER_NAME)?.trim() ?? ''
   if (!raw) {
     return {
@@ -169,6 +180,9 @@ export async function verifyApiKey(req: NextRequest): Promise<ApiAuthResult> {
     // the shape — fail closed.
     return { ok: false, status: 401, error: 'Invalid API key.' }
   }
+
+  const early = await hooks.beforeLookup?.(keyHash)
+  if (early) return early
 
   const supabase = getSupabase()
   if (!supabase) {
@@ -221,6 +235,8 @@ export async function verifyApiKey(req: NextRequest): Promise<ApiAuthResult> {
     console.warn(`[api-auth] rejected: expired key ${hashPrefix} (id=${row.id}, expired_at=${row.expires_at})`)
     return { ok: false, status: 401, error: REJECTION_MESSAGE }
   }
+
+  await hooks.onAccepted?.(keyHash)
 
   // ── Rate limit: per-minute first, per-day second ────────
   // Both windows must allow the request. We check minute first because

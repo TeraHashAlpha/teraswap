@@ -3,7 +3,8 @@
  * [goal 143 §2 / A85 SEC-7] The helpers that keep an error's own text out of a response:
  *  - publicQuoteError (lib/quote-errors.ts): /api/quote's fixed text per case;
  *  - diagErrorCase (lib/api.ts): the quote diagnostic's fixed case per failed source;
- *  - errorDetailForLog (lib/sanitize-error.ts): the detail for the server log, redacted, one line.
+ *  - errorDetailForLog (lib/sanitize-error.ts): the detail for the server log, redacted, one line;
+ *  - errorNameForLog (lib/sanitize-error.ts): the name alone, for an error whose message carries data.
  */
 import { describe, it, expect } from 'vitest'
 import { randomUUID } from 'node:crypto'
@@ -19,7 +20,7 @@ import {
   publicQuoteError,
 } from './quote-errors'
 import { DIAG_ERROR_CASES, diagErrorCase } from './api'
-import { errorDetailForLog } from './sanitize-error'
+import { errorDetailForLog, errorNameForLog } from './sanitize-error'
 
 // Built at run time: a key-shaped value, never a credential.
 const KEY = `leak-${randomUUID()}`
@@ -122,5 +123,29 @@ describe('errorDetailForLog: the detail for the server log, redacted, on one lin
     expect(errorDetailForLog(null)).toBe('')
     expect(errorDetailForLog(undefined)).toBe('')
     expect(errorDetailForLog(404)).toBe('404')
+  })
+})
+
+describe('errorNameForLog: an error whose message is data, by its name and HTTP status only (goal 144c §2)', () => {
+  class UpstashError extends Error {
+    name = 'UpstashError'
+  }
+  const command = `, command was: [["zadd","ratelimit:history:${KEY}",1,"m"]]`
+
+  it('is the name, and the HTTP status when the error has one; never the message', () => {
+    expect(errorNameForLog(new UpstashError(`ERR max daily request limit exceeded${command}`))).toBe('UpstashError')
+    expect(errorNameForLog(Object.assign(new UpstashError(command), { status: 429 }))).toBe('UpstashError (HTTP 429)')
+    expect(errorNameForLog(new TypeError('fetch failed'))).toBe('TypeError')
+  })
+
+  it('a status that is not a number, or something thrown that is not an Error, adds none of its text', () => {
+    expect(errorNameForLog(Object.assign(new Error(command), { status: command }))).toBe('Error')
+    for (const thrown of [command, { name: command, message: command }, null, undefined]) expect(errorNameForLog(thrown)).toBe('not an Error')
+  })
+
+  it('one line, capped: a name cannot forge a log line', () => {
+    const err = Object.assign(new Error(), { name: `Error\r\n[RATE-LIMIT] forged ${'x'.repeat(500)}` })
+    expect(errorNameForLog(err)).not.toMatch(/[\r\n]/)
+    expect(errorNameForLog(err).length).toBeLessThanOrEqual(100)
   })
 })

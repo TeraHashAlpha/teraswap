@@ -26,7 +26,9 @@ import { FEE_COLLECTOR_ADDRESS, NATIVE_ETH } from '@/lib/constants'
 // ── Mocks (must be declared before the route import) ─────
 
 const mockVerifyApiKey = vi.fn()
-vi.mock('@/lib/api-auth', () => ({
+// [goal 144b §1] Partial: the failed-key gate (route-limits.ts) also reads and hashes the presented key.
+vi.mock('@/lib/api-auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api-auth')>()),
   verifyApiKey: (...args: unknown[]) => mockVerifyApiKey(...args),
 }))
 

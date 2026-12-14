@@ -3,6 +3,10 @@
  * sessions are not collected). The payload keeps a `usage` key that says so, so no consumer fails on a missing key.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (admin-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 
 const fromTables: string[] = []
 function chain(): Record<string, unknown> {

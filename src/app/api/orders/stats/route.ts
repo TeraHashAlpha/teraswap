@@ -13,6 +13,7 @@ import {
   ORDERS_READ_HEADER_SIGNATURE,
 } from '@/lib/order-engine/read-auth'
 import { withOrdersReadCacheControl } from '../read-cache'
+import { limitClient } from '@/lib/route-limits'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 
 function getSupabase() {
@@ -25,6 +26,9 @@ function getSupabase() {
 // [A100 R2-4] Every answer (200, 503, 500): Cache-Control: private, no-store (read-cache.ts). With `?wallet=W` and W's read
 // signature the answer carries W's 24 h fill count, and the signature is in headers, which no cache keys on.
 export async function GET(req: NextRequest) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before any database read (the 429 carries the read's Cache-Control too).
+  const limited = await limitClient(req, 'orders-stats')
+  if (limited) return withOrdersReadCacheControl(limited)
   return withOrdersReadCacheControl(await readStats(req))
 }
 

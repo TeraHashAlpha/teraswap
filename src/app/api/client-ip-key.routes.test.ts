@@ -161,7 +161,7 @@ describe('/api/rpc: a hung rate limiter costs at most 1 s [A76 S-5]', () => {
 })
 
 describe('no raw IP in a log line (Redis outage → the in-memory fallback logs every request)', () => {
-  it('the fallback warning names the hashed bucket, never the address', async () => {
+  it('the fallback warning names the route, never the address nor its hash', async () => {
     redis.fail = true
     for (const { call } of FORMERLY_RAW_XFF) await call()
     await tokenLogo(get(`/api/token-logo?chainId=1&address=${USDC}`))
@@ -169,8 +169,10 @@ describe('no raw IP in a log line (Redis outage → the in-memory fallback logs 
 
     const fallbackLines = logged.filter((l) => l.includes('in-memory fallback for'))
     expect(fallbackLines.length).toBeGreaterThanOrEqual(5) // the recon's `token-logo:::1` line, once per request
-    expect(fallbackLines.some((l) => l.includes(`token-logo:${hashClientIp(TRUSTED)}`))).toBe(true)
+    // CHANGED EXPECTATION (goal 144c §2 / A120b R2-1): NO LOG LINE CARRIES A LIMITER KEY. IT WAS `token-logo:<THE CLIENT'S HASH>`.
+    expect(fallbackLines.some((l) => l.includes('in-memory fallback for token-logo: '))).toBe(true)
     for (const line of logged) {
+      expect(line).not.toContain(hashClientIp(TRUSTED))
       expect(line).not.toMatch(IPV4)
       expect(line).not.toContain(TRUSTED)
       expect(line).not.toContain('6.6.6.6')

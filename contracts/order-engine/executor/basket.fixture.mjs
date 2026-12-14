@@ -7,6 +7,7 @@
 import { hashStruct, getAddress } from "viem"
 import { buildOrderStruct } from "./order-scan.js"
 import { computeReferenceExpectedOut } from "./order-floor.js"
+import { CHAINLINK_USD_FEED_BY_CHAIN } from "./price-sources.js"
 
 /** TeraSwapOrderExecutorV3.sol ORDER_TYPEHASH, field by field (the test below each use pins it to the ABI). */
 export const V3_ORDER_TYPE =
@@ -25,6 +26,15 @@ export function v3OrderHash(orderData) {
   return hashStruct({ data: buildOrderStruct(orderData, true), primaryType: "Order", types: { Order: V3_ORDER_FIELDS } }).toLowerCase()
 }
 
+/** [goal 162 A] A Base token and its feed by the feed's pair, from the keeper's own table: no address is typed here. */
+const baseToken = (pair) => {
+  const found = Object.entries(CHAINLINK_USD_FEED_BY_CHAIN[8453]).filter(([, entry]) => entry.pair === pair)
+  if (found.length !== 1) throw new Error(`${found.length} Base tokens with the feed ${pair}`)
+  return { token: found[0][0], feed: found[0][1].feed.toLowerCase() }
+}
+const EURC = baseToken("EURC / USD")
+const USDS = baseToken("USDS / USD")
+
 // Base tokens registered in the V3 executor's tokenUsdFeeds (ADR-027 §5: phase 1), lowercase.
 export const BASE = Object.freeze({
   USDC: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
@@ -33,6 +43,8 @@ export const BASE = Object.freeze({
   VIRTUAL: "0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b",
   USDT: "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
   DAI: "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+  EURC: EURC.token,
+  USDS: USDS.token,
 })
 export const BASE_FEEDS = Object.freeze({
   [BASE.USDC]: "0x7e860098f58bbfc8648a4311b374b1d669a2bc6b",
@@ -41,15 +53,17 @@ export const BASE_FEEDS = Object.freeze({
   [BASE.VIRTUAL]: "0xeaf310161c9ef7c813a14f8fef6fb271434019f7",
   [BASE.USDT]: "0xf19d560eb8d2adf07bd6d13ed03e1d11215721f9",
   [BASE.DAI]: "0x591e79239a7d679378ec8c847e5038150364c78f",
+  [BASE.EURC]: EURC.feed,
+  [BASE.USDS]: USDS.feed,
 })
 /** Each token's symbol (the orders rows' token_in_symbol / token_out_symbol columns). */
-export const BASE_SYMBOLS = Object.freeze({ [BASE.USDC]: "USDC", [BASE.WETH]: "WETH", [BASE.CBBTC]: "cbBTC", [BASE.VIRTUAL]: "VIRTUAL", [BASE.USDT]: "USDT", [BASE.DAI]: "DAI" })
+export const BASE_SYMBOLS = Object.freeze({ [BASE.USDC]: "USDC", [BASE.WETH]: "WETH", [BASE.CBBTC]: "cbBTC", [BASE.VIRTUAL]: "VIRTUAL", [BASE.USDT]: "USDT", [BASE.DAI]: "DAI", [BASE.EURC]: "EURC", [BASE.USDS]: "USDS" })
 /** The USD prices a leg's minAmountOut is signed at by default (the shipped-cycle tests price the tokens the same). */
-export const BASE_REFERENCE_USD = Object.freeze({ [BASE.USDC]: 1, [BASE.WETH]: 3000, [BASE.CBBTC]: 90_000, [BASE.USDT]: 1.0002, [BASE.DAI]: 0.9998, [BASE.VIRTUAL]: 1.5 })
+export const BASE_REFERENCE_USD = Object.freeze({ [BASE.USDC]: 1, [BASE.WETH]: 3000, [BASE.CBBTC]: 90_000, [BASE.USDT]: 1.0002, [BASE.DAI]: 0.9998, [BASE.VIRTUAL]: 1.5, [BASE.EURC]: 1.08, [BASE.USDS]: 0.9999 })
 /** src/lib/order-engine/types.ts DEFAULT_MAX_SLIPPAGE_BPS: what a DCA order signs unless its owner changes it. */
 export const DEFAULT_MAX_SLIPPAGE_BPS = 300
 /** Each token's ERC-20 decimals (Base). */
-export const BASE_DECIMALS = Object.freeze({ [BASE.USDC]: 6, [BASE.WETH]: 18, [BASE.CBBTC]: 8, [BASE.VIRTUAL]: 18, [BASE.USDT]: 6, [BASE.DAI]: 18 })
+export const BASE_DECIMALS = Object.freeze({ [BASE.USDC]: 6, [BASE.WETH]: 18, [BASE.CBBTC]: 8, [BASE.VIRTUAL]: 18, [BASE.USDT]: 6, [BASE.DAI]: 18, [BASE.EURC]: 6, [BASE.USDS]: 18 })
 // 1inch v6, as in executor-cycle.fixture.mjs: a router the keeper builds a DCA route for.
 export const LEG_ROUTER = "0x111111125421cA6dc452d289314280a0f8842A65"
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"

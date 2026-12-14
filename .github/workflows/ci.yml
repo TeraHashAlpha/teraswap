@@ -35,6 +35,7 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -57,6 +58,7 @@ jobs:
 
   typecheck:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -72,6 +74,7 @@ jobs:
 
   audit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -94,6 +97,7 @@ jobs:
     # cache (src/lib/chains/catalog-guard.trust.json) refreshed by scripts/refresh-catalog-guard.ts
     # — NO network at gate time, so it is reproducible and never flaky.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -110,6 +114,7 @@ jobs:
     # a non-oracle fee token (e.g. AERO) must be valued from the reliably-priced side
     # (~$0.002), never the fee amount × the other leg's ETH price (~$5.79).
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -128,6 +133,7 @@ jobs:
     # (EUR-pegged) staying category-only, every historical call site resolving to the
     # constant, and the chain-keyed auto-slippage behaviour.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -146,6 +152,7 @@ jobs:
     # not run in CI (only single-file guards), so this pins the server route branch and
     # the client estimate helper.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -166,6 +173,7 @@ jobs:
     # (its SOR order endpoint is 404-dead) and is excluded from the quote
     # fan-out before it runs. Regression origin: T-SAF W7-L-02 coverage check.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -191,6 +199,7 @@ jobs:
     # automatically. src/components/ holds test files for many unrelated components, so
     # the glob is scoped to the DCAPanel* prefix, not the whole directory.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -208,6 +217,7 @@ jobs:
     # fails open) + checkOracleCoverage's fail-open client policy. The DCAPanel
     # render wiring is covered by dca-resilience-guard (DCAPanel.routability.test.tsx).
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -234,6 +244,7 @@ jobs:
     # with many test files pinned by other unrelated guard jobs, so those 3 files stay
     # individually listed — a directory glob there would silently widen this job's scope.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -253,6 +264,7 @@ jobs:
     # (see docs/security/DEPLOYED-SOURCES.md). Also pins the valid-quote floor and
     # the split-leg skip semantics.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -272,6 +284,7 @@ jobs:
     # runner-up (500 bps default, LOW_QUORUM_MAX_DEVIATION_BPS override) and
     # demotes a winner beyond the band. Display-only — execution gates untouched.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -291,6 +304,7 @@ jobs:
     # emitTransitionAlert fan-out; KV failures fail OPEN (monitoring never breaks
     # the monitor). Balancer/OpenOcean/Odos died invisibly before this existed.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -311,6 +325,7 @@ jobs:
     # attacker cannot nominate their own client IP, and a malformed value never reaches a Redis
     # rate-limit key. A refactor that widens either one now fails the PR instead of shipping.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -334,6 +349,7 @@ jobs:
     # Dependency-free and offline (no npm ci); the on-chain half is
     # scripts/verify-deployed-sources.mjs (manual/audit runs).
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -353,6 +369,7 @@ jobs:
     # payloads via the shared bodySizeGuard — 413. log-swap's insert-shape
     # suite rides along because that route now runs the ingestion guards.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -374,6 +391,7 @@ jobs:
     #      %-complete / P&L-vs-spot purely from the fills; the golden completed DCA
     #      0x5449dea0 (WETH→ETHFI, 5/5) reconciles exactly, P&L uses a live price.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -401,6 +419,7 @@ jobs:
     # the derivation-level tests feed literals straight into the module and never bind the caller.
     # See Audits/Incidents/INC-2026-08-07-001.md for the full incident record.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -429,6 +448,7 @@ jobs:
     # The additive full-suite job below also runs these, but it is whole-repo; this is the targeted,
     # individually-named PR check, matching the convention of the 15 guards above.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -447,6 +467,7 @@ jobs:
     # (exit 2): read the log and regenerate docs/Reports/CHAINLINK-FEED-HEARTBEATS.md (stdout of the script). It never blocks a merge
     # (continue-on-error); the recorded-vs-published claim itself is pinned on a fixture by feed-resolution-guard above.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -467,18 +488,27 @@ jobs:
     # 220 test files (measured 2026-07-30, CI=true, no .env.local, all green, zero flake
     # across two back-to-back runs) are reachable from NONE of them today.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "npm"
+      # [ci/apt-source-and-job-timeouts] Same script as the anchored step in e2e.yml (anchors do not cross files):
+      # `apt-get update` fails the job when a source the runner image ships, and this repo does not use, answers 403.
+      - name: Prepare apt (drop unused third-party sources, bound waits)
+        run: |
+          sudo find /etc/apt/sources.list.d ! -type d -exec grep -q 'packages\.microsoft\.com' {} \; -print -delete
+          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99-ci-bounded-waits >/dev/null
       # FIX-GROK-GUARD-CLAIMS: ubuntu-latest has no zsh preinstalled — without this,
       # scripts/grok-guard.test.mjs's zsh leg either crashes (spawnSync ENOENT) or, if the test
       # is written to tolerate that, silently stops proving the guard works under the repo
       # owner's actual macOS shell. Install it so that leg genuinely runs in CI.
       - name: Install zsh (scripts/grok-guard.test.mjs needs a real zsh leg)
-        run: sudo apt-get update && sudo apt-get install -y zsh
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y zsh
       - run: npm ci
       - name: Full test suite + coverage floor
         run: |
@@ -490,6 +520,7 @@ jobs:
 
   lockfile-lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -510,6 +541,7 @@ jobs:
     # behind paths:/paths-ignore: never reports on PRs that miss the filter, permanently blocking
     # them from merging.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -528,6 +560,7 @@ jobs:
     # green (OrderExecutor 68/68 + FeeCollector 19/19), so a red contract suite MUST
     # fail the PR — this is a real regression gate again, not advisory noise.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -548,6 +581,7 @@ jobs:
   build:
     needs: [lint, typecheck, audit, lockfile-lint]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

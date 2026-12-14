@@ -41,21 +41,47 @@ export function createFakeKv() {
         .slice(start, stop + 1)
         .flatMap(([member, score]) => [member, score])
     },
-    pipeline() {
-      const queued: Array<() => unknown> = []
-      const p = {
-        zremrangebyscore: (key: string, min: number, max: number) => (queued.push(() => zremrangebyscore(key, min, max)), p),
-        zcard: (key: string) => (queued.push(() => zset(key).size), p),
-        zadd: (key: string, ...entries: { score: number; member: string }[]) => (queued.push(() => zadd(key, ...entries)), p),
-        expire: () => (queued.push(() => 1), p),
-        exec: async () => queued.map((run) => run()),
-      }
-      return p
+    async del(...keys: string[]) {
+      return keys.reduce((n, key) => n + Number(strings.delete(key)), 0)
     },
+    pipeline: () => batch(() => !fake.interleavePipelines),
+    /** A transaction: never interleaved (Upstash `multi()`). */
+    multi: () => batch(() => true),
   }
 
-  return {
+  function batch(atomic: () => boolean) {
+    const queued: Array<() => unknown> = []
+    const p = {
+      zremrangebyscore: (key: string, min: number, max: number) => (queued.push(() => zremrangebyscore(key, min, max)), p),
+      zcard: (key: string) => (queued.push(() => zset(key).size), p),
+      zadd: (key: string, ...entries: { score: number; member: string }[]) => (queued.push(() => zadd(key, ...entries)), p),
+      expire: () => (queued.push(() => 1), p),
+      exec: async () => {
+        if (atomic()) return queued.map((run) => run())
+        const replies: unknown[] = []
+        for (const run of queued) {
+          replies.push(run())
+          await null // another client's command may run here
+        }
+        return replies
+      },
+    }
+    return p
+  }
+
+  const fake = {
     kv,
+    /**
+     * Off by default. On: commands of other clients run between the commands of a `pipeline()`, as Upstash documents
+     * ("Execution of the pipeline is not atomic"); a `multi()` transaction is still executed whole.
+     */
+    interleavePipelines: false,
+    /** The string records (kv.set) alive now whose key starts with `prefix`, as [key, value]. */
+    stored(prefix: string): Array<[string, unknown]> {
+      return [...strings].filter(([key, hit]) => key.startsWith(prefix) && hit.expiresAt > Date.now()).map(([key, hit]) => [key, hit.value])
+    },
+    /** The keys of every limiter bucket with something in it. */
+    buckets: (): string[] => [...zsets].filter(([, set]) => set.size > 0).map(([key]) => key),
     /** Units currently inside the window of every bucket whose key starts with `ratelimit:<prefix>:`. */
     units(prefix: string): number {
       let total = 0
@@ -65,6 +91,8 @@ export function createFakeKv() {
     reset() {
       strings.clear()
       zsets.clear()
+      fake.interleavePipelines = false
     },
   }
+  return fake
 }

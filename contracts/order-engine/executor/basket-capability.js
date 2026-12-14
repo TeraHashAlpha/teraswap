@@ -17,6 +17,8 @@
 //                                                        [158c §1] ONLY when the most recent basket read of this
 //                                                        process answered and is at most CAPABLE_EVIDENCE_MS old;
 //                                                        no such read: no refresh (the stamp ages out by itself)
+//   [162 D] the step at its deadline for                 nothing: no refresh until a due basket is decided or none is
+//   BASKET_STEP_SLOW_MS, no due basket decided           due (the stamp ages out by itself)
 //   drift                                                false, now, at once; true again after the next good read
 //   [158c §1] basket reads failing for BASKET_READ_FAILING_MS (the clock, from the first failed read of the run,
 //   whatever the number of cycles)                       false, now, at once; true again after the next good read
@@ -79,11 +81,12 @@ export function readBasketChains(raw) {
  * @param {{
  *   db: { publishBasketCapable: (capable: boolean, nowIso: string, opts?: { timeoutMs?: number }) => Promise<{ ok: boolean, reason: string }> },
  *   tables: { state: string },
- *   reads: () => { lastRead: { at: number, ok: boolean }|null, failingSince: number|null },
+ *   reads: () => { lastRead: { at: number, ok: boolean }|null, failingSince: number|null, stepSlow?: boolean },
  *   chainId: number,
  *   log: (line: string) => void,
  *   nowMs?: () => number,
- * }} deps `reads`: [158c §1] the basket reads' evidence (basket-wiring.js createBasketStep: lastRead, failingSince)
+ * }} deps `reads`: [158c §1] the basket reads' evidence (basket-wiring.js createBasketStep: lastRead, failingSince;
+ *   [162 D] stepSlow: the step has hit its deadline for 5 minutes with no due basket decided)
  */
 export function createBasketCapability({ db, tables, reads, chainId, log, nowMs = () => Date.now() }) {
   /** The keeper's own conditions, given at boot: [] all met, else the reasons; null = never given (tables missing). */
@@ -115,10 +118,14 @@ export function createBasketCapability({ db, tables, reads, chainId, log, nowMs 
     return { capable: true, because: "a V3 executor is configured, both basket tables answered, the coordinator's self-check passed, the chain is in BASKET_CHAINS" }
   }
 
-  /** [goal 158c §1] The evidence `true` is written on: the most recent basket read answered, at most CAPABLE_EVIDENCE_MS ago. */
+  /**
+   * [goal 158c §1] The evidence `true` is written on: the most recent basket read answered, at most CAPABLE_EVIDENCE_MS ago.
+   * [goal 162 D, audit A118c R3-1] And the basket step is not slow: reads that answer are no evidence that baskets are
+   * decided. No `false` is written for it: the stamp is not refreshed, so CAPABLE_FRESH_MS turns it false.
+   */
   function evidence() {
-    const { lastRead } = reads()
-    return lastRead !== null && lastRead.ok === true && nowMs() - lastRead.at <= CAPABLE_EVIDENCE_MS
+    const { lastRead, stepSlow = false } = reads()
+    return !stepSlow && lastRead !== null && lastRead.ok === true && nowMs() - lastRead.at <= CAPABLE_EVIDENCE_MS
   }
 
   /** THE write (one function: both columns). Never throws. */

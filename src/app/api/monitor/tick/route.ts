@@ -14,6 +14,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard } from '@/lib/body-limit'
 import { runMonitoringTick } from '@/lib/monitoring-loop'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { refuseFailedSecret } from '@/lib/route-limits'
 import { runWithAlertsSettled } from '@/lib/alert-inflight'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 
@@ -35,6 +36,11 @@ export async function POST(req: NextRequest) {
   // [API-C-01] Auth is mandatory. [goal 143 §3 / A110 P-4] An unset MONITOR_CRON_SECRET answers exactly as a wrong
   // token (it was a 503 "not configured", logged on every request); configuredSecret logs it once per process.
   if (!verifyBearerToken(req.headers.get('authorization'), configuredSecret('MONITOR_CRON_SECRET'))) {
+    // [goal 144 §3, owner 2026-12-09 "secret first, failures limited"] The caller shares its address with strangers (a
+    // Cloudflare Worker subrequest; Telegram's servers): a correct secret is never limited. A failed one is charged to the
+    // per-client admin bucket (30/min) and answered 429 once that is spent.
+    const refused = await refuseFailedSecret(req)
+    if (refused) return refused
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
 

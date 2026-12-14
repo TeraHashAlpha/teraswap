@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getSupabase } from '@/lib/supabase'
 import { publicSwaps, swapsPublicVerifiedOnly } from '@/lib/swap-log/public-filter'
+import { limitClient } from '@/lib/route-limits'
 
 /**
  * GET /api/stats
@@ -8,7 +9,10 @@ import { publicSwaps, swapsPublicVerifiedOnly } from '@/lib/swap-log/public-filt
  * Public analytics: total swaps, volume, top sources, top pairs.
  * [ADR-029] With SWAPS_PUBLIC_VERIFIED_ONLY on, every count here is of rows the server verified on-chain.
  */
-export async function GET() {
+export async function GET(req: Request) {
+  // [goal 144 §1 / A85 SEC-6] Per-client limit before any database read.
+  const limited = await limitClient(req, 'stats')
+  if (limited) return limited
   const supabase = getSupabase()
   if (!supabase) {
     return NextResponse.json({ enabled: false })

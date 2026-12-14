@@ -10,6 +10,10 @@
  * its seed alone.
  */
 import { describe, it, expect, vi } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
@@ -37,6 +41,8 @@ vi.mock('@/lib/supabase', async () => ({
 vi.mock('@/lib/kv-rate-limiter', async () => ({
   ...(await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')),
   checkRateLimit: async () => ({ allowed: true, remaining: 9, resetAt: Date.now() + 60_000 }),
+  // [goal 144 §2] /api/history now waits a bounded time on its limiter (checkRateLimitWithin): the same allow.
+  checkRateLimitWithin: async () => ({ allowed: true, remaining: 9, resetAt: Date.now() + 60_000 }),
 }))
 vi.mock('@/lib/dca-freeze', () => ({ getDcaFreezeState: vi.fn(async () => ({ frozen: false })) }))
 

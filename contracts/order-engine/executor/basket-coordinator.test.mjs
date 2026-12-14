@@ -1578,7 +1578,8 @@ describe("rule: fail closed", () => {
     assert.equal(new Set(all).size, all.length)
     assert.deepEqual(
       all.filter((reason) => !FAIL_CLOSED_REASONS.includes(reason)).sort(),
-      ["basket_not_active", "before_first_tick", "completed", "expired", "in_flight", "picks_executed", "reference_recorded", "slot_not_reached", "tick_ended", "tick_idle", "tick_missed"],
+      // [goal 162 C] CHANGED EXPECTATION: ONE MORE, `leg_stopped` (THE ONLY PICKS LEFT OF THE TICK ARE A STOPPED LEG'S)
+      ["basket_not_active", "before_first_tick", "completed", "expired", "in_flight", "leg_stopped", "picks_executed", "reference_recorded", "slot_not_reached", "tick_ended", "tick_idle", "tick_missed"],
     )
     assert.ok(FAIL_CLOSED_REASONS.every((reason) => all.includes(reason)))
   })
@@ -1840,9 +1841,12 @@ describe("audit S-1 (H): the clock is read again after every await, and before t
   })
 })
 
-describe("audit S-2 (H): a leg with chunks left must be executable, or the whole basket is refused", () => {
-  test("S-2: a leg with chunks left whose order is cancelled, expired, failed or executed: no decision, no pick for any leg, a reason", async () => {
-    for (const status of ["cancelled", "expired", "failed", "executed", "paused-by-something-new"]) {
+// [goal 162 C, owner decision 2026-12-11] CHANGED EXPECTATION: `cancelled`, `expired` AND `failed` NO LONGER REFUSE THE BASKET
+// (THE LEG IS STOPPED: THE NEXT DESCRIBE). WHAT STILL REFUSES IT: `executed` WITH CHUNKS LEFT, A STATUS OUTSIDE THE SCHEMA'S
+// LIST, A SIGNED EXPIRY THAT HAS COME WHILE THE ROW SAYS ACTIVE OR EXECUTING.
+describe("audit S-2 (H): a leg with chunks left must be executable or stopped, or the whole basket is refused", () => {
+  test("S-2: a leg with chunks left whose order is executed, or in a status the schema does not have: no decision, no pick for any leg, a reason", async () => {
+    for (const status of ["executed", "paused-by-something-new"]) {
       // Before the tick is decided.
       const w = makeWorld()
       await w.poll(T0 + 1)
@@ -1867,9 +1871,9 @@ describe("audit S-2 (H): a leg with chunks left must be executable, or the whole
       assert.deepEqual(after.picks, [], `${status}: the stored pick of leg 0 is not executable`)
       assertFailClosed(after, R.LEG_NOT_EXECUTABLE, `${status}, after the decision`)
     }
-    // The audit's path over a whole basket: leg 1 cancelled from the start never gets a pick, nor does any other leg.
+    // The audit's path over a whole basket: leg 1 in such a state from the start never gets a pick, nor does any other leg.
     const w = makeWorld()
-    w.orders[1].status = "cancelled"
+    w.orders[1].status = "executed"
     for (let t = -1; t <= w.tl.lastTick; t += 1) {
       for (const offset of [1, HALF]) {
         const result = await w.poll(t < 0 ? T0 + offset : w.at(t, offset))
@@ -1938,6 +1942,161 @@ describe("audit S-2 (H): a leg with chunks left must be executable, or the whole
       assertFailClosed(result, R.ORDERS_MISMATCH, String(expiry))
       assert.deepEqual(w.store.state.log, [], String(expiry))
     }
+  })
+})
+
+describe("goal 162 C: a stopped leg (chunks left, order cancelled, expired or failed) leaves the basket; the other two go on", () => {
+  const STOPPED = ["cancelled", "expired", "failed"]
+  const legsOf = (picks) => picks.map((pick) => pick.leg)
+
+  test("the tick is decided without it: never picked, its reason `stopped`, the calendar the other two legs'", async () => {
+    for (const status of STOPPED) {
+      const w = makeWorld()
+      await w.poll(T0 + 1)
+      w.orders[1].status = status
+      const result = await w.poll(w.at(3, 1))
+      assert.equal(result.failClosed, false, `${status}: ${result.detail}`)
+      // M = 4 (legs 0 and 2, n 2 each), N = 6: ceil(4 x 4 / 6) = 3 chunks due at tick 3, all on legs 0 and 2.
+      assert.deepEqual(legsOf(w.row(3).picks), [0, 2, 0], status)
+      assert.deepEqual(w.row(3).per_leg.map((leg) => leg.reason), ["picked", "stopped", "picked"])
+      assert.deepEqual(legsOf(result.picks), [0, 2], status)
+      assert.ok(w.calls.some(([token]) => token === LEG_TOKENS[1]), "its price is still read while another leg is live: the state goes on")
+      assertRowIsDecision(
+        w.row(3),
+        decideTick({ params: paramsOf(w.basket), tick: 3, legs: [0, 1, 2].map((i) => ({ n: 2, done: 0, last: FLAT[i], entry: null, stopped: i === 1 })), cooldown: null, prices: FLAT }),
+        status,
+      )
+    }
+  })
+
+  test("a pick stored before the leg stopped is not returned, and the other legs' picks of the same tick are", async () => {
+    for (const status of STOPPED) {
+      const w = makeWorld()
+      await w.poll(T0 + 1)
+      const first = await w.poll(w.at(2, 1)) // ceil(6 x 3 / 6) = 3 due: legs 0, 1, 2
+      assert.deepEqual(legsOf(first.picks), [0, 1, 2])
+      w.orders[1].status = status
+      const after = await w.poll(w.at(2, 2))
+      assert.deepEqual(legsOf(after.picks), [0, 2], status)
+      assert.equal(after.failClosed, false)
+      for (const pick of after.picks) w.execute(pick)
+      const left = await w.poll(w.at(2, 3))
+      assert.deepEqual([left.picks, left.reason, left.failClosed], [[], R.LEG_STOPPED, false], "only the stopped leg's pick is left")
+      assert.equal(left.detail, "tick 2: the picks left are on a stopped leg")
+      // Back to active within the tick: the stored pick is executable again (it never ran).
+      w.orders[1].status = "active"
+      assert.deepEqual(legsOf((await w.poll(w.at(2, 4))).picks), [1])
+    }
+  })
+
+  test("a whole basket: the other two complete, the stopped leg is never picked again; then every tick is idle, `complete`, with no price asked; the basket ends `expired`, never `completed`", async () => {
+    for (const status of STOPPED) {
+      const w = makeWorld()
+      await w.poll(T0 + 1)
+      const picked = []
+      let pricesAfter = null
+      for (let t = 0; t <= w.tl.lastTick; t += 1) {
+        if (t === 1) w.orders[1].status = status
+        for (const offset of [1, HALF]) {
+          const result = await w.poll(w.at(t, offset))
+          assert.equal(result.failClosed, false, `${status} tick ${t}: ${result.detail}`)
+          for (const pick of result.picks) {
+            w.execute(pick)
+            picked.push([t, pick.leg])
+          }
+        }
+        if (pricesAfter !== null) {
+          assert.deepEqual([w.row(t).picks, w.row(t).idle_reason], [[], "complete"], `tick ${t}`)
+          assert.deepEqual([w.row(t).leg0_price, w.row(t).leg1_price, w.row(t).leg2_price], [null, null, null])
+          assert.equal(w.calls.length, pricesAfter, `tick ${t}: no price asked`)
+        } else if (w.orders[0].dca_executed === 2 && w.orders[2].dca_executed === 2) pricesAfter = w.calls.length
+      }
+      assert.deepEqual(w.done(), [2, 0, 2], status)
+      assert.ok(picked.every(([t, leg]) => leg !== 1 || t < 1), JSON.stringify(picked))
+      assert.ok(pricesAfter !== null && w.row(8).idle_reason === "complete")
+      assert.equal(w.basket.status, "active", "active to its last grace tick")
+      assert.equal((await w.poll(w.tl.end)).reason, R.EXPIRED)
+      assert.deepEqual(w.store.state.statusWrites, ["expired"])
+    }
+  })
+
+  test("derived from the order rows at every decision, never stored: active again, it is a live leg again, and it completes", async () => {
+    const w = makeWorld()
+    await w.poll(T0 + 1)
+    const run = async (t) => {
+      for (const offset of [1, HALF]) for (const pick of (await w.poll(w.at(t, offset))).picks) w.execute(pick)
+    }
+    await run(0)
+    w.orders[1].status = "failed"
+    await run(1)
+    await run(2)
+    assert.deepEqual(w.row(2).per_leg[1].reason, "stopped")
+    assert.equal(w.done()[1], 0)
+    w.orders[1].status = "active"
+    for (let t = 3; t <= 5; t += 1) await run(t)
+    assert.notEqual(w.row(3).per_leg[1].reason, "stopped")
+    assert.deepEqual(w.done(), [2, 2, 2])
+    await w.poll(w.at(6, 1))
+    assert.deepEqual(w.store.state.statusWrites, ["completed"])
+  })
+
+  test("what still refuses, with another leg stopped: an expiry come on an active or executing leg, `executed` with chunks left, an unknown status; a stopped leg's own expiry does not", async () => {
+    const at = (w) => w.at(2, 1)
+    for (const [change, refused] of [
+      [(w) => { w.orders[0].order_data.expiry = String(at(w)) }, true],
+      [(w) => { w.orders[0].order_data.expiry = String(at(w)); w.orders[0].status = "executing" }, true],
+      [(w) => { w.orders[0].status = "executed" }, true],
+      [(w) => { w.orders[0].status = "something-new" }, true],
+      [(w) => { w.orders[1].order_data.expiry = String(at(w)) }, false],
+      [() => {}, false],
+    ]) {
+      const w = makeWorld()
+      await w.poll(T0 + 1)
+      w.orders[1].status = "expired"
+      change(w)
+      const result = await w.poll(at(w))
+      if (refused) {
+        assertFailClosed(result, R.LEG_NOT_EXECUTABLE, change.toString())
+        assert.match(result.detail, /^leg 0 /)
+        assert.equal(w.row(2), undefined)
+      } else assert.deepEqual([result.failClosed, legsOf(result.picks)], [false, [0, 2]], change.toString())
+    }
+  })
+
+  test("a stopped leg with a transaction in flight still holds the decision until its outcome is known", async () => {
+    const w = makeWorld()
+    await w.poll(T0 + 1)
+    w.orders[1].status = "cancelled"
+    const waiting = await w.poll(w.at(1, 1), { inFlight: [{ orderId: "order-1" }] })
+    assert.deepEqual([waiting.reason, w.row(1)], [R.IN_FLIGHT, undefined])
+    assert.ok((await w.poll(w.at(1, 2))).picks.length > 0)
+  })
+
+  test("the reference row: written with one leg stopped; with every leg stopped no price is asked and no row written before the first tick, and each tick is idle, `complete`", async () => {
+    const one = makeWorld()
+    one.orders[1].status = "cancelled"
+    assert.equal((await one.poll(T0 + 1)).reason, R.REFERENCE_RECORDED)
+    const all = makeWorld({ answer: () => { throw new Error("no price may be asked here") } })
+    for (const order of all.orders) order.status = "cancelled"
+    const before = await all.poll(T0 + 1)
+    assert.deepEqual([before.reason, before.failClosed, all.rows()], [R.BEFORE_FIRST_TICK, false, []])
+    for (const t of [0, 1, 5, 8]) {
+      const result = await all.poll(all.at(t, 1))
+      assert.deepEqual([result.reason, result.failClosed], [R.TICK_IDLE, false], result.detail)
+      assert.equal(all.row(t).idle_reason, "complete")
+      assert.deepEqual(all.row(t).per_leg.map((leg) => leg.reason), ["stopped", "stopped", "stopped"])
+    }
+    assert.equal(all.calls.length, 0)
+  })
+
+  test("a leg with nothing left to buy is complete, whatever its order says: cancelled after its last chunk, it completes the basket", async () => {
+    const w = makeWorld({ done: [2, 2, 1] })
+    await w.poll(T0 + 1)
+    w.orders[0].status = "cancelled"
+    const result = await w.poll(w.at(5, 1))
+    assert.deepEqual(w.row(5).per_leg.map((leg) => leg.reason), ["complete", "complete", "picked"])
+    w.execute(result.picks[0])
+    assert.equal((await w.poll(w.at(5, 2))).reason, R.COMPLETED)
   })
 })
 

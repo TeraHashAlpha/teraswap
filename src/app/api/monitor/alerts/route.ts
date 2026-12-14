@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { kv } from '@/lib/kv'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { limitAdminClient } from '@/lib/route-limits'
 import { bodySizeGuard } from '@/lib/body-limit'
 import { getAlertChannelStatus, ALERT_CHANNEL_ENV_NAMES } from '@/lib/alert-channels/status'
 import { sendTelegramAlert } from '@/lib/alert-channels/telegram'
@@ -33,6 +34,9 @@ function authorised(req: NextRequest): boolean {
 }
 
 export async function GET(req: NextRequest) {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   if (!authorised(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
   const { anyConfigured, ...channels } = getAlertChannelStatus()
   return NextResponse.json(
@@ -44,6 +48,9 @@ export async function GET(req: NextRequest) {
 type ChannelResult = 'sent' | 'skipped (not configured)' | 'failed'
 
 export async function POST(req: NextRequest) {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   const tooLarge = bodySizeGuard(req)
   if (tooLarge) return tooLarge
   if (!authorised(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })

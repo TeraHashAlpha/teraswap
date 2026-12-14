@@ -6,6 +6,10 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 
 // ── Simulated KV store ─────────────────────────────────
 
@@ -83,7 +87,7 @@ describe('GET /api/monitor/status', () => {
       seedSource('1inch', 'active')
       seedSource('cowswap', 'degraded')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       expect(res.status).toBe(200)
 
       const body = await res.json()
@@ -98,7 +102,7 @@ describe('GET /api/monitor/status', () => {
     it('each source has expected fields', async () => {
       seedSource('1inch', 'active')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       const source = body.sources[0]
 
@@ -110,7 +114,7 @@ describe('GET /api/monitor/status', () => {
     })
 
     it('returns empty sources array when no sources registered', async () => {
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.sources).toEqual([])
       expect(body.healthy).toBe(false) // no tick = not fresh
@@ -125,7 +129,7 @@ describe('GET /api/monitor/status', () => {
       seedSource('1inch', 'active')
       seedSource('0x', 'active')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.healthy).toBe(true)
       expect(body.tickFresh).toBe(true)
@@ -136,7 +140,7 @@ describe('GET /api/monitor/status', () => {
       seedSource('1inch', 'active')
       seedSource('cowswap', 'degraded')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.healthy).toBe(false)
     })
@@ -146,7 +150,7 @@ describe('GET /api/monitor/status', () => {
       kvStore.set('teraswap:monitor:lastTick', staleTime)
       seedSource('1inch', 'active')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.healthy).toBe(false)
       expect(body.tickFresh).toBe(false)
@@ -155,7 +159,7 @@ describe('GET /api/monitor/status', () => {
     it('tickFresh=false and lastTick=null when no tick recorded', async () => {
       seedSource('1inch', 'active')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.lastTick).toBeNull()
       expect(body.tickFresh).toBe(false)
@@ -170,7 +174,7 @@ describe('GET /api/monitor/status', () => {
         latencyHistory: [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000],
       })
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.sources[0].p95LatencyMs).toBe(1000) // ceil(10 * 0.95)-1 = idx 9
     })
@@ -178,7 +182,7 @@ describe('GET /api/monitor/status', () => {
     it('returns null when latency history is empty', async () => {
       seedSource('1inch', 'active', { latencyHistory: [] })
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.sources[0].p95LatencyMs).toBeNull()
     })
@@ -190,7 +194,7 @@ describe('GET /api/monitor/status', () => {
     it('computes uptime from success/failure counts', async () => {
       seedSource('1inch', 'active', { successCount: 95, failureCount: 5 })
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.sources[0].uptimePercent).toBe(95.0)
     })
@@ -198,7 +202,7 @@ describe('GET /api/monitor/status', () => {
     it('returns null when insufficient data (<10 total checks)', async () => {
       seedSource('1inch', 'active', { successCount: 5, failureCount: 2 })
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.sources[0].uptimePercent).toBeNull()
     })
@@ -206,7 +210,7 @@ describe('GET /api/monitor/status', () => {
     it('handles 100% uptime', async () => {
       seedSource('1inch', 'active', { successCount: 500, failureCount: 0 })
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       expect(body.sources[0].uptimePercent).toBe(100.0)
     })
@@ -220,7 +224,7 @@ describe('GET /api/monitor/status', () => {
       seedSource('aa-active', 'active')
       seedSource('mm-degraded', 'degraded')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       const ids = body.sources.map((s: { id: string }) => s.id)
       expect(ids).toEqual(['aa-active', 'mm-degraded', 'zz-disabled'])
@@ -231,7 +235,7 @@ describe('GET /api/monitor/status', () => {
       seedSource('1inch', 'active')
       seedSource('balancer', 'active')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       const ids = body.sources.map((s: { id: string }) => s.id)
       expect(ids).toEqual(['1inch', 'balancer', 'odos'])
@@ -244,7 +248,7 @@ describe('GET /api/monitor/status', () => {
     it('does not expose internal fields', async () => {
       seedSource('cowswap', 'disabled')
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       const body = await res.json()
       const source = body.sources[0]
 
@@ -262,7 +266,7 @@ describe('GET /api/monitor/status', () => {
 
   describe('caching', () => {
     it('sets Cache-Control header for edge caching', async () => {
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       expect(res.headers.get('Cache-Control')).toBe('public, s-maxage=30, stale-while-revalidate=30')
     })
   })
@@ -275,7 +279,7 @@ describe('GET /api/monitor/status', () => {
       // Also mock kv.get to fail (for lastTick)
       mockKvGet.mockRejectedValueOnce(new Error('Connection refused'))
 
-      const res = await GET()
+      const res = await GET(new Request('http://localhost/api/monitor/status'))
       expect(res.status).toBe(503)
       const body = await res.json()
       expect(body.error).toBe('Status data temporarily unavailable')
@@ -298,7 +302,7 @@ describe('GET /api/monitor/status — rateLimitedSince [feat/retire-force-mev C3
     const since = Date.parse('2026-10-29T14:02:00Z')
     const cow = kvStore.get('teraswap:source-state:cowswap') as Record<string, unknown>
     kvStore.set('teraswap:source-state:cowswap', { ...cow, rateLimit: { since, lastSeenAt: since, via: ['probe'] } })
-    const body = await (await GET()).json()
+    const body = await (await GET(new Request('http://localhost/api/monitor/status'))).json()
     const byId = Object.fromEntries(body.sources.map((s: { id: string }) => [s.id, s]))
     expect(byId.cowswap.rateLimitedSince).toBe('2026-10-29T14:02:00.000Z')
     expect(byId['1inch'].rateLimitedSince).toBeNull()

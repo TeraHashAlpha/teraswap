@@ -9,7 +9,8 @@
 //            one of its outbound calls, both ways. Outbound = a database request or an RPC call; a price API read or a
 //            Telegram send changes nothing these invariants read, so a death there is a death at the next call, unlanded
 //   rpc      every RPC call fails for a cycle
-//   leg      a leg is cancelled mid-basket, or a leg was signed with an expiry that comes mid-basket
+//   leg      a leg is cancelled mid-basket (goal 162 C: it is stopped, the other two go on), or a leg was signed with an
+//            expiry that comes mid-basket (the scan marks it expired: stopped from the next cycle on)
 //   two      a second keeper process: while there are two, most rounds run their cycles CONCURRENTLY (interleaved at
 //            every await), the others one after the other
 // The chain is the V3 contract as far as this test needs it: its executeOrder refuses what its canExecute refuses (a
@@ -37,6 +38,9 @@
 //       it fires right after it). Journal rows stored, the twin timers and the runs' ends share one sequence, so the
 //       check reads an order of events, not a wall clock. The faults add `slow`: in a drawn cycle the basket reads, or
 //       the journal inserts, answer late enough for the deadline to come in the middle of the reads or of the decisions.
+//
+//   (f) [goal 162 C] a stopped leg is never sent: no fill of a leg from the moment its order is cancelled, and no journal
+//       row decided while a leg is stopped (cancelled, expired or failed, chunks left) holds a pick for it
 //
 // This file is the runner (no test in it): basket-property.test.mjs runs the seeds, basket-restart-sweep-{1,2,3}.test.mjs
 // the restart sweep in three shards (node --test runs files side by side; each run waits on the price sources' real
@@ -210,7 +214,7 @@ async function scenario({ seed, faults, baskets, cycles, lastTick, death, countC
   }
 
   // ── the observer of every journal insert (installed once: the database is every process's) ──
-  const stats = { cycles: 0, outOfBandTicks: 0, concurrentRounds: 0, refusedSends: 0, cycleErrors: 0, deadCycleErrors: 0, decisions: 0, duplicateInserts: 0, journalFaults: 0, priceFaults: 0, rpcFaults: 0, downTicks: 0, deaths: 0, deathsLanded: 0, inFlightChecks: 0, fillsChecked: 0, calls: 0 }
+  const stats = { decisionsBesideStopped: 0, fillsBesideStopped: 0, cycles: 0, outOfBandTicks: 0, concurrentRounds: 0, refusedSends: 0, cycleErrors: 0, deadCycleErrors: 0, decisions: 0, duplicateInserts: 0, journalFaults: 0, priceFaults: 0, rpcFaults: 0, downTicks: 0, deaths: 0, deathsLanded: 0, inFlightChecks: 0, fillsChecked: 0, calls: 0 }
   // [goal 158c §2] the deadline seeds' numbers (absent from the other seeds' summary)
   if (deadline) Object.assign(stats, { slowFaults: 0, slowReads: 0, slowInserts: 0, stepRuns: 0, deadlineHits: 0, deadlineHitsWithPicks: 0, picksChecked: 0 })
   const storedSeq = new Map() // `${basketId}:${tick}` -> the sequence number of the store (deadline seeds)
@@ -237,6 +241,13 @@ async function scenario({ seed, faults, baskets, cycles, lastTick, death, countC
       const res = await base(url, init)
       const key = `${row.basket_id}:${row.tick}`
       if (res.status === 201 || res.status === 200) {
+        // (f) the legs' statuses as the database has them when the decision is stored
+        for (const leg of db.tables.orders.filter((o) => o.basket_id === row.basket_id)) {
+          if (!["cancelled", "expired", "failed"].includes(leg.status) || leg.dca_executed >= leg.dca_total) continue
+          stats.decisionsBesideStopped++
+          const i = legOf.get(String(leg.order_data.nonce)).leg
+          if (Array.isArray(row.picks) && row.picks.some((pk) => pk.leg === i)) violations.push(`(f) tick ${row.tick} of ${row.basket_id.slice(0, 8)} picked leg ${i}, which is ${leg.status}`)
+        }
         if (dk && !storedSeq.has(key)) storedSeq.set(key, nextSeq())
         inserted.set(key, (inserted.get(key) ?? 0) + 1)
         stats.decisions++
@@ -371,12 +382,16 @@ async function scenario({ seed, faults, baskets, cycles, lastTick, death, countC
   // ── (a) and (c) over the fills sent since the last check, at the tick of the cycle(s) that sent them ──
   let now = START_AT
   let lastFill = 0
+  const cancelledNonces = new Set() // [goal 162 C] the legs cancelled so far, and their baskets
+  const cancelledBaskets = new Set()
   const executed = new Map() // `${basketId}:${tick}:${leg}` -> fills
   function checkFills(atSec) {
     for (const fill of chain.fills.slice(lastFill)) {
       const leg = legOf.get(String(fill.nonce))
       if (!leg || chain.receipts.get(fill.hash)?.status !== "success") continue
       stats.fillsChecked++
+      if (cancelledNonces.has(String(fill.nonce))) violations.push(`(f) leg ${leg.leg} of ${leg.basketId.slice(0, 8)} sent after its order was cancelled`)
+      else if (cancelledBaskets.has(leg.basketId)) stats.fillsBesideStopped++
       const tick = timelines.get(leg.basketId).tickAt(atSec)
       const row = db.tables.basket_ticks.find((t) => t.basket_id === leg.basketId && t.tick === tick)
       const picks = row ? row.picks.filter((pk) => pk.leg === leg.leg).length : 0
@@ -445,7 +460,12 @@ async function scenario({ seed, faults, baskets, cycles, lastTick, death, countC
   for (let tick = 0; tick <= last; tick++) {
     const tickStart = (t0 + tick * T) * 1000
     if (plan.two === tick && procs.length === 1) procs.push({ name: "B", world: await spawn(Math.max(now, tickStart), first) })
-    if (plan.cancel && plan.cancel.tick === tick) db.tables.orders.find((o) => o.id === made.at(-1).legs[plan.cancel.leg].id).status = "cancelled"
+    if (plan.cancel && plan.cancel.tick === tick) {
+      const leg = db.tables.orders.find((o) => o.id === made.at(-1).legs[plan.cancel.leg].id)
+      leg.status = "cancelled"
+      cancelledNonces.add(String(leg.order_data.nonce))
+      cancelledBaskets.add(leg.basket_id)
+    }
     const outOfBand = market() < 0.35
     if (outOfBand) stats.outOfBandTicks++
     // out of band BELOW the band: a leg's minAmountOut is signed at the reference price less 3%, so a stable 3% dearer

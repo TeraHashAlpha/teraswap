@@ -31,6 +31,7 @@
 //
 // Run: node --test contracts/order-engine/executor/execution-path-differential.test.mjs
 
+import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
 import { test, describe, before } from "node:test"
 import assert from "node:assert/strict"
 
@@ -137,7 +138,9 @@ function decisionsFor(world, spec) {
   const tag = r.id.slice(0, 8)
   const fill = world.chain.fills.find((f) => f.nonce === nonce)
   return {
-    writes: world.db.writes().filter((w) => w.table === "orders" && w.search.includes(`id=eq.${r.id}`)).map((w) => ({ search: w.search, body: w.body })),
+    // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id` (fill-condition.fixture.mjs):
+    // taken off here; the table's run counts it against main's fill patches
+    writes: world.db.writes().map(undoFillCondition).filter((w) => w.table === "orders" && w.search.includes(`id=eq.${r.id}`)).map((w) => ({ search: w.search, body: w.body })),
     // [goal 150c R2-1(b)] the scan's first-contact write names its rows in one `id=in.(...)` list (one write per 100 rows)
     firstContact: world.db.writes().filter((w) => w.table === "orders" && w.search.includes("id=in.(") && decodeURIComponent(w.search).includes(r.id)).map((w) => ({ search: decodeURIComponent(w.search), body: w.body })),
     pathAsks: world.chain.calls.filter((c) => c.kind === "path" && c.ids[0] === nonce).map((c) => c.to),
@@ -226,6 +229,7 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
           assert.deepEqual(b[part], a[part], `${name} ${spec.row.id}: ${part} differ from origin/main's`)
         }
       }
+      assert.deepEqual([conditionedFillPatches(onNow.db.requests), conditionedFillPatches(onMain.db.requests)], [fillPatches(onMain.db.requests), 0], "every fill patch here carries the fill condition")
       assert.equal(onNow.chain.fills.length, onMain.chain.fills.length, "the two keepers executed a different number of orders")
       assert.deepEqual([...onNow.chain.fills.map((f) => f.nonce)].sort(), [...onMain.chain.fills.map((f) => f.nonce)].sort())
       if (compareFillOrder) assert.deepEqual(onNow.chain.fills.map((f) => f.nonce), onMain.chain.fills.map((f) => f.nonce), "the fills came in a different order")

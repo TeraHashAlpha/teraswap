@@ -26,7 +26,9 @@ import { bodySizeGuard, readJsonObject } from '@/lib/body-limit'
 import { randomBytes } from 'node:crypto'
 import { getSupabase } from '@/lib/supabase'
 import { configuredSecret, verifyBearerToken } from '@/lib/auth'
+import { limitAdminClient } from '@/lib/route-limits'
 import { hashApiKey } from '@/lib/api-auth'
+import { forgetValidKey } from '@/lib/known-valid-keys'
 import { API_KEY_TIERS, isApiKeyTier, type ApiKeyTier } from '@/lib/constants'
 
 export const dynamic = 'force-dynamic'
@@ -77,6 +79,9 @@ function generatePlaintextKey(): string {
 // ── POST: create a new key ─────────────────────────────────
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   // [AUDIT-W6 / W6-L-01] Oversized body -> 413 before any other work.
   const tooLarge = bodySizeGuard(req)
   if (tooLarge) return tooLarge
@@ -204,6 +209,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 // ── GET: list keys (no hash, no plaintext) ─────────────────
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   if (!isAuthed(req)) return unauthorized()
   const supabase = getSupabase()
   if (!supabase) return supabaseUnavailable()
@@ -247,6 +255,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 // ── DELETE: soft-delete a key ──────────────────────────────
 
 export async function DELETE(req: NextRequest): Promise<NextResponse> {
+  // [goal 144 §3 / A110 P-12] Per-client admin bucket (30/min) BEFORE the secret check: guessing the secret is limited.
+  const limited = await limitAdminClient(req)
+  if (limited) return limited
   if (!isAuthed(req)) return unauthorized()
   const supabase = getSupabase()
   if (!supabase) return supabaseUnavailable()
@@ -266,7 +277,7 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
       .from('api_keys')
       .update({ is_active: false })
       .eq('id', id)
-      .select('id, is_active')
+      .select('id, key_hash, is_active')
       .maybeSingle()
 
     if (error) {
@@ -276,6 +287,10 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
     if (!data) {
       return NextResponse.json({ error: 'API key not found.' }, { status: 404 })
     }
+
+    // [goal 144b §1] /api/v1 refuses the key from its next lookup; this drops its known-valid record (failed-key gate only).
+    // The hash stays here: the answer carries the id and the state, as before.
+    await forgetValidKey(data.key_hash)
 
     return NextResponse.json({ ok: true, id: data.id, isActive: data.is_active })
   } catch (err) {

@@ -9,6 +9,10 @@
  * [fails on cbd51bcf] fail there by assertion. The others are controls, each proven by a named mutant (tables, Q5).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// [goal 144] These cases test what the routes answer, not their per-client limits (route-limits.routes.test.ts does):
+// every limit lets the request through, as it does for one client under its limit.
+vi.mock('@/lib/route-limits', async (importOriginal) =>
+  (await import('@/test-utils/route-limits-off')).routeLimitsOff(await importOriginal<typeof import('@/lib/route-limits')>()))
 import { NextRequest } from 'next/server'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -143,8 +147,8 @@ async function publicCounts() {
   fakeUpstash.reset()
   const wasReal = state.realLimiter
   state.realLimiter = false
-  const stats = (await (await statsGet()).json()) as { totalSwaps?: number }
-  const analytics = (await (await analyticsGet()).json()) as { dashboard: { allTime: { totalVolume: number; tradeCount: number } } }
+  const stats = (await (await statsGet(new Request('http://localhost/api/stats'))).json()) as { totalSwaps?: number }
+  const analytics = (await (await analyticsGet(new Request('http://localhost/api/analytics'))).json()) as { dashboard: { allTime: { totalVolume: number; tradeCount: number } } }
   state.realLimiter = wasReal
   return { totalSwaps: stats.totalSwaps ?? 0, volume: analytics.dashboard.allTime.totalVolume, trades: analytics.dashboard.allTime.tradeCount }
 }
