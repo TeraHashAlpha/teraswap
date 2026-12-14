@@ -99,8 +99,12 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
     assert.deepEqual(world.db.tables.basket_ticks, [], "no reference row: no price, no decision")
     // The boot reconcile of the three 'executing' rows reads the chain (block, logs, nonces): ordinary work the empty
     // control world has no row for. The price reads are the registry batch and the feed reads: the same as the control.
-    const priceShaped = (r) => r === "call:registry" || (r.startsWith("readContract:") && r !== "readContract:path")
+    // [goal 168c R2-1] CHANGED EXPECTATION: EACH LEG THE BOOT RECONCILE RELEASES (NO FILL IN ITS WINDOW) HAS ITS EXECUTOR
+    // COUNT READ ONCE (`dcaExecutions`, NOT A PRICE): A FOUND FILL HELD FOR A FAILED WRITE IS OLDER THAN THE WINDOW
+    const priceShaped = (r) => r === "call:registry" || (r.startsWith("readContract:") && r !== "readContract:path" && r !== "readContract:dcaExecutions")
     assert.deepEqual(rpc.filter(priceShaped), rpcControl.filter(priceShaped), "no registry or feed read of the basket's")
+    assert.equal(rpc.filter((r) => r === "readContract:dcaExecutions").length, 3, "one count read per leg released at boot")
+    assert.equal(rpcControl.filter((r) => r === "readContract:dcaExecutions").length, 0, "control: none in the empty world")
     assert.ok(world.logs.some((l) => l.endsWith("baskets: 00000000 tick - BLOCKED price_error (resolvePrice failed (Error))")))
     const blocked = world.mod.stats.baskets.lastBlocked.map((e) => e.reason)
     assert.deepEqual(blocked, ["price_error"], "refused, fail closed: the basket waits for a cycle with an active leg")

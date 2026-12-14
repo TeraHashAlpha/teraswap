@@ -98,10 +98,13 @@ describe("[168 S-2] the search for a leg's missing fills ends with the database 
     assert.equal(opsAlertsOf(s.world, "basket-leg-fill-unrecorded").length, 0, "never found incomplete")
     assert.equal(sendsOf(s.world, leg0).length, 3, "nothing sent by the keeper meanwhile")
     // the search after the restart started at the block the recorded fill was mined in
+    // [goal 168c R2-1] CHANGED EXPECTATION: THE ROW IS `executing` AT THE RESTART (THE HELD FILL KEEPS IT SO), SO THE BOOT
+    // RECONCILE'S OWN WINDOW IS THE FIRST RANGE AFTER IT, AND THE LEG'S SEARCH THE SECOND
     const search = timed.ranges.slice(ranges).filter((r) => r.to > r.from)
-    assert.ok(search.length >= 1, "control: a ranged search ran after the restart")
-    assert.equal(search[0].from, minedBlockOf(s.world, second), "the range starts at the second fill's block")
-    assert.ok(search[0].from < blockAtSec(recordedSec - 600), "control: before the time it was recorded less the margin, where origin/main started")
+    assert.ok(search.length >= 2, "control: the boot reconcile's window, then the leg's search")
+    assert.ok(search[0].from > minedBlockOf(s.world, third), "control: the boot reconcile's window does not reach the third fill")
+    assert.equal(search[1].from, minedBlockOf(s.world, second), "the range starts at the second fill's block")
+    assert.ok(search[1].from < blockAtSec(recordedSec - 600), "control: before the time it was recorded less the margin, where origin/main started")
   })
 
   test("R: the first found fill's record fails once: the next cycle records it AND the fill found after it", async () => {
@@ -242,7 +245,9 @@ describe("[168 S-2] the search for a leg's missing fills ends with the database 
     assert.ok(done, "the database reached the chain's count")
     assert.ok(refused >= 1, "control: the row's receipt was refused")
     const search = timed.ranges.slice(ranges).filter((r) => r.to > r.from)
-    assert.ok(search[0].from <= blockAtSec(s.t0 - 600), "from before the row's creation, less the margin")
+    // [goal 168c R2-1] CHANGED EXPECTATION: THE BOOT RECONCILE'S WINDOW FIRST (THE ROW IS `executing` AT THE RESTART), THE LEG'S SEARCH SECOND
+    assert.ok(search.length >= 2 && search[0].from > minedBlockOf(s.world, third), "control: the boot reconcile's window, which does not reach the third fill")
+    assert.ok(search[1].from <= blockAtSec(s.t0 - 600), "from before the row's creation, less the margin")
     assert.deepEqual(rowsOf(s.world, leg0).slice(0, 3), [[1, first], [2, second], [3, third]])
   })
 })

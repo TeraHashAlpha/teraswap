@@ -39,6 +39,7 @@ export function createReconcileList() {
     /**
      * @param {{ orderId: string, txHash: string, kind: "fill"|"receipt", execAddress: string, atIso: string, nextBestOut?: string|null, nextBestSource?: string|null, executionNumber?: number }} e
      *   executionNumber: [goal 167 A.3] the fill's own number (a fill found behind the chain's count); else the chain's count
+     *   hold: [goal 168c R2-1] true for a leg's found fill with more found fills after it: its patch keeps `executing`
      */
     add(e) {
       entries.set(e.orderId, { ...e, cycles: 0 })
@@ -119,7 +120,10 @@ export async function reconcileEntry(entry, deps) {
       const own = Number.isSafeInteger(entry.executionNumber) && entry.executionNumber >= 1 ? entry.executionNumber : null
       if (own !== null && own > count) return waiting()
       executionNumber = own ?? count
-      status = executionNumber >= Math.max(Number(row.dca_total) || 1, 1) ? "executed" : "active"
+      // [goal 168c R2-1, A123b] `hold`: a Split DCA leg's found fill with more found fills after it keeps the row
+      // `executing` (where a restart's boot reconcile reads it) until the last of them is recorded; `active` released it
+      // after the first, and a later one held for a failed write then lived only in memory
+      status = executionNumber >= Math.max(Number(row.dca_total) || 1, 1) ? "executed" : entry.hold === true ? "executing" : "active"
     }
   } catch {
     return { done: false, outcome: "unreadable" }
@@ -130,10 +134,13 @@ export async function reconcileEntry(entry, deps) {
       buildExecutionRow({ dbOrder: row, txHash: entry.txHash, receipt, decoded, executionNumber, nextBestOut: entry.nextBestOut, nextBestSource: entry.nextBestSource }),
     )
     if (!rec || !(rec.recorded === true || rec.reason === "duplicate")) return { done: false, outcome: "write-failed" }
+    // [goal 168c R2-1] a `hold` patch keeps the row's updated_at (its lock): a restart's boot reconcile looks back from
+    // it (boot-reconcile.js), as origin/main's does, so its window still holds the latest of the found fills
+    const keepsLock = status === "executing"
     const patch = {
       status,
       tx_hash: entry.txHash,
-      updated_at: entry.atIso,
+      ...(keepsLock ? {} : { updated_at: entry.atIso }),
       ...resetRetryStateFields(),
       ...(isDca ? { dca_executed: executionNumber, dca_last_exec: entry.atIso } : {}),
       ...(status === "executed" ? { executed_at: entry.atIso } : {}),

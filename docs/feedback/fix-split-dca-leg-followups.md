@@ -319,3 +319,38 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
 | M8 | `legAlertRetry` :1500 `{kind, id, detail, lastTryMs}`: leg alerts not delivered | the alert itself | NOT STORED (R2-3: the one-shot give-up alert, lost for good after a restart). Commit 3: pending in the keeper's state folder, written before the first send, removed only once Telegram answered OK; sent at boot, then at most once every 10 minutes |
 | M9 | `legChainAlerted` :1310, `legUnfundedAlerted` :1486: once per process | the "raised" marks | safe to lose: the mark (delivered) and the pending file (not delivered) on disk decide across restarts |
 | M10 | `orderInfraMisses` :400 for a leg not sent (legNotSent) | the infra streak | safe: spacing only, the ADR-026 design (in memory on origin/main too); decides nothing on the ladder |
+
+## Commit 1: R2-1, the row stays `executing` until every found fill is recorded
+
+- reconcile.js:126 a found fill with more found fills after it (`hold`, set at executor.js:1823) is patched `executing`,
+  the last one `active`/`executed` as before; reconcile.js:139-143 such a patch keeps the row's `updated_at` (its lock), so
+  a restart's boot window (boot-reconcile.js, from `updated_at` less 600 s) starts where origin/main's does and still holds
+  the latest found fill (seed 114 of the Auditor's property was below main without it).
+- executor.js:1665 a not-ready leg (legPickCount :1450, the lost-receipt catch-up :1408) is locked (`lockOrder`, unchanged)
+  before its found fills are recorded: its FIRST found fill held for a failed write left the row `active`, out of the boot
+  reconcile's reach.
+- executor.js:2687 + :2630 + :1752 a leg the boot reconcile releases (no fill in its window: a not-ready leg's found
+  fills are older than its lock) has its count read before the stale-lock release: ahead, every missing fill is searched
+  for from the row's last recorded fill (the boot search, held meanwhile); equal or behind, released as before. A give-up
+  with no fill from the window (:1793) records nothing, as origin/main records nothing for a released row; its count
+  never read (:1800): the line only, no alert.
+- executor.js:2614 + :2682 a leg one fill behind at boot: the boot reconcile's fill goes to the plain reconcile WITH its
+  own number (the count read at boot). Found by the [168 S-2] property (seed 211): with the row now `executing` at a
+  restart, a fill made elsewhere before the held write landed numbered it as the later fill (#1 recorded as #2; #2 never).
+- Tests: `basket-leg-held-fill-restart.test.mjs` (new, 8): H1, H1b (every leg search failing after the restart: the window
+  still holds the third fill), H5, H6, H8 (the Auditor's), P (a not-ready pick's first found fill held, a restart, no pick
+  in the rest of the tick), N (one behind at boot, its own number), C (control: released as before). On bacd3dd7 all 8 fail
+  (H1/H5/H6/H8/P: the row `active` at the restart, the database ends at 2 with the probe; N: the fill recorded as #3; C:
+  no count read). The Auditor's s1cases on this tree: H1-H8 and T1 end `dca_executed` = chain, rows 1..n in chain order.
+- Mutants (adr028-mutants.mjs N1-N6), all killed by `basket-leg-held-fill-restart.test.mjs`: N1 hold ignored
+  (reconcile.js), N2 hold never set, N3 no lock (P), N4 released legs never counted (P, C), N5 the one-behind number
+  dropped (N), N6 a hold patch moves the lock (H1b).
+- CHANGED EXPECTATIONS (named): `basket-leg-fill-search.test.mjs` W and "a row whose transaction has no receipt": THE
+  BOOT RECONCILE'S OWN WINDOW IS NOW THE FIRST RANGE AFTER THE RESTART (the row is `executing` there), the leg's search the
+  second; both assert range 0 does not reach the third fill (an added assertion) and range 1 as before.
+  `basket-idle-path.test.mjs`: EACH LEG RELEASED AT BOOT HAS ITS COUNT READ ONCE (`dcaExecutions`, not a price): the price
+  comparison excludes it, and two assertions are added (3 such reads; 0 in the control).
+- The Auditor's property (s1prop.mjs + propcmp.py, seeds 1-340, against origin/main 08c697db): bacd3dd7 33 seeds with dca
+  below main, 36 with a main row's fill missing; this commit 4 and 7. Every one left is a long hold (search failures 0.9:
+  the leg held 150-500 cycles, the basket's ticks undecided meanwhile, other legs not sent) or a restart that swapped the
+  boot search's fill: R2-2's bound and stored state (commit 2). Longest hold at this commit: 500 cycles (the run's end).

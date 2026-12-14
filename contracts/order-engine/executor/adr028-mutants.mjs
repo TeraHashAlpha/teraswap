@@ -38,6 +38,8 @@
 // [goal 168] I1 and on: the follow-ups of A122 and A122b, at least one per commit (the commit is in each `what`).
 //
 // [goal 168b] K1 and on: round 2 of goal 168 after audit A123, at least one per commit.
+//
+// [goal 168c] N1 and on: round 3 of goal 168 after audit A123b, at least one per commit (the commit is in each `what`).
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
@@ -615,6 +617,25 @@ const MUTANTS = [
   { id: "K17", what: "168b S-6 the SwapFailed selector compared in the data's own case (upper-case hex read as a shortfall)", file: "leg-unfunded.js",
     edits: [["    if (selector === SWAP_FAILED) return null", "    if (data.slice(0, 10) === SWAP_FAILED) return null"]],
     tests: ["basket-leg-s6-mutants.test.mjs"] },
+  // ── [goal 168c] round 3 of goal 168 (audit A123b): N1 and on, at least one per commit ──
+  { id: "N1", what: "168c commit 1 (A123b R2-1) a held fill's patch releases the row (`active`) before the fills after it are recorded", file: "reconcile.js",
+    edits: [[': entry.hold === true ? "executing" : "active"', ': "active"']],
+    tests: ["basket-leg-held-fill-restart.test.mjs"] },
+  { id: "N2", what: "168c commit 1 the found fills never marked `hold` (every one but the last)", file: "executor.js",
+    edits: [["executionNumber: f.executionNumber, hold: k < fills.length - 1 }", "executionNumber: f.executionNumber, hold: false }"]],
+    tests: ["basket-leg-held-fill-restart.test.mjs"] },
+  { id: "N3", what: "168c commit 1 a not-ready pick's row not locked before its found fills are recorded", file: "executor.js",
+    edits: [["  if (lock) {\n    let locked = false", "  if (false) {\n    let locked = false"]],
+    tests: ["basket-leg-held-fill-restart.test.mjs"] },
+  { id: "N4", what: "168c commit 1 a leg the boot reconcile releases (no fill in its window) never has its count read", file: "executor.js",
+    edits: [["  for (const id of r.released) if (bootLegRows.has(id)) legBootCount(bootLegRows.get(id))\n", ""]],
+    tests: ["basket-leg-held-fill-restart.test.mjs"] },
+  { id: "N5", what: "168c commit 1 a leg one fill behind at boot: its fill numbered by the count its write meets, not its own", file: "executor.js",
+    edits: [["  if (chainCount <= rowCount + 1) return chainCount // [goal 168c R2-1] the found fill's own number", "  if (chainCount <= rowCount + 1) return false"]],
+    tests: ["basket-leg-held-fill-restart.test.mjs"] },
+  { id: "N6", what: "168c commit 1 a hold patch moves the row's lock (updated_at): the next boot's window misses the found fills", file: "reconcile.js",
+    edits: [["      ...(keepsLock ? {} : { updated_at: entry.atIso }),", "      updated_at: entry.atIso,"]],
+    tests: ["basket-leg-held-fill-restart.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
