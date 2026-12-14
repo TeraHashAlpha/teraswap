@@ -596,6 +596,25 @@ const MUTANTS = [
   { id: "K20", what: "168b commit 3 the not-ready search's failures never noted (the back-off never starts)", file: "executor.js",
     edits: [["  if (backoff) legSearchNoted(dbOrder.id, r.outcome, Date.now())", "  if (false) legSearchNoted(dbOrder.id, r.outcome, Date.now())"]],
     tests: ["basket-leg-search-backoff.test.mjs"] },
+  // [goal 168b commit 4, A123 S-6] round 1's surviving mutants, each killed by a named test of basket-leg-s6-mutants.test.mjs
+  { id: "K12", what: "168b S-6 a picked leg's count read once per row count, not per pick (database 0, chain 3: never read again)", file: "executor.js",
+    edits: [["  const key = `${pick.basketId}:${pick.tick}:${pick.slot}:${row.dca_executed}`", "  const key = `${row.dca_executed}`"]],
+    tests: ["basket-leg-s6-mutants.test.mjs"] },
+  { id: "K13", what: "168b S-6 a pending search reused after the row or the chain moved (its key not compared)", file: "leg-chain-count.js",
+    edits: [["      if (!s || s.key !== key) {", "      if (!s) {"]],
+    tests: ["basket-leg-s6-mutants.test.mjs"] },
+  { id: "K14", what: "168b S-6 one block skipped between two chunks of a search", file: "leg-chain-count.js",
+    edits: [["        s.cursor = end + 1n", "        s.cursor = end + 2n"]],
+    tests: ["basket-leg-s6-mutants.test.mjs"] },
+  { id: "K15", what: "168b S-6 a mark that cannot be read (not a missing file) treated as sent", file: "executor.js",
+    edits: [["  } catch {\n    sent = false\n  }\n  if (sent && !quiet)", "  } catch (e) {\n    sent = e?.code !== \"ENOENT\"\n  }\n  if (sent && !quiet)"]],
+    tests: ["basket-leg-s6-mutants.test.mjs"] },
+  { id: "K16", what: "168b S-6 the mark keyed by a short digest (4 hex: two baskets share one mark)", file: "executor.js",
+    edits: [['digest("hex").slice(0, 32)', 'digest("hex").slice(0, 4)']],
+    tests: ["basket-leg-s6-mutants.test.mjs"] },
+  { id: "K17", what: "168b S-6 the SwapFailed selector compared in the data's own case (upper-case hex read as a shortfall)", file: "leg-unfunded.js",
+    edits: [["    if (selector === SWAP_FAILED) return null", "    if (data.slice(0, 10) === SWAP_FAILED) return null"]],
+    tests: ["basket-leg-s6-mutants.test.mjs"] },
 ]
 
 function applyEdits(text, mutant) {
