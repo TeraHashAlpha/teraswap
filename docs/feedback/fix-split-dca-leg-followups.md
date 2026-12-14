@@ -276,11 +276,11 @@ merged. Node 22 first on PATH (`/opt/homebrew/opt/node@22/bin`, v22.23.5); `npm 
 both exit 0. One session: `ps` and `lsof` on the worktree showed no other process before starting.
 
 ## Checklist (round 3)
-- [ ] 0. Before coding: every in-memory value of the two leg searches and of the leg alerts a restart would lose, each
+- [x] 0. Before coding: every in-memory value of the two leg searches and of the leg alerts a restart would lose, each
       stored now or safe to lose and why (below).
-- [ ] 1. R2-1: a leg's row stays `executing` until every found fill is recorded; a held found fill is found again after a
+- [x] 1. R2-1: a leg's row stays `executing` until every found fill is recorded; a held found fill is found again after a
       restart; never fewer fills than origin/main (H1, H5, H6, H8; property 340+ seeds per tree).
-- [ ] 2. R2-2: the give-up bound by the wall clock from a stored time (restarts every hour).
+- [x] 2. R2-2: the give-up bound by the wall clock from a stored time (restarts every hour).
 - [ ] 3. R2-3: a leg alert whose send failed is pending on disk and sent at boot, then at most once every 10 minutes, the
       one-shot give-up alert included (429, 502, network, hang, unconfigured, 1 to 20 restarts: delivered once).
 - [ ] 4. R2-4: pending alerts never hold the cycle (a hang: at most one send timeout in total; before and after).
@@ -354,3 +354,56 @@ record (recordFoundFills :1746, the reconcile list's held entry with `rest` :176
   below main, 36 with a main row's fill missing; this commit 4 and 7. Every one left is a long hold (search failures 0.9:
   the leg held 150-500 cycles, the basket's ticks undecided meanwhile, other legs not sent) or a restart that swapped the
   boot search's fill: R2-2's bound and stored state (commit 2). Longest hold at this commit: 500 cycles (the run's end).
+
+## Commit 2: R2-2, the give-up bound by the wall clock from a stored time
+
+- The bound: **2 hours** from when the boot search BEGAN (executor.js:1709 `LEG_BOOT_SEARCH_GIVE_UP_MS`), checked every
+  cycle whatever the back-off (:1831), the same in every process: the start is stored in the keeper's state folder,
+  `leg-boot-searches-<chain>.json` (:1731, the marks' owned-file rules: `writeOwnedState` 0700/0600, never via a link),
+  `{ lock, startedAt, fill }` per order. `lock` = the row's `updated_at` when the search began (a hold patch keeps it,
+  commit 1), so an entry of another episode of the row is never used. The failure count no longer gives up.
+- At that moment (giveUpLegBootSearch :1909): RECORDED the fill the FIRST boot reconcile found (`fill`, what origin/main
+  records at that boot) under its own number (:1916), and, when a later boot found a newer one, that one after it (one
+  reconcile entry, the first held, :1918); ALERTED one `basket-leg-fill-unrecorded` (unchanged text, "gave up (not finished
+  2 hours after it began)"); RELEASED: the row leaves `executing` when the fill lands (nothing found: at this cycle's
+  stale-lock release). A give-up that handed a fill over keeps the entry (:1913): a restart before the fill lands gives up
+  again at once with the same fill (B5), not 2 more hours.
+- The entry ends with the search: every fill recorded or the row released (forgotten); every fill found but one HELD for a
+  failed write (:1853 `endLegBootSearchBound`): the bound ends (the reconcile list's, unbounded as on origin/main; B6), the
+  first boot's fill stays (B7). The file is read and written each cycle the boot reconcile hands out rows (:2818,
+  syncLegBootSearchStored :1759), keeping the entries of rows this boot found `executing` under the same lock (B8).
+- The one-behind and the give-up numbers: a fill's own number is the count read when the boot reconcile found it
+  (:2747); a fill made elsewhere later no longer renumbers it (B4).
+- Tests: `basket-leg-boot-search-bound.test.mjs` (new, 9). B1 hourly restarts, every search failing: given up 2 h to
+  2 h 5 min after the search began, ONE alert, rows [1, 3], released. B2 a fill elsewhere then a restart: [1, 3, 4]. B3 the
+  file (lock, start, fill; another lock ignored; gone at the end). B3b an unparsable file: one line. B4 own number. B5
+  given-up fill's write fails + restart. B6 held 3 h + restart: never given up. B7 held + fill elsewhere + restart +
+  failing search: [1, 3, 4]. B8 another row released first, hourly restarts: the stored start kept. On bacd3dd7: 8 of 9
+  fail (B6 passes there: it guards that the bound never cuts a held search, the killer of N13).
+  The Auditor's L1 (restart every 60 min, 30 h): bacd3dd7 executing 1800 cycles (the run's end); this tree released at
+  cycle 120, 29 restarts, 1 alert.
+- Mutants N7-N15 (adr028-mutants.mjs), all killed by `basket-leg-boot-search-bound.test.mjs`: N7 no wall-clock give-up
+  (B1 B2 B4 B5 B7 B8), N8 stored start unused (B1 B5 B8 B3), N9 first boot's fill dropped (B2 B7), N10 entry of any lock
+  (B3), N11 give-up forgets before its fill lands (B1 B5), N12 give-up numbered by the count (B4), N13 held keeps its
+  start (B6), N14 held drops its entry (B7), N15 a handout drops entries of rows not handed out yet (B8).
+- CHANGED EXPECTATIONS (named): `basket-leg-boot-search.test.mjs` "GIVES UP 2 HOURS AFTER IT BEGAN" (was 10 failed reads
+  in a row): 9 reads spaced by the back-off, given up at 7 200 s, the alert's why "not finished 2 hours after it began".
+  `runbook-basket-section.test.mjs` [168b]: THE CONSTANT IS `LEG_BOOT_SEARCH_GIVE_UP_MS = 2 * 3_600_000` and
+  `LEG_BOOT_SEARCH_MAX_ERRORS` is gone; the why list's first item is the wall-clock one (docs assertions: commit 5).
+- The property, in the repo (R2-1 + R2-2): `basket-leg-restart.property.test.mjs` (seeds 1-170) +
+  `basket-leg-restart-2.property.test.mjs` (171-340), draws and checks in `basket-leg-restart.property.fixture.mjs` (the
+  Auditor's s1prop draws): 340 seeds, each on this tree AND origin/main 08c697db. **0 seeds below origin/main** (count, and
+  every fill main recorded), **0 fills recorded twice** (tx and number), **other legs lose no fill** (chain and count),
+  never `executing` at the end where main is not. This tree 1223 rows against main's 707; 281 seeds end database = chain
+  (main 0). **Longest hold: 154 cycles** (seeds 12 and 296: 2 h bound + 30-cycle write outage of the given-up fill).
+  On bacd3dd7: 47 + 29 violations (fails first). The drawn leg itself has one fewer fill on the chain than main in seed 5:
+  the hold put its catch-up pick after a fill made elsewhere, which the count-before-send rule (unchanged) counts as that
+  pick's fill; main sent first and left that fill unrecorded (chain 5, dca 4; this tree chain 4 = dca 4). 3 seeds more.
+- Corrections to the in-memory list: M3 the stored value is the search's START (when it began), not the run of failed
+  reads; M5 `s.fill` was NOT safe to lose: a later boot finds a newer fill and origin/main's (the first boot's) was lost
+  (Auditor's seed 335, B2): now stored as the entry's `fill`.
+- Full keeper suite on this tree: 3426 tests, 3424 pass, 0 fail, 2 skipped (env-gated, as before). Differentials: 320
+  ordinary orders (tables absent and present) and 300 baskets with no fault identical to origin/main 08c697db.
+- Residual: a leg held by its boot search delays its basket's tick decision by at most the 2 h bound (plus a held
+  write); cadences are daily or longer (decision deadline T/2 >= 12 h), so a tick is missed only when the keeper boots
+  within 2 h of an undecided tick's deadline and every search step fails for those 2 h.

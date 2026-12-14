@@ -190,14 +190,18 @@ test("[168b] § 11 and SPEC §4: the boot search and its bound, the give-up line
   const SPEC = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf-8")
   const ALERT = readFileSync(new URL("./alert.js", import.meta.url), "utf-8")
   // the bound: 10 failed reads in a row; 9 back-offs of 30 s doubling = 7 290 s; 200 000 blocks a step
-  assert.ok(EXECUTOR.includes("const LEG_BOOT_SEARCH_MAX_ERRORS = 10\n"))
+  // [goal 168c R2-2] CHANGED EXPECTATION: THE BOUND IS THE WALL CLOCK, 2 HOURS FROM THE SEARCH'S STORED START (NOT A COUNT OF
+  // FAILED READS IN ONE PROCESS); the back-off between failed reads is unchanged
+  assert.ok(EXECUTOR.includes("const LEG_BOOT_SEARCH_GIVE_UP_MS = 2 * 3_600_000\n"))
+  assert.ok(!EXECUTOR.includes("LEG_BOOT_SEARCH_MAX_ERRORS"))
   assert.equal([1, 2, 3, 4, 5, 6, 7, 8, 9].reduce((a, n) => a + backoffMs(n), 0), 7_290_000, "the 9 back-offs (retry-policy.js backoffMs)")
   assert.ok(s.includes("at most 9 failed reads in a row between two that answer (7 290 s of back-off); the 10th failed read in a row gives up"))
   assert.ok(s.includes("one step per 200 000 blocks of its window, plus one"))
   // the give-up line, the keeper's own text
   assert.ok(EXECUTOR.includes("the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) is recorded as the executor's count"))
   assert.ok(s.includes("| `Boot reconcile: order <id>... the search for its missing fill(s) gave up (<why>) -- its latest fill (tx <hash>...) is recorded as the executor's count` |"))
-  for (const why of ["${errors} failed reads in a row", "the logs hold ${r.found} of the ${r.need} missing", "a found fill could not be recorded"]) assert.ok(EXECUTOR.includes(why), why)
+  // [goal 168c R2-2] CHANGED EXPECTATION: THE FIRST REASON IS THE WALL-CLOCK BOUND'S
+  for (const why of ["`not finished ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000} hours after it began`", "the logs hold ${r.found} of the ${r.need} missing", "a found fill could not be recorded"]) assert.ok(EXECUTOR.includes(why), why)
   assert.ok(s.includes("`10 failed reads in a row`") && s.includes("`the logs hold X of the Y missing`") && s.includes("`a found fill could not be recorded`"))
   // :630: not "every missing fill is recorded" as a promise; the search goes on every cycle, whatever the picks
   assert.ok(!s.includes("Every missing fill is found in the logs and recorded, each once (as for `chain_ahead`), not only the latest."))

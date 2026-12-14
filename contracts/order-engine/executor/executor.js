@@ -1701,10 +1701,113 @@ function legSearchNoted(orderId, outcome, nowMs) {
   return errors
 }
 
-/** [goal 168b S-1] A boot search gives up after this many failed steps in a row (9 back-offs between them: 7 290 s, about 2 hours). */
-const LEG_BOOT_SEARCH_MAX_ERRORS = 10
-/** [goal 168b S-1] order id -> { row, target, execAddress, chainCount, fill }: the boot searches not finished yet. */
+/**
+ * [goal 168c R2-2, A123b] A boot search not finished this long after it BEGAN gives up: the wall clock, from its start
+ * stored in the keeper's state folder (legBootSearchStored), so the bound is the same across restarts (on bacd3dd7 it was
+ * 10 failed reads in a row in one process: hourly restarts held a row 30 h). Checked every cycle, whatever the back-off.
+ */
+const LEG_BOOT_SEARCH_GIVE_UP_MS = 2 * 3_600_000
+const LEG_BOOT_SEARCH_GIVE_UP_WHY = `not finished ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000} hours after it began`
+/** [goal 168b S-1] order id -> { row, target, execAddress, chainCount, fill, startedAt, firstFill? }: the boot searches not finished yet. */
 const legBootSearches = new Map()
+
+/**
+ * [goal 168c R2-2] What a restart must not lose of a boot search, one file per chain in the keeper's state folder (the
+ * marks' rules: readOwnedState / writeOwnedState, 0700 / 0600, never via a link): order id -> { lock, startedAt, fill }.
+ *   lock       the row's updated_at when the search began: the row keeps it while the search's fills are recorded (a
+ *              hold patch keeps the lock, reconcile.js), so an entry whose lock differs is an older episode, never used;
+ *   startedAt  when the search began (ms): the give-up is LEG_BOOT_SEARCH_GIVE_UP_MS after it, in every process; null
+ *              once the search found every fill and one is held for a failed write (the reconcile list's, unbounded as on
+ *              origin/main): a restart before it lands searches again, from a new start, keeping `fill`;
+ *   fill       the latest fill the FIRST boot reconcile found { txHash, execAddress, number } (origin/main records it as
+ *              the count at that boot), or null: the give-up records it, also when a later boot found a newer one (then
+ *              both, in chain order, each under its own number).
+ * Read when the boot reconcile hands out a row (syncLegBootSearchStored: entries of rows this boot did not find left
+ * `executing`, or of another lock, are dropped); an entry is written when its search begins and removed when it ends
+ * with every fill recorded, released, or given up with nothing recorded. A search whose found fill is held keeps it
+ * (startedAt null), and so does a give-up that handed a fill to the reconcile list, until a boot finds the row no longer
+ * `executing` (giveUpLegBootSearch).
+ */
+const legBootSearchStored = new Map()
+const legBootSearchFile = () => join(keeperStateDir(), `leg-boot-searches-${CHAIN_ID}.json`)
+const HASH_32 = /^0x[0-9a-fA-F]{64}$/
+const ADDRESS_20 = /^0x[0-9a-fA-F]{40}$/
+const storedFillOf = (f) =>
+  f && typeof f === "object" && HASH_32.test(String(f.txHash)) && ADDRESS_20.test(String(f.execAddress)) && Number.isSafeInteger(f.number) && f.number >= 1
+    ? { txHash: f.txHash, execAddress: f.execAddress, number: f.number }
+    : null
+
+/** Writes legBootSearchStored to its file; false (and one line) when it cannot: a restart then starts the bound again. */
+function saveLegBootSearchStored() {
+  try {
+    writeOwnedState(legBootSearchFile(), JSON.stringify(Object.fromEntries(legBootSearchStored)))
+    return true
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Boot reconcile: the boot searches' start times could not be stored (${kind}) -- a restart would start their ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000}-hour bound again`)
+    return false
+  }
+}
+
+/**
+ * [goal 168c R2-2] Each cycle the boot reconcile hands out rows: each boot search it began takes, once, its stored start
+ * (and the fill the first boot found) when the file holds one for the same lock, else starts now; the file is written back
+ * with these entries and those of rows this boot found left `executing` under the same lock (not handed out yet, or
+ * ended with a fill held). A file that is missing holds none; one that cannot be read or parsed holds none, with one
+ * line. Never throws.
+ */
+function syncLegBootSearchStored(nowMs) {
+  let stored = {}
+  try {
+    const parsed = JSON.parse(readOwnedState(legBootSearchFile()))
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = parsed
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      const kind = errorName(err)
+      log(`  Boot reconcile: the boot searches' start times could not be read (${kind}) -- every boot search starts now`)
+    }
+  }
+  const entryOf = (id) => (Object.prototype.hasOwnProperty.call(stored, id) && stored[id] && typeof stored[id] === "object" ? stored[id] : null)
+  legBootSearchStored.clear()
+  for (const [id, row] of bootLegRows) {
+    const e = entryOf(id)
+    if (e && !legBootSearches.has(id) && e.lock === String(row.updated_at ?? "")) legBootSearchStored.set(id, e)
+  }
+  for (const [id, s] of legBootSearches) {
+    const lock = String(s.row.updated_at ?? "")
+    if (!s.synced) {
+      s.synced = true
+      const e = entryOf(id)
+      const same = e !== null && e.lock === lock
+      const kept = same && Number.isFinite(e.startedAt) && e.startedAt > 0
+      s.startedAt = kept ? Math.min(e.startedAt, nowMs) : nowMs
+      const first = same ? storedFillOf(e.fill) : null
+      // the fill origin/main recorded at the first boot: the give-up records it (and this boot's newer one after it)
+      if (first && first.number > Number(s.row.dca_executed)) {
+        if (!s.fill) s.fill = first
+        else if (first.number < s.fill.number && String(first.txHash).toLowerCase() !== String(s.fill.txHash).toLowerCase()) s.firstFill = first
+      }
+      if (kept) {
+        log(`  Boot reconcile: order ${String(id).slice(0, 8)}... its search for the missing fill(s) began ${Math.round((nowMs - s.startedAt) / 60_000)} min ago (stored) -- it gives up at ${new Date(s.startedAt + LEG_BOOT_SEARCH_GIVE_UP_MS).toISOString()}`)
+      }
+    }
+    legBootSearchStored.set(id, { lock, startedAt: s.startedAt, fill: storedFillOf(s.firstFill ?? s.fill) })
+  }
+  saveLegBootSearchStored()
+}
+
+/** [goal 168c R2-2] The boot search of `id` has ended (recorded, released, given up): its stored entry goes. */
+function forgetLegBootSearchStored(id) {
+  if (legBootSearchStored.delete(id)) saveLegBootSearchStored()
+}
+
+/** [goal 168c R2-2] The boot search of `id` found every fill and one is held: its bound ends, its first boot's fill stays. */
+function endLegBootSearchBound(id) {
+  const e = legBootSearchStored.get(id)
+  if (!e) return
+  legBootSearchStored.set(id, { ...e, startedAt: null })
+  saveLegBootSearchStored()
+}
 
 /**
  * [goal 168b S-1, A123] Every cycle, whatever the picks or the row's status: each boot search not finished goes on
@@ -1712,17 +1815,23 @@ const legBootSearches = new Map()
  * unlockStaleOrders), as the reconcile list holds a fill's row, so a restart's boot reconcile finds it again.
  *   recorded / held   done (a held fill and the fills found after it are the reconcile list's);
  *   pending           goes on next cycle (the range is finite: 200 000 blocks a cycle);
- *   error             goes on after the back-off (legSearchWaits); LEG_BOOT_SEARCH_MAX_ERRORS in a row: gives up;
+ *   error             goes on after the back-off (legSearchWaits) [goal 168c R2-2: until the wall-clock bound];
  *   incomplete / lost gives up.
  * Giving up: the latest fill the boot reconcile found goes to the ordinary reconcile, as on origin/main (it records it
  * as the executor's count), and one alert. Never throws.
  * [goal 168c R2-1] A search legBootCount registered (no fill in the boot window) reads the executor's count first
  * (`chainCount` null): ahead, it goes on as any boot search; equal or behind, or a count that is not a whole number, the
- * row is released as before; a read that fails is a failed step (the back-off, and the same give-up).
+ * row is released as before; a read that fails is a failed step (the back-off).
+ * [goal 168c R2-2] `error` no longer gives up by a count of failures in one process: a search not finished
+ * LEG_BOOT_SEARCH_GIVE_UP_MS after it began (its stored start) gives up, at the first cycle at or after that moment.
  */
 async function continueLegBootSearches(publicClient) {
   const nowMs = Date.now()
   for (const [id, s] of [...legBootSearches]) {
+    if (nowMs - s.startedAt >= LEG_BOOT_SEARCH_GIVE_UP_MS) {
+      await giveUpLegBootSearch(id, s, LEG_BOOT_SEARCH_GIVE_UP_WHY)
+      continue
+    }
     if (legSearchWaits(id, nowMs)) continue
     if (s.chainCount === null) {
       const counted = await legBootCountStep(publicClient, id, s, nowMs)
@@ -1734,20 +1843,25 @@ async function continueLegBootSearches(publicClient) {
     } catch {
       r = { outcome: "error" }
     }
-    const errors = legSearchNoted(id, r.outcome, nowMs)
+    legSearchNoted(id, r.outcome, nowMs)
     if (r.outcome === "recorded" || r.outcome === "held") {
       legBootSearches.delete(id)
+      // [goal 168c R2-2] the search has found every fill: its bound ends. Held (a fill's write failed: the reconcile list's,
+      // unbounded as on origin/main), the entry keeps the first boot's fill: a restart before it lands searches again,
+      // from a new start, and a give-up then records that fill too
+      if (r.outcome === "recorded") forgetLegBootSearchStored(id)
+      else endLegBootSearchBound(id)
       continue
     }
-    if (r.outcome === "pending" || (r.outcome === "error" && errors < LEG_BOOT_SEARCH_MAX_ERRORS)) continue
-    await giveUpLegBootSearch(id, s, r.outcome === "error" ? `${errors} failed reads in a row` : r.outcome === "incomplete" ? `the logs hold ${r.found} of the ${r.need} missing` : "a found fill could not be recorded")
+    if (r.outcome === "pending" || r.outcome === "error") continue
+    await giveUpLegBootSearch(id, s, r.outcome === "incomplete" ? `the logs hold ${r.found} of the ${r.need} missing` : "a found fill could not be recorded")
   }
 }
 
 /**
  * [goal 168c R2-1, A123b] The executor's count of a leg legBootCount registered: "ahead" (the search goes on this cycle),
  * "released" (equal, behind or not a whole number: the row is released to the normal flow, as before), "error" (a failed
- * step: the back-off; LEG_BOOT_SEARCH_MAX_ERRORS in a row: given up, released). Never throws.
+ * step: the back-off; the search's wall-clock bound gives up). Never throws.
  */
 async function legBootCountStep(publicClient, id, s, nowMs) {
   const id8 = String(id).slice(0, 8)
@@ -1761,15 +1875,15 @@ async function legBootCountStep(publicClient, id, s, nowMs) {
   } catch (err) {
     const kind = errorName(err)
     scanState.now.readErrors++
-    const errors = legSearchNoted(id, "error", nowMs)
+    legSearchNoted(id, "error", nowMs)
     log(`  Boot reconcile: order ${id8}... the executor's count could not be read (${kind}) -- the row stays held, asked again after the back-off`)
-    if (errors >= LEG_BOOT_SEARCH_MAX_ERRORS) await giveUpLegBootSearch(id, s, `${errors} failed reads in a row`)
     return "error"
   }
   legSearchNoted(id, "pending", nowMs)
   if (legChainVerdict({ chainCount, pickCount: rowCount }) !== "ahead") {
     legBootSearches.delete(id)
     legSearchErrors.delete(id)
+    forgetLegBootSearchStored(id)
     log(`  Boot reconcile: order ${id8}... was left executing with no fill in the boot window and the chain counts ${chainCount} fill(s), the database ${rowCount} -- released to the normal flow`)
     return "released"
   }
@@ -1784,14 +1898,29 @@ async function legBootCountStep(publicClient, id, s, nowMs) {
  * [goal 168c R2-1] A search legBootCount registered has no latest fill (the boot window held none): nothing is recorded,
  * the row is released (origin/main records nothing for it either); its count never read: no alert (nothing is known to
  * be missing), the line only.
+ * [goal 168c R2-2] The fill recorded is the one the FIRST boot reconcile found (stored: origin/main recorded it as the
+ * count at that boot), under its own number, and, when a later boot found a newer one, that one after it (one reconcile
+ * entry: the first held with the newer as its `rest`, so they land in chain order); the row leaves `executing` when the
+ * last lands (or, nothing recorded, at the stale-lock release of this cycle). Its stored entry goes when nothing is
+ * recorded; a fill handed to the reconcile list keeps it (the row is still `executing` until the fill lands: a restart
+ * before then gives up again at once, with the same fill, instead of a new 2 hours; the next boot drops it once the row
+ * has left `executing`).
  */
 async function giveUpLegBootSearch(id, s, why) {
   legBootSearches.delete(id)
   legSearchErrors.delete(id)
   legFillSearch.forget(id)
+  if (!s.fill) forgetLegBootSearchStored(id)
   const id8 = String(id).slice(0, 8)
   if (s.fill) {
-    scanState.reconcile.add({ orderId: id, txHash: s.fill.txHash, kind: RECONCILE_FILL, execAddress: s.fill.execAddress, atIso: new Date().toISOString(), nextBestOut: null, nextBestSource: null })
+    const own = Number.isSafeInteger(s.fill.number) && s.fill.number >= 1 ? { executionNumber: s.fill.number } : {}
+    const atIso = new Date().toISOString()
+    if (s.firstFill) {
+      scanState.reconcile.add({ orderId: id, txHash: s.firstFill.txHash, kind: RECONCILE_FILL, execAddress: s.firstFill.execAddress, atIso, nextBestOut: null, nextBestSource: null, executionNumber: s.firstFill.number, hold: true, rest: [{ txHash: s.fill.txHash, executionNumber: s.fill.number }] })
+      log(`  Boot reconcile: order ${id8}... the fill its first boot reconcile found (tx ${String(s.firstFill.txHash).slice(0, 10)}...) is recorded too, as #${s.firstFill.number}, before the latest`)
+    } else {
+      scanState.reconcile.add({ orderId: id, txHash: s.fill.txHash, kind: RECONCILE_FILL, execAddress: s.fill.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...own })
+    }
     stats.bootReconciled++
     log(`  Boot reconcile: order ${id8}... the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) is recorded as the executor's count`)
   } else {
@@ -2615,7 +2744,7 @@ async function legBootFill(publicClient, row, f) {
   stats.bootReconciled++
   log(`  Boot reconcile: order ${String(row.id).slice(0, 8)}... was left executing and the chain counts ${chainCount} fill(s), the database ${rowCount} -- every missing fill is recorded from the chain (tx ${String(f.txHash).slice(0, 10)}... is the latest)`)
   // [goal 168b S-1] its first step runs this cycle, right after the reconcile list (continueLegBootSearches), then every cycle
-  legBootSearches.set(row.id, { row, target, execAddress: f.execAddress, chainCount, fill: { txHash: f.txHash, execAddress: f.execAddress } })
+  legBootSearches.set(row.id, { row, target, execAddress: f.execAddress, chainCount, fill: { txHash: f.txHash, execAddress: f.execAddress, number: chainCount }, startedAt: Date.now() })
   return true
 }
 
@@ -2635,7 +2764,7 @@ function legBootCount(row) {
     target = null
   }
   if (!target || legBootSearches.has(row.id)) return
-  legBootSearches.set(row.id, { row, target, execAddress: target.address, chainCount: null, fill: null })
+  legBootSearches.set(row.id, { row, target, execAddress: target.address, chainCount: null, fill: null, startedAt: Date.now() })
 }
 
 /**
@@ -2685,6 +2814,8 @@ async function runBootReconcile(publicClient, walletAddress) {
   }
   // [goal 168c R2-1] a Split DCA leg released with no fill in the window: its count is read before it is released
   for (const id of r.released) if (bootLegRows.has(id)) legBootCount(bootLegRows.get(id))
+  // [goal 168c R2-2] rows handed out: each boot search takes its stored start before its first step
+  if (r.fills.length > 0 || r.released.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
   if (r.outcome === "unresolved") {
     log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
     try {

@@ -186,24 +186,35 @@ describe("[168b S-1] an unfinished or failed boot search goes on every cycle unt
     assert.equal(opsAlertsOf(s.world, "basket-leg-fill-unrecorded").length, 0)
   })
 
-  test("gives up after 10 failed reads in a row, spaced by the back-off: ONE alert, the latest fill recorded as on origin/main", async () => {
+  // [goal 168c R2-2] CHANGED EXPECTATION: THE GIVE-UP IS 2 HOURS AFTER THE SEARCH BEGAN, BY THE WALL CLOCK (NOT AFTER 10
+  // FAILED READS IN A ROW): 9 READS FIT IN THE 2 HOURS (THE 10TH WOULD BE AT 7 290 S), AND THE ALERT SAYS WHY
+  test("gives up 2 hours after it began, the failed reads spaced by the back-off: ONE alert, the latest fill recorded as on origin/main", async () => {
     const s = await leftExecuting({ cadence: T, cycles: 12 })
     const calls = failLegSearch(s, () => true)
     const before = []
+    const marks = []
     const n = await cyclesFrom(s, s.t0 + 15 * T + 100, {
       stepS: 30,
       max: 400,
-      each: () => before.push(calls.asked),
+      each: () => {
+        before[before.length] = calls.asked
+        marks[marks.length] = s.world.logs.length
+      },
       until: () => s.world.db.row(s.leg.id).dca_executed === 3,
     })
     assert.ok(n, "the database reached the chain's count")
-    // the cycles in which the leg's search asked the chain: exactly 10, spaced by the back-off
+    // the cycles in which the leg's search asked the chain: 9, spaced by the back-off
     const asking = before.map((k, i) => (i + 1 < before.length ? before[i + 1] : calls.asked) - k).filter((d) => d > 0)
-    assert.equal(asking.length, 10, `the search asked in ${asking.length} cycle(s)`)
-    assert.ok(n * 30 >= 7_290, `the 10 failed steps spanned the back-off's 7 290 s (${n} cycles of 30 s)`)
+    assert.equal(asking.length, 9, `the search asked in ${asking.length} cycle(s)`)
+    // the cycle the search began in (the boot reconcile's end) and the one it gave up in: 2 hours apart, to the cycle
+    const linesOf = (i) => s.world.logs.slice(marks[i], i + 1 < marks.length ? marks[i + 1] : s.world.logs.length)
+    const began = marks.findIndex((_, i) => linesOf(i).some((l) => /every missing fill is recorded from the chain/.test(l)))
+    const gaveUp = marks.findIndex((_, i) => linesOf(i).some((l) => /the search for its missing fill\(s\) gave up/.test(l)))
+    assert.ok(began >= 0 && gaveUp > began, `control: began at cycle ${began}, gave up at ${gaveUp}`)
+    assert.equal((gaveUp - began) * 30, 7_200, "given up at the first cycle 2 hours after it began")
     const alerts = opsAlertsOf(s.world, "basket-leg-fill-unrecorded")
     assert.equal(alerts.length, 1, "one alert")
-    assert.match(alerts[0], /gave up \(10 failed reads in a row\)/)
+    assert.match(alerts[0], /gave up \(not finished 2 hours after it began\)/)
     assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.first], [3, s.third]], "the latest fill, recorded as the executor's count: what origin/main records")
     assert.equal(s.world.db.row(s.leg.id).tx_hash, s.third)
   })
