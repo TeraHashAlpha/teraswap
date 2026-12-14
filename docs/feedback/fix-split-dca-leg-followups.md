@@ -212,12 +212,53 @@ architect pack. Branch at 8dc89e4e (b365caa8 plus the owner's merge of main 27a9
 folder, both exit 0. One session: no other process in the worktree before starting (checked with `ps` and `lsof`).
 
 ## Checklist (round 2)
-- [ ] 1. S-1 (H): an unfinished or failed boot search goes on every cycle until it records every fill or gives up; bound
+- [x] 1. S-1 (H): an unfinished or failed boot search goes on every cycle until it records every fill or gives up; bound
       stated; give up = one alert and the latest fill to the ordinary reconcile; the Auditor's four cases; property 300+.
-- [ ] 2. S-2: a leg alert's mark only after Telegram answered OK; retried by the same process at most once every 10 min;
+- [x] 2. S-2: a leg alert's mark only after Telegram answered OK; retried by the same process at most once every 10 min;
       every failed send logs one line with kind and basket or order id; 429, 502, network error, unconfigured, restarts.
-- [ ] 3. S-3: the not-ready leg's search backs off on errors exactly as the boot search does.
-- [ ] 4. S-6: tests for the surviving mutants that have a realistic input.
-- [ ] 5. S-4, S-5: docs (recovery command from the executor folder with EXECUTOR_ENV_FILE; runbook :628, :630, SPEC §4 :103).
-- [ ] Differentials (300+ ordinary orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
+- [x] 3. S-3: the not-ready leg's search backs off on errors exactly as the boot search does.
+- [x] 4. S-6: tests for the surviving mutants that have a realistic input.
+- [x] 5. S-4, S-5: docs (recovery command from the executor folder with EXECUTOR_ENV_FILE; runbook :628, :630, SPEC §4 :103).
+- [x] Differentials (300+ ordinary orders, 300+ baskets, no fault) identical to origin/main apart from round 1's read.
 - [ ] ONE `scripts/agent-verify.sh --codeql --keeper` on the last code commit; push; Round 2 evidence.
+
+## Round 2 evidence (one screen)
+
+`node -v` v22.23.5 (`/opt/homebrew/opt/node@22/bin` first on PATH). Base 8dc89e4e; failing-first trees: `git archive 8dc89e4e`.
+
+| # | commit | finding | file:line (at 47b743bc) | tests | fails first | mutants killed |
+|---|---|---|---|---|---|---|
+| 1 | 3891a35c | S-1 H | executor.js:1690 (MAX_ERRORS 10), :1705 continueLegBootSearches, :1726 giveUpLegBootSearch, :2463 held, :3100 per cycle | basket-leg-boot-search 6 (cases 1-4, give-up, restart); property 300 seeds | 6/6 fail; property 432 violations | K1-K5 5/5 |
+| 2 | 33e6daca | S-2 | alert.js:59 sendFailedLine, :72 sendTelegramAlert (true only on 2xx), :499 deliverOpsAlert; executor.js:1499-1548 (mark after OK, retry 10 min), :3090 | basket-leg-alert-telegram 9 (429, 502, network, unconfigured, each + restarts; retry 0/10/20 min); alert-send-failed 50 | 8 fail / 1 control; import fails | I10 I11 I13 RETARGETED, I12, K6-K11: 10/10 |
+| 3 | 22faa108 | S-3 | executor.js:1384, :1427 (wait), :1615 (noted) | basket-leg-search-backoff 2: 7 asks in 120 cycles, gaps 30-960 s | 120/120 asks, both fail | K18-K20 3/3 |
+| 4 | b405da0e | S-6 tests | executor.js:1425, :1514, digest; leg-chain-count.js:99, :144; leg-unfunded.js:62 | basket-leg-s6-mutants 7 (one per mutant + row-only control) | n/a (tests only) | K12-K17 6/6 |
+| 5 | 47b743bc | S-4, S-5 docs | runbook § 11 :628, :630 (+ give-up row), :632, :692-693 (recovery), leg-alert marks; SPEC §4 :103 | runbook-basket-section `[168b]` (new); `[168]` S-4 assertion CHANGED | 2 of 23 with 8dc89e4e's docs | J5-J10 6/6 (scratch `git archive`) |
+
+S-1 bound: no failed read, one step per 200 000 blocks of the window, plus one; at most 9 failed reads in a row between two that
+answer (backoffMs sum 7 290 s); the 10th gives up (latest fill to the ordinary reconcile, one `basket-leg-fill-unrecorded`).
+Property max 186 cycles of 60 s.
+
+CHANGED EXPECTATIONS (CAPITALS in each test): execution-path-unchanged.test.mjs, SIX ADDED `id: dbOrder.id` LINES (ID_LINE), FOUR
+REWRITTEN ONE-LINE ALERTS, handleExecutionFailure = MAIN'S PLUS TWO ID LINES (alert ids only; message and decisions
+unchanged, differentials identical); runbook-basket-section.test.mjs: KINDS ALSO READ FROM sendLegAlert (list unchanged), AND
+THE RECOVERY COMMAND (S-4). main-copy fixtures: event-watcher.js and monitor.js copies of 08c697db added (S-2 kind names).
+Test slip (my own new tests, before commit): S-1 tests first asserted 1 send; sendsOf counts the fills elsewhere too, so 3.
+
+Property (S-1, 300 seeds, outside fills, faults, API cancel, restarts): 0 violations; searched 200, gave up 57, weekly 123,
+booted after the last tick 158, cancelled 83, restarted 52, faulty 225; head rows 775 >= main rows 514. On 8dc89e4e: 432.
+Differentials vs origin/main 08c697db, no fault (keeper suite at 47b743bc, Node 22: 3407 tests, 3405 pass, 0 fail, 2 skipped):
+ordinary 320 orders / 466 transactions / 1028 order writes, requests rpc 3208 = 3208, db 2248 = 2248, identical;
+baskets 300 / 1325 fills / 300 completed, rpc 27440 = 27440, dcaExecutions 1325 = 1325, db 33814 = 33814, identical.
+
+Concern (S-1): the boot search's state is in memory. A restart mid-search finds the row again only because it stays
+`executing`; the owner's cancel API refuses an executing row (`.eq('status','active')`), so nothing else moves it.
+
+Verify runs (`scripts/agent-verify.sh --codeql --keeper`, load gate awk `$2+0 < 10` self-tested: 15.66 WAIT, 9.5 START):
+1. 47b743bc, load 2.17: lint-delta, tsc, build, v1-css, v1v2-parity, rpc-budget, codeql (new 0) PASS; keeper node20 3405/0
+   PASS; RESULT FAIL, 2 reds, neither needs a code fix:
+   - keeper node22: 5 timeouts (~517 s each) = macOS Maintenance Sleep 09:38:39 "516 secs" (`pmset -g log`) during that run;
+     the same tests take 11-34 s in node20 and in my own node22 suite.
+   - suite: scripts/token-catalog/auto-merge-eligibility.test.ts, one case at its 5 s timeout; scripts/ identical to main;
+     alone 38/38 pass.
+SHAs: last code commit 47b743bc; base origin/main 27a9f607.
+Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
