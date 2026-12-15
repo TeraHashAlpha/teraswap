@@ -100,6 +100,8 @@ export class Visitor {
   /** While true the prices route answers 500 (a request the limit refuses still gets its 429). */
   failPrices: boolean
   private readonly allowed: Record<'tokens' | 'prices', number[]> = { tokens: [], prices: [] }
+  /** Both routes refuse (429, X-RateLimit-Reset = this) until this time: a visitor that already used up its minute. */
+  private refusedUntil = 0
 
   private constructor(readonly o: VisitorOptions, readonly context: BrowserContext, private readonly capture: Capture) {
     this.failPrices = o.failPrices === true
@@ -129,6 +131,7 @@ export class Visitor {
     const cfg = LIMITS[route]
     const inWindow = this.allowed[route].filter((t) => now - t < cfg.windowMs)
     this.allowed[route] = inWindow
+    if (now < this.refusedUntil) return { ok: false, resetAt: this.refusedUntil }
     if (this.o.limited !== false && inWindow.length >= cfg.limit) return { ok: false, resetAt: inWindow[0] + cfg.windowMs }
     inWindow.push(now)
     return { ok: true }
@@ -207,6 +210,11 @@ export class Visitor {
         localStorage.setItem('wagmi.io.metamask.connected', 'true')
       } catch {}
     }, { first: WALLET, chain0: HEX[ETHEREUM] })
+  }
+
+  /** From now both routes answer 429 for `seconds` (the reset time is when they stop). */
+  refuseFor(seconds: number) {
+    this.refusedUntil = Date.now() + seconds * 1000
   }
 
   /** A new tab on the Portfolio page (the visitor's clock starts with its first tab). */

@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 
 // ─── Wagmi mocks (hoisted) ───────────────────────────────
 
@@ -902,5 +902,134 @@ describe('usePortfolio: truncated discovery [fix/portfolio-tokens-view]', () => 
     const b = renderHook(() => usePortfolio())
     await waitFor(() => expect(b.result.current.lastUpdated).not.toBeNull())
     expect(b.result.current.truncated).toBe(false)
+  })
+})
+
+// ─── [goal 171] one shared read per wallet and chain ──────
+
+describe('usePortfolio: one shared read per wallet and chain, kept 60 s [goal 171]', () => {
+  const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+  const NOW = Date.parse('2026-12-15T10:00:00Z')
+  const row = (address: string, symbol: string, balance: string) => ({ address, symbol, name: symbol, decimals: 6, logoURI: null, balance, isDefault: true })
+  const rows: Record<number, unknown> = { 1: row(USDC, 'USDC', '2000000000'), 8453: row(BASE_USDC, 'USDC', '3000000000') }
+
+  let tokenCalls: number[]
+  let priceCalls: Array<{ chain: number; list: string[] }>
+  let tokensAnswer: () => Response
+  let pricesStatus: number
+
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers })
+  const switchTo = (id: number) => { accountMock = { ...accountMock, chain: { id, name: `chain ${id}` } } }
+
+  beforeEach(() => {
+    // Earlier tests of this file leave their hooks mounted (no auto cleanup here): unmount them, or they read the shared mocks below.
+    cleanup()
+    _resetPortfolioReads()
+    _resetPortfolioPricesClient()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    tokenCalls = []
+    priceCalls = []
+    pricesStatus = 200
+    fetchMock.mockReset() // also the one-shot answers an earlier test queued and never used
+    let chainOfRead = 1
+    tokensAnswer = () => reply(200, { tokens: [rows[chainOfRead]], truncated: false })
+    fetchMock.mockImplementation((url: string) => {
+      const q = new URL(url, 'http://localhost').searchParams
+      const chain = Number(q.get('chainId'))
+      if (url.startsWith('/api/portfolio/tokens')) {
+        tokenCalls.push(chain)
+        chainOfRead = chain
+        return Promise.resolve(tokensAnswer())
+      }
+      const list = (q.get('tokens') ?? '').split(',')
+      priceCalls.push({ chain, list })
+      if (pricesStatus !== 200) return Promise.resolve(reply(pricesStatus, { error: 'down' }))
+      return Promise.resolve(reply(200, { prices: Object.fromEntries(list.map((a) => [a, a === NATIVE_ETH ? 3000 : 1])) }))
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('Ethereum, Base and back to Ethereum inside a minute: each chain is read once, and no chain is asked the prices of another chain\'s tokens', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    switchTo(8453); rerender(); await settle()
+    switchTo(1); rerender(); await settle()
+    expect(tokenCalls).toEqual([1, 8453])
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.balanceFormatted).toBeDefined()
+    // the render that follows a switch still holds the previous chain's list: its tokens are never priced on the new chain
+    expect(priceCalls.filter((c) => c.chain === 8453).some((c) => c.list.includes(USDC))).toBe(false)
+    // and what Ethereum already answered is not asked again when it comes back
+    const before = { tokens: tokenCalls.length, prices: priceCalls.length }
+    switchTo(8453); rerender(); await settle()
+    switchTo(1); rerender(); await settle()
+    expect({ tokens: tokenCalls.length, prices: priceCalls.length }).toEqual(before)
+  })
+
+  it('shows the kept list of a chain at once when the wallet comes back to it (no empty list, no n/a)', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    switchTo(8453); rerender(); await settle()
+    switchTo(1); rerender()
+    await settle()
+    const usdc = result.current.tokens.find((t) => t.token.symbol === 'USDC')
+    expect(usdc?.priceUsd).toBe(1)
+    expect(usdc?.valueUsd).toBe(2000)
+  })
+
+  it('"Try again" and the refresh button inside the minute send nothing and keep the answer on screen', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    const calls = fetchMock.mock.calls.length
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(fetchMock.mock.calls.length).toBe(calls)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000)
+    expect(result.current.isError).toBe(false)
+  })
+
+  it('a failed prices read after a good one never wipes the values on screen', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    pricesStatus = 500
+    await advance(60_000) // the page's own timer asks fresh
+    expect(result.current.isError).toBe(true)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000)
+    expect(result.current.totalValueUsd).not.toBeNull()
+  })
+
+  it('a refused discovery (429) twice in a row keeps the list and does not swap the page to the multicall', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    tokensAnswer = () => reply(429, { error: 'Rate limit exceeded. Try again in a minute.' }, { 'X-RateLimit-Reset': String(Date.now() + 5_000) })
+    await advance(60_000)
+    await advance(60_000)
+    expect(result.current.isError).toBe(true)
+    const usdc = result.current.tokens.find((t) => t.token.symbol === 'USDC')
+    expect(usdc?.balanceFormatted).not.toMatch(/1,000,000|1M/) // the multicall fixture holds 1,000,000 USDC; discovery said 2,000
+    expect(usdc?.valueUsd).toBe(2000)
+  })
+
+  it('a 429 says when to ask again, and the buttons send nothing until then', async () => {
+    tokensAnswer = () => reply(429, { error: 'Rate limit exceeded. Try again in a minute.' }, { 'X-RateLimit-Reset': String(NOW + 41_000) })
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.isError).toBe(true)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 41_000)
+    const calls = fetchMock.mock.calls.length
+    await advance(10_000)
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(fetchMock.mock.calls.length).toBe(calls)
+
+    tokensAnswer = () => reply(200, { tokens: [rows[1]], truncated: false })
+    await advance(31_000)
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(calls)
+    expect(result.current.isError).toBe(false)
+    expect(result.current.rateLimitedUntil ?? null).toBeNull()
   })
 })
