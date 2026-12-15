@@ -58,12 +58,15 @@ const kept = new Map<string, Kept>()
 const inFlight = new Map<string, Promise<DiscoveryRead>>()
 /** The route said to wait until this time (the client's clock). */
 let refusedUntil = 0
+/** Bumped by the test reset: a read that was on its way then must not write into the new, empty state. */
+let generation = 0
 
 /** Test-only. */
 export function _resetPortfolioReads(): void {
   kept.clear()
   inFlight.clear()
   refusedUntil = 0
+  generation++
 }
 
 const keyOf = (address: string, chainId: number) => `${address.toLowerCase()}:${chainId}`
@@ -83,13 +86,13 @@ export function peekDiscovery(address: string, chainId: number): Kept['read'] | 
   return entry && isRecent(entry.at) ? entry.read : null
 }
 
-async function request(address: string, chainId: number): Promise<DiscoveryRead> {
+async function request(address: string, chainId: number, mine: number): Promise<DiscoveryRead> {
   try {
     const res = await fetch(`/api/portfolio/tokens?address=${encodeURIComponent(address)}&chainId=${chainId}`)
     if (res.status === 503) return { kind: 'unavailable', at: Date.now() }
     if (res.status === 429) {
       const waitSeconds = waitSecondsOf(res)
-      refusedUntil = Date.now() + waitSeconds * 1000
+      if (mine === generation) refusedUntil = Date.now() + waitSeconds * 1000
       return { kind: 'failed', status: 429, waitSeconds }
     }
     if (!res.ok) return { kind: 'failed', status: res.status, waitSeconds: null }
@@ -113,7 +116,9 @@ export function readDiscovery(address: string, chainId: number, { fresh = false 
   const running = inFlight.get(key)
   if (running) return running
   if (Date.now() < refusedUntil) return Promise.resolve(waitingRead())
-  const read = request(address, chainId).then((answer) => {
+  const mine = generation
+  const read = request(address, chainId, mine).then((answer) => {
+    if (mine !== generation) return answer
     if (answer.kind === 'ok' || answer.kind === 'unavailable') kept.set(key, { at: answer.at, read: answer })
     if (inFlight.get(key) === read) inFlight.delete(key)
     return answer

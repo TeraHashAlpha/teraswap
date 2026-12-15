@@ -102,6 +102,8 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
   tokens: DiscoveredToken[]
   /** The chain `tokens` were read for. A render after a chain switch still holds the PREVIOUS chain's list until the effect below clears it. */
   tokensChain: number
+  /** The chain whose holdings the page has an answer for (a read, or a kept one): null until then. Prices wait for it. */
+  answeredChain: number | null
   isLoading: boolean
   isError: boolean
   isAvailable: boolean
@@ -112,6 +114,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
 } {
   const [tokens, setTokens] = useState<DiscoveredToken[]>([])
   const [tokensChain, setTokensChain] = useState(chainId)
+  const [answeredChain, setAnsweredChain] = useState<number | null>(null)
   const [truncated, setTruncated] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [isError, setIsError] = useState(false)
@@ -133,6 +136,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
       setIsLoading(false)
       setIsError(false)
       setRateLimitedUntil(null)
+      setAnsweredChain(null)
       hasAnswerRef.current = false
       return
     }
@@ -195,6 +199,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
         hasAnswerRef.current = true
         setTokens(read.tokens)
         setTokensChain(chainId)
+        setAnsweredChain(chainId)
         setTruncated(read.truncated)
         setIsAvailable(true)
         setIsError(false)
@@ -225,6 +230,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
       const answer = address ? peekDiscovery(address, chainId) : null
       setTokens(answer?.kind === 'ok' ? answer.tokens : [])
       setTokensChain(chainId)
+      setAnsweredChain(answer?.kind === 'ok' ? chainId : null)
       setTruncated(answer?.kind === 'ok' ? answer.truncated : false)
       setIsError(false)
       failCountRef.current = 0
@@ -234,7 +240,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
     prevChainRef.current = chainId
   }, [chainId, address])
 
-  return { tokens, tokensChain, isLoading, isError, isAvailable, truncated, refreshCounter, rateLimitedUntil, bump }
+  return { tokens, tokensChain, answeredChain, isLoading, isError, isAvailable, truncated, refreshCounter, rateLimitedUntil, bump }
 }
 
 // ── Main hook ────────────────────────────────────────────
@@ -374,10 +380,16 @@ export function usePortfolio(): PortfolioData {
   const [pricesError, setPricesError] = useState(false)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
 
-  const heldAddressesKey = useMemo(
-    () => heldEntries.map((e) => e.token.address.toLowerCase()).sort().join(','),
-    [heldEntries],
-  )
+  // [goal 171] ONE price read per chain load. The native balance and the discovered tokens land at different moments, and each used to
+  // send its own request: the page now waits for the chain's holdings, and always prices the chain's native token in the same read.
+  const discoveryReady = !useAlchemyPath || discovery.answeredChain === activeChainId || discovery.isError
+  const heldAddressesKey = useMemo(() => {
+    if (heldEntries.length === 0) return ''
+    const set = new Set(heldEntries.map((e) => e.token.address.toLowerCase()))
+    const native = useAlchemyPath ? chainTokens.find(isNativeETH) : undefined
+    if (native) set.add(native.address.toLowerCase())
+    return [...set].sort().join(',')
+  }, [heldEntries, useAlchemyPath, chainTokens])
 
   const [refreshCounter, setRefreshCounter] = useState(0)
   // [goal 171] While the route's 429 says to wait, the buttons send nothing: the answer would be the same refusal.
@@ -396,6 +408,8 @@ export function usePortfolio(): PortfolioData {
       setPricesLoading(false)
       return
     }
+
+    if (!discoveryReady) return
 
     let cancelled = false
     const myFetchId = ++fetchIdRef.current
@@ -431,7 +445,7 @@ export function usePortfolio(): PortfolioData {
       cancelled = true
       stopPolling()
     }
-  }, [heldAddressesKey, heldEntries.length, refreshCounter, activeChainId])
+  }, [heldAddressesKey, heldEntries.length, refreshCounter, activeChainId, discoveryReady])
 
   // ── Step 3: enrich + sort ──────────────────────────────
   const tokens = useMemo<PortfolioToken[]>(() => {

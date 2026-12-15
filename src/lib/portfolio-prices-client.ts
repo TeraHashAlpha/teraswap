@@ -43,6 +43,8 @@ interface Book {
 const books = new Map<number, Book>()
 /** [goal 171] The route answered 429 and said to wait until this time (the client's clock). Read by the Portfolio page's read only. */
 let refusedUntil = 0
+/** Bumped by the test reset: a request that was on its way then must not set the wait of the new state. */
+let generation = 0
 
 function bookOf(chainId: number): Book {
   let book = books.get(chainId)
@@ -54,6 +56,7 @@ function bookOf(chainId: number): Book {
 export function _resetPortfolioPricesClient(): void {
   books.clear()
   refusedUntil = 0
+  generation++
 }
 
 /** Younger than 60 s. A clock that was set back counts as expired, or the entry would be kept for as long as the jump. */
@@ -68,9 +71,10 @@ const isCovered = (book: Book, address: string) => isRecent(book.answers.get(add
 const isSendable = (address: string) => isAddress(address, { strict: false })
 
 async function fetchPrices(chainId: number, batch: string[]): Promise<Record<string, number> | null> {
+  const mine = generation
   try {
     const res = await fetch(`/api/portfolio/prices?tokens=${encodeURIComponent(batch.join(','))}&chainId=${chainId}`)
-    if (res.status === 429) refusedUntil = Date.now() + waitSecondsOf(res) * 1000
+    if (res.status === 429 && mine === generation) refusedUntil = Date.now() + waitSecondsOf(res) * 1000
     const body = res.ok ? ((await res.json()) as { prices?: Record<string, number> } | null) : null
     return body?.prices ?? null
   } catch {
