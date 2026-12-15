@@ -1208,4 +1208,27 @@ describe('usePortfolio: everything on the page belongs to ONE wallet on ONE chai
     expect(result.current.isError).toBe(true) // B: ITS first failure
     expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')).toBeUndefined() // not the multicall fixture
   })
+
+  it('a good read followed by two 502s keeps the same rows, sets the error and calls no multicall [A124 S-2]', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    const goodRows = result.current.tokens.map((t) => ({ symbol: t.token.symbol, balance: t.balance, valueUsd: t.valueUsd }))
+    expect(goodRows.find((r) => r.symbol === 'USDC')).toEqual({ symbol: 'USDC', balance: 2_000_000_000n, valueUsd: 2000 })
+
+    const { useReadContracts } = await import('wagmi')
+    const callsBefore = vi.mocked(useReadContracts).mock.calls.length
+    tokensAnswer = () => reply(502, {})
+    await advance(60_000) // the page's timer: the first 502
+    expect(result.current.isError).toBe(true)
+    await advance(60_000) // the second 502: with an answer on screen this is NOT the threshold of the fallback
+    expect(result.current.isError).toBe(true)
+    expect(result.current.tokens.map((t) => ({ symbol: t.token.symbol, balance: t.balance, valueUsd: t.valueUsd }))).toEqual(goodRows)
+    // the multicall hook was rendered after the good read (the page re-rendered), but only ever parked: no contracts, query disabled
+    const after = vi.mocked(useReadContracts).mock.calls.slice(callsBefore)
+    expect(after.length).toBeGreaterThan(0)
+    for (const [config] of after) {
+      expect((config as { contracts: unknown[] }).contracts).toEqual([])
+      expect((config as { query: { enabled: boolean } }).query.enabled).toBe(false)
+    }
+  })
 })
