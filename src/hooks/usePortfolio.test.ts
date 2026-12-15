@@ -1232,3 +1232,120 @@ describe('usePortfolio: everything on the page belongs to ONE wallet on ONE chai
     }
   })
 })
+
+// ─── [goal 171b / A124 S-3] only the prices route refuses ──
+
+describe('usePortfolio: ONLY the prices route answers 429 [goal 171b, A124 S-3]', () => {
+  const NOW = Date.parse('2026-12-15T10:00:00Z')
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers })
+
+  const OTHER_WALLET = '0x2222222222222222222222222222222222222222'
+  let pricesRefused: boolean
+  let refusalMs: number // what the prices route asks the client to wait (X-RateLimit-Reset - now)
+  let calls: { tokens: number; prices: number }
+
+  beforeEach(() => {
+    cleanup()
+    _resetPortfolioReads()
+    _resetPortfolioPricesClient()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    pricesRefused = false
+    refusalMs = 41_000
+    calls = { tokens: 0, prices: 0 }
+    fetchMock.mockReset()
+    fetchMock.mockImplementation((url: string) => {
+      const q = new URL(url, 'http://localhost').searchParams
+      if (url.startsWith('/api/portfolio/tokens')) {
+        calls.tokens += 1
+        return Promise.resolve(reply(200, { tokens: [{ address: USDC, symbol: 'USDC', name: 'USDC', decimals: 6, logoURI: null, balance: '2000000000', isDefault: true }], truncated: false }))
+      }
+      calls.prices += 1
+      if (pricesRefused) return Promise.resolve(reply(429, { error: 'Rate limit exceeded. Try again in a minute.' }, { 'X-RateLimit-Reset': String(Date.now() + refusalMs) }))
+      const list = (q.get('tokens') ?? '').split(',')
+      return Promise.resolve(reply(200, { prices: Object.fromEntries(list.map((a) => [a, a === NATIVE_ETH ? 3000 : 1])) }))
+    })
+    accountMock = { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 1, name: 'mainnet' } }
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('the wait is set from the prices route\'s 429 alone: the failure line has something to count down, the rows stay', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.isError).toBe(false)
+    pricesRefused = true
+    await advance(60_000) // the page's own timer asks fresh: the prices route refuses, the tokens route answers
+    expect(result.current.isError).toBe(true)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 60_000 + 41_000) // the route's X-RateLimit-Reset, not "no wait"
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000) // a refused read never wipes the values
+  })
+
+  it('nothing is sent to either route while that wait lasts; when it is over the buttons ask again', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    pricesRefused = true
+    await advance(60_000)
+    expect(result.current.rateLimitedUntil).not.toBeNull()
+    const sent = { ...calls }
+
+    await advance(10_500) // not a whole number of seconds: a button that re-asked would recompute (round up) the wait
+    await act(async () => { result.current.refresh() })
+    await settle()
+    await advance(10_000)
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(calls).toEqual(sent) // no tokens request, no prices request, however often the button is pressed
+    expect(result.current.isError).toBe(true)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 60_000 + 41_000) // the same wait: pressing it did not move it
+
+    pricesRefused = false
+    await advance(21_500) // the wait (41 s from the refusal) is over
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(calls.prices).toBeGreaterThan(sent.prices)
+    expect(result.current.isError).toBe(false)
+    expect(result.current.rateLimitedUntil ?? null).toBeNull()
+  })
+
+  it('the page\'s own timer sends no prices while a wait that outlasts it lasts (the tokens route, which did not refuse, is still asked)', async () => {
+    refusalMs = 100_000
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    pricesRefused = true
+    await advance(60_000) // timer: the prices route refuses and asks for 100 s (until +160 s)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 60_000 + 100_000)
+    const sent = { ...calls }
+    pricesRefused = false // even a route that would answer now is not asked: the client was told to wait
+    await advance(60_000) // timer at +120 s, inside the wait
+    expect(calls.prices).toBe(sent.prices)
+    expect(result.current.isError).toBe(true)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000)
+    await advance(41_000) // +161 s: the wait is over, the next ask goes out
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(calls.prices).toBeGreaterThan(sent.prices)
+  })
+
+  it('a wallet switch inside the wait reads the new wallet\'s holdings but sends no prices; the page shows the wait the route asked for', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    pricesRefused = true
+    await advance(60_000)
+    const refusedUntil = NOW + 60_000 + 41_000
+    expect(result.current.rateLimitedUntil).toBe(refusedUntil)
+    const sent = { ...calls }
+
+    await advance(10_500)
+    accountMock = { ...accountMock, address: OTHER_WALLET as `0x${string}` }
+    rerender()
+    await settle()
+    expect(calls.tokens).toBe(sent.tokens + 1) // the new wallet's own holdings
+    expect(calls.prices).toBe(sent.prices) // but nothing priced for it until the wait is over
+    expect(result.current.isError).toBe(true)
+    // its own read said "wait" (rounded up to a whole second), the same refusal: never an earlier time, never a later one by a second
+    expect(result.current.rateLimitedUntil).toBeGreaterThanOrEqual(refusedUntil)
+    expect(result.current.rateLimitedUntil).toBeLessThan(refusedUntil + 1_000)
+  })
+})
