@@ -58,7 +58,7 @@
  * no other env reads, no network.
  */
 
-import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 // [A92 S-5] URL-only: the classifier reads the text it read on origin/main. redactUrl's `0x` hex scrub put a `>` in
@@ -344,7 +344,7 @@ function pinStateDir(d, { tighten }) {
  * [A74 S-12] Open the state file and prove, AFTER the open, that what we hold is what we checked: fstat of
  * the descriptor (regular, ours, nlink 1), the path still names that very inode and is not a link, and the
  * directory is still the one we pinned. A swap between the check and the open is a refusal, not a read or
- * write of the new object. Opened WITHOUT O_TRUNC: truncation happens only after these checks.
+ * write of the new object. [goal 168d R3-3] Used by the read only: a write goes to a temporary file (writeOwnedState).
  */
 function openStateFile(f, flags, mode, dirBefore, hooks) {
   const fd = openSync(f, flags | NOFOLLOW, mode)
@@ -381,25 +381,97 @@ export function readOwnedState(f, hooks = {}) {
   }
 }
 
+/** [goal 168d R3-3] The name a state file's next text is written under before it is renamed over the file. */
+export const stateTempName = (f) => `${f}.tmp`
+
+/**
+ * [goal 168d R3-3] An existing state file may be replaced only if it is what A74 S-12 lets the keeper write: a regular
+ * file, ours, with one name, not a link. Returns its lstat (null: there is none).
+ */
+function replaceableStateFile(f) {
+  let st
+  try {
+    st = lstatSync(f)
+  } catch (e) {
+    if (e?.code === "ENOENT") return null
+    throw e
+  }
+  if (st.isSymbolicLink()) throw new Error("state file is a link")
+  assertOwnedRegularFile(st, ourUid())
+  return st
+}
+
 /**
  * Default gate write: create / tighten the directory to 0700, the file to 0600; refuse any symlink, hard
  * link, non-regular file or swap.
+ * [goal 168d R3-3, audit A123c] Never truncated in place: the text is written to a temporary file in the same folder
+ * (created O_EXCL|O_NOFOLLOW, 0600), flushed to disk (fsync), and renamed over the state file. A crash or a full disk
+ * at any step leaves the old file whole, and a reader sees the old text or the new, never an empty or half-written
+ * file. A temporary file a crash left behind is removed by the next write (never followed: unlink removes a link
+ * itself); a failed write removes its own. Before the rename: the folder, the temporary file and the state file are
+ * still what was checked (A74 S-12's swaps are refused, nothing renamed). The folder is flushed after the rename, best
+ * effort (the rename is done either way).
  * @param {string} f
  * @param {string} s
- * @param {{ afterOpen?: () => void }} [hooks] — test seam
+ * @param {{ afterOpen?: () => void }} [hooks] — test seam: runs right after the temporary file is opened
  */
 export function writeOwnedState(f, s, hooks = {}) {
   const d = dirname(f)
   assertTrustedParent(d) // before mkdir: nothing is created under a parent others can write
   mkdirSync(d, { recursive: true, mode: 0o700 })
   const dirBefore = pinStateDir(d, { tighten: true }) // a link here ⇒ throws before anything is chmodded or written
-  const fd = openStateFile(f, constants.O_WRONLY | constants.O_CREAT, 0o600, dirBefore, hooks)
+  const target = replaceableStateFile(f) // a hard link, a link, another's file: refused, nothing written
+  const tmp = stateTempName(f)
   try {
-    ftruncateSync(fd, 0)
-    fchmodSync(fd, 0o600) // O_CREAT's mode applies only to a NEW file; an existing 0644 one is tightened here
+    if (lstatSync(tmp).isDirectory()) throw new Error("state file's temporary name is a directory")
+    unlinkSync(tmp) // a crash's leftover (a link is removed, never followed)
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e
+  }
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600)
+  let st = null
+  try {
+    st = fstatSync(fd) // the temporary file's inode: the clean-up removes only this one
+    hooks.afterOpen?.() // test seam: a rename-and-replace race, made deterministic
+    assertOwnedRegularFile(st, ourUid())
+    fchmodSync(fd, 0o600) // whatever the umask
     writeFileSync(fd, s)
+    fsyncSync(fd)
+    const dirNow = lstatSync(d)
+    if (dirNow.isSymbolicLink() || !dirNow.isDirectory() || dirNow.dev !== dirBefore.dev || dirNow.ino !== dirBefore.ino) {
+      throw new Error("state directory changed while the file was written")
+    }
+    const byPath = lstatSync(tmp)
+    if (byPath.isSymbolicLink() || byPath.dev !== st.dev || byPath.ino !== st.ino) throw new Error("state file changed while it was written")
+    let now = null
+    try {
+      now = lstatSync(f)
+    } catch (e) {
+      if (e?.code !== "ENOENT") throw e
+    }
+    if ((target === null) !== (now === null) || (now !== null && (now.isSymbolicLink() || now.dev !== target.dev || now.ino !== target.ino))) {
+      throw new Error("state file changed while it was written")
+    }
+    renameSync(tmp, f)
+  } catch (e) {
+    try {
+      const left = lstatSync(tmp)
+      if (st !== null && left.dev === st.dev && left.ino === st.ino) unlinkSync(tmp) // ours only
+    } catch {
+      /* gone, or not ours: nothing to remove */
+    }
+    throw e
   } finally {
     closeSync(fd)
+  }
+  let dfd = null
+  try {
+    dfd = openSync(d, constants.O_RDONLY | NOFOLLOW | DIRECTORY)
+    fsyncSync(dfd)
+  } catch {
+    /* best effort: the rename is done; only its durability across a power cut rests on the filesystem */
+  } finally {
+    if (dfd !== null) closeSync(dfd)
   }
 }
 

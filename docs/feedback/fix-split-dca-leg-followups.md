@@ -598,7 +598,7 @@ The probes of this round are my own, written from the findings file; none was co
 - [x] 1. R3-1: a found fill numbered from the chain; the stored first fill kept whenever its transaction differs; the
       Auditor's scenario ends with A and B recorded under their own numbers; property 340+ seeds per tree with fills
       landing inside every read of the boot path: 0 below origin/main, 0 twice, every number = chain position.
-- [ ] 2. R3-3: state files written to a temporary file in the same folder and renamed over; a write interrupted at each
+- [x] 2. R3-3: state files written to a temporary file in the same folder and renamed over; a write interrupted at each
       step, a full disk: the reader never sees an empty or half file.
 - [ ] 3. R3-2: a leg alert whose send timed out is retried at 10, 20, 40 minutes, then hourly; 4xx and 429 keep 10
       minutes; the worst duplicates in a day stated.
@@ -747,3 +747,48 @@ Differentials, no fault, against 08c697db: identical, including the count reads.
 
 Full keeper suite on this commit's tree (Node 22): 3534 tests, 3532 pass, 0 fail, 2 skipped (env-gated). An earlier run, before B4's
 changed expectation: 3520 tests, 1 fail (B4).
+
+## Commit 2: R3-3, state files written to a temporary file and renamed over
+
+rpc-auth.js writeOwnedState now writes the text to `<file>.tmp` in the same folder, then renames it over the state file.
+The temporary file is created `O_EXCL|O_NOFOLLOW`, mode 0600, and flushed with fsync before the rename. Every keeper
+state file goes through it: the pending leg alerts, the boot searches' entries, the leg alert marks and the boot auth
+gate (executor.js writes no file otherwise).
+
+- A74 S-12's checks are kept:
+  - An existing state file that is a link, a hard link or another user's file is refused, and nothing is written.
+  - The folder, the temporary file and the state file are checked again just before the rename. A swap is refused,
+    and nothing is renamed.
+- A crash's leftover at the temporary name is removed by the next write. A link there is removed itself, never
+  followed. A directory there refuses the write.
+- A failed write removes its own temporary file, checked by inode.
+- The folder is flushed after the rename, best effort.
+- origin/main's text: fixtures/main-08c697db/rpc-auth.js.txt, byte-equal at 08c697db and f12409b8.
+
+Tests: rpc-auth-state-atomic.test.mjs, 11 tests. Each crash is a real one: a child process killed with SIGKILL at the
+step, its `node:fs` calls observed through `syncBuiltinESMExports`.
+- A1: a crash halfway through the write.
+- A2: a crash at each step (opened, written, flushed, before the rename, after the rename): the old text whole, or the
+  new one after the rename; the next process writes; no temporary file is left.
+- A3: the steps in order, never a truncate.
+- A4: a full disk (`ulimit -f 16`, EFBIG): the write fails, the old text is whole, no temporary file is left.
+- A5: a reader in another process during 300 writes: 36 048 reads, 0 empty or half, and 16 refusals by A74's checks
+  when a rename landed between the reader's open and its check.
+- A6: what a crash leaves at the temporary name.
+- A7: the folder swapped with the temporary file moved into it.
+- rpc-auth-state-fd.test.mjs (A74 S-12, 21 tests) passes unchanged.
+
+Failing first on f12409b8: all 11 fail (the same file copied onto the f12409b8 tree).
+- A1: the state file is 48 010 characters after the crash (the old text is 64 020).
+- A4: the file is cut to the 8 KB limit.
+- A5: 160 bad reads out of 968.
+
+Mutants Q17-Q22: 6/6 killed.
+- Q17: the file written in place.
+- Q18: no fsync before the rename.
+- Q19: a leftover not removed.
+- Q20: a failed write's temporary file left behind.
+- Q21: the folder not checked again.
+- Q22: the state file not checked again.
+
+Full keeper suite on this commit's tree (Node 22): 3545 tests, 3543 pass, 0 fail, 2 skipped (env-gated). Commit 1 is 0bff8fb6.
