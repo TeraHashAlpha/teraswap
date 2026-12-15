@@ -770,9 +770,11 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
       // (429, 502), or "network" (fetch throws); null or unset: delivered
       // [goal 168c R2-3] or "hang": no answer, the request ends only when the keeper aborts it (its 10 s time limit);
       // fault() is given the message's text
+      // [goal 168d R3-2] or "late": delivered (it is in the list) but answered only after the keeper's 10 s limit (a hang)
       const fault = typeof telegram.fault === "function" ? telegram.fault(JSON.parse(init.body || "{}").text ?? "") : null
       if (fault === "network") throw new TypeError("fetch failed")
-      if (fault === "hang") {
+      if (fault === "late") telegram[telegram.length] = JSON.parse(init.body || "{}").text ?? ""
+      if (fault === "hang" || fault === "late") {
         return new Promise((_, reject) => {
           const abort = () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }))
           if (init.signal?.aborted) abort()

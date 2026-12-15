@@ -600,7 +600,7 @@ The probes of this round are my own, written from the findings file; none was co
       landing inside every read of the boot path: 0 below origin/main, 0 twice, every number = chain position.
 - [x] 2. R3-3: state files written to a temporary file in the same folder and renamed over; a write interrupted at each
       step, a full disk: the reader never sees an empty or half file.
-- [ ] 3. R3-2: a leg alert whose send timed out is retried at 10, 20, 40 minutes, then hourly; 4xx and 429 keep 10
+- [x] 3. R3-2: a leg alert whose send timed out is retried at 10, 20, 40 minutes, then hourly; 4xx and 429 keep 10
       minutes; the worst duplicates in a day stated.
 - [ ] 4. R3-5 (a give-up whose count was never read sends no alert), R3-4 (runbook :697), runbook :635, SPEC §4 :103.
 - [ ] Each change: a test failing on f12409b8 first and a mutant killed by a named test; differentials (300+ ordinary
@@ -792,3 +792,61 @@ Mutants Q17-Q22: 6/6 killed.
 - Q22: the state file not checked again.
 
 Full keeper suite on this commit's tree (Node 22): 3545 tests, 3543 pass, 0 fail, 2 skipped (env-gated). Commit 1 is 0bff8fb6.
+
+## Commit 3: R3-2, a timed-out leg alert backs off
+
+- alert.js: sendTelegramAlert's send now also says how it ended.
+  - The outcomes (TELEGRAM_OUTCOMES): `delivered` (2xx), `timeout` (no answer in 10 s; the 10 s timer aborted the
+    request), `rate-limited` (429), `refused` (another 4xx), `failed` (5xx, other answers, a failed request),
+    `not-configured`.
+  - sendTelegramAlert and deliverOpsAlert answer and log exactly as before; deliverOpsAlertOutcome is new.
+- executor.js tryLegAlert / retryLegAlerts:
+  - A timed-out try climbs the ladder: the next try 10, 20 and 40 minutes later, then hourly
+    (LEG_ALERT_TIMEOUT_LADDER_MS, legAlertRetryDelayMs).
+  - Any other failure (a 4xx, a 429, a 5xx, a failed request) keeps the 10-minute retry and ends the ladder.
+- **Decision:** the ladder lives in the process and is not stored. A new process still sends a pending alert at its first
+  cycle (round 3's R2-3) and starts the ladder again. That keeps R2-3 and R2-4 (`basket-leg-alert-pending`,
+  `basket-leg-alert-hang`) unchanged, with no changed expectation, and an operator who restarts the keeper after fixing
+  Telegram still gets the pending alerts at once.
+- **Worst duplicates, for a Telegram that delivers every send but answers each one late:**
+  - No restart: sends at minutes 0, 10, 30 and 70, then hourly. 26 sends in the first 24 hours (25 duplicates), 24 a day
+    after (f12409b8: 7 in the first hour, 144 a day).
+  - A keeper restarted every hour: 3 sends an hour, 72 a day (f12409b8: 6 an hour, 144 a day).
+  - origin/main sends a leg alert once per raise in a process, with no retry.
+
+Tests:
+- basket-leg-alert-backoff.test.mjs (7, through the shipped keeper; `late` in the fixture means Telegram delivers but
+  answers after the 10 s limit):
+  - L1: 24 hours of late answers. The tries came at minutes 0 10 30 70 130 190 … 1450: 3 in the first hour, 26 in the
+    first day.
+  - L2: a 429, a 403 and a 502: the 10-minute retry for 2 hours.
+  - L3: two timeouts, then a refusal: the ladder ends; a timeout starts it again.
+  - L4: a restart in the ladder: sent at the first cycle, the ladder from its start; once delivered, never again.
+  - L5: hourly restarts for 6 hours: 3 sends an hour.
+- alert-send-outcome.test.mjs (13): each answer's outcome; sendTelegramAlert's and deliverOpsAlert's answers and lines
+  unchanged; an abort that is not the time limit is `failed`.
+
+Failing first on f12409b8:
+- backoff: 4 of 7 fail.
+  - L1: gap 2 is 10 minutes.
+  - L3, L4: the ladder.
+  - L5: 6 sends in each hour.
+  - The three L2 cases are the controls, unchanged.
+- alert-send-outcome: fails at the import.
+
+Mutants: 9/9 killed.
+- Q23-Q29, new:
+  - Q23: no ladder.
+  - Q24: a refusal climbs the ladder.
+  - Q25: a refusal does not end it.
+  - Q26: the ladder never reaches hourly.
+  - Q27: the timeout not told apart.
+  - Q28: every failure taken for a timeout.
+  - Q29: a 429 counted as a refusal.
+- Retargeted because this commit changed their text: K6, K7, K9 and N22 (4/4 killed).
+- The tool's 229 mutants now all apply to the tree: 0 stale.
+
+Differentials, no fault, against 08c697db: identical. leg-followups-differential 3/3, leg-send-ordinary-differential 4/4,
+execution-path-differential 7/7. Ordinary alerts send and log as before.
+
+Full keeper suite on this commit's tree (Node 22): 3565 tests, 3563 pass, 0 fail, 2 skipped (env-gated). Commit 2 is cfefcbf1.

@@ -69,7 +69,25 @@ function sendFailedLine(level, { kind, id }, why) {
  * @param {{ kind?: string, id?: string|null }} [what] — the alert's kind and its basket or order id, for that line
  * @returns {Promise<boolean>}
  */
-export async function sendTelegramAlert(message, { kind = "unnamed", id = null } = {}) {
+export async function sendTelegramAlert(message, what = {}) {
+  return (await telegramSend(message, what)) === TELEGRAM_DELIVERED // [goal 168d R3-2] the same send, the same lines
+}
+
+/**
+ * [goal 168d R3-2, audit A123c] How a Telegram send ended (TELEGRAM_OUTCOMES); the lines are sendTelegramAlert's.
+ * "timeout": no answer within the 10 s time limit (the request aborted by it). A Telegram that delivers but answers
+ * late looks exactly like this, so a Split DCA leg alert backs off on it (executor.js legAlertRetryDelayMs).
+ */
+export const TELEGRAM_DELIVERED = "delivered"
+export const TELEGRAM_OUTCOMES = Object.freeze({
+  delivered: TELEGRAM_DELIVERED, // an HTTP 2xx
+  timeout: "timeout", // no answer in 10 s
+  rateLimited: "rate-limited", // 429
+  refused: "refused", // another 4xx
+  failed: "failed", // a 5xx or another answer, or the request failed
+  notConfigured: "not-configured",
+})
+async function telegramSend(message, { kind = "unnamed", id = null } = {}) {
   const token = process.env.TELEGRAM_BOT_TOKEN
   const chatId = process.env.TELEGRAM_CHAT_ID
   // [KEEPER-ENV-ORDER] Read at SEND time, like token/chatId above — a module-scope
@@ -82,7 +100,7 @@ export async function sendTelegramAlert(message, { kind = "unnamed", id = null }
 
   if (!token || !chatId) {
     sendFailedLine("warn", { kind, id }, "Telegram not configured, alert skipped")
-    return false
+    return TELEGRAM_OUTCOMES.notConfigured
   }
 
   const now = new Date().toISOString()
@@ -107,9 +125,13 @@ export async function sendTelegramAlert(message, { kind = "unnamed", id = null }
     ALERT_TEXT_MAX,
   )
 
+  let timedOut = false // [goal 168d R3-2] the time limit ended the request
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 10_000)
+    const timeout = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, 10_000)
 
     let res
     try {
@@ -127,13 +149,15 @@ export async function sendTelegramAlert(message, { kind = "unnamed", id = null }
       clearTimeout(timeout)
     }
     if (!res || !res.ok) {
-      sendFailedLine("error", { kind, id }, `HTTP ${res ? Number(res.status) : "no answer"}`)
-      return false
+      const status = res ? Number(res.status) : NaN
+      sendFailedLine("error", { kind, id }, `HTTP ${res ? status : "no answer"}`)
+      if (status === 429) return TELEGRAM_OUTCOMES.rateLimited
+      return status >= 400 && status < 500 ? TELEGRAM_OUTCOMES.refused : TELEGRAM_OUTCOMES.failed
     }
-    return true
+    return TELEGRAM_DELIVERED
   } catch (err) {
     sendFailedLine("error", { kind, id }, redactError(err)) // the bot token is in the URL path
-    return false
+    return timedOut ? TELEGRAM_OUTCOMES.timeout : TELEGRAM_OUTCOMES.failed
   }
 }
 
@@ -498,4 +522,15 @@ export async function alertOps({ kind, detail, id = null }, score) {
  */
 export async function deliverOpsAlert({ kind, detail, id = null }, score) {
   return sendTelegramAlert(opsBody({ kind, detail }, score), { kind, id })
+}
+
+/**
+ * [goal 168d R3-2] deliverOpsAlert, answering how the send ended (TELEGRAM_OUTCOMES): a Split DCA leg alert whose send
+ * timed out is retried later and later (executor.js), a refusal or a 429 every 10 minutes.
+ * @param {{ kind: string, detail: string, id?: string|null }} p
+ * @param {number} score
+ * @returns {Promise<string>}
+ */
+export async function deliverOpsAlertOutcome({ kind, detail, id = null }, score) {
+  return telegramSend(opsBody({ kind, detail }, score), { kind, id })
 }

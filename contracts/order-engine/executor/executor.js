@@ -167,7 +167,7 @@ import {
   alertLowGas,
   alertUnexplainedOutflow,
   alertOps as sendOpsAlert,
-  deliverOpsAlert, // [goal 168b S-2] a leg alert's mark only once Telegram took it
+  deliverOpsAlert, deliverOpsAlertOutcome, TELEGRAM_OUTCOMES, // [goal 168b S-2] a leg alert's mark only once Telegram took it
   alertRpcAuth,
   createOpsAlertGate,
   readOpsAlertCooldownMs,
@@ -1506,7 +1506,22 @@ const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket
  * Telegram answers OK. An alert pending already is never sent again by its path's raise (the retry owns it).
  */
 const LEG_ALERT_RETRY_MS = 10 * 60_000
-const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTryMs }: the leg alerts not delivered yet
+/**
+ * [goal 168d R3-2, audit A123c] A leg alert whose send TIMED OUT (no answer in 10 s: a Telegram that delivers but answers
+ * late looks the same) is tried again 10, 20 and 40 minutes later, then every hour, while its sends keep timing out; a
+ * refusal (a 4xx), a 429 or any other failure keeps the 10-minute retry and ends the ladder. A Telegram that delivers
+ * every send but answers each one late gets the alert at minutes 0, 10, 30 and 70, then hourly: 26 sends in its first
+ * 24 hours (25 duplicates), 24 a day after (f12409b8: every 10 minutes, 7 in the first hour, 144 a day). The ladder
+ * lives in the process: a new process sends a pending alert at its first cycle (goal 168c R2-3, unchanged) and starts
+ * the ladder again, so a keeper restarted every hour sends it 3 times an hour, 72 a day (f12409b8: 6, 144).
+ */
+const LEG_ALERT_TIMEOUT_LADDER_MS = Object.freeze([10 * 60_000, 20 * 60_000, 40 * 60_000, 60 * 60_000])
+/** The wait before an alert's next try after `timeouts` sends in a row timed out (0: the 10-minute retry). */
+function legAlertRetryDelayMs(timeouts) {
+  if (!Number.isSafeInteger(timeouts) || timeouts < 1) return LEG_ALERT_RETRY_MS
+  return LEG_ALERT_TIMEOUT_LADDER_MS[Math.min(timeouts, LEG_ALERT_TIMEOUT_LADDER_MS.length) - 1]
+}
+const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTryMs, timeouts }: the leg alerts not delivered yet
 const legAlertPendingFile = () => join(keeperStateDir(), `pending-leg-alerts-${CHAIN_ID}.json`)
 const LEG_ALERT_KIND = /^basket-leg-[a-z-]{1,40}$/
 let legAlertPendingLoaded = false
@@ -1610,18 +1625,22 @@ async function tryLegAlert(kind, id, detail) {
   const key = `${kind}:${id}`
   if (!legAlertRetry.has(key)) {
     if (!legAlertPendingLoaded) loadLegAlertPending()
-    legAlertRetry.set(key, { kind, id, detail, lastTryMs: Date.now() })
+    legAlertRetry.set(key, { kind, id, detail, lastTryMs: Date.now(), timeouts: 0 })
     saveLegAlertPending()
   }
-  let delivered = false
+  let outcome = TELEGRAM_OUTCOMES.failed
   try {
-    delivered = (await deliverOpsAlert({ kind, detail, id }, TIER_WARN_THRESHOLD)) === true
+    outcome = await deliverOpsAlertOutcome({ kind, detail, id }, TIER_WARN_THRESHOLD) // [goal 168d R3-2]
   } catch {
-    delivered = false
+    outcome = TELEGRAM_OUTCOMES.failed
   }
+  const delivered = outcome === TELEGRAM_OUTCOMES.delivered
   if (!delivered) {
     const r = legAlertRetry.get(key)
-    if (r) r.lastTryMs = Date.now()
+    if (r) {
+      r.lastTryMs = Date.now()
+      r.timeouts = outcome === TELEGRAM_OUTCOMES.timeout ? (r.timeouts ?? 0) + 1 : 0 // [goal 168d R3-2] a timeout climbs the ladder; anything else ends it
+    }
     return
   }
   try {
@@ -1648,7 +1667,7 @@ async function retryLegAlerts() {
   const nowMs = Date.now()
   const due = []
   for (const r of [...legAlertRetry.values()]) {
-    if (nowMs - r.lastTryMs < LEG_ALERT_RETRY_MS) continue
+    if (nowMs - r.lastTryMs < legAlertRetryDelayMs(r.timeouts)) continue // [goal 168d R3-2] the timeout ladder
     if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
       legAlertRetry.delete(`${r.kind}:${r.id}`) // another process on this machine delivered it meanwhile
       saveLegAlertPending()
