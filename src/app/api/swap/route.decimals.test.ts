@@ -47,6 +47,11 @@ vi.mock('@/lib/chains/sequencer-check', async (importOriginal) => {
 vi.mock('@/lib/chains/clients', () => ({ getPublicClientForChain: () => ({}) }))
 
 import { POST } from './route'
+import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
+
+// [goal 174] CHANGED FIXTURE: THE SEEDED `tx.to` WAS 1INCH V5 (0x1111111254EE…0582), A LEGACY ENTRY OF THE MAINNET LIST THAT NO
+// HONEST 1INCH QUOTE RETURNS TODAY AND THE SERVER NOW REFUSES FOR 1INCH; IT IS NOW 1INCH'S PRIMARY ROUTER (THE SAME ON 1 AND 8453).
+const ONEINCH_ROUTER = ROUTER_WHITELIST_BY_CHAIN[1]['1inch']
 
 const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' // catalog: 18
 const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' // catalog: 6
@@ -66,7 +71,7 @@ beforeEach(() => {
   // No cache reset needed: the one successful on-chain read (chain 8453) has its own cache key; failed reads are not cached.
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
-  mockFetchSwapFromSource.mockResolvedValue({ toAmount: '3000000000', tx: { to: '0x1111111254EEB25477B68fb85Ed929f73A960582', data: '0x12aa3caf00', value: '0' } })
+  mockFetchSwapFromSource.mockResolvedValue({ toAmount: '3000000000', tx: { to: ONEINCH_ROUTER, data: '0x12aa3caf00', value: '0' } })
   mockValidateSwapPrice.mockResolvedValue({ valid: true, blocked: false, deviation: -0.001, oraclePriceIn: 3000, oraclePriceOut: 1 })
   mockFetchDefiLlamaPrice.mockImplementation(async (token: string) => {
     const t = token.toLowerCase()
@@ -93,7 +98,7 @@ describe('/api/swap price check: decimals from the chain [SEC-12]', () => {
 
   it('a lie cannot pull a high-value trade under the $10k gate', async () => {
     // 10 WETH = $30k. Claiming srcDecimals 24 / dstDecimals 12 would price it at $0.03.
-    mockFetchSwapFromSource.mockResolvedValue({ toAmount: '30000000000', tx: { to: '0x1111111254EEB25477B68fb85Ed929f73A960582', data: '0x12aa3caf00', value: '0' } })
+    mockFetchSwapFromSource.mockResolvedValue({ toAmount: '30000000000', tx: { to: ONEINCH_ROUTER, data: '0x12aa3caf00', value: '0' } })
     mockValidateSwapPrice.mockRejectedValue(new Error('defillama down'))
     const res = await post({ source: '1inch', src: WETH, dst: USDC, amount: '10000000000000000000', from: FROM, srcDecimals: 24, dstDecimals: 12 })
     expect(res.status).toBe(422)
@@ -121,7 +126,7 @@ describe('/api/swap price check: decimals from the chain [SEC-12]', () => {
 
   it('no decimals for a side, high value: refused as an oracle error (422), the request value is not used', async () => {
     // OFF_CATALOG has no decimals (read fails); the USDC side alone prices the trade at $30k.
-    mockFetchSwapFromSource.mockResolvedValue({ toAmount: '30000000000', tx: { to: '0x1111111254EEB25477B68fb85Ed929f73A960582', data: '0x12aa3caf00', value: '0' } })
+    mockFetchSwapFromSource.mockResolvedValue({ toAmount: '30000000000', tx: { to: ONEINCH_ROUTER, data: '0x12aa3caf00', value: '0' } })
     const res = await post({ source: '1inch', src: OFF_CATALOG, dst: USDC, amount: '1000', from: FROM, srcDecimals: 18 })
     expect(res.status).toBe(422)
     const body = await res.json()

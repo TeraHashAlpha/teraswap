@@ -118,6 +118,7 @@ vi.mock('@/lib/chains/clients', () => ({
 // ── Import after mocks ────────────────────────────────────
 
 import { POST, maxDuration } from './route'
+import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 
 // ── Helpers ───────────────────────────────────────────────
 
@@ -140,10 +141,15 @@ const VALID_BASE = {
   slippage: 0.5,
 }
 
+// [goal 174] CHANGED FIXTURE: THE SEEDED `tx.to` WAS 1INCH V5 (0x1111111254EE…0582), A LEGACY ENTRY OF THE MAINNET LIST THAT NO
+// HONEST 1INCH QUOTE RETURNS TODAY; THE SERVER NOW REFUSES IT FOR 1INCH (400, src/lib/chains/source-routers.ts). IT IS NOW 1INCH'S
+// PRIMARY ROUTER, READ FROM THE TABLE (THE SAME ADDRESS ON 1, 8453 AND 42161). Every expectation below is unchanged.
+const ONEINCH_ROUTER = ROUTER_WHITELIST_BY_CHAIN[1]['1inch']
+
 const VALID_SWAP_RESULT = {
   toAmount: '2950000000',
   tx: {
-    to: '0x1111111254EEB25477B68fb85Ed929f73A960582',
+    to: ONEINCH_ROUTER,
     data: '0x12aa3caf' + '0'.repeat(200),
     value: '0',
   },
@@ -325,7 +331,7 @@ describe('POST /api/swap — V8 unknown swap selector [P127]', () => {
     mockFetchSwapFromSource.mockResolvedValueOnce({
       toAmount: '2950000000',
       tx: {
-        to: '0x1111111254EEB25477B68fb85Ed929f73A960582',
+        to: ONEINCH_ROUTER, // [goal 174] CHANGED FIXTURE, see VALID_SWAP_RESULT
         data: '0xdeadbeef' + '0'.repeat(200),
         value: '0',
       },

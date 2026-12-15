@@ -23,7 +23,7 @@ import { join } from 'node:path'
 type Read = 'ok' | 'revert' | 'rpc-error' | 'slow'
 type Llama = number | null | 'throw' | 'http-500' | 'low-confidence'
 interface Side { token: string; decimals: number; offCatalog: boolean; read: Read; llama: Llama; link: number | null; truePrice: number }
-interface Case { src: Side; dst: Side; toAmount: string }
+interface Case { src: Side; dst: Side; toAmount: string; router: string }
 let C: Case
 
 vi.mock('@/lib/circuit-breaker', () => ({ isSystemHalted: async () => false }))
@@ -38,7 +38,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     usesFeeCollector: () => true,
     fetchSwapFromSource: async () => ({
       toAmount: C.toAmount,
-      tx: { to: '0x1111111254EEB25477B68fb85Ed929f73A960582', data: '0x12aa3caf00ff', value: '0' },
+      tx: { to: C.router, data: '0x12aa3caf00ff', value: '0' },
     }),
   }
 })
@@ -84,6 +84,12 @@ function readDecimals(token: string, signal?: AbortSignal): Promise<number | nul
 
 import { POST } from './route'
 import { GENERATED_TOKEN_CATALOG } from '@/lib/chains/token-catalog.generated'
+import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
+
+// [goal 174] CHANGED SEED: THE ADAPTER ANSWERED WITH THIS `tx.to` (1INCH V5, A LEGACY ENTRY OF THE MAINNET LIST) ON EVERY CHAIN;
+// AN HONEST 1INCH ANSWER CARRIES 1INCH'S OWN ROUTER, SO THE SEED IS NOW 1INCH'S PRIMARY ROUTER ON THE SEED'S CHAIN
+// (ROUTER_WHITELIST_BY_CHAIN, ON MAIN TOO), DRAWN WITHOUT ANY RANDOM NUMBER: EVERY OTHER CHOICE OF EVERY SEED IS UNCHANGED.
+const MAIN_SEEDED_ROUTER = '0x1111111254EEB25477B68fb85Ed929f73A960582'
 
 export const CASES = 1_200
 const SEED = 0x145b
@@ -166,7 +172,7 @@ export function generate(i: number): Generated {
   if (chainChoice !== 'absent') body.chainId = chainChoice
   const ack = pick(['absent', 'absent', true, true, false, 'true'] as const)
   if (ack !== 'absent') body.unpricedAck = ack
-  return { body, c: { src, dst, toAmount }, chainId }
+  return { body, c: { src, dst, toAmount, router: ROUTER_WHITELIST_BY_CHAIN[chainId]['1inch'] }, chainId }
 }
 
 /** What the branch knows about a side: a reference price on either source, and server decimals (catalog or a 0-36 read). */
@@ -253,7 +259,17 @@ describe('/api/swap, no server decimals: differential vs origin/main 4bc9967e [g
     vi.restoreAllMocks()
   })
 
-  const golden = () => JSON.parse(readFileSync(GOLDEN, 'utf8')) as { base: string; cases: number; records: Rec[] }
+  // [goal 174] CHANGED COMPARISON: MAIN'S 200 BODY ECHOES THE SEEDED `tx.to`; THE GOLDEN HOLDS 1INCH V5 THERE, NOW REPLACED BY THE
+  // ROUTER THIS SEED CARRIES (1INCH'S PRIMARY ON ITS CHAIN). NOTHING ELSE IN ANY RECORD IS TOUCHED; EVERY SEED IS STILL COMPARED.
+  const withSeededRouter = (m: Rec): Rec => {
+    const b = m.body as { tx?: { to?: unknown } }
+    if (m.status !== 200 || b.tx?.to !== MAIN_SEEDED_ROUTER) return m
+    return { ...m, body: { ...m.body, tx: { ...b.tx, to: generate(m.i).c.router } } }
+  }
+  const golden = () => {
+    const g = JSON.parse(readFileSync(GOLDEN, 'utf8')) as { base: string; cases: number; records: Rec[] }
+    return { ...g, records: g.records.map(withSeededRouter) }
+  }
 
   it('no seed refused on main is executable here', () => {
     const g = golden()
