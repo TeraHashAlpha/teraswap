@@ -423,9 +423,11 @@ export function writeOwnedState(f, s, hooks = {}) {
   const target = replaceableStateFile(f) // a hard link, a link, another's file: refused, nothing written
   const tmp = stateTempName(f)
   try {
-    if (lstatSync(tmp).isDirectory()) throw new Error("state file's temporary name is a directory")
     unlinkSync(tmp) // a crash's leftover (a link is removed, never followed)
   } catch (e) {
+    // [verify run 1: CodeQL js/file-system-race] no check of the name before the O_EXCL open: unlink answers for it (a
+    // directory there: EISDIR on Linux, EPERM on macOS)
+    if (e?.code === "EISDIR" || e?.code === "EPERM") throw new Error("state file's temporary name is a directory (or cannot be removed)")
     if (e?.code !== "ENOENT") throw e
   }
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600)

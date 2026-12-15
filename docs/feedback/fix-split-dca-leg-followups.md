@@ -892,3 +892,26 @@ Mutants:
 - The tool's 230 code mutants all apply to the tree: 0 stale.
 
 Full keeper suite on this commit's tree (Node 22): 3569 tests, 3567 pass, 0 fail, 2 skipped (env-gated). Commit 3 is 34feb767.
+
+## Verify run 1 (f75429e0): CodeQL red, fixed in a new commit
+
+Run 1 setup:
+- Load field 2 was 2.16, Node v22.23.5.
+- `caffeinate -i scripts/agent-verify.sh --codeql --keeper`.
+
+Run 1 results:
+- PASS: suite (13145), lint-delta (+0/+0), tsc, build, v1-css, v1v2-parity (126), rpc-budget (36), keeper
+  (node20 3567/0, node22 3567/0).
+- FAIL: codeql. security-extended gave head 6 and base 4, with 2 new by rule+file+message. Both came from commit 2:
+
+| rule | where | cause | fix |
+|---|---|---|---|
+| `js/file-system-race` | rpc-auth.js:431 | an `lstatSync` of the temporary name, then `unlinkSync` | no check before the `O_EXCL` open: `unlinkSync` alone; its own error names a directory there (EISDIR on Linux, EPERM on macOS) |
+| `js/shell-command-injection-from-environment` | rpc-auth-state-atomic.test.mjs:121 | A4's `sh -c` text carried node's path (`exec "$0" "$@"`) | the command is a constant; the limit, node's path and the child's code reach the shell as environment variables |
+
+After the fix:
+- The state tests (atomic plus fd) pass 32/32; A4 (full disk) and A6 (a directory refuses, by its message) are unchanged.
+- Local `scripts/codeql-local.sh` on the fixed tree: FileSystemRace.ql 0 results, ShellCommandInjectionFromEnvironment.ql
+  0 results (pack 2.5.0).
+- Mutants: Q17-Q22 still 6 of 6 killed. New Q31 (the EISDIR/EPERM line dropped) is killed by A6. The tool has 231
+  mutants, 0 stale.

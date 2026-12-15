@@ -118,7 +118,12 @@ function runChild(s, { text, killAt = null, blocks = null }) {
   const r =
     blocks === null
       ? spawnSync(process.execPath, args, { env: childEnv(s.home, { file: s.file, text, killAt }), encoding: "utf8" })
-      : spawnSync("/bin/sh", ["-c", `ulimit -f ${blocks}; exec "$0" "$@"`, process.execPath, ...args], { env: childEnv(s.home, { file: s.file, text, killAt }), encoding: "utf8" })
+      : // [verify run 1: CodeQL js/shell-command-injection-from-environment] a constant command: the limit, node's path and
+        // the child's code reach the shell as environment variables, never in its text
+        spawnSync("/bin/sh", ["-c", 'ulimit -f "$FSIZE_BLOCKS" && exec "$NODE_BIN" --input-type=module -e "$CHILD_CODE"'], {
+          env: { ...childEnv(s.home, { file: s.file, text, killAt }), FSIZE_BLOCKS: String(blocks), NODE_BIN: process.execPath, CHILD_CODE: CHILD },
+          encoding: "utf8",
+        })
   let out = null
   try {
     out = JSON.parse(r.stdout)
