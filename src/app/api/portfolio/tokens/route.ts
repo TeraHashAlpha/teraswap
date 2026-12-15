@@ -7,6 +7,7 @@ import { getChainTokenList, getFullCatalog } from '@/lib/chains/tokens'
 import { NATIVE_ETH } from '@/lib/constants'
 import { ALCHEMY_BASE_BY_CHAIN, isPortfolioSupportedChain } from '@/lib/portfolio-chains'
 import { clientIpKey } from '@/lib/client-ip-key'
+import { PORTFOLIO_TOKENS_LIMIT } from '@/lib/portfolio-limits'
 
 /**
  * GET /api/portfolio/tokens?address=<0x..>
@@ -31,7 +32,7 @@ import { clientIpKey } from '@/lib/client-ip-key'
 // an unmapped chainId is rejected with 400 before any upstream call.
 // [CHORE-POLISH-3 P2] The endpoint map + chain allowlist now live in the
 // shared @/lib/portfolio-chains module — ONE source for BOTH portfolio routes.
-const TOKENS_RATE_LIMIT = { limit: 5, windowMs: 60_000 } as const
+// [goal 171] The per-visitor limit lives in @/lib/portfolio-limits (one place, pinned against the measurement by its test).
 const MAX_TOKENS = 200
 const METADATA_CONCURRENCY = 20
 const ALCHEMY_TIMEOUT_MS = 5_000
@@ -249,8 +250,8 @@ export async function GET(req: NextRequest) {
   const ip = clientIpKey(req)
   const rateCheck = await checkRateLimit(
     `portfolio-tokens:${ip}`,
-    TOKENS_RATE_LIMIT.limit,
-    TOKENS_RATE_LIMIT.windowMs,
+    PORTFOLIO_TOKENS_LIMIT.limit,
+    PORTFOLIO_TOKENS_LIMIT.windowMs,
   )
   if (!rateCheck.allowed) {
     return NextResponse.json(

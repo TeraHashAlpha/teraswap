@@ -10,6 +10,7 @@
  *   two-switch    two tabs both go through the switch above
  *   big-open      the page with a wallet of 150 tokens (two price requests per read)
  *   big-switch    the switch with a wallet of 150 tokens
+ *   two-big-switch  two tabs on that switch with 150 tokens (the worst of them)
  *
  * This file measures; it asserts only that the page could be driven. The numbers go to RIG_OUT (one JSON per scenario) and to the
  * console, and are copied into docs/feedback/fix-portfolio-limits-and-message.md. See also limits.pw.ts (what the visitor sees).

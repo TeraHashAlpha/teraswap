@@ -18,20 +18,28 @@ const read = (file: string) => readFileSync(resolve(ROOT, file), 'utf8')
 
 export interface Limit { limit: number; windowMs: number }
 
-/** The limits the routes enforce, from their source. */
+/** The limits the routes enforce, from the source of the tree under test (APP_DIR, else this one). */
+const APP = process.env.APP_DIR ? resolve(process.env.APP_DIR) : ROOT
+const readApp = (file: string) => readFileSync(resolve(APP, file), 'utf8')
 export const LIMITS: { tokens: Limit; prices: Limit; priceCap: number } = (() => {
-  const grab = (src: string, name: string, file: string): Limit => {
-    const m = new RegExp(`${name} = \\{ limit: (\\d+), windowMs: ([\\d_]+) \\}`).exec(src)
-    if (!m) throw new Error(`${name} not found in ${file}`)
-    return { limit: Number(m[1]), windowMs: Number(m[2].replace(/_/g, '')) }
+  const grab = (src: string, names: string[], file: string): Limit => {
+    for (const name of names) {
+      const m = new RegExp(`${name} = \\{ limit: (\\d+), windowMs: ([\\d_]+) \\}`).exec(src)
+      if (m) return { limit: Number(m[1]), windowMs: Number(m[2].replace(/_/g, '')) }
+    }
+    throw new Error(`${names.join(' or ')} not found in ${file}`)
   }
-  const tokensSrc = read('src/app/api/portfolio/tokens/route.ts')
-  const pricesSrc = read('src/app/api/portfolio/prices/route.ts')
+  const pricesSrc = readApp('src/app/api/portfolio/prices/route.ts')
   const cap = /const MAX_TOKENS_PER_REQUEST = (\d+)/.exec(pricesSrc)
   if (!cap) throw new Error('MAX_TOKENS_PER_REQUEST not found')
+  // origin/main declared them in the routes; since goal 171 they are in src/lib/portfolio-limits.ts.
+  let shared = ''
+  try {
+    shared = readApp('src/lib/portfolio-limits.ts')
+  } catch {}
   return {
-    tokens: grab(tokensSrc, 'TOKENS_RATE_LIMIT', 'tokens/route.ts'),
-    prices: grab(pricesSrc, 'PORTFOLIO_PRICES_RATE_LIMIT', 'prices/route.ts'),
+    tokens: grab(shared + readApp('src/app/api/portfolio/tokens/route.ts'), ['PORTFOLIO_TOKENS_LIMIT', 'TOKENS_RATE_LIMIT'], 'portfolio-limits.ts or tokens/route.ts'),
+    prices: grab(shared + pricesSrc, ['PORTFOLIO_PRICES_LIMIT', 'PORTFOLIO_PRICES_RATE_LIMIT'], 'portfolio-limits.ts or prices/route.ts'),
     priceCap: Number(cap[1]),
   }
 })()

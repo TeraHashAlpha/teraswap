@@ -10,6 +10,7 @@ import { resolve } from 'node:path'
  *   NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=00000000000000000000000000000000 npm run build
  *   PW_CHROMIUM=<cached chrome-headless-shell> RIG_OUT=<dir> npx playwright test --config e2e/portfolio-limits/playwright.config.ts
  *
+ * `RIG_UNLIMITED=1` answers every request (no limit replayed): what the page ASKS for, the figure a limit is set from.
  * `APP_DIR` points at another tree's build (origin/main's, to see the defect: the specs of this directory must fail there).
  */
 const REPO_ROOT = resolve(__dirname, '../..')

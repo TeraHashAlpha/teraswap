@@ -47,10 +47,11 @@ export const SCENARIOS: Scenario[] = [
   { name: 'two-switch', held: 6, tabs: 2, steps: tourChains },
   { name: 'big-open', held: 150, tabs: 1, steps: open },
   { name: 'big-switch', held: 150, tabs: 1, steps: tourChains },
+  { name: 'two-big-switch', held: 150, tabs: 2, steps: tourChains },
 ]
 
 export async function runScenario(browser: Browser, ui: Ui, s: Scenario, extra?: { limited?: boolean }) {
-  const v = await Visitor.open(browser, { ui, held: s.held, failPrices: s.failPrices, limited: extra?.limited })
+  const v = await Visitor.open(browser, { ui, held: s.held, failPrices: s.failPrices, limited: extra?.limited ?? (process.env.RIG_UNLIMITED === '1' ? false : undefined) })
   const run = async () => {
     const page = await v.openTab()
     await s.steps(v, page)
@@ -76,6 +77,7 @@ export async function runScenario(browser: Browser, ui: Ui, s: Scenario, extra?:
     tokens: { sent: sent('tokens').length, refused: refused('tokens'), byChain: byChain(sent('tokens')) },
     prices: { sent: sent('prices').length, refused: refused('prices'), byChain: byChain(sent('prices')) },
     busiest60s: { tokens: v.busiest('tokens'), prices: v.busiest('prices') },
+    log: v.calls.map((c) => ({ ms: c.t - v.t0, route: c.route, tab: c.tab, chain: c.chainId, tokens: c.tokens, status: c.status })),
     seen: v.snapshots,
     pageErrors: v.pageErrors,
   }

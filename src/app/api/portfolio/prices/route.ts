@@ -5,6 +5,7 @@ import { checkRateLimit } from '@/lib/kv-rate-limiter'
 import { DEFAULT_CHAIN_ID, getChainConfig } from '@/lib/chains/registry'
 import { isPortfolioSupportedChain } from '@/lib/portfolio-chains'
 import { clientIpKey } from '@/lib/client-ip-key'
+import { PORTFOLIO_PRICES_LIMIT } from '@/lib/portfolio-limits'
 
 /**
  * GET /api/portfolio/prices?tokens=<addr1,addr2,...>
@@ -20,9 +21,7 @@ import { clientIpKey } from '@/lib/client-ip-key'
  * Missing/unpriced tokens are simply absent from the map (not null).
  */
 
-// Rate limit kept local (10 req/min per IP) — this endpoint is cheap and
-// hit at most once per refresh interval on the Portfolio tab.
-const PORTFOLIO_PRICES_RATE_LIMIT = { limit: 10, windowMs: 60_000 } as const
+// [goal 171] The per-visitor limit lives in @/lib/portfolio-limits (one place, pinned against the measurement by its test).
 
 // Cap the number of addresses per call so a malicious caller can't drive
 // a 1000-element DefiLlama fetch through us.
@@ -35,8 +34,8 @@ export async function GET(req: NextRequest) {
   const ip = clientIpKey(req)
   const rateCheck = await checkRateLimit(
     `portfolio-prices:${ip}`,
-    PORTFOLIO_PRICES_RATE_LIMIT.limit,
-    PORTFOLIO_PRICES_RATE_LIMIT.windowMs,
+    PORTFOLIO_PRICES_LIMIT.limit,
+    PORTFOLIO_PRICES_LIMIT.windowMs,
   )
   if (!rateCheck.allowed) {
     return NextResponse.json(
