@@ -17,6 +17,21 @@
 //
 // The seeds run in two files, side by side (basket-leg-restart.property.test.mjs: 1-170, basket-leg-restart-2.property.test.mjs:
 // 171-340): each prints its totals; the 340 seeds per tree are their sum.
+//
+// [goal 168d R3-1, audit A123c] `insideReads`: the same draws plus, in every process (the boot's and each restart's), ONE
+// fill of the drawn leg made by another executor INSIDE a read of the boot path: the nth (1 to 3) read of one kind
+// (INSIDE_KINDS: the latest block, the boot window's logs, the leg search's range, the logs of one block, the keeper's
+// nonce, the leg's count, the leg's count at a block, a receipt), while the leg's row is held `executing` (the boot
+// path's, never the send's), when the contract allows it (count below the total, the order's interval since its last
+// fill). The boot process's kind is seed % 8 (each kind ~ 1 seed in 8); the nth and the restarts' kinds come from a
+// stream of their own: the round 3 draws are the same seed by seed. Extra check: every number this tree records is the
+// fill's place on the chain.
+// origin/main faces the same fills (`sameWorldAt`, from this tree's run: the cycle and the kind of each fill that
+// landed): in that cycle, inside its own first read of the same kind when it makes one (the boot path's reads both trees
+// share: the latest block, the window's logs, the keeper's nonce, a receipt, the logs of one block, the leg's count),
+// else right after that cycle (the reads only this tree makes: the leg search's range, the count at a block; both come
+// after the boot window, so main's window must not see the fill either). When the contract refuses it then (main's own
+// keeper filled meanwhile: its row was not held), main's chain holds main's own fill instead.
 
 import assert from "node:assert/strict"
 
@@ -66,8 +81,83 @@ function instrument(world, st) {
   }
 }
 
-/** One seed on one tree (`source`: null for this tree). */
-export async function runSeed(seed, source) {
+/** [goal 168d R3-1] The kinds of boot-path read a fill made elsewhere can land inside (`insideReads`). */
+export const INSIDE_KINDS = Object.freeze(["blockNumber", "windowLogs", "searchLogs", "blockLogs", "nonce", "count", "countAt", "receipt"])
+
+/** [goal 168d R3-1] Does the read `m(a)` belong to `kind` for the order hash `hash`? */
+function readOfKind(kind, m, a, hash) {
+  const oh = a?.args?.orderHash
+  switch (kind) {
+    case "blockNumber": return m === "getBlockNumber"
+    case "windowLogs": return m === "getLogs" && Array.isArray(oh) && oh.some((h) => lower(h) === hash)
+    case "searchLogs": return m === "getLogs" && typeof oh === "string" && lower(oh) === hash && a.fromBlock !== a.toBlock
+    case "blockLogs": return m === "getLogs" && typeof oh === "string" && lower(oh) === hash && a.fromBlock === a.toBlock
+    case "nonce": return m === "getTransactionCount"
+    case "count": return m === "readContract" && a?.functionName === "dcaExecutions" && a.blockNumber === undefined && lower(a.args?.[0]) === hash
+    case "countAt": return m === "readContract" && a?.functionName === "dcaExecutions" && a.blockNumber !== undefined && lower(a.args?.[0]) === hash
+    case "receipt": return m === "getTransactionReceipt"
+    default: return false
+  }
+}
+
+/**
+ * [goal 168d R3-1] The chain's RPC, once per chain, OUTSIDE instrument(): in the process `st.world`, while `st.inside` is
+ * armed and the leg's row is `executing`, the nth read of its kind first makes one fill of the leg elsewhere (when the
+ * contract allows it), then answers.
+ */
+function insideReadsOn(world, st, leg) {
+  const pc = world.chain.publicClient
+  if (pc.__r4) return
+  pc.__r4 = true
+  for (const m of Object.keys(pc)) {
+    if (typeof pc[m] !== "function") continue
+    const f = pc[m]
+    pc[m] = async (a) => {
+      const w = st.world
+      const inside = st.inside
+      const same = st.sameNow
+      if (same && same.left > 0 && w && readOfKind(same.kind, m, a, chainHashOf(w, leg))) {
+        same.left = 0
+        await landSame(w, st, leg)
+      }
+      if (inside && inside.left > 0 && w && w.db.row(leg.id).status === "executing" && readOfKind(inside.kind, m, a, chainHashOf(w, leg))) {
+        inside.seen++
+        if (inside.seen === inside.nth) {
+          inside.left = 0
+          const nowSec = Math.floor(w.clock.now / 1000)
+          const last = w.chain.gate.lastFillSec.get(String(leg.order_data.nonce))
+          if (chainCountOf(w, leg) < Number(leg.dca_total) && (last === undefined || nowSec >= last + Number(leg.order_data.dcaInterval))) {
+            await fillElsewhere(w, leg)
+            st.insideLanded[inside.kind] = (st.insideLanded[inside.kind] ?? 0) + 1
+            st.insideCycles[st.insideCycles.length] = { cycle: st.cycle, kind: inside.kind }
+          }
+        }
+      }
+      return f(a)
+    }
+  }
+}
+
+/** [goal 168d R3-1] origin/main's copy of a fill this tree saw land inside a read, when the contract allows it. */
+async function landSame(world, st, leg) {
+  const last = world.chain.gate.lastFillSec.get(String(leg.order_data.nonce))
+  const nowSec = Math.floor(world.clock.now / 1000)
+  if (chainCountOf(world, leg) >= Number(leg.dca_total) || (last !== undefined && nowSec < last + Number(leg.order_data.dcaInterval))) return
+  world.chain.gate.world = world
+  await fillElsewhere(world, leg)
+  world.clock.now = nowSec * 1000
+  st.insideLanded.sameWorld = (st.insideLanded.sameWorld ?? 0) + 1
+}
+
+/** [goal 168d R3-1] The kinds of read origin/main makes too (`sameWorldAt`: inside it; the others after the cycle). */
+const SHARED_KINDS = new Set(["blockNumber", "windowLogs", "nonce", "receipt", "blockLogs", "count"])
+
+/**
+ * One seed on one tree (`source`: null for this tree). [goal 168d R3-1] `insideReads`: see the header. `sameWorldAt`
+ * (origin/main's run): this tree's fills that landed inside a read, { cycle, kind }: main gets each (when the contract
+ * allows it) inside its own first read of that kind in that cycle when it makes one, else right after the cycle.
+ */
+export async function runSeed(seed, source, { insideReads = false, sameWorldAt = null } = {}) {
   const r = mulberry32(seed)
   const pick = (xs) => xs[Math.floor(r() * xs.length)]
   const weekly = r() < 0.35
@@ -107,6 +197,18 @@ export async function runSeed(seed, source) {
   world.clock.now = bootSec * 1000
   world = await restartOf(world, source)
   instrument(world, st)
+  // [goal 168d R3-1] a stream of its own: the round 3 draws above and below are unchanged
+  const r4 = mulberry32((seed * 7919) ^ 0x2468ace)
+  st.insideLanded = {}
+  st.insideCycles = []
+  const arm = (kind) => {
+    if (!insideReads) return
+    st.world = world
+    // the count at a block is read once or twice per fill a boot path numbers: its first read, else the nth (1 to 3)
+    st.inside = { kind, nth: kind === "countAt" ? 1 : 1 + Math.floor(r4() * 3), left: 1, seen: 0 }
+  }
+  if (insideReads || sameWorldAt) insideReadsOn(world, st, leg)
+  arm(INSIDE_KINDS[seed % INSIDE_KINDS.length])
   let outageFrom = null
   let restarts = 0
   let held = 0
@@ -132,12 +234,19 @@ export async function runSeed(seed, source) {
       await fillElsewhere(world, leg)
       world.clock.now = sec * 1000
     }
+    // [goal 168d R3-1] origin/main: this cycle's fill inside its own read of the same kind, else right after the cycle
+    const sameHere = sameWorldAt ? sameWorldAt.filter((x) => x.cycle === st.cycle) : []
+    st.world = world
+    st.sameNow = sameHere.length > 0 && SHARED_KINDS.has(sameHere[0].kind) ? { kind: sameHere[0].kind, left: 1 } : null
     if (world.db.row(leg.id).status === "executing") held++
     const rel = sec - t0
     await cycleAt(world, t0, Math.floor(rel / T), rel % T)
+    if (sameHere.length > 0 && !(st.sameNow && st.sameNow.left === 0)) await landSame(world, st, leg)
+    st.sameNow = null
     if ((restartAfterFault && st.faultAt === st.cycle) || st.cycle === restartAt) {
       world = await restartOf(world, source)
       restarts++
+      arm(INSIDE_KINDS[Math.floor(r4() * INSIDE_KINDS.length)])
     }
   }
   world.db.fail = () => null
@@ -172,16 +281,20 @@ export async function runSeed(seed, source) {
     gaveUp: opsAlertsOf(world, "basket-leg-fill-unrecorded").length,
     legChain: made[0].legs.map((l) => chainCountOf(world, l)),
     legDca: made[0].legs.map((l) => Number(world.db.row(l.id).dca_executed)),
+    insideLanded: st.insideLanded,
+    insideCycles: st.insideCycles,
   }
 }
 
-/** Seeds `from`..`to`, each on this tree and on origin/main: { violations, totals }. */
-export async function runProperty(from, to) {
+/** Seeds `from`..`to`, each on this tree and on origin/main: { violations, totals }. [goal 168d R3-1] `insideReads`: see the header. */
+export async function runProperty(from, to, { insideReads = false } = {}) {
   const violations = []
   const t = { seeds: 0, skipped: 0, weekly: 0, inside: 0, restarted: 0, cancelled: 0, outsideAfter: 0, faults: {}, searchFails: 0, gaveUp: 0, equalsChain: 0, mainEqualsChain: 0, longestHold: 0, longestHoldSeed: null, drawnLegFewerSends: [], drawnLegMoreSends: 0, headRows: 0, mainRows: 0 }
+  if (insideReads) Object.assign(t, { insideLanded: {}, insideLandedMain: {}, seedsWithInsideFill: 0, numbersChecked: 0 })
   for (let seed = from; seed <= to; seed++) {
-    const head = await runSeed(seed, null)
-    const main = await runSeed(seed, mainExecutorSource(MAIN_SHA_168))
+    const head = await runSeed(seed, null, { insideReads })
+    // [goal 168d R3-1] main faces the same chain: the fills that landed inside this tree's reads, before the same cycle
+    const main = await runSeed(seed, mainExecutorSource(MAIN_SHA_168), insideReads ? { sameWorldAt: head.insideCycles } : {})
     if (head.skip || main.skip) {
       t.skipped++
       continue
@@ -220,7 +333,34 @@ export async function runProperty(from, to) {
     if (head.legChain[head.legJ] > main.legChain[head.legJ]) t.drawnLegMoreSends++
     const eq = head.rows.length === head.chainTx.length && head.rows.every((e) => head.chainTx[e.n - 1] === e.tx)
     if (eq) t.equalsChain++
+    if (insideReads) {
+      // [goal 168d R3-1] every number this tree records is the fill's place on the chain
+      for (const e of head.rows) {
+        t.numbersChecked++
+        if (head.chainTx[e.n - 1] !== e.tx) violations[violations.length] = `seed ${seed} #${e.n} is not the chain's fill #${e.n}: ${e.tx.slice(0, 10)} is #${head.chainTx.indexOf(e.tx) + 1}`
+      }
+      for (const [k, n] of Object.entries(head.insideLanded)) t.insideLanded[k] = (t.insideLanded[k] ?? 0) + n
+      for (const [k, n] of Object.entries(main.insideLanded)) t.insideLandedMain[k] = (t.insideLandedMain[k] ?? 0) + n
+      if (Object.keys(head.insideLanded).length > 0) t.seedsWithInsideFill++
+    }
     if (main.rows.length === main.chainTx.length) t.mainEqualsChain++
   }
   return { violations, totals: t }
+}
+
+/** [goal 168d R3-1] The run and its controls, for seeds `from`..`to` (shared with the -2 file). */
+export async function bootReadProperty(from, to) {
+  const { violations, totals: t } = await runProperty(from, to, { insideReads: true })
+  console.log(`[168d R3-1 boot-read property, seeds ${from}-${to}] ${JSON.stringify(t)}`)
+  assert.deepEqual(violations.slice(0, 20), [], `${violations.length} violation(s)`)
+  assert.equal(t.seeds + t.skipped, to - from + 1, "control: every seed ran")
+  // the property drew what it is about: a fill inside each kind of boot-path read, on this tree. The keeper's nonce is
+  // read by the boot only for a row with NO fill in its window, which these draws never leave (a leg two or more behind,
+  // its latest fill in the window): basket-leg-boot-fill-number.test.mjs K1 lands a fill inside that read.
+  for (const k of INSIDE_KINDS) if (k !== "nonce") assert.ok((t.insideLanded[k] ?? 0) > 0, `control: no fill landed inside a ${k} read`)
+  assert.ok(t.seedsWithInsideFill >= Math.floor((to - from + 1) / 3), `control: only ${t.seedsWithInsideFill} seed(s) with a fill inside a read`)
+  for (const key of ["restarted", "searchFails", "gaveUp"]) assert.ok(t[key] > 0, `control: no seed with ${key}`)
+  assert.ok(t.numbersChecked > t.seeds, "control: numbers checked")
+  assert.ok(t.headRows > t.mainRows, "control: this tree records fills main does not")
+  assert.ok(t.longestHold <= 200, `the longest hold: ${t.longestHold} cycles (seed ${t.longestHoldSeed})`)
 }

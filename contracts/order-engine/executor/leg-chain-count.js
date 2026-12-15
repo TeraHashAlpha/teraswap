@@ -22,6 +22,9 @@
 // 10 000 blocks per call, at most 20 calls per cycle; a longer range goes on next cycle from where it
 // stopped. A range that reached its end without exactly the fills the database misses records nothing (`incomplete`).
 //
+// [goal 168d R3-1] createCountSearch: the fills made after a row's last recorded fill, found with no ranged log read (the
+// executor's count at a block, bisected, and one block's log), for a leg the boot path holds (executor.js legRecount).
+//
 // Pure of I/O: every read is injected.
 
 import { BOOT_LOG_CHUNK, BOOT_LOG_CHUNKS_PER_CYCLE, BOOT_LOOKBACK_MARGIN_S, MIN_BLOCK_TIME_S } from "./boot-reconcile.js"
@@ -147,6 +150,93 @@ export function createFillSearch({ chainId, chunk = BOOT_LOG_CHUNK, chunksPerCyc
       searches.delete(orderId)
       const m = missingFills({ logs: s.logs, rowTxHash: want.rowTxHash, rowCount: want.rowCount, chainCount: want.chainCount })
       return m.fills ? { outcome: "found", fills: m.fills, calls } : { outcome: "incomplete", found: m.found, need: m.need, calls }
+    },
+  }
+}
+
+/** [goal 168d R3-1] The reads of one step of a count search, at most: a longer search goes on next cycle from there. */
+export const COUNT_SEARCH_READS_PER_CYCLE = 32
+
+/**
+ * [goal 168d R3-1, A123c] The fills of an order made AFTER its row's last recorded fill, found with NO ranged log read:
+ * by the V3 executor's count of the order at a block (the chain's state at that block) and the logs of one block. For
+ * each number from `rowCount + 1` to the count at the latest block, the first block whose count reaches it (a bisection
+ * between the block of the row's fill and the latest block), then that block's log of the order: the fill's transaction;
+ * its number is that count, its place on the chain. The executor refuses a second fill of an order within its interval
+ * (dcaInterval > 0), so one block never holds two fills of one order. A block holding any other number of the order's
+ * logs, a row's fill whose block does not count `rowCount`, or a row's fill with no receipt stops the search
+ * (`incomplete`, never a number by guess). A read that fails: `error`, the progress kept (the next step goes on from it).
+ * In memory, one search per order; `want` changing (the row moved) starts it again.
+ */
+export function createCountSearch({ readsPerCycle = COUNT_SEARCH_READS_PER_CYCLE } = {}) {
+  const searches = new Map() // orderId -> { key, toBlock, toCount, k, lo, hi, fills }
+  return {
+    has: (orderId) => searches.has(orderId),
+    forget: (orderId) => searches.delete(orderId),
+    /**
+     * One cycle's part of the count search for `orderId`. Never throws.
+     * want: { rowTxHash, rowCount }   the row's last recorded fill and its number
+     * deps: getBlockNumber(), blockOf(txHash) (null: the chain has no receipt for it), countAt(block) (the executor's
+     *   count of the order at that block), logsAt(block) (the order's OrderExecuted logs of that one block)
+     * @returns {Promise<{ outcome: "found", fills: { txHash: string, executionNumber: number, blockNumber: bigint }[], reads: number }
+     *   | { outcome: "pending"|"error", reads: number } | { outcome: "incomplete", why: string, reads: number }>}
+     */
+    async step(orderId, want, deps) {
+      const key = `${want.rowCount}:${lower(want.rowTxHash)}`
+      let s = searches.get(orderId)
+      if (!s || s.key !== key) {
+        s = { key, toBlock: null, toCount: null, k: null, lo: null, hi: null, fills: [] }
+        searches.set(orderId, s)
+      }
+      let reads = 0
+      const stop = (why) => {
+        searches.delete(orderId)
+        return { outcome: "incomplete", why, reads }
+      }
+      const countAt = async (block) => {
+        reads++
+        const c = Number(await deps.countAt(block))
+        if (!Number.isSafeInteger(c) || c < 0) throw new Error("the count is not a whole number")
+        return c
+      }
+      try {
+        if (s.toBlock === null) {
+          if (!Number.isSafeInteger(want.rowCount) || want.rowCount < 1 || typeof want.rowTxHash !== "string") return stop("the row has no recorded fill to start from")
+          reads++
+          const latest = BigInt(await deps.getBlockNumber())
+          reads++
+          const mined = await deps.blockOf(want.rowTxHash)
+          if (mined === null || mined === undefined) return stop("the row's fill has no receipt")
+          const from = BigInt(mined)
+          const atFrom = await countAt(from)
+          if (atFrom !== want.rowCount) return stop(`the row's fill is the chain's #${atFrom} at its block, the row counts ${want.rowCount}`)
+          const toCount = await countAt(latest)
+          if (toCount < want.rowCount) return stop(`the chain counts ${toCount} at its latest block, the row ${want.rowCount}`)
+          Object.assign(s, { toBlock: latest, toCount, k: want.rowCount + 1, lo: from + 1n, hi: latest })
+        }
+        while (s.k <= s.toCount) {
+          // the count at `hi` reaches k, the count at `lo - 1` does not: the first block that reaches it is in [lo, hi]
+          while (s.lo < s.hi) {
+            if (reads >= readsPerCycle) return { outcome: "pending", reads }
+            const mid = (s.lo + s.hi) / 2n
+            if ((await countAt(mid)) >= s.k) s.hi = mid
+            else s.lo = mid + 1n
+          }
+          if (reads >= readsPerCycle) return { outcome: "pending", reads }
+          reads++
+          const logs = await deps.logsAt(s.lo)
+          if (!Array.isArray(logs)) throw new Error("the logs are not a list")
+          if (logs.length !== 1 || typeof logs[0]?.transactionHash !== "string") return stop(`block ${s.lo} holds ${logs.length} log(s) of the order, not one`)
+          s.fills.push({ txHash: logs[0].transactionHash, executionNumber: s.k, blockNumber: s.lo })
+          s.k++
+          s.lo = s.lo + 1n
+          s.hi = s.toBlock
+        }
+        searches.delete(orderId)
+        return { outcome: "found", fills: s.fills, reads }
+      } catch {
+        return { outcome: "error", reads }
+      }
     },
   }
 }

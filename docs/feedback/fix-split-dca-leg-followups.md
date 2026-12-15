@@ -595,7 +595,7 @@ The probes of this round are my own, written from the findings file; none was co
 ## Checklist (round 4)
 - [x] 0. Before coding: every place a leg's fill is numbered, compared or deduplicated, by transaction or by a count read
       at another moment (below).
-- [ ] 1. R3-1: a found fill numbered from the chain; the stored first fill kept whenever its transaction differs; the
+- [x] 1. R3-1: a found fill numbered from the chain; the stored first fill kept whenever its transaction differs; the
       Auditor's scenario ends with A and B recorded under their own numbers; property 340+ seeds per tree with fills
       landing inside every read of the boot path: 0 below origin/main, 0 twice, every number = chain position.
 - [ ] 2. R3-3: state files written to a temporary file in the same folder and renamed over; a write interrupted at each
@@ -641,3 +641,109 @@ Deduplicated:
 | D4 | reconcile.js:114 the logs at the receipt's block must hold this transaction | transaction | fine |
 
 To fix in commit 1: N1, N2, N3, N4, N6 (the leg paths of the list), C1.
+
+## Commit 1: R3-1, a leg's found fill numbered from the chain
+
+**Source of the number:** the executor's count AT the fill's own block (`dcaExecutions(orderHash)` read at the receipt's
+`blockNumber`), less this order's OrderExecuted logs later in that block (0 on V3: two fills of one order never share a
+block, the interval check; the subtraction covers a node answering otherwise). The event carries no count, and a log
+count from the order's start needs its creation block, which nothing stores, so neither is used.
+**When the node cannot serve the state at that block:** the read throws and the entry is `unreadable`. The fill is held
+(the order is not examined and not executed) and read again every cycle; `reconcile-pending` alerts at 20 cycles and
+every 120 after (executor.js:1290-1306, unchanged). It is never numbered by guess (S1, S2, reconcile unit "the node
+cannot serve"). **Operator requirement:** a pruned node serves state only for its last ~128 blocks (about 4 minutes on Base).
+A leg fill the boot path finds older than that stays held until the keeper's RPC serves archive state. I did not measure the
+production RPCs (no production).
+
+What changed (file:line on this commit):
+- boot-reconcile.js:182: the window's fill carries its block (and its log index).
+- reconcile.js:118-188 reconcileEntry:
+  - `numberAtBlock`: the number is the count at the block.
+  - `counted`: a number the row already counts writes the execution row only and never patches the row back (G,
+    landing after the row's own fill, never renumbers #1).
+  - `recount`: the last fill a boot path records reads the latest count. When the chain is beyond the row after that
+    fill, the row stays `executing` with its lock, and the result carries `chainAhead` and `row`.
+- executor.js:
+  - legBootFill :2956:
+    - one fill behind: a plain entry with `numberAtBlock` and `recount` (:3041), no number;
+    - two or more behind: the boot search, whose fill is stored by transaction, block and log index, with no number.
+  - syncLegBootSearchStored :1923: keeps the stored first fill whenever its transaction differs, both in chain order
+    (`chainBefore`).
+  - giveUpLegBootSearch :2125: hands both over with `numberAtBlock` (:2140).
+  - recordFoundFills :2169: `recount` on the last fill.
+  - legRecount :2089: registers a recount search with a NEW 2-hour bound. A stored start is reused only from a recount
+    entry with the same lock, so the given-up search's start is never reused (Q9).
+  - continueLegBootSearches :2001: runs the recount through legFillsByCount :1743, which uses leg-chain-count.js
+    createCountSearch :171. That search bisects the count at a block, then reads one block's log: no ranged read, 32
+    reads a cycle. A search that finds no later fill releases the row. The identity check at :2029 stops the old
+    search's clean-up from dropping a recount registered during it.
+- Why a recount: a fill that lands inside any read of the boot path comes after the fill that path records. Without
+  the recount the row went `active` with the chain beyond it. Nothing finds that fill if the leg is not picked again,
+  or if the leg's ranged log reads are refused (R2, R3, R4, K1, K2, and seeds 170 and 226 of the property).
+
+Tests:
+- basket-leg-boot-fill-number.test.mjs (12):
+  - R1, the Auditor's scenario through the shipped keeper: A and B recorded as #2 and #3, in chain order.
+  - R1a, R1b: controls.
+  - S1, S2: the node has no state at the block.
+  - N1: the row's own fill is the window's latest.
+  - R2: ranged reads refused.
+  - K1: a fill inside the nonce read.
+  - K2: a fill inside the at-block read.
+  - R3: the give-up, then the recount.
+  - R4: a fill during the search's reads.
+  - R5: the row stays held while the recount's reads fail.
+- basket-leg-count-search.test.mjs: C1-C7.
+- reconcile.test.mjs `[168d R3-1]`: 10 tests.
+- basket-leg-held-fill-restart.test.mjs: P2, which guards the retargeted N2.
+
+CHANGED EXPECTATIONS (each marked in the file):
+- boot-reconcile.test.mjs (3 fills): EACH FILL CARRIES ITS BLOCK (AND ITS LOG INDEX).
+- basket-leg-boot-search-bound.test.mjs:
+  - B2: THE LINE NAMES NO NUMBER.
+  - B3: THE STORED FILL IS ITS TRANSACTION AND ITS PLACE ON THE CHAIN.
+  - B4: THE FILL MADE ELSEWHERE AFTER THE BOOT'S FILL IS FOUND BY THE RECOUNT AND RECORDED AS #4, THE ROW COUNTS 4
+    (f12409b8 released the row at 3 with the chain at 4). The given-up fill still keeps #3.
+- runbook-basket-section.test.mjs: the give-up line and the first-fill line pins, with the runbook's § 11 rows updated to
+  match.
+
+Failing first on f12409b8: the tests and fixtures copied onto `git archive f12409b8` (~/ts-worktrees/r4-ff-f124),
+Node 22.
+- basket-leg-boot-fill-number: 9 of 12 fail.
+  - R1 fails exactly as A123c says: rows `[[1, own], [3, B]]`, A dropped.
+  - S1, S2, N1, R2, K2, R3, R4 and R5 fail too.
+  - R1a, R1b and K1 pass: controls.
+- reconcile `[168d R3-1]`: 8 of 10 fail. The 2 controls pass.
+- count-search: fails at the import.
+- boot-read property, seeds 1-170: 7 violations in 6 seeds, all below origin/main.
+- P2 passes there: it guards round 3's `hold`.
+
+Mutants (`node adr028-mutants.mjs …`, Node 22): 23 of 23 killed.
+- Q1-Q16, round 4: 16/16, each killed by the named tests in its row.
+- Retargeted because commit 1 changed their text: N2 (killed by P2; it survived the first run, so P2 was added), N5,
+  N9, N12, K13.
+- Already stale at f12409b8: I6, K5.
+- K6 is retargeted in commit 3, which changes its text.
+
+Property (basket-leg-boot-read{,-2}.property.test.mjs, written for this round from the findings file):
+- Draws: round 3's restart property plus one fill per process inside the nth read of a drawn kind, for every kind of
+  boot-path read (block number, window logs, search logs, one block's logs, nonce, count, count at a block, receipt).
+- origin/main 08c697db's run (fixtures/main-08c697db) gets each fill inside its own first read of the same kind in that
+  cycle when main makes that read, else right after the cycle: the same world, each tree reading at its own moments.
+- seeds 1-170 / 171-340: 0 seeds below main in count or in any fill main recorded; 0 fills twice; every recorded number
+  equals the fill's place on the chain (636 / 632 numbers checked).
+- Rows 636 / 632 against main's 342 / 326. The database equals the chain in 135 / 142 seeds. 31 / 26 give-ups. Longest
+  hold 197 / 154 cycles.
+- Fills landing inside a read, by kind: window logs 13 / 9, search logs 15 / 11, block logs 8 / 9, count 9 / 9,
+  receipt 9 / 11, block number 5 / 10, count at a block 1 / 1. The nonce kind is covered by K1.
+- Round 3's restart property on this tree passes both halves (rows 614 / 611 against main's 360 / 347).
+
+Differentials, no fault, against 08c697db: identical, including the count reads. With no fault no leg is left
+`executing` at a boot, so the new reads never happen.
+- 320 ordinary orders, with the tables absent and present.
+- 300 baskets: 1325 fills; RPC 27 440 = 27 440; DB 33 814 = 33 814.
+- `[167 B]` with errors: 480 orders.
+- execution-path-differential: 7/7.
+
+Full keeper suite on this commit's tree (Node 22): 3534 tests, 3532 pass, 0 fail, 2 skipped (env-gated). An earlier run, before B4's
+changed expectation: 3520 tests, 1 fail (B4).

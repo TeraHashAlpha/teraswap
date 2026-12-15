@@ -67,7 +67,8 @@ describe("the rows left executing, before any unlock", () => {
     assert.equal(b.heldIds(), null)
     failing = false
     const r2 = await b.step(d)
-    assert.deepEqual(r2.fills, [{ orderId: "row-1", txHash: "0xtx1-99990", execAddress: EXEC }])
+    // [goal 168d R3-1] CHANGED EXPECTATION: EACH FILL CARRIES ITS BLOCK (AND ITS LOG INDEX WHEN THE LOG HAS ONE)
+    assert.deepEqual(r2.fills, [{ orderId: "row-1", txHash: "0xtx1-99990", execAddress: EXEC, blockNumber: 99990n }])
     assert.equal(r2.outcome, "done")
   })
 
@@ -76,7 +77,8 @@ describe("the rows left executing, before any unlock", () => {
     // locked 30 s ago on Base: the events are read from ~315 blocks back (30 s + the 600 s margin, at 2 s a block)
     const d = deps({ rows: [row(1), row(2), row(3)], logs: [log(1, 99_900), log(1, 99_950), log(9, 99_960)] })
     const r = await b.step(d)
-    assert.deepEqual(r.fills, [{ orderId: "row-1", txHash: "0xtx1-99950", execAddress: EXEC }])
+    // [goal 168d R3-1] CHANGED EXPECTATION: EACH FILL CARRIES ITS BLOCK (AND ITS LOG INDEX WHEN THE LOG HAS ONE)
+    assert.deepEqual(r.fills, [{ orderId: "row-1", txHash: "0xtx1-99950", execAddress: EXEC, blockNumber: 99950n }])
     assert.deepEqual(r.released.sort(), ["row-2", "row-3"])
     assert.equal(r.outcome, "done")
   })
@@ -98,7 +100,8 @@ describe("the rows left executing, before any unlock", () => {
     d.logs.push(log(1, 100_005))
     d.pending = 0
     const r2 = await b.step(d)
-    assert.deepEqual(r2.fills, [{ orderId: "row-1", txHash: "0xtx1-100005", execAddress: EXEC }])
+    // [goal 168d R3-1] CHANGED EXPECTATION: EACH FILL CARRIES ITS BLOCK (AND ITS LOG INDEX WHEN THE LOG HAS ONE)
+    assert.deepEqual(r2.fills, [{ orderId: "row-1", txHash: "0xtx1-100005", execAddress: EXEC, blockNumber: 100005n }])
     assert.equal(r2.outcome, "done")
     // the second pass read only the new blocks
     const last = d.calls.getLogs.at(-1)

@@ -201,8 +201,11 @@ test("[168b] § 11 and SPEC §4: the boot search and its bound, the give-up line
   assert.ok(s.includes("2 hours by the wall clock from when the search BEGAN, the same across restarts"))
   assert.ok(s.includes("one step per 200 000 blocks of its window, plus one"))
   // the give-up line, the keeper's own text
-  assert.ok(EXECUTOR.includes("the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) is recorded as the executor's count"))
-  assert.ok(s.includes("| `Boot reconcile: order <id>... the search for its missing fill(s) gave up (<why>) -- its latest fill (tx <hash>...) is recorded as the executor's count` |"))
+  // [goal 168d R3-1] CHANGED EXPECTATION: THE GIVEN-UP FILL IS RECORDED UNDER ITS NUMBER ON THE CHAIN (THE EXECUTOR'S COUNT AT
+  // ITS BLOCK), NOT "AS THE EXECUTOR'S COUNT" (read after the boot window, which a fill made meanwhile moved)
+  assert.ok(EXECUTOR.includes("the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) is recorded under its number on the chain (the executor's count at its block)"))
+  assert.ok(s.includes("| `Boot reconcile: order <id>... the search for its missing fill(s) gave up (<why>) -- its latest fill (tx <hash>...) is recorded under its number on the chain (the executor's count at its block)` |"))
+  assert.ok(!EXECUTOR.includes("is recorded as the executor's count") && !s.includes("is recorded as the executor's count`"))
   // [goal 168c R2-2] CHANGED EXPECTATION: THE FIRST REASON IS THE WALL-CLOCK BOUND'S
   for (const why of ["`not finished ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000} hours after it began`", "the logs hold ${r.found} of the ${r.need} missing", "a found fill could not be recorded"]) assert.ok(EXECUTOR.includes(why), why)
   // [goal 168c R2-2] CHANGED EXPECTATION: THE FIRST REASON § 11 NAMES IS `not finished 2 hours after it began`
@@ -253,7 +256,8 @@ test("[168c] § 11 and SPEC §4: the held row, the 2-hour bound and its stored s
     ["the executor's count could not be read (<kind>) -- the row stays held, asked again after the back-off", "the executor's count could not be read (${kind}) -- the row stays held, asked again after the back-off"],
     ["the boot searches' start times could not be stored (<kind>) -- a restart would start their 2-hour bound again", "the boot searches' start times could not be stored (${kind}) -- a restart would start their ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000}-hour bound again"],
     ["could not be read (<kind>) -- every boot search starts now", "could not be read (${kind}) -- every boot search starts now"],
-    ["the fill its first boot reconcile found (tx <hash>...) is recorded too, as #N, before the latest", "the fill its first boot reconcile found (tx ${String(s.firstFill.txHash).slice(0, 10)}...) is recorded too, as #${s.firstFill.number}, before the latest"],
+    // [goal 168d R3-1] CHANGED EXPECTATION: THE LINE NAMES NO NUMBER (the stored fill carries none; the reconcile reads it at its block)
+    ["the fill its first boot reconcile found (tx <hash>...) is recorded too, before the latest, under its number on the chain", "the fill its first boot reconcile found (tx ${String(s.firstFill.txHash).slice(0, 10)}...) is recorded too, before the latest, under its number on the chain"],
     ["-- nothing is recorded (the boot window held no fill of it): released to the normal flow", "-- nothing is recorded (the boot window held no fill of it): released to the normal flow"],
     ["Split DCA: N leg alert(s) an earlier keeper process could not deliver -- sent now, ...", "Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, "],
     ["Split DCA leg alerts not delivered yet could not be stored (<kind>)", "Split DCA leg alerts not delivered yet could not be stored (${kind})"],

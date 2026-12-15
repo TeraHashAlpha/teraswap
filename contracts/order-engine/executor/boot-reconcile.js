@@ -67,7 +67,7 @@ export function createBootReconcile({ chainId, maxCycles = RECONCILE_MAX_CYCLES,
      *   getLogs({ address, orderHashes, fromBlock, toBlock })   the executor's OrderExecuted logs for those hashes
      *   pendingTransactions()                         how many of this keeper's transactions are not mined yet
      *   nowSec()
-     * @returns {Promise<{ fills: { orderId: string, txHash: string, execAddress: string }[], released: string[], readErrors: number, outcome: string }>}
+     * @returns {Promise<{ fills: { orderId: string, txHash: string, execAddress: string, blockNumber?: bigint, logIndex?: number }[], released: string[], readErrors: number, outcome: string }>}
      *   outcome: "done" | "pending" (more blocks to read next cycle) | "waiting" (a transaction of ours is pending) |
      *            "error" (a read failed; held, tried again next cycle) | "unresolved" (given up after maxCycles: `released`
      *            are the rows never proven filled or not)
@@ -169,7 +169,7 @@ export function createBootReconcile({ chainId, maxCycles = RECONCILE_MAX_CYCLES,
           const hash = lower(lg?.topics?.[1])
           for (const h of held.values()) {
             if (h.orderHash !== hash || lower(lg.address) !== lower(h.address)) continue
-            if (!h.fill || BigInt(lg.blockNumber ?? 0) > BigInt(h.fill.blockNumber ?? 0)) h.fill = { txHash: lg.transactionHash, blockNumber: lg.blockNumber }
+            if (!h.fill || BigInt(lg.blockNumber ?? 0) > BigInt(h.fill.blockNumber ?? 0)) h.fill = { txHash: lg.transactionHash, blockNumber: lg.blockNumber, logIndex: lg.logIndex }
           }
         }
         cursor = end + 1n
@@ -179,7 +179,8 @@ export function createBootReconcile({ chainId, maxCycles = RECONCILE_MAX_CYCLES,
       // 4. This pass reached its latest block: every row with a fill goes to the reconcile list.
       for (const [id, h] of [...held]) {
         if (h.fill && typeof h.fill.txHash === "string") {
-          fills.push({ orderId: id, txHash: h.fill.txHash, execAddress: h.address })
+          // [goal 168d R3-1] with its place on the chain (block, log index): a Split DCA leg's boot search orders its fills by it
+          fills.push({ orderId: id, txHash: h.fill.txHash, execAddress: h.address, blockNumber: h.fill.blockNumber, ...(Number.isSafeInteger(h.fill.logIndex) ? { logIndex: h.fill.logIndex } : {}) })
           held.delete(id)
         }
       }

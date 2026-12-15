@@ -9,7 +9,10 @@
 //   H8  execution-row writes fail for 20 minutes from the third fill's, the operator restarts at minute 10.
 // And the not-ready pick (P): its FIRST found fill held (nothing recorded yet), a restart, no pick of the leg in the rest
 // of the tick: the row was locked before the fills were recorded, so the next process finds it at boot (bacd3dd7: the
-// row stayed `active`, nothing found it before the leg's next pick, if any). C: the control, a leg left `executing` with
+// row stayed `active`, nothing found it before the leg's next pick, if any).
+// [goal 168d] P2: the same pick, its SECOND found fill held (the first recorded): the first's patch keeps the row
+// `executing` (`hold`), so the next process finds the second at boot. On a boot path the recount (round 4) also keeps the
+// row held while the chain is beyond it; on a pick path only `hold` does (mutant N2). C: the control, a leg left `executing` with
 // no fill in the boot window and the chain at the row's count: released to the normal flow, as before.
 // The previous process is simulated by the row itself (as basket-leg-boot-search.test.mjs): `executing`, locked 50 s
 // before the newest fill made elsewhere. The chain's blocks follow the clock (2 s, as on Base).
@@ -266,6 +269,40 @@ describe("[168c R2-1] a not-ready pick locks the row before its found fills are 
     assert.deepEqual([s.world.db.row(leg.id).status, s.world.db.row(leg.id).dca_executed], ["executed", 3])
     assert.equal(sendsOf(s.world, leg).length, 3, "nothing sent by the keeper meanwhile (its own and the two made elsewhere)")
     assert.equal(opsAlertsOf(s.world, "basket-leg-fill-unrecorded").length, 0)
+  })
+
+  test("P2 [168d]: a not-ready pick's SECOND found fill held (the first recorded), a restart, no pick in the rest of the tick: recorded", async () => {
+    const { world, made, t0 } = await legWorld()
+    blocksFollowTime(world)
+    const leg = made[0].legs[0]
+    await cycleAt(world, t0, 0, 100)
+    const first = sendsOf(world, leg)[0].hash
+    world.clock.now = (t0 + T / 2 + 200) * 1000
+    const second = await fillElsewhere(world, leg)
+    world.clock.now = (t0 + T + 300) * 1000
+    const third = await fillElsewhere(world, leg)
+    assert.equal(chainCountOf(world, leg), 3, "control: the chain says complete")
+    for (const tick of [1, 2]) await cycleAt(world, t0, tick, 100)
+    const s = { world, t0, leg }
+    s.world.db.fail = (req) => (isRowOf(req, third) ? { status: 503 } : null)
+    const mark = s.world.logs.length
+    await cycleAt(s.world, t0, 3, 100)
+    s.world.db.fail = () => null
+    const lines = s.world.logs.slice(mark)
+    assert.ok(lines.some((l) => /Split DCA leg picked, not ready/.test(l)), "control: the pick was not ready (legPickCount)")
+    assert.ok(lines.some((l) => /fill #3 is not recorded yet/.test(l)), "control: the third fill's row failed: held")
+    assert.deepEqual(rowsOf(s.world, leg), [[1, first], [2, second]], "control: the first found fill recorded")
+    assert.equal(s.world.db.row(leg.id).status, "executing", "the first found fill's patch kept the row executing (hold)")
+    s.world = await restart(s.world)
+    let picks = 0
+    for (let at = T / 2 + 100; at < T - 60; at += 3600) {
+      const before = s.world.logs.length
+      await cycleAt(s.world, t0, 3, at)
+      picks += s.world.logs.slice(before).filter((l) => /Split DCA leg picked/.test(l)).length
+    }
+    assert.equal(picks, 0, "control: the leg was not picked again in the rest of the tick")
+    assert.deepEqual(rowsOf(s.world, leg), [[1, first], [2, second], [3, third]], "the held fill recorded by the next process")
+    assert.deepEqual([s.world.db.row(leg.id).status, s.world.db.row(leg.id).dca_executed], ["executed", 3])
   })
 
   test("N: one fill behind at boot, its write failing until a fill made elsewhere after it: recorded under its OWN number", async () => {

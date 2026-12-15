@@ -155,7 +155,9 @@ describe("[168c R2-2] the boot search gives up by the wall clock, from its store
     assert.notEqual(fourth, null)
     assert.equal(chainCountOf(s.world, s.leg), 4)
     assert.ok(lines.some((ls) => ls.some((l) => /chain counts 4 fill\(s\), the database 1 -- every missing fill is recorded from the chain \(tx .* is the latest\)/.test(l))), "control: the restart's boot found the newer fill")
-    assert.ok(cycleOf(lines, /the fill its first boot reconcile found \(tx .*\) is recorded too, as #3, before the latest/) >= 0)
+    // [goal 168d R3-1] CHANGED EXPECTATION: THE LINE NAMES NO NUMBER (THE FILL IS NUMBERED FROM THE CHAIN AT ITS BLOCK WHEN
+    // IT IS RECORDED); the rows below still pin #3 and #4
+    assert.ok(cycleOf(lines, /the fill its first boot reconcile found \(tx .*\) is recorded too, before the latest, under its number on the chain/) >= 0)
     assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.first], [3, s.third], [4, fourth]], "the first boot's fill (origin/main's) and the newer one, in chain order")
     assert.equal(s.world.db.row(s.leg.id).dca_executed, 4)
     assert.equal(s.world.db.row(s.leg.id).tx_hash, fourth)
@@ -178,8 +180,12 @@ describe("[168c R2-2] the boot search gives up by the wall clock, from its store
     })
     assert.notEqual(fourth, null)
     assert.equal(chainCountOf(s.world, s.leg), 4, "control: the chain moved during the search")
-    assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.first], [3, s.third]], "the boot's fill as #3 (origin/main records it so at its boot), the count 4 not taken")
-    assert.equal(s.world.db.row(s.leg.id).dca_executed, 3)
+    // [goal 168d R3-1] CHANGED EXPECTATION: THE FILL MADE ELSEWHERE AFTER THE BOOT'S FILL IS FOUND BY THE RECOUNT (THE
+    // EXECUTOR'S COUNT AT A BLOCK: NO RANGED READ, WHICH THIS TEST REFUSES) AND RECORDED UNDER ITS PLACE, #4; THE ROW COUNTS 4.
+    // The given-up fill keeps its own number, #3: the count 4 its write meets is still not taken for it.
+    assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.first], [3, s.third], [4, String(fourth).toLowerCase()]], "the boot's fill as #3 (origin/main records it so at its boot), the count 4 not taken; the fourth under its own place")
+    assert.equal(s.world.db.row(s.leg.id).dca_executed, 4)
+    assert.equal(s.world.db.row(s.leg.id).status, "active", "released once the row equals the chain")
   })
 
   test("B5: the given-up fill's row fails, a restart before it lands: the next process gives up again at once, with the same fill", async () => {
@@ -321,7 +327,11 @@ describe("[168c R2-2] the boot search gives up by the wall clock, from its store
     assert.equal(cycleOf(lines1, /began \d+ min ago \(stored\)/), -1, "the older lock's entry was not used")
     const e = storedOf(s.world)[s.leg.id]
     assert.equal(e.lock, s.lock, "stored with the row's lock")
-    assert.deepEqual(e.fill, { txHash: s.third, execAddress: e.fill.execAddress, number: 3 }, "and the fill the boot found, as #3")
+    // [goal 168d R3-1] CHANGED EXPECTATION: THE STORED FILL IS ITS TRANSACTION AND ITS PLACE ON THE CHAIN (BLOCK, LOG
+    // INDEX), WITH NO NUMBER (on f12409b8: `number: 3`, the count read after the boot window)
+    const third = s.world.chain.receipts.get(s.third)
+    assert.deepEqual(e.fill, { txHash: s.third, execAddress: e.fill.execAddress, blockNumber: String(third.blockNumber), logIndex: 0 }, "and the fill the boot found, by its place")
+    assert.equal(Object.hasOwn(e.fill, "number"), false, "no number stored")
     const startedAt = e.startedAt
     // a restart: the same start
     s.world = await restart(s.world)

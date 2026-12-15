@@ -589,7 +589,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
       if (s.revert) throw revertError()
       return { data: answerOf(nonce) }
     },
-    async readContract({ address, functionName, args }) {
+    async readContract({ address, functionName, args, blockNumber }) {
       if (functionName === "canExecute") {
         const nonce = args[0].nonce.toString()
         chain.calls.push({ kind: "path", ids: [nonce], gas: undefined, to: address })
@@ -608,7 +608,19 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
         const feed = chain.registry.get(String(args[0]).toLowerCase())
         return [feed ?? ZERO_ADDRESS, feed ? 8 : 0, feed ? 6 : 0, 0n, Boolean(feed)]
       }
-      if (functionName === "dcaExecutions") return BigInt(chain.dcaCount.get(String(args[0]).toLowerCase()) ?? 0)
+      if (functionName === "dcaExecutions") {
+        const hash = String(args[0]).toLowerCase()
+        const now = chain.dcaCount.get(hash) ?? 0
+        if (blockNumber === undefined) return BigInt(now)
+        // [goal 168d R3-1] the count AT a block (eth_call with a block number): the count now less this order's fills
+        // mined after that block (a count set without a receipt counts as older than any block)
+        let after = 0
+        for (const r of chain.receipts.values()) {
+          if (r.pending || r.status !== "success" || BigInt(r.blockNumber) <= BigInt(blockNumber)) continue
+          if (r.logs.some((lg) => lg.topics[1].toLowerCase() === hash)) after++
+        }
+        return BigInt(Math.max(0, now - after))
+      }
       throw new Error(`fake chain: readContract ${functionName} is not modelled`)
     },
     async waitForTransactionReceipt({ hash }) {
