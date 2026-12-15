@@ -582,3 +582,62 @@ in a scratch copy); base origin/main 27a9f607, not merged. Every commit SSH-sign
       3500/0 and node22 3500/0: RESULT PASS.
 SHAs: last code commit d52579c2; base origin/main 27a9f607.
 Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
+
+# Round 4 (goal 168d, after re-check A123c: blocked 0C/1H)
+
+Spec: `goals/168d-details.md` (BINDING) and `audits/A123c-pr775-round3-findings.md` of the architect pack. Branch at
+f12409b8 (audited head; last code commit d52579c2), `git pull --ff-only`: already up to date; origin/main afc025c0 (base
+27a9f607), not merged. Node 22 first on PATH (`/opt/homebrew/opt/node@22/bin`, v22.23.5); `npm ci` at the root and in the
+executor folder, both exit 0. One session: `ps`/`lsof` on the worktree showed no other process, nothing unpushed, no file
+changed in the hour before; the one busy peer session (ListAgents) was auditing goal 171 in its own worktrees.
+The probes of this round are my own, written from the findings file; none was copied from another session's scratchpad.
+
+## Checklist (round 4)
+- [x] 0. Before coding: every place a leg's fill is numbered, compared or deduplicated, by transaction or by a count read
+      at another moment (below).
+- [ ] 1. R3-1: a found fill numbered from the chain; the stored first fill kept whenever its transaction differs; the
+      Auditor's scenario ends with A and B recorded under their own numbers; property 340+ seeds per tree with fills
+      landing inside every read of the boot path: 0 below origin/main, 0 twice, every number = chain position.
+- [ ] 2. R3-3: state files written to a temporary file in the same folder and renamed over; a write interrupted at each
+      step, a full disk: the reader never sees an empty or half file.
+- [ ] 3. R3-2: a leg alert whose send timed out is retried at 10, 20, 40 minutes, then hourly; 4xx and 429 keep 10
+      minutes; the worst duplicates in a day stated.
+- [ ] 4. R3-5 (a give-up whose count was never read sends no alert), R3-4 (runbook :697), runbook :635, SPEC §4 :103.
+- [ ] Each change: a test failing on f12409b8 first and a mutant killed by a named test; differentials (300+ ordinary
+      orders, 300+ baskets, no fault) identical to origin/main apart from the count reads of rounds 1 and 3.
+- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
+
+## Where a leg's fill is numbered, compared or deduplicated (before coding; lines at f12409b8)
+
+Numbered:
+| # | where | how | verdict |
+|---|---|---|---|
+| N1 | executor.js:2841 legBootFill, one fill behind: `return chainCount`, used as the plain reconcile's `executionNumber` (:2909) | the executor's count read AFTER the boot window | a count read at another moment: TO FIX (a fill landing after the window renumbers the window's fill) |
+| N2 | executor.js:2845 legBootFill, two or more behind: `fill.number = chainCount` | the count read after the window | a count read at another moment: TO FIX (R3-1) |
+| N3 | executor.js:1833 `storedFillOf`, :1892 the stored entry's `fill.number` | N2's number, carried across restarts | a number read at another moment: TO FIX |
+| N4 | executor.js:2014-2021 giveUpLegBootSearch: `s.fill.number`, `s.firstFill.number` | N2 / N3 | TO FIX (follows N2, N3) |
+| N5 | leg-chain-count.js:71 missingFills: `rowCount + 1 + k` for the logs after the row's own transaction, sorted by (block, logIndex) :62-67 | the chain's order of the order's logs, anchored on the row's last recorded fill BY ITS TRANSACTION (:68) | by transaction: fine |
+| N6 | reconcile.js:116-122 reconcileEntry: the entry's own number, else `count` read when the write lands | for a leg entry with no own number: the count at the write | a count read at another moment: TO FIX for the leg paths of this list (N1, and N1's failed-count branch: legBootFill `return false` :2837/:2840 hands the window's fill over with no number) |
+| N7 | record-execution.js:142 + :85 the live path: `dca_executed + 1`; its held write (executor.js:1205) reconciled by N6's count | the pick's count, checked equal to the chain's just before the send (legChainGate :1341) | the count-before-send rule: NOT CHANGED (goal's Do NOT; outside the details' list); named for the Architect: a fill by a second executor between that read and our transaction's block would shift it |
+
+Compared:
+| # | where | how | verdict |
+|---|---|---|---|
+| C1 | executor.js:1884 `first.number > dca_executed`; :1886 `first.number < s.fill.number` | numbers from N2 / N3 | by a number read at another moment: TO FIX (R3-1: equal numbers drop the first boot's fill) |
+| C2 | executor.js:1886 `first.txHash !== s.fill.txHash` | transaction | fine; it becomes the whole rule |
+| C3 | leg-chain-count.js:68 the row's own transaction among the logs | transaction | fine |
+| C4 | leg-chain-count.js:70 `after.length !== need`, need = chainCount − rowCount (count read at the gate, the pick or the boot) | a count read at another moment, as a completeness CHECK: a mismatch records nothing (`incomplete`), never a number | fine as a check (conservative); not changed (the gate's rule) |
+| C5 | reconcile.js:121 `own > count` → waiting | the count at the write, as a check on an own number | fine (a check, never a number) |
+| C6 | executor.js:2840-2841 legChainVerdict (search or plain reconcile) | the count read after the window | a DECISION, not a number: after the fix no number comes from it; kept |
+| C7 | boot-reconcile.js:172 the window's latest fill | block number | chain position: fine |
+| C8 | executor.js:1872, :1879 stored entry against the row by `lock` (updated_at) | the row's episode, not a fill | fine |
+
+Deduplicated:
+| # | where | how | verdict |
+|---|---|---|---|
+| D1 | record-execution.js:174-179 recordExecutionRow, `tx_hash=eq` before the POST ("duplicate") | transaction | fine |
+| D2 | leg-chain-count.js:57-59 the search's logs | transaction | fine |
+| D3 | reconcile.js:44-46 the reconcile list, keyed by order id (an add replaces) | order | fine by construction: an entry carrying several fills uses `rest`; the give-up adds only while its search is registered, which ends when its fills are handed over |
+| D4 | reconcile.js:114 the logs at the receipt's block must hold this transaction | transaction | fine |
+
+To fix in commit 1: N1, N2, N3, N4, N6 (the leg paths of the list), C1.
