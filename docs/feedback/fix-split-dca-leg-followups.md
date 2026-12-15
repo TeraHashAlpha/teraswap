@@ -605,7 +605,8 @@ The probes of this round are my own, written from the findings file; none was co
 - [x] 4. R3-5 (a give-up whose count was never read sends no alert), R3-4 (runbook :697), runbook :635, SPEC §4 :103.
 - [x] Each change: a test failing on f12409b8 first and a mutant killed by a named test; differentials (300+ ordinary
       orders, 300+ baskets, no fault) identical to origin/main apart from the count reads of rounds 1 and 3.
-- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
+- [x] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
+      Run 1 (f75429e0) red on CodeQL only, a fix commit 3e5602ce, one new run: PASS (the table at the end).
 
 ## Where a leg's fill is numbered, compared or deduplicated (before coding; lines at f12409b8)
 
@@ -915,3 +916,40 @@ After the fix:
   0 results (pack 2.5.0).
 - Mutants: Q17-Q22 still 6 of 6 killed. New Q31 (the EISDIR/EPERM line dropped) is killed by A6. The tool has 231
   mutants, 0 stale.
+
+## Round 4: evidence (one screen)
+
+1. **Where fills are numbered or compared:** the tables above, written before coding (e90dc1cc).
+   - Fixed in commit 1: N1-N4 and N6 (the leg paths) and C1.
+   - Now every number of a boot-found leg fill is the executor's count at that fill's own block.
+   - Every comparison and every dedup of fills is by transaction.
+   - N7 (the live path's count-before-send) is unchanged, by the goal's Do NOT.
+2. **Per commit** (file:line, tests, failing first, mutant: in each commit's section above):
+
+   | # | commit | what | tests (new) | failing first on f12409b8 | mutants |
+   |---|---|---|---|---|---|
+   | 1 R3-1 | 0bff8fb6 | reconcile.js:118-188; executor.js:1743, :1923, :2001-:2029, :2089, :2125-:2140, :2169, :2956, :3041; leg-chain-count.js:158-:229; boot-reconcile.js:182 | fill-number 12, count-search 7, reconcile `[168d]` 10, P2 | 9/12, 8/10, import, property 7 violations | Q1-Q16 + 7 retargeted: 23/23 |
+   | 2 R3-3 | cfefcbf1 | rpc-auth.js writeOwnedState | rpc-auth-state-atomic 11 | 11/11 | Q17-Q22: 6/6 |
+   | 3 R3-2 | 34feb767 | alert.js telegramSend; executor.js LEG_ALERT_TIMEOUT_LADDER_MS, tryLegAlert | backoff 7, outcome 13 | 4/7 (the 3 controls pass), import | Q23-Q29 + K6 K7 K9 N22: 11/11 |
+   | 4 R3-5 R3-4 docs | f75429e0 | runbook :635, :636-:639 (new rows), :701, :715; SPEC §4 :103 | bound G1 G2, backfill RR, runbook `[168d]` | RR, `[168d]` fail; G1 fails with P12 planted | Q30 1/1, DM12-DM19 8/8 |
+   | fix (verify 1) | 3e5602ce | rpc-auth.js:425-433 (no lstat before the O_EXCL open); rpc-auth-state-atomic.test.mjs:121 (constant shell text) | A4, A6 unchanged | (a CodeQL red, not a goal item) | Q31 1/1; Q17-Q22 still 6/6 |
+
+3. **Property and differentials:**
+   - Boot-read property, 340 seeds:
+     - 0 seeds below origin/main in count or in any fill main recorded;
+     - 0 fills recorded twice;
+     - every recorded number equals the fill's place on the chain (1268 checked);
+     - rows 1268 against main's 668.
+   - Round 3's restart property passes both halves.
+   - Differentials, no fault, identical: 320 ordinary orders, 300 baskets, 480 orders with errors, execution path 7/7.
+4. **Verify runs** (`caffeinate -i scripts/agent-verify.sh --codeql --keeper`; `node -v` v22.23.5, Node 22 first on PATH;
+   gate `LC_ALL=C awk '$2+0 < 10'`, self-tested: 15.66 WAIT, 9.5 GO):
+
+   | run | commit | load field 2 | result |
+   |---|---|---|---|
+   | 1 | f75429e0 | 2.16 | FAIL: codeql, 2 new (`js/file-system-race` rpc-auth.js:431; `js/shell-command-injection-from-environment` rpc-auth-state-atomic.test.mjs:121); everything else PASS (suite 13145, lint +0/+0, tsc, build, v1-css, parity 126, rpc-budget 36, keeper node20 3567/0, node22 3567/0) |
+   | 2 | 3e5602ce | 1.39 | PASS: suite 13145/0, lint +0/+0, tsc, build, v1-css, parity 126, rpc-budget 36, codeql head 4 / base 4 / new 0 (pack 2.5.0, CLI 2.27.5), keeper node20 3567/0, node22 3567/0 |
+
+   SHAs: audited f12409b8 (last code commit d52579c2); round 4's last code commit 3e5602ce (verified, run 2); this section's commit sits on it and changes only this file.
+   Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
+5. **Probes:** written from the findings file in this session; no other session's probes were copied.
