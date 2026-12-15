@@ -13,6 +13,9 @@
 //       list-missing-fills command, the backfill's dry run for each listed hash, then BACKFILL_APPLY=1: the missing fill is
 //       written once with its chain number, the order patched; the dry run writes nothing. Negative control: the same
 //       steps with an env file whose CHAIN_ID is not the RPC's: both scripts refuse, nothing is written.
+//   RR  [goal 168d R3-4, audit A123c] both scripts run from the root of a copy of the repo (no env file there): § 11 quotes
+//       each one's own FATAL line next to its name (on f12409b8 it named the RPC_URL line for both; the backfill stops at
+//       the Supabase one).
 // Every CLI runs with no-external-fetch.fixture.mjs preloaded: a request to any host but 127.0.0.1 fails and is printed.
 //
 // Run: node --test contracts/order-engine/executor/backfill-chain-rpc.test.mjs
@@ -331,4 +334,27 @@ describe("[168c R2-5] the runbook's recovery steps, run as written against local
       assert.deepEqual(patches.map((w) => [w.path, w.body.dca_executed]), [[`/rest/v1/orders?id=eq.${ORDER.id}`, 2]])
     })
   }
+})
+
+// [goal 168d R3-4, audit A123c] § 11 names what each recovery script prints when run from the repo root (where there is
+// no env file): on f12409b8 it named the RPC_URL message for both, and the backfill stops at the Supabase one.
+describe("[168d R3-4] from the repo root, each recovery script stops at the message § 11 names", () => {
+  test("RR: list-missing-fills.mjs and backfill-execution.mjs from the root of a copy of the repo (no env file): § 11 quotes each one's line", async () => {
+    const cell = recoveryCell()
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const { root } = repoCopy()
+    const runs = {
+      "list-missing-fills.mjs": await sh(`node contracts/order-engine/executor/list-missing-fills.mjs --from-ts ${T0} --out missing.json`, root),
+      "backfill-execution.mjs": await sh(`node contracts/order-engine/executor/backfill-execution.mjs ${TX_B}`, root),
+    }
+    for (const [script, run] of Object.entries(runs)) {
+      assert.equal(run.code, 1, `${script}: refused (${run.all})`)
+      noOutside(run)
+      const fatal = run.stderr.split("\n").find((l) => l.startsWith("FATAL: "))
+      assert.ok(fatal, `${script} printed a FATAL line: ${run.stderr}`)
+      const said = new RegExp("`" + esc(script) + "` (?:stops )?at `" + esc(fatal) + "`")
+      assert.match(cell, said, `§ 11 names ${script}'s own line from the repo root: ${fatal}`)
+    }
+    assert.notEqual(runs["list-missing-fills.mjs"].stderr, runs["backfill-execution.mjs"].stderr, "control: the two scripts stop at different lines")
+  })
 })

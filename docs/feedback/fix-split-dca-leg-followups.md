@@ -602,8 +602,8 @@ The probes of this round are my own, written from the findings file; none was co
       step, a full disk: the reader never sees an empty or half file.
 - [x] 3. R3-2: a leg alert whose send timed out is retried at 10, 20, 40 minutes, then hourly; 4xx and 429 keep 10
       minutes; the worst duplicates in a day stated.
-- [ ] 4. R3-5 (a give-up whose count was never read sends no alert), R3-4 (runbook :697), runbook :635, SPEC §4 :103.
-- [ ] Each change: a test failing on f12409b8 first and a mutant killed by a named test; differentials (300+ ordinary
+- [x] 4. R3-5 (a give-up whose count was never read sends no alert), R3-4 (runbook :697), runbook :635, SPEC §4 :103.
+- [x] Each change: a test failing on f12409b8 first and a mutant killed by a named test; differentials (300+ ordinary
       orders, 300+ baskets, no fault) identical to origin/main apart from the count reads of rounds 1 and 3.
 - [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate); push.
 
@@ -850,3 +850,45 @@ Differentials, no fault, against 08c697db: identical. leg-followups-differential
 execution-path-differential 7/7. Ordinary alerts send and log as before.
 
 Full keeper suite on this commit's tree (Node 22): 3565 tests, 3563 pass, 0 fail, 2 skipped (env-gated). Commit 2 is cfefcbf1.
+
+## Commit 4: R3-5, R3-4 and the docs
+
+- R3-5 (test only, no code change):
+  - basket-leg-boot-search-bound.test.mjs G1: a leg left `executing` with no fill in its boot window, its count read
+    refused for 2 hours. Given up, nothing recorded, released, and NO `basket-leg-fill-unrecorded` alert.
+  - G2, the control: the count answering and every range refused gives ONE alert naming the counts.
+  - The Auditor's P12 (`if (s.chainCount === null) return` removed) is planted here as Q30.
+- R3-4: runbook :697 now names each script's own line from the repo root, where there is no env file:
+  - `list-missing-fills.mjs` stops at `FATAL: RPC_URL must be set in the environment.`;
+  - `backfill-execution.mjs` stops at `FATAL: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in the environment.`
+  - backfill-chain-rpc.test.mjs RR runs both from the root of a copy of the repo (local stubs only) and finds each
+    printed line quoted next to its own script.
+- Runbook :635 says what commit 1 does:
+  - each fill is numbered by the executor's count at its own block;
+  - the node that cannot serve that state, and the archive RPC it then needs;
+  - the alert only when the count was read.
+- New § 11 rows for the recount's lines.
+- Runbook :715 and SPEC §4 :103 describe:
+  - the numbering (commit 1);
+  - the timeout ladder (commit 3);
+  - the state files renamed over (commit 2).
+- runbook-basket-section.test.mjs `[168d]` pins each text, and the keeper code each one names.
+
+Where in the files: runbook :635 (the give-up row), :636-:639 (the recount's rows), :701 (R3-4), :715 (the ladder); SPEC
+§4 :103. Tests: bound G1, G2; backfill-chain-rpc RR; runbook `[168d]`.
+
+Failing first on f12409b8 (the tests copied onto the f12409b8 tree):
+- RR and `[168d]` fail.
+- G1 and G2 pass there: they pin what the code already did. G1 fails on f12409b8 with the Auditor's P12 planted
+  (`if (s.chainCount === null) return` removed), which is the test A123c found missing.
+
+Mutants:
+- Q30 (P12): killed by G1.
+- Docs mutants DM12-DM19: 8 of 8 killed, in a scratch copy of this tree (`git archive` plus the changed files, its
+  controls 25/25 and 44/44):
+  - DM12 (R3-4 reverted) and DM13 (each script given the other's line): killed by RR;
+  - DM14-DM19: killed by `[168d]`. Each removes or reverts one text: the numbering at :635, the recount row, the R3-5
+    clause, the ladder at :715, SPEC's numbering, SPEC's ladder and state files.
+- The tool's 230 code mutants all apply to the tree: 0 stale.
+
+Full keeper suite on this commit's tree (Node 22): 3569 tests, 3567 pass, 0 fail, 2 skipped (env-gated). Commit 3 is 34feb767.

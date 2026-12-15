@@ -489,3 +489,38 @@ test("[158c §3] the thrown step's line and its alert reason are the keeper's, a
   assert.ok(!/the basket step failed \(\$\{redactError/.test(EXECUTOR), "the message is logged again")
 })
 
+// [goal 168d, audit A123c] § 11 and SPEC §4 say what round 4's keeper does: a boot-found fill numbered by the executor's
+// count at its own block (R3-1), the recount and its lines, a give-up whose count was never read sends no alert (R3-5),
+// each recovery script's line from the repo root (R3-4: its run is backfill-chain-rpc.test.mjs RR), the timed-out leg
+// alert's ladder (R3-2) and the state files renamed over (R3-3).
+test("[168d] § 11 and SPEC §4: numbered from the chain at the fill's block, the recount's lines, the timeout ladder", () => {
+  const s = section11()
+  const SPEC = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf-8")
+  // R3-1: the give-up row (:635) and the code it describes
+  assert.ok(s.includes("Each is numbered from the chain (goal 168d, audit A123c): the executor's count at the fill's own block (`dcaExecutions` read at its receipt's block), never a count read at a boot or when the write lands"))
+  assert.ok(s.includes("`Reconcile <id>... tx <hash>...: unreadable (try N) -- the order stays held`"))
+  assert.ok(EXECUTOR.includes("log(`  Reconcile ${tag}: ${res.outcome} (try ${entry.tries}) -- the order stays held`)"))
+  assert.ok(!s.includes("Recorded: the fill the FIRST boot reconcile found (what the keeper recorded before goal 168), under its own number,"), "the old text is gone")
+  // the recount's lines, each as the keeper writes it
+  for (const [line, code] of [
+    ["`Boot reconcile: order <id>... the chain counts N fill(s), the database M after its fill #n -- the later fill(s) are recorded from the chain too (the row stays held)`", "after its fill #${res.executionNumber} -- the later fill(s) are recorded from the chain too (the row stays held)`)"],
+    ["`Order <id>... the search for the fill(s) after its last recorded one is not finished -- it goes on next cycle`", "the search for the fill(s) after its last recorded one is ${r.outcome === \"error\" ? \"not answered\" : \"not finished\"} -- it goes on next cycle`)"],
+    ["`Boot reconcile: order <id>... the chain counts no fill after its last recorded one -- released to the normal flow`", "the chain counts no fill after its last recorded one -- released to the normal flow`)"],
+    ["`Boot reconcile: order <id>... the search for the fill(s) after its last recorded one gave up (<why>) -- nothing more is recorded: released to the normal flow`", "the search for the fill(s) after its last recorded one gave up (${why}) -- nothing more is recorded: released to the normal flow`)"],
+    ["`Reconciled order <id>... the chain's fill #N is recorded (the row counts it already: not patched)`", "\"the row counts it already: not patched\""],
+  ]) {
+    assert.ok(s.includes(line), `§ 11 has ${line}`)
+    assert.ok(EXECUTOR.includes(code), `the keeper writes ${line}`)
+  }
+  // R3-5: the alert only when the count was read
+  assert.ok(s.includes("when the executor's count was read; a search whose count was never read (its read refused until the bound) sends none"))
+  assert.ok(EXECUTOR.includes("  if (s.chainCount === null) return\n  await legChainAlert("))
+  // R3-2: :711, the ladder, and the constant it names
+  assert.ok(s.includes("is tried again 10, 20 and 40 minutes later, then every hour, while its sends keep timing out; a refusal or a 429 keeps the 10 minutes"))
+  assert.ok(EXECUTOR.includes("const LEG_ALERT_TIMEOUT_LADDER_MS = Object.freeze([10 * 60_000, 20 * 60_000, 40 * 60_000, 60 * 60_000])"))
+  // SPEC §4 says the same
+  assert.ok(SPEC.includes("Every fill a boot path records is numbered from the chain: the executor's count at the fill's own block, never a count read at a boot or when the write lands"))
+  assert.ok(!SPEC.includes("the fill the first boot reconcile found is recorded under its own number (as before goal 168)"), "the old text is gone")
+  assert.ok(SPEC.includes("a send that timed out (no answer in 10 s) is tried again 10, 20 and 40 minutes later, then hourly (goal 168d)"))
+  assert.ok(SPEC.includes("The keeper's state files are written to a temporary file and renamed over, never cut in place (goal 168d)."))
+})

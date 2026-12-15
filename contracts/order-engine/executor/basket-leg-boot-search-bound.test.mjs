@@ -15,6 +15,10 @@
 //   B8  another row left executing released before the leg's row is handed out: the leg's stored start is kept;
 //   B3  the stored file: written when the search begins, kept across a restart, gone when the search ends; an entry of an
 //       older lock (another episode of the row) is never used; a file that cannot be parsed: every search starts now.
+//   G1  [goal 168d R3-5, audit A123c] a leg left executing with no fill in its boot window, its executor count refused for
+//       2 hours: given up, nothing recorded, released, and NO alert (the count that would name the missing fills was
+//       never read; nothing pinned it on f12409b8: the Auditor's P12 survived); G2, the control: the count answering,
+//       every range refused: ONE alert naming the counts.
 // The previous process is simulated by the row itself (basket-leg-boot-search.test.mjs): `executing`, locked 50 s before
 // the newest fill made elsewhere. The chain's blocks follow the clock (2 s, as on Base).
 //
@@ -361,5 +365,57 @@ describe("[168c R2-2] the boot search gives up by the wall clock, from its store
     assert.ok(cycleOf(lines, /the boot searches' start times could not be read \(SyntaxError\) -- every boot search starts now/) >= 0)
     assert.ok(cycleOf(lines, /every missing fill is recorded from the chain/) >= 0)
     assert.equal(typeof storedOf(s.world)[s.leg.id].startedAt, "number", "written again, whole")
+  })
+})
+
+/**
+ * [goal 168d R3-5, audit A123c] A leg left `executing` with NO fill in its boot window (an earlier fill made elsewhere):
+ * the boot search begins with the executor's count not read yet (legBootCountStep reads it each cycle).
+ */
+async function leftWithNoWindowFill() {
+  const { loaded, nowSec } = await loadedAt()
+  const t0 = nowSec - 100
+  const made = [makeBasket(1, { firstBuy: "now", t0, cadence: T, cycles: 12 })]
+  let world = await basketWorld({ loaded, baskets: made })
+  contractGate(world)
+  blocksFollowTime(world)
+  const leg = made[0].legs[0]
+  await cycleAt(world, t0, 0, 100)
+  world.clock.now = (t0 + T + 200) * 1000
+  const second = await fillElsewhere(world, leg)
+  world.clock.now = (t0 + 2 * T + 250) * 1000
+  Object.assign(world.db.row(leg.id), { status: "executing", updated_at: new Date(world.clock.now).toISOString() })
+  assert.equal(chainCountOf(world, leg), 2)
+  assert.equal(world.db.row(leg.id).dca_executed, 1)
+  world = await restart(world)
+  return { world, t0, leg, second }
+}
+
+describe("[168d R3-5] a give-up whose executor count was never read sends no alert", () => {
+  test("G1: the count read refused for 2 hours: given up, nothing recorded, released, NO basket-leg-fill-unrecorded alert", async () => {
+    const s = await leftWithNoWindowFill()
+    let refused = 0
+    s.world.chain.fail = (info) => (info.method === "readContract" && info.kind === "dcaExecutions" ? (refused++, new Error("fixture: dcaExecutions refused")) : null)
+    const lines = await cyclesFrom(s, s.t0 + 15 * T + 100, {
+      max: 3 * 60,
+      until: () => s.world.db.row(s.leg.id).status !== "executing",
+    })
+    const all = lines.flat()
+    assert.ok(refused > 0 && all.some((l) => /the executor's count could not be read/.test(l)), "control: the count read was refused")
+    assert.ok(all.some((l) => /gave up \(not finished 2 hours after it began\) -- nothing is recorded \(the boot window held no fill of it\): released to the normal flow/.test(l)), "given up, nothing recorded")
+    assert.notEqual(s.world.db.row(s.leg.id).status, "executing", "released")
+    assert.equal(opsAlertsOf(s.world, "basket-leg-fill-unrecorded").length, 0, "no alert: the count that would name the missing fills was never read")
+  })
+
+  test("G2 (control): the same with the count read answering and every range refused: given up, ONE alert naming the counts", async () => {
+    const s = await leftWithNoWindowFill()
+    failLegSearch(s)
+    await cyclesFrom(s, s.t0 + 15 * T + 100, {
+      max: 3 * 60,
+      until: () => s.world.db.row(s.leg.id).status !== "executing",
+    })
+    const alerts = opsAlertsOf(s.world, "basket-leg-fill-unrecorded")
+    assert.equal(alerts.length, 1, "one alert")
+    assert.ok(alerts[0].includes("the executor counts 2 fill(s), the database 1"), "it names the counts")
   })
 })
