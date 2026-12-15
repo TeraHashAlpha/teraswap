@@ -26,7 +26,8 @@ import {
 import type { SplitRoute } from '@/lib/split-routing-types'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
-import { buildSimulationTx, simulateSwapTx } from '@/lib/swap-simulation'
+import { buildSimulationTx } from '@/lib/swap-simulation'
+import { simulateBeforeWallet, SIMULATION_STOPPED_MESSAGE } from '@/lib/swap-simulation-gate'
 import { getChainConfig } from '@/lib/chains'
 import { safeBigInt } from '@/lib/utils'
 // [fix/unpriced-ack-paths L-3] ONE error class for the 409 consent shape — the single path's.
@@ -391,7 +392,19 @@ export function useSplitSwap(
           source,
           chainId, // [P221/43-I-01] thread active chain into the simulation
         })
-        const sim = await simulateSwapTx(simTx)
+        // [goal 174] A direct leg (no FeeCollector in its path) gets one retry on an inconclusive simulation; still
+        // inconclusive → the leg is SKIPPED with that reason, never signed. A fee-routed leg is simulated once, as before.
+        const sim = await simulateBeforeWallet(simTx, routeViaFeeCollector)
+        if (sim.stopped) {
+          updateLeg(i, { status: 'error', error: SIMULATION_STOPPED_MESSAGE })
+          planned.push({
+            source, percent: leg.percent, legAmount, routeViaFeeCollector, isNativeIn,
+            routerAddress: swapData.tx.to, routerCalldata: calldataHex,
+            legMinOutput: 0n, expectedOut: swapData.toAmount, outputAmount: leg.outputAmount,
+            simulated: false, status: 'skipped', error: SIMULATION_STOPPED_MESSAGE,
+          })
+          continue // Skip this leg from the signable plan
+        }
         if (!sim.success) {
           updateLeg(i, { status: 'error', error: sim.error || 'Simulation failed: leg would revert' })
           planned.push({
