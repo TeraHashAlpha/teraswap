@@ -98,12 +98,17 @@ interface _RawBalance {
 // unset on the server — we surface isAvailable=false so usePortfolio()
 // can switch to the multicall fallback for this render.
 
+/**
+ * [goal 171b / A124 S-1] The ONE wallet on ONE chain the page shows: everything it holds (rows, values, "Last updated", the error, the wait, the
+ * memory of having had an answer) belongs to this key and to no other. null = no wallet connected.
+ */
+const pairOf = (address: string | undefined, chainId: number): string | null => (address ? `${address.toLowerCase()}:${chainId}` : null)
+
 function useDiscoveredTokens(address: string | undefined, chainId: number): {
+  /** Always this wallet's holdings on this chain: the render that follows a wallet or chain switch is already reset (see `pair` below). */
   tokens: DiscoveredToken[]
-  /** The chain `tokens` were read for. A render after a chain switch still holds the PREVIOUS chain's list until the effect below clears it. */
-  tokensChain: number
-  /** The chain whose holdings the page has an answer for (a read, or a kept one): null until then. Prices wait for it. */
-  answeredChain: number | null
+  /** The page has an answer for this wallet on this chain (a read, or a kept one under 60 s old). Prices wait for it. */
+  answered: boolean
   isLoading: boolean
   isError: boolean
   isAvailable: boolean
@@ -112,9 +117,9 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
   rateLimitedUntil: number | null
   bump: () => void
 } {
-  const [tokens, setTokens] = useState<DiscoveredToken[]>([])
-  const [tokensChain, setTokensChain] = useState(chainId)
-  const [answeredChain, setAnsweredChain] = useState<number | null>(null)
+  const pairKey = pairOf(address, chainId)
+  const [tokens, setTokens] = useState<DiscoveredToken[]>(NO_DISCOVERED)
+  const [answered, setAnswered] = useState(false)
   const [truncated, setTruncated] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [isError, setIsError] = useState(false)
@@ -128,15 +133,33 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
 
   const bump = () => setRefreshCounter((n) => n + 1)
 
+  // [goal 171b / A124 S-1] A wallet switch, a chain switch, or both: nothing of the previous wallet and chain stays, and no frame of the page
+  // ever shows it. Reset DURING the render that sees the new pair (React re-renders at once, before anything is painted), not in an effect after
+  // it: the effect used to run on a chain change alone, so a wallet switch on the same chain kept the old rows, the old error and the old
+  // failure count for as long as the new wallet's reads kept failing. The new pair's own kept answer (under 60 s old) is shown at once; with
+  // none, the page is an empty loading state until its read lands. (The two refs are reset in the effect below, before any read resolves.)
+  const [statePair, setStatePair] = useState(pairKey)
+  if (statePair !== pairKey) {
+    const answer = address && isPortfolioSupportedChain(chainId) ? peekDiscovery(address, chainId) : null
+    setStatePair(pairKey)
+    setTokens(answer?.kind === 'ok' ? answer.tokens : NO_DISCOVERED)
+    setAnswered(answer?.kind === 'ok')
+    setTruncated(answer?.kind === 'ok' ? answer.truncated : false)
+    setIsError(false)
+    setIsAvailable(true)
+    setRateLimitedUntil(null)
+    setIsLoading(Boolean(address) && isPortfolioSupportedChain(chainId)) // the read below is about to start: not "empty", not "no tokens"
+  }
+
   useEffect(() => {
     if (!address) {
-      setTokens([])
+      setTokens(NO_DISCOVERED)
       setTruncated(false)
       setIsAvailable(true)
       setIsLoading(false)
       setIsError(false)
       setRateLimitedUntil(null)
-      setAnsweredChain(null)
+      setAnswered(false)
       hasAnswerRef.current = false
       return
     }
@@ -145,7 +168,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
     // doomed request. usePortfolio's own `isChainSupported` flag is what tells the caller to render
     // an availability state instead; this effect just goes quiet rather than surfacing it as isError.
     if (!isPortfolioSupportedChain(chainId)) {
-      setTokens([])
+      setTokens(NO_DISCOVERED)
       setTruncated(false)
       setIsAvailable(true)
       setIsLoading(false)
@@ -168,7 +191,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
           // multicall path in usePortfolio.
           failCountRef.current = 0
           setIsAvailable(false)
-          setTokens([])
+          setTokens(NO_DISCOVERED)
           setTruncated(false)
           setIsError(false)
           setRateLimitedUntil(null)
@@ -198,8 +221,7 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
         failCountRef.current = 0
         hasAnswerRef.current = true
         setTokens(read.tokens)
-        setTokensChain(chainId)
-        setAnsweredChain(chainId)
+        setAnswered(true)
         setTruncated(read.truncated)
         setIsAvailable(true)
         setIsError(false)
@@ -221,26 +243,18 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
     }
   }, [address, chainId, refreshCounter])
 
-  // [E-3] A chain switch must not display the PREVIOUS chain's tokens while the
-  // new chain's discovery is in flight — clear synchronously on change.
-  // [goal 171] ... but the NEW chain's own kept answer (under 60 s old) is shown at once, not an empty list until its read resolves.
-  const prevChainRef = useRef(chainId)
+  // [goal 171b] The two refs follow the pair too: a wallet that has no answer yet is a first load (its first failure shows the error, the next
+  // one falls back to the multicall), whatever the previous wallet's reads came to. `answered` is the render's own, already reset above.
+  const prevPairRef = useRef(pairKey)
   useEffect(() => {
-    if (prevChainRef.current !== chainId) {
-      const answer = address ? peekDiscovery(address, chainId) : null
-      setTokens(answer?.kind === 'ok' ? answer.tokens : [])
-      setTokensChain(chainId)
-      setAnsweredChain(answer?.kind === 'ok' ? chainId : null)
-      setTruncated(answer?.kind === 'ok' ? answer.truncated : false)
-      setIsError(false)
+    if (prevPairRef.current !== pairKey) {
       failCountRef.current = 0
-      hasAnswerRef.current = answer?.kind === 'ok'
-      setIsAvailable(true)
+      hasAnswerRef.current = answered
     }
-    prevChainRef.current = chainId
-  }, [chainId, address])
+    prevPairRef.current = pairKey
+  }, [pairKey, answered])
 
-  return { tokens, tokensChain, answeredChain, isLoading, isError, isAvailable, truncated, refreshCounter, rateLimitedUntil, bump }
+  return { tokens, answered, isLoading, isError, isAvailable, truncated, refreshCounter, rateLimitedUntil, bump }
 }
 
 // ── Main hook ────────────────────────────────────────────
@@ -276,11 +290,12 @@ export function usePortfolio(): PortfolioData {
     return m
   }, [activeChainId, chainTokens])
 
+  const pairKey = pairOf(address, activeChainId)
   const discovery = useDiscoveredTokens(address, activeChainId)
   const useAlchemyPath = discovery.isAvailable
-  // [goal 171] The render that follows a chain switch still holds the previous chain's list: it is not this chain's holding, and asking
-  // prices for it on this chain was a wasted request on every switch.
-  const discoveredHere = discovery.tokensChain === activeChainId ? discovery.tokens : NO_DISCOVERED
+  // [goal 171b] `discovery.tokens` is already this wallet's on this chain (the hook resets in the render that sees a new pair). [goal 171]
+  // Before that, the render after a switch held the previous list, and asking prices for it on the new chain was a wasted request.
+  const discoveredHere = discovery.tokens
 
   // The wagmi multicall hooks must NOT fire when Alchemy is doing its
   // job — they'd burn a 79-call multicall every 30s that we'd throw away.
@@ -374,15 +389,27 @@ export function usePortfolio(): PortfolioData {
 
   // ── Step 2: fetch USD prices ───────────────────────────
   // [goal 171] Prices are kept WITH the chain they belong to: the same address is a different token (and price) on another chain.
-  const [prices, setPrices] = useState<{ chainId: number; map: Record<string, number> }>({ chainId: activeChainId, map: {} })
+  // [goal 171b / A124 S-1] ... and with the wallet: the prices, the failure, the wait and "Last updated" of the page belong to ONE wallet on ONE chain.
+  const [prices, setPrices] = useState<{ pair: string | null; map: Record<string, number> }>({ pair: pairKey, map: {} })
   const [pricesWaitUntil, setPricesWaitUntil] = useState<number | null>(null)
   const [pricesLoading, setPricesLoading] = useState(false)
   const [pricesError, setPricesError] = useState(false)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+  // Reset in the render that sees a new pair (as the discovery state above), so no frame shows the previous wallet's values or time. The price read
+  // below sets them again from the pair's own read: a kept one (under 60 s) brings its own time, a fresh one the time it landed.
+  const [pricesPair, setPricesPair] = useState(pairKey)
+  if (pricesPair !== pairKey) {
+    setPricesPair(pairKey)
+    setPrices({ pair: pairKey, map: {} })
+    setPricesWaitUntil(null)
+    setPricesLoading(false)
+    setPricesError(false)
+    setLastUpdated(null)
+  }
 
   // [goal 171] ONE price read per chain load. The native balance and the discovered tokens land at different moments, and each used to
   // send its own request: the page now waits for the chain's holdings, and always prices the chain's native token in the same read.
-  const discoveryReady = !useAlchemyPath || discovery.answeredChain === activeChainId || discovery.isError
+  const discoveryReady = !useAlchemyPath || discovery.answered || discovery.isError
   const heldAddressesKey = useMemo(() => {
     if (heldEntries.length === 0) return ''
     const set = new Set(heldEntries.map((e) => e.token.address.toLowerCase()))
@@ -403,7 +430,7 @@ export function usePortfolio(): PortfolioData {
 
   useEffect(() => {
     if (heldEntries.length === 0) {
-      setPrices({ chainId: activeChainId, map: {} })
+      setPrices({ pair: pairKey, map: {} })
       setPricesError(false)
       setPricesLoading(false)
       return
@@ -423,7 +450,7 @@ export function usePortfolio(): PortfolioData {
         const read = kept ?? (await readPrices(activeChainId, addresses, { fresh }))
         if (cancelled || fetchIdRef.current !== myFetchId) return
         if (read.ok) {
-          setPrices({ chainId: activeChainId, map: read.prices })
+          setPrices({ pair: pairKey, map: read.prices })
           setPricesError(false)
           setPricesWaitUntil(null)
           setLastUpdated(new Date(read.at))
@@ -445,12 +472,12 @@ export function usePortfolio(): PortfolioData {
       cancelled = true
       stopPolling()
     }
-  }, [heldAddressesKey, heldEntries.length, refreshCounter, activeChainId, discoveryReady])
+  }, [heldAddressesKey, heldEntries.length, refreshCounter, activeChainId, pairKey, discoveryReady])
 
   // ── Step 3: enrich + sort ──────────────────────────────
   const tokens = useMemo<PortfolioToken[]>(() => {
     const enriched: PortfolioToken[] = heldEntries.map((entry) => {
-      const priceUsd = (prices.chainId === activeChainId ? prices.map : NO_PRICES)[entry.token.address.toLowerCase()] ?? null
+      const priceUsd = (prices.pair === pairKey ? prices.map : NO_PRICES)[entry.token.address.toLowerCase()] ?? null
       const amount = parseFloat(formatUnits(entry.balance, entry.token.decimals))
       const valueUsd = priceUsd !== null ? amount * priceUsd : null
       return {
@@ -470,7 +497,7 @@ export function usePortfolio(): PortfolioData {
     })
 
     return enriched
-  }, [heldEntries, prices, activeChainId])
+  }, [heldEntries, prices, pairKey])
 
   const totalValueUsd = useMemo(() => {
     const known = tokens.filter((t) => t.valueUsd !== null)
