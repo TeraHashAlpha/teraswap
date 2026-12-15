@@ -30,6 +30,8 @@ for (const ui of ['v1', 'v2'] as const) {
     v.refuseFor(24)
     try {
       const page = await v.openTab()
+      // wait for the CONDITION (the page says something about the failure), not for a time
+      await expect(page.getByText(/Too many requests|Failed to load portfolio/).first()).toBeVisible({ timeout: 30_000 })
       const first = await v.look(page, 'refused')
       expect(first.message).toMatch(/^Too many requests\. Try again in (\d+) seconds?\.$/)
       const n = Number(/in (\d+) second/.exec(first.message)?.[1])
@@ -58,6 +60,7 @@ for (const ui of ['v1', 'v2'] as const) {
     const v = await Visitor.open(browser, { ui, held: 6, failPrices: true })
     try {
       const page = await v.openTab()
+      await expect(page.getByText(/Too many requests|Failed to load portfolio/).first()).toBeVisible({ timeout: 30_000 })
       const snap = await v.look(page, 'prices fail')
       expect(snap.message).toBe('Failed to load portfolio.')
       await expect(page.getByRole('button', { name: /^try again$/i }).first()).toBeEnabled()
