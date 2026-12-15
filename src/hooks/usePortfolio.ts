@@ -9,7 +9,8 @@ import { useActiveChainId } from '@/hooks/useChainId'
 import { DEFAULT_CHAIN_ID } from '@/lib/chains'
 import { getChainTokenList } from '@/lib/chains/tokens'
 import { isPortfolioSupportedChain } from '@/lib/portfolio-chains'
-import { PORTFOLIO_PRICES_MAX_TOKENS } from '@/lib/portfolio-prices-client'
+import { peekPrices, readPrices } from '@/lib/portfolio-prices-client'
+import { peekDiscovery, readDiscovery, type DiscoveredToken } from '@/lib/portfolio-reads'
 import { setVisibleInterval } from '@/lib/visible-interval'
 import { useTokenBalances } from './useTokenBalances'
 
@@ -37,11 +38,15 @@ export interface PortfolioData {
   /** [fix/portfolio-tokens-view] The discovery route said the list may be missing holdings (page cap, error on a later page or
    *  the MAX_TOKENS trim). Catalog tokens are still complete; the long tail may not be. Absent/false: the list is complete. */
   truncated?: boolean
+  /** [goal 171] A read was refused with a 429 and the route said to wait: when (ms since the epoch, this browser's clock) asking is
+   *  allowed again. Null/absent: no refusal to wait out. While it is in the future `refresh` sends nothing. */
+  rateLimitedUntil?: number | null
 }
 
+const NO_PRICES: Record<string, number> = {}
+const NO_DISCOVERED: DiscoveredToken[] = []
 const PRICES_REFRESH_MS = 60_000
 const DISCOVERY_REFRESH_MS = 60_000
-const PRICES_BATCH_SIZE = PORTFOLIO_PRICES_MAX_TOKENS // The cap of /api/portfolio/prices, one constant for every caller
 
 /**
  * [P193] After this many consecutive non-503 discovery failures
@@ -51,18 +56,6 @@ const PRICES_BATCH_SIZE = PORTFOLIO_PRICES_MAX_TOKENS // The cap of /api/portfol
  * and re-enables the Alchemy path on the next tick.
  */
 export const MAX_DISCOVERY_FAILURES = 2
-
-// Shape returned by /api/portfolio/tokens — kept local to avoid pulling
-// in the route module just for a type.
-interface DiscoveredToken {
-  address: string
-  symbol: string
-  name: string
-  decimals: number
-  logoURI: string | null
-  balance: string
-  isDefault: boolean
-}
 
 // ── Internal helpers ─────────────────────────────────────
 
@@ -107,21 +100,28 @@ interface _RawBalance {
 
 function useDiscoveredTokens(address: string | undefined, chainId: number): {
   tokens: DiscoveredToken[]
+  /** The chain `tokens` were read for. A render after a chain switch still holds the PREVIOUS chain's list until the effect below clears it. */
+  tokensChain: number
   isLoading: boolean
   isError: boolean
   isAvailable: boolean
   truncated: boolean
   refreshCounter: number
+  rateLimitedUntil: number | null
   bump: () => void
 } {
   const [tokens, setTokens] = useState<DiscoveredToken[]>([])
+  const [tokensChain, setTokensChain] = useState(chainId)
   const [truncated, setTruncated] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [isError, setIsError] = useState(false)
   const [isAvailable, setIsAvailable] = useState(true)
   const [refreshCounter, setRefreshCounter] = useState(0)
+  const [rateLimitedUntil, setRateLimitedUntil] = useState<number | null>(null)
   const fetchIdRef = useRef(0)
   const failCountRef = useRef(0)
+  /** [goal 171] This wallet and chain has a good answer on screen: a failed read leaves it there and never swaps the page to the multicall. */
+  const hasAnswerRef = useRef(false)
 
   const bump = () => setRefreshCounter((n) => n + 1)
 
@@ -132,6 +132,8 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
       setIsAvailable(true)
       setIsLoading(false)
       setIsError(false)
+      setRateLimitedUntil(null)
+      hasAnswerRef.current = false
       return
     }
     // [FIX-CHAIN-SCOPED-FEATURE-MESSAGES] /api/portfolio/tokens 400s on any chain outside
@@ -150,12 +152,14 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
     let cancelled = false
     const myFetchId = ++fetchIdRef.current
 
-    const fetchDiscovery = async () => {
+    // [goal 171] Through the shared read (portfolio-reads.ts): a mount, a chain switch back and a button are answered from the kept read
+    // when it is under 60 s old; the page's own timer asks fresh. A 429 is not a broken discovery: it never counts toward the multicall.
+    const fetchDiscovery = async (fresh: boolean) => {
       setIsLoading(true)
       try {
-        const res = await fetch(`/api/portfolio/tokens?address=${encodeURIComponent(address)}&chainId=${chainId}`)
+        const read = await readDiscovery(address, chainId, { fresh })
         if (cancelled || fetchIdRef.current !== myFetchId) return
-        if (res.status === 503) {
+        if (read.kind === 'unavailable') {
           // Discovery not configured server-side — falls through to the
           // multicall path in usePortfolio.
           failCountRef.current = 0
@@ -163,11 +167,18 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
           setTokens([])
           setTruncated(false)
           setIsError(false)
+          setRateLimitedUntil(null)
           return
         }
-        if (!res.ok) {
+        if (read.kind === 'failed') {
+          if (read.waitSeconds !== null) {
+            setRateLimitedUntil(Date.now() + read.waitSeconds * 1000)
+            setIsError(true)
+            setIsAvailable(true)
+            return
+          }
           failCountRef.current += 1
-          if (failCountRef.current >= MAX_DISCOVERY_FAILURES) {
+          if (failCountRef.current >= MAX_DISCOVERY_FAILURES && !hasAnswerRef.current) {
             console.warn(
               '[useDiscoveredTokens] Discovery failed %d times consecutively, falling back to multicall',
               failCountRef.current,
@@ -180,27 +191,14 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
           }
           return
         }
-        const data = (await res.json()) as { tokens?: DiscoveredToken[]; truncated?: boolean }
         failCountRef.current = 0
-        setTokens(data.tokens ?? [])
-        setTruncated(data.truncated === true)
+        hasAnswerRef.current = true
+        setTokens(read.tokens)
+        setTokensChain(chainId)
+        setTruncated(read.truncated)
         setIsAvailable(true)
         setIsError(false)
-      } catch {
-        if (!cancelled && fetchIdRef.current === myFetchId) {
-          failCountRef.current += 1
-          if (failCountRef.current >= MAX_DISCOVERY_FAILURES) {
-            console.warn(
-              '[useDiscoveredTokens] Discovery failed %d times consecutively, falling back to multicall',
-              failCountRef.current,
-            )
-            setIsAvailable(false)
-            setIsError(false)
-          } else {
-            setIsError(true)
-            setIsAvailable(true)
-          }
-        }
+        setRateLimitedUntil(null)
       } finally {
         if (!cancelled && fetchIdRef.current === myFetchId) {
           setIsLoading(false)
@@ -208,9 +206,9 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
       }
     }
 
-    fetchDiscovery()
+    void fetchDiscovery(false)
     // [fix/v1-maintenance C3] paused while the tab is hidden; one refresh when it is visible again.
-    const stopPolling = setVisibleInterval(fetchDiscovery, DISCOVERY_REFRESH_MS)
+    const stopPolling = setVisibleInterval(() => void fetchDiscovery(true), DISCOVERY_REFRESH_MS)
 
     return () => {
       cancelled = true
@@ -220,46 +218,23 @@ function useDiscoveredTokens(address: string | undefined, chainId: number): {
 
   // [E-3] A chain switch must not display the PREVIOUS chain's tokens while the
   // new chain's discovery is in flight — clear synchronously on change.
+  // [goal 171] ... but the NEW chain's own kept answer (under 60 s old) is shown at once, not an empty list until its read resolves.
   const prevChainRef = useRef(chainId)
   useEffect(() => {
     if (prevChainRef.current !== chainId) {
-      setTokens([])
-      setTruncated(false)
+      const answer = address ? peekDiscovery(address, chainId) : null
+      setTokens(answer?.kind === 'ok' ? answer.tokens : [])
+      setTokensChain(chainId)
+      setTruncated(answer?.kind === 'ok' ? answer.truncated : false)
       setIsError(false)
       failCountRef.current = 0
+      hasAnswerRef.current = answer?.kind === 'ok'
       setIsAvailable(true)
     }
     prevChainRef.current = chainId
-  }, [chainId])
+  }, [chainId, address])
 
-  return { tokens, isLoading, isError, isAvailable, truncated, refreshCounter, bump }
-}
-
-// Build a price-fetch URL from an arbitrary slice of token addresses.
-// Used both by the Alchemy path (potentially >100 addresses) and by the
-// fallback path. The /api/portfolio/prices route caps at 100 addresses
-// per call, so we chunk; results merge into one record.
-async function fetchPricesBatched(
-  addresses: string[],
-  chainId: number,
-): Promise<Record<string, number>> {
-  if (addresses.length === 0) return {}
-  const out: Record<string, number> = {}
-  for (let i = 0; i < addresses.length; i += PRICES_BATCH_SIZE) {
-    const batch = addresses.slice(i, i + PRICES_BATCH_SIZE)
-    const res = await fetch(
-      `/api/portfolio/prices?tokens=${encodeURIComponent(batch.join(','))}&chainId=${chainId}`,
-    )
-    if (!res.ok) {
-      // Surface the first batch failure as an exception so the caller
-      // marks isError=true. Partial results from earlier batches are
-      // discarded — we'd rather render nothing than half-priced data.
-      throw new Error(`prices batch failed: ${res.status}`)
-    }
-    const data = (await res.json()) as { prices?: Record<string, number> }
-    Object.assign(out, data.prices ?? {})
-  }
-  return out
+  return { tokens, tokensChain, isLoading, isError, isAvailable, truncated, refreshCounter, rateLimitedUntil, bump }
 }
 
 // ── Main hook ────────────────────────────────────────────
@@ -297,6 +272,9 @@ export function usePortfolio(): PortfolioData {
 
   const discovery = useDiscoveredTokens(address, activeChainId)
   const useAlchemyPath = discovery.isAvailable
+  // [goal 171] The render that follows a chain switch still holds the previous chain's list: it is not this chain's holding, and asking
+  // prices for it on this chain was a wasted request on every switch.
+  const discoveredHere = discovery.tokensChain === activeChainId ? discovery.tokens : NO_DISCOVERED
 
   // The wagmi multicall hooks must NOT fire when Alchemy is doing its
   // job — they'd burn a 79-call multicall every 30s that we'd throw away.
@@ -351,7 +329,7 @@ export function usePortfolio(): PortfolioData {
           })
         }
       }
-      for (const d of discovery.tokens) {
+      for (const d of discoveredHere) {
         let raw: bigint
         try {
           raw = BigInt(d.balance)
@@ -386,10 +364,12 @@ export function usePortfolio(): PortfolioData {
       }
     }
     return out
-  }, [useAlchemyPath, discovery.tokens, multicallBalances, nativeEthBalance, chainTokens, curatedByAddress, activeChainId])
+  }, [useAlchemyPath, discoveredHere, multicallBalances, nativeEthBalance, chainTokens, curatedByAddress, activeChainId])
 
   // ── Step 2: fetch USD prices ───────────────────────────
-  const [prices, setPrices] = useState<Record<string, number>>({})
+  // [goal 171] Prices are kept WITH the chain they belong to: the same address is a different token (and price) on another chain.
+  const [prices, setPrices] = useState<{ chainId: number; map: Record<string, number> }>({ chainId: activeChainId, map: {} })
+  const [pricesWaitUntil, setPricesWaitUntil] = useState<number | null>(null)
   const [pricesLoading, setPricesLoading] = useState(false)
   const [pricesError, setPricesError] = useState(false)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
@@ -400,7 +380,10 @@ export function usePortfolio(): PortfolioData {
   )
 
   const [refreshCounter, setRefreshCounter] = useState(0)
+  // [goal 171] While the route's 429 says to wait, the buttons send nothing: the answer would be the same refusal.
+  const waitUntil = Math.max(discovery.rateLimitedUntil ?? 0, pricesWaitUntil ?? 0)
   const refresh = () => {
+    if (Date.now() < waitUntil) return
     setRefreshCounter((n) => n + 1)
     discovery.bump()
   }
@@ -408,7 +391,7 @@ export function usePortfolio(): PortfolioData {
 
   useEffect(() => {
     if (heldEntries.length === 0) {
-      setPrices({})
+      setPrices({ chainId: activeChainId, map: {} })
       setPricesError(false)
       setPricesLoading(false)
       return
@@ -417,25 +400,32 @@ export function usePortfolio(): PortfolioData {
     let cancelled = false
     const myFetchId = ++fetchIdRef.current
 
-    const fetchPrices = async () => {
-      setPricesLoading(true)
+    // [goal 171] Through the shared prices read (portfolio-prices-client.ts): what is kept under 60 s is not asked again; the timer asks fresh.
+    const fetchPrices = async (fresh: boolean) => {
+      const addresses = heldAddressesKey ? heldAddressesKey.split(',') : []
+      const kept = fresh ? null : peekPrices(activeChainId, addresses)
+      if (!kept) setPricesLoading(true)
       try {
-        const addresses = heldAddressesKey ? heldAddressesKey.split(',') : []
-        const merged = await fetchPricesBatched(addresses, activeChainId)
+        const read = kept ?? (await readPrices(activeChainId, addresses, { fresh }))
         if (cancelled || fetchIdRef.current !== myFetchId) return
-        setPrices(merged)
-        setPricesError(false)
-        setLastUpdated(new Date())
-      } catch {
-        if (!cancelled && fetchIdRef.current === myFetchId) setPricesError(true)
+        if (read.ok) {
+          setPrices({ chainId: activeChainId, map: read.prices })
+          setPricesError(false)
+          setPricesWaitUntil(null)
+          setLastUpdated(new Date(read.at))
+        } else {
+          // A failed or refused read never wipes the values on screen: `prices` stays as it was.
+          setPricesError(true)
+          setPricesWaitUntil(read.waitSeconds !== null ? Date.now() + read.waitSeconds * 1000 : null)
+        }
       } finally {
         if (!cancelled && fetchIdRef.current === myFetchId) setPricesLoading(false)
       }
     }
 
-    fetchPrices()
+    void fetchPrices(false)
     // [fix/v1-maintenance C3] paused while the tab is hidden; one refresh when it is visible again.
-    const stopPolling = setVisibleInterval(fetchPrices, PRICES_REFRESH_MS)
+    const stopPolling = setVisibleInterval(() => void fetchPrices(true), PRICES_REFRESH_MS)
 
     return () => {
       cancelled = true
@@ -446,7 +436,7 @@ export function usePortfolio(): PortfolioData {
   // ── Step 3: enrich + sort ──────────────────────────────
   const tokens = useMemo<PortfolioToken[]>(() => {
     const enriched: PortfolioToken[] = heldEntries.map((entry) => {
-      const priceUsd = prices[entry.token.address.toLowerCase()] ?? null
+      const priceUsd = (prices.chainId === activeChainId ? prices.map : NO_PRICES)[entry.token.address.toLowerCase()] ?? null
       const amount = parseFloat(formatUnits(entry.balance, entry.token.decimals))
       const valueUsd = priceUsd !== null ? amount * priceUsd : null
       return {
@@ -466,7 +456,7 @@ export function usePortfolio(): PortfolioData {
     })
 
     return enriched
-  }, [heldEntries, prices])
+  }, [heldEntries, prices, activeChainId])
 
   const totalValueUsd = useMemo(() => {
     const known = tokens.filter((t) => t.valueUsd !== null)
@@ -488,5 +478,6 @@ export function usePortfolio(): PortfolioData {
     isChainSupported: isPortfolioSupportedChain(activeChainId),
     // The multicall fallback walks the catalog only: its list is complete by construction.
     truncated: useAlchemyPath && discovery.truncated,
+    rateLimitedUntil: (useAlchemyPath ? discovery.isError : false) || pricesError ? (waitUntil > 0 ? waitUntil : null) : null,
   }
 }

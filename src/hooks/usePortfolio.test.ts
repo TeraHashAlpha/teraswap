@@ -111,6 +111,8 @@ vi.mock('@/lib/chains/tokens', async (importOriginal) => {
 // ─── Module under test ───────────────────────────────────
 
 import { usePortfolio } from './usePortfolio'
+import { _resetPortfolioReads } from '@/lib/portfolio-reads'
+import { _resetPortfolioPricesClient } from '@/lib/portfolio-prices-client'
 
 // ─── Helpers ─────────────────────────────────────────────
 
@@ -121,6 +123,9 @@ const _WBTC = '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599'.toLowerCase()
 const fetchMock = vi.fn()
 
 beforeEach(() => {
+  // [goal 171] The page's reads are kept for 60 s per wallet and chain (module state): every test starts with none.
+  _resetPortfolioReads()
+  _resetPortfolioPricesClient()
   accountMock = {
     address: '0x1111111111111111111111111111111111111111',
     isConnected: true,

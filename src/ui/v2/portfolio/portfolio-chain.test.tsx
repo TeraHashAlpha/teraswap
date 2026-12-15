@@ -25,11 +25,16 @@ vi.mock('@/hooks/useTokenImport', () => ({ useTokenImport: () => ({ importToken:
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: h.push }) }))
 
 import { PortfolioTab } from './PortfolioTab'
+import { _resetPortfolioReads } from '@/lib/portfolio-reads'
+import { _resetPortfolioPricesClient } from '@/lib/portfolio-prices-client'
 
 const rowSymbols = (root: HTMLElement) => Array.from(root.querySelectorAll('[data-testid="holding-row"] .font-semibold')).map((e) => e.textContent)
 const total = (root: HTMLElement) => root.querySelector('[data-testid="portfolio-total"]')?.textContent
 
 beforeEach(() => {
+  // [goal 171] The page's reads are kept for 60 s per wallet and chain (module state): every test starts with none.
+  _resetPortfolioReads()
+  _resetPortfolioPricesClient()
   h.chainId = 1
   h.push.mockReset()
   h.importToken.mockReset()
