@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import fixture from './__fixtures__/directory-2026-12-04.json'
+import registrations from '../../src/config/dca-feed-registrations.json'
 import { getSupportedChainIds } from '@/lib/chains/registry'
 import { listRecordedHeartbeatFeeds, getFeedStalenessSec } from '@/lib/chains/chainlink-feeds'
 import { CHAINLINK_MAX_STALENESS_SEC } from '@/lib/constants'
@@ -27,15 +28,20 @@ const PEPE = '0x02de28ab3c28a5b1e8236b1069a211b7494f0f35'
 const BASE_ETH_USD = '0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70'
 const MAINNET_USDC_USD = '0x8fffffd4afb6115b954bd326cbe7b4ba576818f6'
 const BASE_USDC_USD_SVR = '0x458138fc0d67027e9a6778ef40a6ffc318c69061'
+// [feat/dca-feed-batch-2026-12] The batch 2026-12 rows, read from the config (no address typed here).
+const BATCH_2026_12 = registrations.chains['8453'].rows.filter((r) => (r as { batch?: string }).batch === '2026-12')
+const feedOfRow = (symbol: string) => BATCH_2026_12.find((r) => r.symbol === symbol)!.feed.toLowerCase()
 
 describe('recorded heartbeats = published heartbeats [goal 145]', () => {
   it('every feed the app reads on the three chains: recorded = published, or not in the directory (PEPE only)', () => {
     const rows = compareHeartbeats(collectConfiguredFeeds(), directories())
     expect(new Set(rows.map((r) => r.chainId))).toEqual(new Set([1, 8453, 42161]))
-    expect(rows).toHaveLength(65)
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): 65 FEEDS WAS, NOW 66; 64 OK WAS, NOW 65 (Base VVV).
+    // CHANGED EXPECTATION (goal 160c): ROUND 2 (c4daa291) HAD 67 FEEDS AND 66 OK WITH cbXRP; cbXRP LEFT THE BATCH.
+    expect(rows).toHaveLength(66)
     expect(failures(rows)).toEqual([])
     expect(rows.filter((r) => r.status === 'not-in-directory').map((r) => r.feed.toLowerCase())).toEqual([PEPE])
-    expect(rows.filter((r) => r.status === 'ok')).toHaveLength(64)
+    expect(rows.filter((r) => r.status === 'ok')).toHaveLength(65)
     // One recorded heartbeat no price path reads: Base USDC/USD `usdc-usd-svr` (the feed the Base OrderExecutor registers on
     // chain). It is checked against the directory all the same.
     expect(rows.filter((r) => r.usedFor.includes(NOT_READ)).map((r) => [r.chainId, r.feed, r.directoryPath, r.status]))
@@ -44,6 +50,26 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
     const eth = rows.find((r) => r.feed.toLowerCase() === BASE_ETH_USD)!
     expect(eth).toMatchObject({ matchedBy: 'aggregator', directoryPath: 'eth-usd-shared-svr-2', published: 1200, recorded: 1200 })
     expect(rows.filter((r) => r.matchedBy === 'aggregator')).toHaveLength(1)
+    // CHANGED EXPECTATION (goal 160c): cbXRP'S ROW (MATCHED BY PROXY ON xrp-usd-shared-svr-2) IS GONE. VVV's PLAIN PROXY IS MATCHED BY
+    // PROXY, AND NO ROW IS MATCHED ANY WAY BUT BY PROXY OR BY AGGREGATOR.
+    expect(BATCH_2026_12.map((r) => r.symbol)).toEqual(['VVV'])
+    expect(rows.filter((r) => r.directoryPath === 'xrp-usd-shared-svr-2')).toEqual([])
+    expect(rows.find((r) => r.feed.toLowerCase() === feedOfRow('VVV'))).toMatchObject({ matchedBy: 'proxy', directoryPath: 'vvv-usd', published: 86400, status: 'ok' })
+    expect(new Set(rows.map((r) => r.matchedBy))).toEqual(new Set(['proxy', 'aggregator', null]))
+  })
+
+  // [goal 160b] An SVR proxy is never matched: a feed the directory names only as an entry's secondaryProxyAddress has no
+  // published heartbeat to cite (unpublished). Negative control on the recorded slice: the VVV entry lists the row's feed only as its
+  // SVR proxy (its primary proxy becomes the entry's own aggregator, an address no row reads); the row fails. The positive control is
+  // the test above. CHANGED SUBJECT (goal 160c): WAS cbXRP'S ROW AND THE XRP ENTRY, BOTH GONE; THE ASSERTION IS THE SAME.
+  it('a feed the directory lists only as an entry\'s SVR (secondary) proxy is a failing row (unpublished), never matched', () => {
+    const swapped = directories()
+    const vvv = swapped[8453].find((e) => e.path === 'vvv-usd')! as DirectoryEntry & { secondaryProxyAddress?: string }
+    expect(vvv.proxyAddress?.toLowerCase()).toBe(feedOfRow('VVV'))
+    expect(typeof vvv.contractAddress).toBe('string')
+    ;[vvv.proxyAddress, vvv.secondaryProxyAddress] = [vvv.contractAddress, vvv.proxyAddress as string]
+    expect(vvv.secondaryProxyAddress.toLowerCase()).toBe(feedOfRow('VVV'))
+    expect(failures(compareHeartbeats(collectConfiguredFeeds(), swapped)).map((r) => [r.feed.toLowerCase(), r.status, r.matchedBy])).toEqual([[feedOfRow('VVV'), 'unpublished', null]])
   })
 
   it('each row\'s limit is the one rule: 1.5 x the recorded heartbeat, else 60 minutes', () => {
@@ -53,7 +79,9 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
       expect(r.limitSec, `${r.chainId} ${r.description}`).toBe(r.recorded != null ? Math.floor(r.recorded * 1.5) : CHAINLINK_MAX_STALENESS_SEC)
       expect(r.limitSec).toBe(getFeedStalenessSec(r.feed))
     }
-    expect(listRecordedHeartbeatFeeds()).toHaveLength(64)
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): 64 RECORDED HEARTBEATS WAS, NOW 65 (the Base VVV row).
+    // CHANGED EXPECTATION (goal 160c): ROUND 2 (c4daa291) HAD 66 WITH cbXRP; cbXRP LEFT THE BATCH.
+    expect(listRecordedHeartbeatFeeds()).toHaveLength(65)
   })
 
   it('a heartbeat Chainlink changes is a failing row (mismatch)', () => {
@@ -114,7 +142,13 @@ describe('recorded heartbeats = published heartbeats [goal 145]', () => {
     expect(md).toContain('| USDC / USD | `0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6` |')
     expect(md).toContain('| 82800 s | `usdc-usd`')
     expect(md).toContain('| 124200 s | ok |')
-    expect(md).toMatch(/Feeds: 65\. Recorded = published: 64\. Not in the directory \(60 min rule\): 1\. Failing: 0\./)
+    // CHANGED EXPECTATION (goal 160c): WAS THE `xrp-usd-shared-svr-2` ROW (cbXRP); NOW VVV'S ROW, AND NO XRP ROW.
+    expect(md).toContain('`vvv-usd` (VVV/USD-RefPrice-DF-Base-001) |')
+    expect(md).not.toContain('xrp-usd')
+    expect(md).not.toContain('secondary')
+    // CHANGED EXPECTATION (feat/dca-feed-batch-2026-12): FEEDS 65 WAS, NOW 66; RECORDED = PUBLISHED 64 WAS, NOW 65.
+    // CHANGED EXPECTATION (goal 160c): ROUND 2 HAD 67 AND 66 WITH cbXRP.
+    expect(md).toMatch(/Feeds: 66\. Recorded = published: 65\. Not in the directory \(60 min rule\): 1\. Failing: 0\./)
     expect(md).not.toMatch(/—/)
   })
 })
