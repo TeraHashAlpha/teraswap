@@ -254,6 +254,8 @@ export async function GET(req: NextRequest) {
     PORTFOLIO_TOKENS_LIMIT.windowMs,
   )
   if (!rateCheck.allowed) {
+    // [goal 171] One line per refusal: the route's name and nothing about the visitor (no address, no key, no count, no IP).
+    console.warn('[portfolio-tokens] request refused: over the per-visitor limit')
     return NextResponse.json(
       { error: 'Rate limit exceeded. Try again in a minute.' },
       {
