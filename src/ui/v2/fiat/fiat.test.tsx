@@ -254,11 +254,16 @@ describe('price cache: 60 s per token, concurrent requests deduped (owner decisi
     expect(priceCalls()).toHaveLength(1)
   })
 
-  it('no rate-limit number is touched: the route still allows 10 per minute (unchanged file)', async () => {
+  // [goal 171] CHANGED EXPECTATION: the prices route's limit was 10 a minute, written in the route (this test pinned that text); the Portfolio
+  // limits goal moved it to src/lib/portfolio-limits.ts and set it to 18 a minute from the measurement. The pin is as exact as before.
+  it('the prices route takes its limit from portfolio-limits.ts, which allows 18 per minute (goal 171, was 10 in the route)', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
-    const route = readFileSync(join(__dirname, '..', '..', '..', 'app', 'api', 'portfolio', 'prices', 'route.ts'), 'utf8')
-    expect(route).toContain('{ limit: 10, windowMs: 60_000 }')
+    const src = join(__dirname, '..', '..', '..')
+    const route = readFileSync(join(src, 'app', 'api', 'portfolio', 'prices', 'route.ts'), 'utf8')
+    const limits = readFileSync(join(src, 'lib', 'portfolio-limits.ts'), 'utf8')
+    expect(route).toContain('PORTFOLIO_PRICES_LIMIT.limit')
+    expect(limits).toContain('PORTFOLIO_PRICES_LIMIT = { limit: 18, windowMs: 60_000 }')
   })
 })
 
