@@ -6,7 +6,7 @@ Three L findings left by the last audit of PR #775. No keeper behaviour changes.
 - [x] R5-1: two tests through the shipped keeper (mutants N6 and N7): `df420281`
 - [x] R5-2: the past-block count line names the error kind: `70a245d4`, fixed in `903355cb`
 - [x] R5-3: runbook `reconcile-pending` row and § 11: `931faabb`; SPEC §4 needed no change
-- [ ] verify on the last code commit (`903355cb`): run 2 was stopped before a result; not pushed
+- [x] verify on the last code commit (`903355cb`): run 3, PASS
 
 ## Evidence
 
@@ -31,13 +31,16 @@ assignment in the existing `catch` (read by that line only) and the line. No bra
 |---|---|---|---|
 | 1 (19:18-19:47) | `931faabb` | 7.06 | PASS: suite 13525/0, CodeQL 0 new, keeper 3591/0 on Node 20 and 22 |
 | 2 (from 19:54) | `903355cb` | 7.79 | no result: Claude Code stopped it, system critically low on memory |
+| 3 (20:50-21:12) | `bb4efeaa` | 6.72 | PASS: suite 13525/0, CodeQL 0 new, keeper 3592/0 on Node 20 and 22 |
 
-Run 1 predates the `903355cb` fix, so it does not cover the pushed code. Load rose to 26 during run 1 (Spotlight).
-Compare (after a push): https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-three-small-followups
+`bb4efeaa` is `903355cb` plus this file. Run 3 is the one for the pushed code (run 1 predates the fix). The owner chose
+to restart after run 2; run 3 waited for another session's verify (`split-dca-site-foundations`) to end. Load rose to
+26 during run 1 (Spotlight).
+Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-three-small-followups
 
-**NOT verified:** verify on `903355cb`; CI; Linux; real providers' error bodies and a real non-archive node (the
-errors are the shipped viem's against the local stub); no test drives a `moved` entry held by a running search
-(the § 9 row is read from the code).
+**NOT verified:** CI; Linux; real providers' error bodies and a real non-archive node (the errors are the shipped
+viem's against the local stub); no test drives a `moved` entry held by a running search (the § 9 row is read from the
+code).
 
 ## Feedback — P1-P3 (`903355cb`)
 
