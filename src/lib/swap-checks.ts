@@ -6,7 +6,12 @@
  * own check section (route.ts:221-402 at origin/main f34f8632), moved here unchanged; route.differential.test.ts pins
  * /api/swap byte-identical to main over seeded requests and upstream answers.
  *
- * Order, exactly as /api/swap always ran it:
+ * [goal 174] Order: a router check FIRST, then the three checks exactly as /api/swap always ran them:
+ *   0. The swap target: whenever the adapter returned a transaction, its `to` must be in that source's set of routers for the
+ *      swap's chain (src/lib/chains/source-routers.ts, the table the browser's validateRouterAddress uses too). `to` missing,
+ *      not an address, or not in the set → 400 { error, source, chainId } (no address echoed back) and one warn line. Before
+ *      this, a `tx.to` the browser would refuse was handed out by both routes. CoW and other signature-only sources return no
+ *      transaction: the check does not run for them.
  *   1. [SC-04] selector allow-list on the adapter's router calldata (when it returned calldata) → 400.
  *   2. The ROUTE's own recipient check (R1), passed in as `recipientCheck`. It is not shared: the two routes differ on
  *      purpose (v1 lets an unverifiable recipient through because FeeCollector's on-chain minimumOutput guards the sender).
@@ -30,6 +35,8 @@ import { computeTokenAmountUsd } from '@/lib/chainlink'
 import { isKnownSwapSelector, getSelector } from '@/lib/swap-selectors'
 import { getChainConfig } from '@/lib/chains/registry'
 import { resolveTokenDecimals, noteRequestDecimals } from '@/lib/token-decimals'
+import { isSourceRouter } from '@/lib/chains/source-routers'
+import { forLog } from '@/lib/log-sanitize'
 
 export interface SwapCheckRefusal {
   status: number
@@ -61,12 +68,15 @@ function oracleUnavailable(): { ok: false } & SwapCheckRefusal {
 }
 
 export interface SwapCheckInput {
-  /** Aggregator source id (already on the route's allow-list); for log lines only. */
+  /** Aggregator source id (already on the route's allow-list): picks the source's routers (goal 174) and names log lines. */
   source: string
   src: string
   dst: string
   /** Raw input amount the router calldata swaps. */
   amount: string
+  /** [goal 174] The adapter's transaction, when it returned one: only its `to` (the swap target) is read. `null` or absent =
+   *  no transaction (CoW and other signature-only sources), and the router check does not run. */
+  tx?: { to: unknown } | null
   /** The adapter's router calldata (`tx.data`), if it returned any. */
   txData: unknown
   /** The adapter's quoted output (raw), if any. */
@@ -83,6 +93,21 @@ export interface SwapCheckInput {
 
 export async function runSwapChecks(input: SwapCheckInput): Promise<SwapCheckResult> {
   const { source, src, dst, amount, txData, toAmount, chainId: swapChainId, unpricedAck } = input
+
+  // [goal 174] The swap target, before anything else reads the transaction: it must be this source's own router on this chain.
+  if (input.tx) {
+    const to = input.tx.to
+    if (!isSourceRouter(to, source, swapChainId)) {
+      // codeql[js/log-injection] `source` is on the route's closed allow-list; `to` comes from the vendor, so it is logged
+      // through forLog (no control characters, bounded length).
+      console.warn(`[ROUTER] Refused swap target for ${source} on chain ${swapChainId}: ${forLog(to, 64)}`)
+      return {
+        ok: false,
+        status: 400,
+        body: { error: 'Swap target is not the router for this source', source, chainId: swapChainId },
+      }
+    }
+  }
 
   // [SC-04] Server-side defense-in-depth — mirrors frontend KNOWN_SWAP_SELECTORS
   if (txData) {

@@ -75,6 +75,7 @@ vi.mock('@/lib/chainlink', () => ({
 // ── Import route after mocks ─────────────────────────────
 
 import { POST, OPTIONS } from './route'
+import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 
 // ── Fixtures ─────────────────────────────────────────────
 
@@ -440,9 +441,12 @@ describe('POST /api/v1/swap — auto source selection (source omitted)', () => {
       ],
       fetchedAt: Date.now(),
     })
+    // [goal 174] CHANGED FIXTURE: VELORA'S ANSWER CARRIED 1INCH'S ROUTER AS `tx.to`; THE SERVER NOW REFUSES A ROUTER THAT IS NOT
+    // THE SOURCE'S OWN (400), SO IT CARRIES VELORA'S PRIMARY ROUTER, READ FROM THE TABLE. The expectations are unchanged.
     mockFetchSwapFromSource.mockResolvedValueOnce({
       ...oneinchSwapData(),
       source: 'velora',
+      tx: { ...oneinchSwapData().tx, to: ROUTER_WHITELIST_BY_CHAIN[1].velora },
     })
 
     const res = await POST(makeRequest({
