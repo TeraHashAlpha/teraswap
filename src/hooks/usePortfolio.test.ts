@@ -1183,6 +1183,61 @@ describe('usePortfolio: everything on the page belongs to ONE wallet on ONE chai
     expect(result.current.isError).toBe(false)
   })
 
+  it('A\'s DISCOVERY error is not shown under B: false from the first state after the switch, while B\'s slow first read and its unanswered second one are open [A124b R2-1, N8]', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(symbols(result)).toContain('USDC') // A holds a good answer
+    const bRead1 = () => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(new Response(JSON.stringify({ tokens: [row(B_TOKEN, 'BBB', '5000000')], truncated: false }), { status: 200 })), 5_000)
+    })
+    tokensAnswer = (wallet, n) => (wallet === WALLET_A ? reply(502, {}) : n === 1 ? bRead1() : never())
+    await advance(60_000) // the page's timer: A's DISCOVERY read answers 502 (its prices read answers 200)
+    expect(reads[WALLET_A]).toBe(2)
+    expect(result.current.isError).toBe(true) // A's discovery error...
+    expect(symbols(result)).toContain('USDC') // ...with A's rows
+
+    balanceMock = { ...balanceMock, data: undefined }
+    switchWallet(WALLET_B); rerender()
+    expect(result.current.isError).toBe(false) // the first state after the switch
+    await settle()
+    expect(reads[WALLET_B]).toBe(1) // B's first read is open: it answers at +5 s
+    expect(result.current.isLoading).toBe(true)
+    expect(result.current.isError).toBe(false)
+    await advance(4_000)
+    expect(result.current.isLoading).toBe(true) // still open
+    expect(result.current.isError).toBe(false)
+    await advance(1_000) // B's first read lands
+    expect(symbols(result)).toEqual(['BBB'])
+    expect(result.current.isError).toBe(false)
+    await advance(60_000) // the page's timer: B's second read never answers
+    expect(reads[WALLET_B]).toBe(2)
+    expect(result.current.isError).toBe(false)
+    await advance(60_000)
+    expect(result.current.isError).toBe(false)
+  })
+
+  it('A\'s "list may be incomplete" is not B\'s: `truncated` is false after the switch, through B\'s 500 and while B\'s next read never answers [A124b R2-1, N14]', async () => {
+    tokensAnswer = (wallet, n) =>
+      wallet === WALLET_A ? reply(200, { tokens: [row(USDC, 'USDC', '2000000000')], truncated: true }) : n === 1 ? reply(500, { error: 'down' }) : never()
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.truncated).toBe(true) // A's answer: its list may be incomplete
+    expect(symbols(result)).toContain('USDC')
+
+    balanceMock = { ...balanceMock, data: undefined }
+    switchWallet(WALLET_B); rerender()
+    expect(result.current.truncated).toBe(false) // the first state after the switch
+    await settle()
+    expect(reads[WALLET_B]).toBe(1)
+    expect(result.current.isError).toBe(true) // B's own 500
+    expect(result.current.truncated).toBe(false)
+    await advance(60_000) // the page's timer: B's second read never answers
+    expect(reads[WALLET_B]).toBe(2)
+    expect(result.current.truncated).toBe(false)
+    await advance(60_000)
+    expect(result.current.truncated).toBe(false)
+  })
+
   it('B\'s first failure after a switch behaves as a first load: it shows the error, the second one falls back to the multicall', async () => {
     const { result, rerender } = renderHook(() => usePortfolio())
     await settle()

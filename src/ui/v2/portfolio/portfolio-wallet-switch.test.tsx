@@ -46,6 +46,7 @@ import V1PortfolioTab from '@/components/PortfolioTab'
 import { PortfolioTab as V2PortfolioTab } from './PortfolioTab'
 import { _resetPortfolioReads } from '@/lib/portfolio-reads'
 import { _resetPortfolioPricesClient } from '@/lib/portfolio-prices-client'
+import { PORTFOLIO_TRUNCATED_NOTE } from '@/lib/portfolio-view'
 
 const NOW = Date.parse('2026-12-15T10:00:00Z')
 const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
@@ -53,8 +54,14 @@ const advance = async (ms: number) => { await act(async () => { await vi.advance
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => Promise.resolve(new Response(JSON.stringify(body), { status, headers }))
 const never = () => new Promise<Response>(() => {})
 
-/** Wallet `WALLET` is answered by the shared fixture; the other wallet by `answerOther(n)`, n = how many reads it has had. */
-function installFetch(answerOther: (n: number) => Promise<Response>) {
+/**
+ * Wallet `WALLET` is answered by the shared fixture, or by `answerWallet(n, fixtureAnswer)` when a case gives one; the other wallet by
+ * `answerOther(n)`, n = how many reads it has had.
+ */
+function installFetch(
+  answerOther: (n: number) => Promise<Response>,
+  answerWallet?: (n: number, fixtureAnswer: () => Promise<Response>) => Promise<Response>,
+) {
   const fixture = portfolioFetch()
   const reads = { [WALLET.toLowerCase()]: 0, [OTHER]: 0 }
   const prices = { calls: 0 }
@@ -64,6 +71,7 @@ function installFetch(answerOther: (n: number) => Promise<Response>) {
       const wallet = (url.searchParams.get('address') ?? '').toLowerCase()
       reads[wallet] = (reads[wallet] ?? 0) + 1
       if (wallet === OTHER) return answerOther(reads[wallet])
+      if (answerWallet) return answerWallet(reads[wallet], () => fixture(input))
     } else {
       prices.calls += 1
     }
@@ -172,5 +180,65 @@ describe.each([
     await settle()
     expect(container.textContent).toContain(MULTICALL_MARK) // B's second failure: the fallback, as a first load
     expect(container.textContent).not.toContain('Failed to load portfolio.')
+  })
+
+  it('A\'s DISCOVERY fails with its rows on screen; B\'s first read is slow, then one never answers: A\'s "Failed to load portfolio." is never on screen under B [A124b R2-1, N8]', async () => {
+    const bRead1 = () => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(new Response(JSON.stringify({ tokens: [{ address: '0x00000000000000000000000000000000000b0b0b', symbol: 'BBB', name: 'B token', decimals: 6, logoURI: null, balance: '5000000000', isDefault: false }] }), { status: 200 })), 5_000)
+    })
+    const { reads } = installFetch((n) => (n === 1 ? bRead1() : never()), (n, fixtureAnswer) => (n === 1 ? fixtureAnswer() : reply(502, {})))
+    const { container, rerender } = render(<Tab />)
+    await settle()
+    expect(container.textContent).toContain('USDC')
+    await advance(60_000) // the page's timer: A's DISCOVERY read answers 502 (its prices read answers)
+    expect(reads[WALLET.toLowerCase()]).toBe(2)
+    expect(within(container).getByText('Failed to load portfolio.')).toBeTruthy() // A's error...
+    expect(container.textContent).toContain('USDC') // ...with A's rows
+
+    h.address = OTHER
+    h.native = false
+    rerender(<Tab />)
+    expect(container.textContent).not.toContain('Failed to load portfolio.') // the render after the switch
+    await settle()
+    expect(reads[OTHER]).toBe(1) // B's first read is open: it answers at +5 s
+    expect(container.textContent).not.toContain('Failed to load portfolio.')
+    await advance(4_000)
+    expect(container.textContent).not.toContain('Failed to load portfolio.')
+    await advance(1_000) // B's first read lands: B's one token, unpriced, so the page says so (and hides it)
+    expect(container.textContent).toContain('No token in this wallet is worth $1.00 or more.')
+    expectNothingOfA(container, 'B loaded', { time: false })
+    expect(container.textContent).not.toContain('Failed to load portfolio.')
+    await advance(60_000) // the page's timer: B's second read never answers
+    expect(reads[OTHER]).toBe(2)
+    expect(container.textContent).not.toContain('Failed to load portfolio.')
+  })
+
+  it('A\'s answer says its list may be incomplete; B\'s read answers 500, then one never answers: A\'s note is never on screen under B [A124b R2-1, N14]', async () => {
+    const { reads } = installFetch(
+      (n) => (n === 1 ? reply(500, {}) : never()),
+      async (_n, fixtureAnswer) => reply(200, { ...(await (await fixtureAnswer()).json()), truncated: true }),
+    )
+    const { container, rerender } = render(<Tab />)
+    await settle()
+    expect(within(container).getByText(PORTFOLIO_TRUNCATED_NOTE)).toBeTruthy() // A's note, with A's rows
+    expect(container.textContent).toContain('USDC')
+    const noteOfA = (label: string) => {
+      expect({ label, text: (container.textContent ?? '').includes(PORTFOLIO_TRUNCATED_NOTE) }).toEqual({ label, text: false })
+      expect({ label, box: container.querySelector('[data-testid="portfolio-truncated"]') }).toEqual({ label, box: null })
+    }
+
+    h.address = OTHER
+    h.native = false
+    rerender(<Tab />)
+    noteOfA('render after the switch')
+    await settle()
+    expect(reads[OTHER]).toBe(1)
+    expect(within(container).getByText('Failed to load portfolio.')).toBeTruthy() // B's own 500
+    noteOfA('B 500')
+    await advance(60_000) // the page's timer: B's second read never answers
+    expect(reads[OTHER]).toBe(2)
+    noteOfA('B never answers (+60 s)')
+    await advance(60_000)
+    noteOfA('B never answers (+120 s)')
   })
 })
