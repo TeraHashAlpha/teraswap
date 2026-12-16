@@ -6,8 +6,8 @@
 - [x] 3. Review sheet: Details toggle
 - [x] 4. Label "ParaSwap V6" to "Velora V6.2"
 - [x] 5. Tests (each red on origin/main first)
-- [ ] agent-verify --codeql on the last code commit: **run once, RED (2 timeouts outside the diff)**
-- [ ] Evidence, push, compare link: **evidence written; NOT pushed, waiting for the owner**
+- [ ] agent-verify --codeql on the last code commit: run 1 red (2 timeouts outside the diff), run 2 (owner approved) **PASS**
+- [ ] Evidence, push, compare link: done
 
 ## Commit 1: measurement on unchanged `c0c03428` (production build, v2 rig, Chromium headless shell 1248)
 
@@ -62,14 +62,15 @@ Just opened, no step line: 600 to 400 at 1440x800. Details open: the sheet scrol
 The sheet has no separate stale-quote or simulation-warning element: a gate on the card disables Confirm with its words.
 
 ## Evidence 4: runs
-Base `c0c03428`, verified head `2d5cd5e1`, `node -v` v22.23.5.
-Compare (works once pushed): https://github.com/TeraHashAlpha/teraswap/compare/main...feat/ui-v2-dca-fit-and-review-details
+Base `c0c03428`, last code commit `2d5cd5e1`, verified head `8a63fa49` (that code plus this file), `node -v` v22.23.5.
+Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/ui-v2-dca-fit-and-review-details
 
 - Red first, unchanged code: 6/6 browser and 12/12 component tests failed; label test failed (`Received: "ParaSwap V6"`).
 - Red again, final tests over `c0c03428`'s six source files: 13 unit failed (of 42), 8/8 browser failed.
 - v2 + decoder vitest after commit 3, before the existing tests were updated: 10 failed (9 read a moved row, 1 bug in a new test); after: 1680/1680.
 - v2 browser suite: run 1 did not start (type error in my new test, `open` shadowed, so the build failed); run 2 86 passed, 13 skipped; run 3 (`2d5cd5e1`) 86 passed, 13 skipped (the skips are screenshot cases).
-- agent-verify: run 1, 13:02 to 13:18, load 9.02 at the start: **RESULT FAIL (1 check)**. suite 13418 passed, **2 failed**, both `Test timed out in 5000ms`, neither file changed here: `useQuote.log-quote.callers.test.ts` (5078 ms) and `token-sheet.arrows-stocks.test.tsx` (5342 ms). lint-delta +0/+0, tsc 0 errors, build, v1-css, v1v2-parity 126, rpc-budget 36, codeql 0 new: all PASS; keeper not requested. Compared against `origin/main` `ab13c1a0`. Another session's suite (worktree `a123e-head`, none of this diff) timed out the same `useQuote` test (5055 ms) at 13:06. **Not pushed**: rule 11 needs a green verify, and the goal forbids rerunning a flaky test.
+- agent-verify: run 1, 13:02 to 13:18, load 9.02 at the start: **RESULT FAIL (1 check)**. suite 13418 passed, **2 failed**, both `Test timed out in 5000ms`, neither file changed here: `useQuote.log-quote.callers.test.ts` (5078 ms) and `token-sheet.arrows-stocks.test.tsx` (5342 ms). lint-delta +0/+0, tsc 0 errors, build, v1-css, v1v2-parity 126, rpc-budget 36, codeql 0 new: all PASS; keeper not requested. Compared against `origin/main` `ab13c1a0`. Another session's suite (worktree `a123e-head`, none of this diff) timed out the same `useQuote` test (5055 ms) at 13:06. Not pushed at that point; the owner was asked and chose one more verify, pushing only if green.
+- agent-verify: run 2, 14:52 to 15:04, started with no other verify or CodeQL run active, load 5.26: **RESULT PASS**. suite 13420 passed, 0 failed, 639 files; lint-delta +0/+0, tsc 0 errors, build, v1-css, v1v2-parity 126, rpc-budget 36, codeql 0 new: all PASS; keeper not requested. Compared against `origin/main` `c93ee2a9`.
 
 **NOT verified:** the owner's screen and any browser but Chromium headless shell 1248 (Playwright 1.65.2 wants 1255, not installed); Linux CI (tightest margin 10 px); a real wallet; CoW review sheet; DCA with a warning, custom mode or a long hint showing (may scroll); long error or route on the sheet (scrolls).
 
@@ -86,4 +87,4 @@ Compare (works once pushed): https://github.com/TeraHashAlpha/teraswap/compare/m
 - EXISTING TESTS CHANGED, ASSERTIONS UNCHANGED, DETAILS OPENED FIRST: `review-sheet.test.tsx` (4 TESTS), `swap-card.test.tsx` (2), `swap-card.fiat.test.tsx` (1), `executing-press.lifecycle.test.tsx` (ITS `sheet()` HELPER).
 - ONE EXPECTED VALUE CHANGED: `calldata-decoder.test.ts`, 'ParaSwap V6' IS NOW 'Velora V6.2'.
 - Reads beyond the goal's list, to drive the rig: `SwapCard.tsx` (sheet mount, confirm), `ApprovalStep.tsx`, the swap fetch in `useSwap.ts`, the tier parser, the Velora fixtures.
-- `origin/main` moved during the goal (PR #779, react-query patch; `package.json` + lockfile only, no overlap). Not merged in.
+- `origin/main` moved during the goal (up to `c93ee2a9`: PRs #779, #780, #782, #784). None changes a file this branch changes. Not merged in, so the merged result is **not verified** locally.
