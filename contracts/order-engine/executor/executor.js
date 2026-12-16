@@ -211,6 +211,7 @@ import {
   buildOrderFailurePatch,
   MISS_CAUSE,
   buildInfraMissPatch, // [goal 167 B] a leg's unfunded miss records the ADR-026 trail
+  backoffMs, // [goal 168e R4-6] the wait a leg search's line names
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -1738,7 +1739,7 @@ async function legChainAlert(dbOrder, kind, what) {
  * (legFillsFromChain), so a fill held for a failed write is never only in memory.
  */
 async function recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount }, { backoff = false, lock = false } = {}) {
-  const r = await legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount }, { lock })
+  const r = await legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount }, { lock, wait: backoff ? "backoff" : null })
   if (backoff) legSearchNoted(dbOrder.id, r.outcome, Date.now())
   if (r.outcome === "incomplete") {
     log(`  Order ${String(dbOrder.id).slice(0, 8)}... the chain's logs since its last recorded fill hold ${r.found} fill(s), the database misses ${r.need} -- nothing recorded`)
@@ -1794,7 +1795,8 @@ async function legFillsByCount(publicClient, s) {
   }
   if (r.outcome === "pending" || r.outcome === "error") {
     if (r.outcome === "error") scanState.now.readErrors++
-    log(`  Order ${id8}... the search for the fill(s) after its last recorded one is ${r.outcome === "error" ? "not answered" : "not finished"} -- it goes on next cycle`)
+    // [goal 168e R4-6, A123d] what happens next: a failed read waits the back-off (legSearchNoted, the caller's)
+    log(`  Order ${id8}... the search for the fill(s) after its last recorded one is ${r.outcome === "error" ? `not answered -- the row stays held; next try in ${legSearchNextTry(s.row.id)}` : "not finished -- the row stays held; it goes on next cycle"}`)
     return { outcome: r.outcome }
   }
   if (r.outcome === "incomplete") return { outcome: "incomplete", why: r.why }
@@ -1806,7 +1808,7 @@ async function legFillsByCount(publicClient, s) {
   return { outcome: "recorded" }
 }
 
-async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount }, { lock = false, recount = false } = {}) {
+async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount }, { lock = false, recount = false, wait = null } = {}) {
   const id8 = String(dbOrder.id).slice(0, 8)
   const rowCount = Number(dbOrder.dca_executed)
   const fromMs = Date.parse(dbOrder.dca_last_exec ?? "") || Date.parse(dbOrder.created_at ?? "") || 0
@@ -1832,7 +1834,10 @@ async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, c
   }
   if (r.outcome === "pending" || r.outcome === "error") {
     if (r.outcome === "error") scanState.now.readErrors++
-    log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === "error" ? "not answered" : "not finished"} -- it goes on next cycle`)
+    // [goal 168e R4-6, A123d] what happens next, by the caller (`wait`): "held" the boot search (its row held, a failed
+    // read waits the back-off), "backoff" a picked leg not ready (the same back-off), null the send gate (no back-off)
+    const next = r.outcome !== "error" ? "it goes on next cycle" : wait === null ? "asked again before its next send" : `next try in ${legSearchNextTry(dbOrder.id)}`
+    log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === "error" ? "not answered" : "not finished"} -- ${wait === "held" ? "the row stays held; " : ""}${next}`)
     return { outcome: r.outcome }
   }
   if (r.outcome === "incomplete") return { outcome: "incomplete", found: r.found, need: r.need }
@@ -1865,6 +1870,15 @@ const legSearchWaits = (orderId, nowMs) => {
   return Boolean(e) && isInBackoffWindow({ count: e.errors, lastAttempt: e.lastErrorAt, nowMs })
 }
 /** Notes a search step's outcome; returns the failed steps in a row (0 after any other outcome). */
+/**
+ * [goal 168e R4-6, A123d] The wait before a leg search's next try after the failed read about to be noted (legSearchNoted:
+ * retry-policy.js backoffMs of the failed reads in a row, this one included), as a line says it.
+ */
+function legSearchNextTry(orderId) {
+  const ms = backoffMs((legSearchErrors.get(orderId)?.errors ?? 0) + 1)
+  return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`
+}
+
 function legSearchNoted(orderId, outcome, nowMs) {
   if (outcome !== "error") {
     legSearchErrors.delete(orderId)
@@ -2060,7 +2074,7 @@ async function continueLegBootSearches(publicClient) {
         legCountSearch.forget(id)
         log(`  Order ${String(id).slice(0, 8)}... the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`)
       }
-      r = s.recount === true && s.inLogs !== true ? await legFillsByCount(publicClient, s) : await legFillsFromChain(publicClient, s.row, { target: s.target, execAddress: s.execAddress, chainCount: s.chainCount }, { recount: true })
+      r = s.recount === true && s.inLogs !== true ? await legFillsByCount(publicClient, s) : await legFillsFromChain(publicClient, s.row, { target: s.target, execAddress: s.execAddress, chainCount: s.chainCount }, { recount: true, wait: "held" })
     } catch {
       r = { outcome: "error" }
     }
@@ -2241,7 +2255,8 @@ async function giveUpLegBootSearch(id, s, why) {
       scanState.reconcile.add({ orderId: id, txHash: s.fill.txHash, kind: RECONCILE_FILL, execAddress: s.fill.execAddress, atIso, nextBestOut: null, nextBestSource: null, numberAtBlock: true, numberIfUnread: latestNumber, recount: true })
     }
     stats.bootReconciled++
-    log(`  Boot reconcile: order ${id8}... the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) is recorded under its number on the chain (the executor's count at its block)`)
+    // [goal 168e R4-6, A123d] what happens: the reconcile list records it (from the next cycle; held while its write fails)
+    log(`  Boot reconcile: order ${id8}... the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) goes to the reconcile list, the row held until it is recorded: under the executor's count at its block, or, when the node does not serve that block's state, the count read when it was found`)
   } else if (s.recount === true) {
     // [goal 168d R3-1] legRecount's search: the fills after the row's last recorded one were not found
     log(`  Boot reconcile: order ${id8}... the search for the fill(s) after its last recorded one gave up (${why}) -- nothing more is recorded: released to the normal flow`)

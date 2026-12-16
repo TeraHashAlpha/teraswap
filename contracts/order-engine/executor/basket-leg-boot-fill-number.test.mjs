@@ -35,6 +35,8 @@
 
 import { test, describe, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 import { basketWorld, loadedAt } from "./basket-cycle.fixture.mjs"
 import { T, chainCountOf, chainHashOf, contractGate, cycleAt, executionsOf, fillElsewhere, opsAlertsOf, restart, sendsOf } from "./basket-leg-send.fixture.mjs"
@@ -213,6 +215,48 @@ describe("[168d R3-1] a boot-found fill is numbered from the chain, never by a c
     assert.equal(lower(s.world.db.row(s.leg.id).tx_hash), B.fill)
     assert.equal(s.world.db.row(s.leg.id).status, "active", "released")
     assert.equal(opsAlertsOf(s.world, "basket-leg-fill-unrecorded").length, 1, "one give-up alert")
+    assertChainNumbers(s.world, s.leg)
+  })
+
+  // [goal 168e R4-5, audit A123d Q16] A stored entry in round 3's format (f12409b8: the fill with a `number`, the count read
+  // after the boot window, and no place on the chain), left by a keeper of that round: its fill is still the FIRST boot's,
+  // kept by its transaction and placed before the later boot's (no place: before), each under its place on the chain; the
+  // stored `number` is never used (3 here: B's number, R3-1's defect).
+  test("R1c: R1 with the stored entry rewritten to round 3's format before the restart: A and B recorded, in chain order, each under its place", async () => {
+    const s = await leftOneBehind()
+    const B = fillInsideCountRead(s)
+    const bootSec = s.t0 + 2 * T + 400
+    await bootAt(s, bootSec)
+    B.armed = true
+    const calls = failLegSearch(s)
+    const file = () => join(s.world.machine.home, ".teraswap-keeper", "leg-boot-searches-8453.json")
+    let rewritten = null
+    const lines = await cyclesFrom(s, bootSec, {
+      max: 4 * 60,
+      each: (i) => {
+        if (i !== 60) return null
+        const stored = JSON.parse(readFileSync(file(), "utf-8"))
+        const e = stored[s.leg.id]
+        assert.equal(lower(e.fill.txHash), s.A, "control: the first boot stored A")
+        assert.ok(e.fill.blockNumber !== undefined, "control: stored with its place (round 4's format)")
+        // round 3's format: transaction, executor, the number read after the window; no block, no log index
+        stored[s.leg.id] = { lock: e.lock, startedAt: e.startedAt, fill: { txHash: e.fill.txHash, execAddress: e.fill.execAddress, number: 3 } }
+        writeFileSync(file(), JSON.stringify(stored), { mode: 0o600 })
+        rewritten = stored[s.leg.id]
+        return { restart: true }
+      },
+      until: () => s.world.db.row(s.leg.id).status !== "executing",
+    })
+    assert.notEqual(rewritten, null, "control: the entry was rewritten before the restart")
+    assert.notEqual(B.fill, null, "control: B landed during the boot's count read")
+    assert.ok(calls.failed >= 2, "control: the leg's search failed in both processes")
+    assert.ok(lines.some((ls) => ls.some((l) => /gave up \(not finished 2 hours after it began\)/.test(l))), "control: given up by the 2-hour bound")
+    assert.ok(lines.some((ls) => ls.some((l) => /began \d+ min ago \(stored\)/.test(l))), "control: the restart took the stored start")
+    assert.deepEqual(chainOrder(s.world, s.leg), [s.own, s.A, B.fill])
+    assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.own], [2, s.A], [3, B.fill]], "A and B, each under its place on the chain (never the stored 3 for A)")
+    assert.deepEqual(executionsOf(s.world, s.leg).map((e) => lower(e.tx_hash)), [s.own, s.A, B.fill], "recorded in chain order")
+    assert.equal(lower(s.world.db.row(s.leg.id).tx_hash), B.fill)
+    assert.equal(s.world.db.row(s.leg.id).status, "active", "released")
     assertChainNumbers(s.world, s.leg)
   })
 

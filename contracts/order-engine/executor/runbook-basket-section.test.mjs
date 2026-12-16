@@ -203,8 +203,12 @@ test("[168b] § 11 and SPEC §4: the boot search and its bound, the give-up line
   // the give-up line, the keeper's own text
   // [goal 168d R3-1] CHANGED EXPECTATION: THE GIVEN-UP FILL IS RECORDED UNDER ITS NUMBER ON THE CHAIN (THE EXECUTOR'S COUNT AT
   // ITS BLOCK), NOT "AS THE EXECUTOR'S COUNT" (read after the boot window, which a fill made meanwhile moved)
-  assert.ok(EXECUTOR.includes("the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) is recorded under its number on the chain (the executor's count at its block)"))
-  assert.ok(s.includes("| `Boot reconcile: order <id>... the search for its missing fill(s) gave up (<why>) -- its latest fill (tx <hash>...) is recorded under its number on the chain (the executor's count at its block)` |"))
+  // [goal 168e R4-6, audit A123d] CHANGED EXPECTATION: THE GIVE-UP LINE SAYS WHAT HAPPENS: THE FILL GOES TO THE RECONCILE LIST,
+  // THE ROW HELD UNTIL IT IS RECORDED, AND BY WHICH COUNT (on dc887eba: "is recorded under its number on the chain (the
+  // executor's count at its block)", while on a node without archive state it was held)
+  assert.ok(EXECUTOR.includes("the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) goes to the reconcile list, the row held until it is recorded: under the executor's count at its block, or, when the node does not serve that block's state, the count read when it was found"))
+  assert.ok(s.includes("| `Boot reconcile: order <id>... the search for its missing fill(s) gave up (<why>) -- its latest fill (tx <hash>...) goes to the reconcile list, the row held until it is recorded: under the executor's count at its block, or, when the node does not serve that block's state, the count read when it was found` |"))
+  assert.ok(!EXECUTOR.includes("...) is recorded under its number on the chain (the executor's count at its block)`)"), "the old give-up line is gone")
   assert.ok(!EXECUTOR.includes("is recorded as the executor's count") && !s.includes("is recorded as the executor's count`"))
   // [goal 168c R2-2] CHANGED EXPECTATION: THE FIRST REASON IS THE WALL-CLOCK BOUND'S
   for (const why of ["`not finished ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000} hours after it began`", "the logs hold ${r.found} of the ${r.need} missing", "a found fill could not be recorded"]) assert.ok(EXECUTOR.includes(why), why)
@@ -504,7 +508,9 @@ test("[168d] § 11 and SPEC §4: numbered from the chain at the fill's block, th
   // the recount's lines, each as the keeper writes it
   for (const [line, code] of [
     ["`Boot reconcile: order <id>... the chain counts N fill(s), the database M after its fill #n -- the later fill(s) are recorded from the chain too (the row stays held)`", "after its fill #${res.executionNumber} -- the later fill(s) are recorded from the chain too (the row stays held)`)"],
-    ["`Order <id>... the search for the fill(s) after its last recorded one is not finished -- it goes on next cycle`", "the search for the fill(s) after its last recorded one is ${r.outcome === \"error\" ? \"not answered\" : \"not finished\"} -- it goes on next cycle`)"],
+    // [goal 168e R4-6, audit A123d] CHANGED EXPECTATION: THE LINE SAYS THE ROW IS HELD, AND A FAILED READ NAMES THE BACK-OFF'S
+    // WAIT (on dc887eba every outcome said "it goes on next cycle", while the back-off waited up to 30 minutes)
+    ["`Order <id>... the search for the fill(s) after its last recorded one is not finished -- the row stays held; it goes on next cycle`", "the search for the fill(s) after its last recorded one is ${r.outcome === \"error\" ? `not answered -- the row stays held; next try in ${legSearchNextTry(s.row.id)}` : \"not finished -- the row stays held; it goes on next cycle\"}`)"],
     ["`Boot reconcile: order <id>... the chain counts no fill after its last recorded one -- released to the normal flow`", "the chain counts no fill after its last recorded one -- released to the normal flow`)"],
     ["`Boot reconcile: order <id>... the search for the fill(s) after its last recorded one gave up (<why>) -- nothing more is recorded: released to the normal flow`", "the search for the fill(s) after its last recorded one gave up (${why}) -- nothing more is recorded: released to the normal flow`)"],
     ["`Reconciled order <id>... the chain's fill #N is recorded (the row counts it already: not patched)`", "\"the row counts it already: not patched\""],
@@ -512,6 +518,17 @@ test("[168d] § 11 and SPEC §4: numbered from the chain at the fill's block, th
     assert.ok(s.includes(line), `§ 11 has ${line}`)
     assert.ok(EXECUTOR.includes(code), `the keeper writes ${line}`)
   }
+  // [goal 168e R4-6, R4-4, audit A123d] the log search's line, its wait; :635: archive state no longer required, what a node
+  // without it changes
+  assert.ok(EXECUTOR.includes("const next = r.outcome !== \"error\" ? \"it goes on next cycle\" : wait === null ? \"asked again before its next send\" : `next try in ${legSearchNextTry(dbOrder.id)}`"))
+  assert.ok(EXECUTOR.includes("log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === \"error\" ? \"not answered\" : \"not finished\"} -- ${wait === \"held\" ? \"the row stays held; \" : \"\"}${next}`)"))
+  assert.ok(!EXECUTOR.includes("-- it goes on next cycle`)"), "no line says next cycle whatever the outcome")
+  assert.ok(s.includes("`not answered -- next try in <N s or min>`: a read failed and the search waits the back-off (30 s doubling to 30 min, the failed reads in a row)"))
+  assert.ok(s.includes("an RPC that serves archive state is no longer required; that read is an improvement when the node serves it, never a requirement"))
+  assert.ok(!s.includes("give the keeper an RPC that serves archive state"), "the old requirement is gone")
+  assert.ok(s.includes("`Order <id>... the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`"))
+  assert.ok(EXECUTOR.includes("the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`)"))
+  assert.ok(s.includes("`numbered by the executor's count now: the node cannot serve the state at its block`") && EXECUTOR.includes("\"; numbered by the executor's count now: the node cannot serve the state at its block\""))
   // R3-5: the alert only when the count was read
   assert.ok(s.includes("when the executor's count was read; a search whose count was never read (its read refused until the bound) sends none"))
   assert.ok(EXECUTOR.includes("  if (s.chainCount === null) return\n  await legChainAlert("))

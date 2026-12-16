@@ -14,7 +14,10 @@
 //   A6  what a crash leaves at the temporary name is removed by the next write: a file, a link (removed, its target
 //       untouched); a directory there refuses the write (the old text whole);
 //   A7  the folder replaced after the temporary file is opened, that file moved into the new folder: refused, nothing
-//       renamed over either folder's state file (A74 S-12's swap, with the rename as the last step).
+//       renamed over either folder's state file (A74 S-12's swap, with the rename as the last step);
+//   A9  [goal 168e R4-5, audit A123d Q10 Q11] the temporary FILE swapped after it is opened (moved away, another file put
+//       at its name): refused, nothing renamed over the state file, and the clean-up removes only its own file (by
+//       inode): the other one stays, whole.
 // Each crash is a real one: a child process killed (SIGKILL) at that step, its `node:fs` calls observed through
 // syncBuiltinESMExports. HOME is a temp directory, so nothing touches the real home.
 // [goal 168e CI, audit A123d] A5 failed on Linux with `spawn E2BIG` (both keeper CI jobs; macOS passed): Linux refuses a
@@ -293,6 +296,29 @@ describe("[168d R3-3] a state file is written to a temporary file and renamed ov
     )
     assert.equal(readFileSync(s.file, "utf8"), fresh, "the new folder's file untouched")
     assert.equal(readFileSync(join(`${s.dir}.old`, "pending-leg-alerts-8453.json"), "utf8"), OLD, "the old folder's file untouched")
+  })
+
+  test("A9: the temporary file swapped after it is opened: refused, the state file whole, the other file at that name never removed", () => {
+    const s = stateFile()
+    const other = JSON.stringify({ v: "other" })
+    const away = `${TMP(s.file)}.moved`
+    assert.throws(
+      () =>
+        writeOwnedState(s.file, NEW, {
+          afterOpen: () => {
+            renameSync(TMP(s.file), away) // the opened file, moved away (its descriptor still writes it)
+            writeFileSync(TMP(s.file), other, { mode: 0o600 }) // another file at its name, ours by owner and mode
+          },
+        }),
+      /state file changed while it was written/,
+    )
+    assert.equal(read(s.file), OLD, "nothing renamed over the state file (Q10: the identity re-check)")
+    assert.equal(existsSync(TMP(s.file)), true, "the other file at the temporary name is not removed (Q11: the clean-up by inode)")
+    assert.equal(readFileSync(TMP(s.file), "utf8"), other, "and it is whole")
+    assert.equal(readFileSync(away, "utf8"), NEW, "control: the descriptor wrote the file it opened, moved away")
+    // the next write removes the leftover at the temporary name (A6) and lands
+    writeOwnedState(s.file, NEW)
+    assert.equal(read(s.file), NEW)
   })
 
   test("A8: no argument or environment value over 4096 bytes reaches a child: the check refuses one (A5's old case), passes this file's", () => {

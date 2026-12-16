@@ -81,6 +81,10 @@ describe("[168b S-3] a picked leg that is not ready: its search backs off on err
       assert.ok(s.world.logs.some((l) => /the search for its missing fill\(s\) is not answered/.test(l)), "control: the search met the refusal")
       assert.equal(at.length, 7, `asked in ${at.length} of 120 cycles (${at.join(",")})`)
       assert.deepEqual(gaps(at), BOOT_GAPS_S, "the boot search's back-off")
+      // [goal 168e R4-6, audit A123d] each refusal's line names the wait that follows it (on dc887eba: "it goes on next cycle")
+      const waits = s.world.logs.filter((l) => /the search for its missing fill\(s\) is not answered/.test(l)).map((l) => l.replace(/^.* -- /, ""))
+      assert.deepEqual(waits, ["next try in 30 s", "next try in 1 min", "next try in 2 min", "next try in 4 min", "next try in 8 min", "next try in 16 min", "next try in 30 min"])
+      assert.deepEqual(gaps(at), waits.slice(0, -1).map((w) => Number(w.match(/\d+/)[0]) * (w.endsWith(" s") ? 1 : 60)), "control: each wait is the gap to the next try")
       assert.ok(s.asked.counts <= 7, `the count read is not asked meanwhile either (${s.asked.counts})`)
       assert.equal(sendsOf(s.world, s.leg0).length, 2, "nothing sent by the keeper")
       // the node serves the logs again: the next step after the back-off records the fill
