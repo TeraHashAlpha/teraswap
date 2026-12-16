@@ -17,7 +17,7 @@ const PLAN = resolve(__dirname, 'plan.ts')
 
 describe('plan.ts: a slow reader still gets the whole JSON', () => {
   it('Base, every in-scope row with a padded feed description: complete JSON, exit code 1 (rows BLOCKED), summary on stderr', async () => {
-    const inScope = rowsFor(8453).filter(inPlanScope).length
+    const inScope = rowsFor(8453).filter(inPlanScope(8453)).length
     expect(inScope).toBeGreaterThan(10)
 
     const r = await runWithHeldBackOutput({

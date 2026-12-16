@@ -32,7 +32,7 @@
  */
 import type { Token } from '../tokens'
 import { getChainlinkFeeds } from './config'
-import { getChainlinkFeed } from '../chains/chainlink-feeds'
+import { getChainlinkFeed, getFeedExpectation } from '../chains/chainlink-feeds'
 import { getWrappedNative, getChainConfig } from '../chains/registry'
 
 /** The only chain the SYMBOL-keyed `getChainlinkFeeds` table describes (config.ts). */
@@ -41,7 +41,12 @@ const MAINNET_CHAIN_ID = 1
 export function resolveOrderPriceFeed(token: Pick<Token, 'address' | 'symbol'>, chainId: number): string {
   if (chainId !== MAINNET_CHAIN_ID) {
     // [H2 fix, kept] Per-chain, address-keyed, fail-closed on an uncovered chain or token.
-    return getChainlinkFeed(token.address, chainId) ?? ''
+    const feed = getChainlinkFeed(token.address, chainId) ?? ''
+    // [feat/dca-feed-batch-2026-12, owner decision 2026-12-09] A trigger's targetPrice has 8 decimals wherever it is built or
+    // shown (LimitOrderPanel, ConditionalOrderPanel, OrderDashboard, the v2 orders-model.ts) and the executor compares it with the
+    // feed's RAW answer (`_checkPriceCondition`). A feed whose declared decimals are not 8 (Base VVV/USD: 18, registered for
+    // DCA only) is never a trigger feed: '' refuses the order before approve/sign, as for an uncovered token.
+    return feed && getFeedExpectation(feed)?.decimals === 8 ? feed : ''
   }
 
   // ── Mainnet: the origin/main `findPriceFeed` body, verbatim ──────────────────────────────

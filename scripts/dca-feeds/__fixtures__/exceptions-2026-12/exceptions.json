@@ -1,0 +1,22 @@
+[
+  {
+    "chain": 8453,
+    "symbol": "cbXRP",
+    "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+    "kind": "underlyingFeed",
+    "value": "XRP / USD",
+    "reason": "cbXRP is XRP held 1:1 by Coinbase. Its own CBXRP / USD feed is category high (a DEX-state price), so the floor reads XRP / USD; the tool requires the two answers within 2 % at run time.",
+    "decidedBy": "owner",
+    "decidedOn": "2026-12-09"
+  },
+  {
+    "chain": 8453,
+    "symbol": "cbXRP",
+    "token": "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+    "kind": "standardProxyOfSvrEntry",
+    "value": "xrp-usd-shared-svr-2",
+    "reason": "Owner decision 2026-12-09 (goal 160b, A119 S-1; supersedes round 1's ENS-named secondary proxy): Base lists XRP / USD only as SVR entries. The row takes the Standard proxy (proxyAddress) of the Shared SVR entry, never its SVR proxy, through which a public round shows only 30 s after it lands.",
+    "decidedBy": "owner",
+    "decidedOn": "2026-12-09"
+  }
+]

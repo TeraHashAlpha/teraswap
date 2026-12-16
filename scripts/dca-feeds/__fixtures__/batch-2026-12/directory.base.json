@@ -1,0 +1,175 @@
+[
+  {
+    "name": "VVV / USD",
+    "path": "vvv-usd",
+    "ens": "vvv-usd",
+    "proxyAddress": "0xaABc55Ca55D70B034e4daA2551A224239890282F",
+    "heartbeat": 86400,
+    "decimals": 18,
+    "feedCategory": "new",
+    "docs": {
+      "baseAsset": "VVV",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "CBXRP / USD",
+    "path": "cbxrp-usd",
+    "ens": "cbxrp-usd",
+    "proxyAddress": "0xEEe1a9D5A0C36d99972C057Cb959267e88Ab9160",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "high",
+    "docs": {
+      "baseAsset": "CBXRP",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "XRP / USD",
+    "path": "xrp-usd-shared-svr",
+    "ens": null,
+    "proxyAddress": "0xF35059FB4471333F81E4F39fA40260FF53Dc340b",
+    "secondaryProxyAddress": "0x2938070D32d08E46B29E285fb7cA7EE3EE08FF05",
+    "svrDisplayLabel": "Compound SVR",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "XRP",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "XRP / USD",
+    "path": "xrp-usd-shared-svr-2",
+    "ens": null,
+    "proxyAddress": "0x281F1D237Fa1382d96f7A4fd190500D182042e3b",
+    "secondaryProxyAddress": "0x9f0C1dD78C4CBdF5b9cf923a549A201EdC676D34",
+    "secondaryProxyEns": "xrp-usd",
+    "svrDisplayLabel": "Shared SVR",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "XRP",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "SOL / USD",
+    "path": "sol-usd-shared-svr",
+    "ens": null,
+    "proxyAddress": "0xDa5Fd22F9382e57534fEdA4fF544878aa1cf401f",
+    "secondaryProxyAddress": "0xB221fFf161c23C6473a6316294E2d510cfb667b0",
+    "svrDisplayLabel": "Compound SVR",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "SOL",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "SOL / USD",
+    "path": "sol-usd-shared-svr-2",
+    "ens": null,
+    "proxyAddress": "0x5D424D5a664a9f3c820F422297077d49877F9C93",
+    "secondaryProxyAddress": "0x975043adBb80fc32276CbF9Bbcfd4A601a12462D",
+    "secondaryProxyEns": "sol-usd",
+    "svrDisplayLabel": "Shared SVR",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "SOL",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "ETH / USD",
+    "path": "eth-usd-shared-svr-2",
+    "ens": null,
+    "proxyAddress": "0x50015f8b17fb2C290Dde41fDc246ed0dcEE93a8b",
+    "secondaryProxyAddress": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70",
+    "secondaryProxyEns": "eth-usd",
+    "svrDisplayLabel": "Shared SVR",
+    "heartbeat": 1200,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "ETH",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "ETH / USD",
+    "path": "eth-usd-shared-svr",
+    "ens": null,
+    "proxyAddress": "0x5731Ae06077c79A3B292498940211E0aE7130bd3",
+    "secondaryProxyAddress": "0x1428C9E908e32dD2839F99D63C242c91329A58C0",
+    "svrDisplayLabel": "Compound SVR",
+    "heartbeat": 1200,
+    "decimals": 18,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "ETH",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "AAVE / USD",
+    "path": "aave-usd",
+    "ens": "aave-usd",
+    "proxyAddress": "0x3d6774EF702A10b20FCa8Ed40FC022f7E4938e07",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "AAVE",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "AAVE / USD",
+    "path": "aave-usd-svr",
+    "ens": null,
+    "proxyAddress": "0x65B5d02E1Fff839b8B67Fa26F8540e5f11454316",
+    "secondaryProxyAddress": "0xAAEbc0287EC3BF3fe56fCA1E4bcC793b219De551",
+    "svrDisplayLabel": "Aave SVR",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "AAVE",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "LINK / USD",
+    "path": "link-usd",
+    "ens": "link-usd",
+    "proxyAddress": "0x17CAb8FE31E32f08326e5E27412894e49B0f9D65",
+    "heartbeat": 86400,
+    "decimals": 8,
+    "feedCategory": "low",
+    "docs": {
+      "baseAsset": "LINK",
+      "quoteAsset": "USD"
+    }
+  },
+  {
+    "name": "JITOSOL-SOL Calculated",
+    "path": "jitosol-sol-calculated",
+    "ens": "jitosolsol-calculated",
+    "proxyAddress": "0x4b28dFaF2aCaF982524a75409Ab59DFf85942Ad7",
+    "heartbeat": 86400,
+    "decimals": 18,
+    "feedCategory": "custom",
+    "docs": {
+      "baseAsset": "JITOSOL",
+      "quoteAsset": "SOL"
+    }
+  }
+]
