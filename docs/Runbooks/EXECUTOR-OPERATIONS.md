@@ -285,6 +285,9 @@ holds, within their expiry. An order that expires DURING the outage is recorded 
   > 0, with an attention bullet; ℹ️ `unknown` until migration `20261104120000_orders_infra_miss.sql` is
   applied; ⚠️ `error` when the read itself failed) — source `GET /api/monitor/keepers` →
   `chains[].infraMissOrders24h` + `infraMissStatus`.
+- A Split DCA leg whose owner is short of balance or allowance (`last_infra_miss_reason` starting
+  `unfunded:`) is NOT in that row: daily report row `Legs not bought (24 h)`, field
+  `chains[].unfundedLegs24h`. A later fill does not clear the stored reason, so it stays counted for 24 h.
 - Keeper `/health` → `stats.infraMisses` (misses not counted this process) and `stats.pausedCycles`.
 - Supabase (read-only): `SELECT id, order_type, status, consecutive_failures, last_attempt_at,
   last_infra_miss_at, last_infra_miss_reason FROM orders WHERE chain_id = <id> AND status IN ('active', 'executing') AND last_infra_miss_at > now() - interval '24 hours';`
