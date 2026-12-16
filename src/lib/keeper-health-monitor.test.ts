@@ -190,7 +190,7 @@ describe('keeper-health-monitor', () => {
         // Schedule started well in the past, no fill ever recorded, 1h interval →
         // next-buy was due long ago, well past the 2-poll-interval (120s) grace.
         created_at: new Date(now - 3 * 3600_000).toISOString(),
-        executed_at: null,
+        dca_last_exec: null,
         dca_interval: 3600, // seconds
       }
       mockGetSupabase.mockReturnValue(makeSupabaseStub([overdueRow]))
@@ -213,7 +213,8 @@ describe('keeper-health-monitor', () => {
       const now = Date.now()
       const freshRow = {
         created_at: new Date(now - 3 * 3600_000).toISOString(),
-        executed_at: new Date(now - 5_000).toISOString(), // fill 5s ago
+        // [goal 180] the column the keeper writes at every fill; executed_at is written only when the order completes
+        dca_last_exec: new Date(now - 5_000).toISOString(), // fill 5s ago
         dca_interval: 3600,
       }
       mockGetSupabase.mockReturnValue(makeSupabaseStub([freshRow]))
@@ -433,8 +434,8 @@ describe('keeper paused state (keeper_runtime_config.paused)', () => {
 
 import { countInfraMissOrders24h, INFRA_MISS_WINDOW_MS } from './keeper-health-monitor'
 
-function makeInfraMissStub({ count = 0, error = null, runtimeRow = null }: { count?: number | null; error?: unknown; runtimeRow?: unknown } = {}) {
-  const calls: Array<{ cols: unknown; opts: unknown; chainId: unknown; since: unknown; statuses: unknown }> = []
+function makeInfraMissStub({ count = 0, unfunded = 0, error = null, runtimeRow = null }: { count?: number | null; unfunded?: number | null; error?: unknown; runtimeRow?: unknown } = {}) {
+  const calls: Array<{ cols: unknown; opts: unknown; chainId: unknown; since: unknown; statuses: unknown; like?: unknown }> = []
   return {
     calls,
     from: (table: string) =>
@@ -444,9 +445,17 @@ function makeInfraMissStub({ count = 0, error = null, runtimeRow = null }: { cou
               eq: (_c: string, chainId: unknown) => ({
                 gte: (_col: string, since: unknown) => ({
                   // [A73 S-6] the count is restricted to LIVE orders (status in active / executing)
+                  // [goal 180] read twice: the whole trail (awaited as is), then its unfunded part (`like`)
                   in: (_col2: string, statuses: unknown) => {
-                    calls.push({ cols, opts, chainId, since, statuses })
-                    return Promise.resolve({ count, error })
+                    const call: (typeof calls)[number] = { cols, opts, chainId, since, statuses }
+                    calls.push(call)
+                    return {
+                      then: (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve({ count, error }).then(ok, bad),
+                      like: (column: string, pattern: string) => {
+                        call.like = [column, pattern]
+                        return Promise.resolve({ count: error ? null : unfunded, error })
+                      },
+                    }
                   },
                 }),
               }),
@@ -464,9 +473,11 @@ describe('[ADR-026] countInfraMissOrders24h', () => {
   it('counts orders on the chain with last_infra_miss_at within the last 24 h (head count, read-only)', async () => {
     const stub = makeInfraMissStub({ count: 3 })
     mockGetSupabase.mockReturnValue(stub as unknown as ReturnType<typeof makeSupabaseStub>)
-    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: 3, status: 'ok' })
+    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: 3, unfunded: 0, status: 'ok' })
     // [A73 S-6] only LIVE orders: a filled, cancelled, expired or failed order's old trail does not count
-    expect(stub.calls).toEqual([{ cols: 'id', opts: { count: 'exact', head: true }, chainId: 8453, since: new Date(NOW - INFRA_MISS_WINDOW_MS).toISOString(), statuses: ['active', 'executing'] }])
+    // [goal 180] two head counts over the same trail: all of it, then the unfunded part
+    const trail = { cols: 'id', opts: { count: 'exact', head: true }, chainId: 8453, since: new Date(NOW - INFRA_MISS_WINDOW_MS).toISOString(), statuses: ['active', 'executing'] }
+    expect(stub.calls).toEqual([trail, { ...trail, like: ['last_infra_miss_reason', 'unfunded:%'] }])
     expect(INFRA_MISS_WINDOW_MS).toBe(24 * 60 * 60 * 1000)
   })
 
@@ -475,18 +486,18 @@ describe('[ADR-026] countInfraMissOrders24h', () => {
   it('migration not applied (PostgREST names the column) → status missing, quietly; any other error → status error + one warning', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockGetSupabase.mockReturnValue(makeInfraMissStub({ count: null, error: { code: 'PGRST204', message: "Could not find the 'last_infra_miss_at' column of 'orders' in the schema cache" } }) as unknown as ReturnType<typeof makeSupabaseStub>)
-    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, status: 'missing' })
+    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, unfunded: null, status: 'missing' })
     expect(warn).not.toHaveBeenCalled()
     mockGetSupabase.mockReturnValue(makeInfraMissStub({ count: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } }) as unknown as ReturnType<typeof makeSupabaseStub>)
-    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, status: 'error' })
+    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, unfunded: null, status: 'error' })
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
   it('no Supabase client, or a throwing client → status error, never throws', async () => {
     mockGetSupabase.mockReturnValue(null as unknown as ReturnType<typeof makeSupabaseStub>)
-    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, status: 'error' })
+    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, unfunded: null, status: 'error' })
     mockGetSupabase.mockReturnValue({ from: () => { throw new Error('boom') } } as unknown as ReturnType<typeof makeSupabaseStub>)
-    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, status: 'error' })
+    expect(await countInfraMissOrders24h(8453, NOW)).toEqual({ count: null, unfunded: null, status: 'error' })
   })
 
   it('readAllKeeperPausedStates carries infraMissOrders24h + infraMissStatus per chain (the route passes them through)', async () => {
