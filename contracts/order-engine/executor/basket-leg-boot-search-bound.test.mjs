@@ -333,8 +333,10 @@ describe("[168c R2-2] the boot search gives up by the wall clock, from its store
     assert.equal(e.lock, s.lock, "stored with the row's lock")
     // [goal 168d R3-1] CHANGED EXPECTATION: THE STORED FILL IS ITS TRANSACTION AND ITS PLACE ON THE CHAIN (BLOCK, LOG
     // INDEX), WITH NO NUMBER (on f12409b8: `number: 3`, the count read after the boot window)
+    // [goal 168e R4-4, audit A123d] CHANGED EXPECTATION: THE STORED FILL ALSO CARRIES `count`, THE EXECUTOR'S COUNT READ AT
+    // THE BOOT THAT FOUND IT (3): ITS NUMBER ONLY WHEN THE NODE CANNOT SERVE ITS BLOCK'S STATE (THE GIVE-UP'S numberIfUnread)
     const third = s.world.chain.receipts.get(s.third)
-    assert.deepEqual(e.fill, { txHash: s.third, execAddress: e.fill.execAddress, blockNumber: String(third.blockNumber), logIndex: 0 }, "and the fill the boot found, by its place")
+    assert.deepEqual(e.fill, { txHash: s.third, execAddress: e.fill.execAddress, blockNumber: String(third.blockNumber), logIndex: 0, count: 3 }, "and the fill the boot found, by its place")
     assert.equal(Object.hasOwn(e.fill, "number"), false, "no number stored")
     const startedAt = e.startedAt
     // a restart: the same start

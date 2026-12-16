@@ -50,6 +50,43 @@ export function blocksFollowTime(world) {
 /** The block a transaction was mined in (its receipt's). */
 export const minedBlockOf = (world, hash) => world.chain.receipts.get(hash)?.blockNumber ?? null
 
+/** [goal 168e R4-4] The blocks of past state a node without archive state keeps (geth's default: its last 128). */
+export const PRUNED_KEEP_BLOCKS = 128n
+
+/**
+ * [goal 168e R4-4, audit A123d] `world`'s chain (shared with every process started from it) becomes a node WITHOUT archive
+ * state: logs, receipts, blocks and the present state answer as before; a state read at a block more than `keep` blocks
+ * behind the latest throws, as such a node does. The latest block is the chain's own (blocksFollowTime: the clock's); no
+ * RPC call is made to know it. Installed once per chain, around the RPC as it is when called (call it before a wrapper that
+ * must see the refused reads too). Returns the count of state reads at a block: { refused, served }.
+ */
+export function prunedState(world, { keep = PRUNED_KEEP_BLOCKS } = {}) {
+  const chain = world.chain
+  if (chain.pruned) return chain.pruned
+  const counts = { refused: 0, served: 0 }
+  chain.pruned = counts
+  const latest = () => {
+    const now = chain.gate?.world ? blockAtSec(Math.floor(chain.gate.world.clock.now / 1000)) : 0n
+    return chain.block > now ? chain.block : now
+  }
+  const pc = chain.publicClient
+  for (const m of ["readContract", "call", "multicall", "getBalance", "getStorageAt", "getCode"]) {
+    const f = pc[m]
+    if (typeof f !== "function") continue
+    pc[m] = async (args) => {
+      if (args?.blockNumber !== undefined && args.blockNumber !== null) {
+        if (latest() - BigInt(args.blockNumber) > keep) {
+          counts.refused++
+          throw new Error("missing trie node (fixture: a node without archive state keeps its last 128 blocks)")
+        }
+        counts.served++
+      }
+      return f(args)
+    }
+  }
+  return counts
+}
+
 // ── the property (goal 168 S-2, commit 4: the whole remainder) ─────────────────────────────────────────────────────
 
 export const SEARCH_OFFSETS = [100, 130, T / 2 + 100, T - 100]

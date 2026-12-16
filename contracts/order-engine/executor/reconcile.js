@@ -45,6 +45,8 @@ export function createReconcileList() {
      *   recount: [goal 168d R3-1] a Split DCA leg's fill found by a boot path: the last of them (no `hold`) reads the
      *     executor's count too; a count beyond the row after this fill (fills made later, by another executor) keeps the
      *     row `executing` and the result carries `chainAhead` (that count) and `row` (the row after the patch)
+     *   numberIfUnread: [goal 168e R4-4] a numberAtBlock fill of a leg's boot search that gave up: when its block's state
+     *     is not served, this number (the executor's count read at the boot that found it: origin/main's number for it)
      */
     add(e) {
       entries.set(e.orderId, { ...e, cycles: 0 })
@@ -91,6 +93,10 @@ const sameHash = (a, b) => typeof a === "string" && typeof b === "string" && a.t
  *     "pending"     no receipt / no fill event yet (done false)
  *     "unreadable"  the row or the chain could not be read this cycle (done false)
  *     "write-failed" the chain was read, a write did not land (done false; retried with no limit)
+ *     "moved"       [goal 168e R4-4] a numberAtBlock fill whose block's state the node does not serve, with the chain two
+ *                   or more fills beyond the row (done false, nothing written; `chainCount`, `row`, `blockNumber`,
+ *                   `logIndex`: executor.js hands the row to a leg boot search)
+ *   [goal 168e R4-4] `numberedNow`: a numberAtBlock fill numbered by the count now (its block's state not served)
  */
 export async function reconcileEntry(entry, deps) {
   const waiting = () => {
@@ -116,6 +122,7 @@ export async function reconcileEntry(entry, deps) {
   let executionNumber = 1
   let status = "executed"
   let counted = false
+  let numberedNow = false // [goal 168e R4-4] a numberAtBlock fill numbered by the count now (its block's state not served)
   let chainAhead = null // [goal 168d R3-1] `recount`: the executor's count, when beyond the row after this fill
   const isDca = row.order_type === "dca"
   try {
@@ -128,13 +135,40 @@ export async function reconcileEntry(entry, deps) {
       if (own === null && entry.numberAtBlock === true) {
         // [goal 168d R3-1, A123c] A Split DCA leg's fill with no number of its own: the executor's count AT ITS OWN BLOCK
         // (the receipt's), less this order's fills later in that block, is its place on the chain. Never the count read
-        // now: a fill made since by another executor would give it that fill's number. A node that cannot serve the
-        // state at that block throws here: "unreadable", the fill held and read again next cycle, never numbered by guess.
-        const atBlock = Number(await deps.readDcaExecutions({ address: entry.execAddress, orderHash: decoded.orderHash, blockNumber: receipt.blockNumber }))
+        // now when that one answers: a fill made since by another executor would give it that fill's number.
         const mine = logs.find((lg) => sameHash(lg?.transactionHash, entry.txHash))
         const later = logs.filter((lg) => Number(lg?.logIndex) > Number(mine?.logIndex)).length
-        executionNumber = atBlock - later
-        if (!Number.isSafeInteger(executionNumber) || executionNumber < 1) return waiting()
+        let atBlock = null
+        try {
+          atBlock = Number(await deps.readDcaExecutions({ address: entry.execAddress, orderHash: decoded.orderHash, blockNumber: receipt.blockNumber }))
+        } catch {
+          atBlock = null
+        }
+        executionNumber = atBlock === null ? null : atBlock - later
+        if (!Number.isSafeInteger(executionNumber) || executionNumber < 1) {
+          // [goal 168e R4-4, A123d] That read is an improvement when the node serves it, never a requirement. A node
+          // without archive state (it keeps about its last 128 blocks) refuses it, and on dc887eba the fill was then held
+          // for good where origin/main records it (main numbers it by the count now and reads no past block). Whatever
+          // made it fail, the count now decides (a throw here: "unreadable", as any read):
+          //   - the fill is the row's own last recorded one: the row's number (counted, never patched);
+          //   - `numberIfUnread` (the boot search's give-up): that number, the executor's count read at the boot that found
+          //     the fill (what origin/main numbers it by, at its boot); never a number the row counts, never above the count now;
+          //   - the chain counts exactly one fill beyond the row: this fill, the only one the row misses;
+          //   - else the chain moved further: "moved", nothing written (executor.js hands the row to a leg boot search:
+          //     its fills from the logs, by position; its give-up records this one under the count now).
+          const now = Number(await deps.readDcaExecutions({ address: entry.execAddress, orderHash: decoded.orderHash }))
+          if (!Number.isSafeInteger(now) || now < 1) return waiting()
+          const rowCount = Number(row.dca_executed)
+          if (sameHash(entry.txHash, row.tx_hash) && Number.isSafeInteger(rowCount) && rowCount >= 1) executionNumber = rowCount
+          else if (Number.isSafeInteger(entry.numberIfUnread)) {
+            executionNumber = entry.numberIfUnread
+            if (!(executionNumber > rowCount) || executionNumber > now) return waiting()
+          } else if (now === rowCount + 1) executionNumber = now
+          else return { done: false, outcome: "moved", chainCount: now, row, blockNumber: receipt.blockNumber, ...(Number.isSafeInteger(Number(mine?.logIndex)) ? { logIndex: Number(mine.logIndex) } : {}) }
+          if (!Number.isSafeInteger(executionNumber) || executionNumber < 1) return waiting()
+          numberedNow = true
+          if (entry.recount === true) chainAhead = now
+        }
         // the row already counts it (its own last fill, or an older one): its execution row is written (idempotent, by
         // transaction), the row is never patched back to an older fill
         counted = executionNumber <= Number(row.dca_executed)
@@ -166,12 +200,13 @@ export async function reconcileEntry(entry, deps) {
     return { done: false, outcome: "unreadable" }
   }
 
+  const how = numberedNow ? { numberedNow: true } : {} // [goal 168e R4-4]
   try {
     const rec = await deps.recordExecution(
       buildExecutionRow({ dbOrder: row, txHash: entry.txHash, receipt, decoded, executionNumber, nextBestOut: entry.nextBestOut, nextBestSource: entry.nextBestSource }),
     )
     if (!rec || !(rec.recorded === true || rec.reason === "duplicate")) return { done: false, outcome: "write-failed" }
-    if (counted) return { done: true, outcome: "recorded", executionNumber, status: null, counted: true, ...(chainAhead !== null ? { chainAhead, row } : {}) }
+    if (counted) return { done: true, outcome: "recorded", executionNumber, status: null, counted: true, ...how, ...(chainAhead !== null ? { chainAhead, row } : {}) }
     // [goal 168c R2-1] a `hold` patch keeps the row's updated_at (its lock): a restart's boot reconcile looks back from
     // it (boot-reconcile.js), as origin/main's does, so its window still holds the latest of the found fills
     const keepsLock = status === "executing"
@@ -185,9 +220,9 @@ export async function reconcileEntry(entry, deps) {
     }
     const res = await deps.patchOrder(entry.orderId, patch)
     if (!res || res.ok !== true) return { done: false, outcome: "write-failed" }
-    if (chainAhead !== null) return { done: true, outcome: "recorded", executionNumber, status, chainAhead, row: { ...row, ...patch } } // [goal 168d R3-1]
+    if (chainAhead !== null) return { done: true, outcome: "recorded", executionNumber, status, ...how, chainAhead, row: { ...row, ...patch } } // [goal 168d R3-1]
   } catch {
     return { done: false, outcome: "write-failed" }
   }
-  return { done: true, outcome: "recorded", executionNumber, status }
+  return { done: true, outcome: "recorded", executionNumber, status, ...how }
 }

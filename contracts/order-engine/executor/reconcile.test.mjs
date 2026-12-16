@@ -251,15 +251,21 @@ describe("[168d R3-1] reconcileEntry: numberAtBlock and recount", () => {
     assert.equal(res.executionNumber, 2, "the count at the block (3) less the 1 later in it")
   })
 
-  test("the node cannot serve the state at that block: unreadable, nothing written, never a number by guess", async () => {
+  // [goal 168e R4-4, audit A123d] CHANGED EXPECTATION: A NODE THAT CANNOT SERVE THE STATE AT THAT BLOCK NO LONGER HOLDS THE
+  // FILL ("unreadable" for good on a node without archive state, where origin/main records it): ONE FILL BEHIND, IT IS
+  // NUMBERED BY THE COUNT NOW (#2), AS ORIGIN/MAIN DOES
+  test("the node cannot serve the state at that block, the chain one fill beyond the row: numbered by the count now (#2), as origin/main", async () => {
     const w = legWorld()
     w.deps.readDcaExecutions = async (q) => {
+      w.reads[w.reads.length] = q.blockNumber === undefined ? "count:latest" : `count:at:${q.blockNumber}`
       if (q.blockNumber !== undefined) throw new Error("missing trie node")
       return 2n
     }
-    for (let i = 0; i < 3; i++) assert.deepEqual(await reconcileEntry(entryOf({ numberAtBlock: true }), w.deps), { done: false, outcome: "unreadable" })
-    assert.equal(w.inserted.length, 0)
-    assert.equal(w.patches.length, 0)
+    const res = await reconcileEntry(entryOf({ numberAtBlock: true }), w.deps)
+    assert.deepEqual(res, { done: true, outcome: "recorded", executionNumber: 2, status: "active", numberedNow: true })
+    assert.deepEqual(w.reads.filter((r) => r.startsWith("count")), ["count:at:50", "count:latest"], "the block's first, then the count now")
+    assert.equal(w.inserted[0].execution_number, 2)
+    assert.equal(w.patches[0].patch.dca_executed, 2)
   })
 
   test("a fill the row counts already: its execution row written, the row never patched back", async () => {
@@ -324,5 +330,87 @@ describe("[168d R3-1] reconcileEntry: numberAtBlock and recount", () => {
     const res = await reconcileEntry(entryOf(), w.deps)
     assert.deepEqual(res, { done: true, outcome: "recorded", executionNumber: 3, status: "active" })
     assert.deepEqual(w.reads.filter((r) => r.startsWith("count")), ["count:latest"])
+  })
+})
+
+// [goal 168e R4-4, audit A123d] The count at the fill's block is an improvement when the node serves it, never a
+// requirement: when that read fails (or answers no whole number above 0), the count now decides.
+describe("[168e R4-4] reconcileEntry: numberAtBlock on a node that cannot serve the fill's block", () => {
+  /** The read at a block refused (`at`: "throw", or a value it answers), the count now `latest` (or "throw"). */
+  function prunedWorld({ dcaExecuted = 1, latest = 2, at = "throw", txHash } = {}) {
+    const w = world({ row: dcaRow({ dca_executed: dcaExecuted, ...(txHash ? { tx_hash: txHash } : {}) }) })
+    w.deps.readDcaExecutions = async (q) => {
+      w.reads[w.reads.length] = q.blockNumber === undefined ? "count:latest" : `count:at:${q.blockNumber}`
+      const v = q.blockNumber === undefined ? latest : at
+      if (v === "throw") throw new Error("missing trie node")
+      return BigInt(v)
+    }
+    return w
+  }
+
+  test("a block answering 0 (a node with no state there that does not say so): the count now, as for a refusal", async () => {
+    const w = prunedWorld({ at: 0 })
+    const res = await reconcileEntry(entryOf({ numberAtBlock: true }), w.deps)
+    assert.equal(res.executionNumber, 2)
+    assert.equal(res.numberedNow, true)
+  })
+
+  test("the fill is the row's own last recorded one: the row's number, counted, the row never patched", async () => {
+    const w = prunedWorld({ dcaExecuted: 1, latest: 2, txHash: TX })
+    const res = await reconcileEntry(entryOf({ numberAtBlock: true }), w.deps)
+    assert.deepEqual(res, { done: true, outcome: "recorded", executionNumber: 1, status: null, counted: true, numberedNow: true })
+    assert.equal(w.inserted[0].execution_number, 1)
+    assert.equal(w.patches.length, 0)
+  })
+
+  test("the chain two or more fills beyond the row: moved, nothing written (a leg boot search takes the row)", async () => {
+    const w = prunedWorld({ dcaExecuted: 1, latest: 3 })
+    const res = await reconcileEntry(entryOf({ numberAtBlock: true, recount: true }), w.deps)
+    assert.equal(res.done, false)
+    assert.equal(res.outcome, "moved")
+    assert.equal(res.chainCount, 3)
+    assert.equal(res.row.id, "order-1")
+    assert.equal(res.blockNumber, 50n)
+    assert.equal(res.logIndex, 0)
+    assert.equal(w.inserted.length, 0)
+    assert.equal(w.patches.length, 0)
+  })
+
+  test("numberIfUnread (the give-up's): that number (the boot's count, origin/main's), never one the row counts, never above the count now", async () => {
+    let w = prunedWorld({ dcaExecuted: 1, latest: 4 })
+    let res = await reconcileEntry(entryOf({ numberAtBlock: true, numberIfUnread: 3 }), w.deps)
+    assert.equal(res.executionNumber, 3, "the boot's count, not the count now (4: a fill made since)")
+    assert.equal(res.numberedNow, true)
+    w = prunedWorld({ dcaExecuted: 1, latest: 3 })
+    res = await reconcileEntry(entryOf({ numberAtBlock: true, numberIfUnread: 2, hold: true, rest: [{ txHash: `0x${"ef".repeat(32)}` }] }), w.deps)
+    assert.equal(res.executionNumber, 2, "the first boot's fill, before the latest")
+    assert.equal(res.status, "executing", "held for the one after it")
+    for (const [row, n, latest] of [[2, 2, 3], [2, 1, 3], [1, 4, 3], [1, 0, 3]]) {
+      w = prunedWorld({ dcaExecuted: row, latest })
+      res = await reconcileEntry(entryOf({ numberAtBlock: true, numberIfUnread: n }), w.deps)
+      assert.deepEqual(res, { done: false, outcome: "pending" }, `row ${row}, number ${n}, count now ${latest}: never written`)
+      assert.equal(w.inserted.length, 0)
+    }
+  })
+
+  test("the count now refused too: unreadable, nothing written; read again next cycle", async () => {
+    const w = prunedWorld({ latest: "throw" })
+    assert.deepEqual(await reconcileEntry(entryOf({ numberAtBlock: true }), w.deps), { done: false, outcome: "unreadable" })
+    assert.equal(w.inserted.length, 0)
+    assert.equal(w.patches.length, 0)
+  })
+
+  test("recount: the count now read once, compared with the row after this fill", async () => {
+    const w = prunedWorld({ dcaExecuted: 1, latest: 2 })
+    const res = await reconcileEntry(entryOf({ numberAtBlock: true, recount: true }), w.deps)
+    assert.deepEqual(res, { done: true, outcome: "recorded", executionNumber: 2, status: "active", numberedNow: true })
+    assert.deepEqual(w.reads.filter((r) => r.startsWith("count")), ["count:at:50", "count:latest"])
+  })
+
+  test("the block's state served: its count, never the count now (unchanged from dc887eba)", async () => {
+    const w = prunedWorld({ dcaExecuted: 1, latest: 3, at: 2 })
+    const res = await reconcileEntry(entryOf({ numberAtBlock: true }), w.deps)
+    assert.deepEqual(res, { done: true, outcome: "recorded", executionNumber: 2, status: "active" })
+    assert.deepEqual(w.reads.filter((r) => r.startsWith("count")), ["count:at:50"])
   })
 })

@@ -26,6 +26,9 @@
 // fill). The boot process's kind is seed % 8 (each kind ~ 1 seed in 8); the nth and the restarts' kinds come from a
 // stream of their own: the round 3 draws are the same seed by seed. Extra check: every number this tree records is the
 // fill's place on the chain.
+// [goal 168e R4-4, audit A123d] `prunedNode`: the chain's node keeps the state of its last 128 blocks only (no archive
+// state: basket-leg-search.fixture.mjs prunedState, around the RPC before any other wrapper), for both trees.
+// prunedNodeProperty draws it from a stream of its own, in a third of the seeds; the other draws are unchanged.
 // origin/main faces the same fills (`sameWorldAt`, from this tree's run: the cycle and the kind of each fill that
 // landed): in that cycle, inside its own first read of the same kind when it makes one (the boot path's reads both trees
 // share: the latest block, the window's logs, the keeper's nonce, a receipt, the logs of one block, the leg's count),
@@ -38,7 +41,7 @@ import assert from "node:assert/strict"
 import { BASKET_EXPORTS, basketWorld } from "./basket-cycle.fixture.mjs"
 import { T, chainCountOf, chainHashOf, contractGate, cycleAt, executionsOf, fillElsewhere, opsAlertsOf, sendsOf } from "./basket-leg-send.fixture.mjs"
 import { mulberry32 } from "./basket-leg-send.property.fixture.mjs"
-import { blocksFollowTime } from "./basket-leg-search.fixture.mjs"
+import { blocksFollowTime, prunedState } from "./basket-leg-search.fixture.mjs"
 import { makeBasket } from "./basket.fixture.mjs"
 import { FAKE_API_URL, loadExecutor } from "./executor-cycle.fixture.mjs"
 import { MAIN_SHA_168, mainExecutorSource } from "./main-copy.fixture.mjs"
@@ -157,7 +160,7 @@ const SHARED_KINDS = new Set(["blockNumber", "windowLogs", "nonce", "receipt", "
  * (origin/main's run): this tree's fills that landed inside a read, { cycle, kind }: main gets each (when the contract
  * allows it) inside its own first read of that kind in that cycle when it makes one, else right after the cycle.
  */
-export async function runSeed(seed, source, { insideReads = false, sameWorldAt = null } = {}) {
+export async function runSeed(seed, source, { insideReads = false, sameWorldAt = null, prunedNode = false } = {}) {
   const r = mulberry32(seed)
   const pick = (xs) => xs[Math.floor(r() * xs.length)]
   const weekly = r() < 0.35
@@ -169,6 +172,7 @@ export async function runSeed(seed, source, { insideReads = false, sameWorldAt =
   let world = await basketWorld({ loaded: await load(source, START), baskets: made })
   contractGate(world)
   blocksFollowTime(world)
+  if (prunedNode) prunedState(world) // [goal 168e R4-4] innermost: every wrapper after it sees the refused reads too
   const legJ = Number(made[0].legs[legI].dca_total) >= 3 ? legI : 0
   const leg = made[0].legs[legJ]
   const total = Number(leg.dca_total)
@@ -283,18 +287,36 @@ export async function runSeed(seed, source, { insideReads = false, sameWorldAt =
     legDca: made[0].legs.map((l) => Number(world.db.row(l.id).dca_executed)),
     insideLanded: st.insideLanded,
     insideCycles: st.insideCycles,
+    pruned: world.chain.pruned ? { ...world.chain.pruned } : null, // [goal 168e R4-4] the state reads at a block
+    numberedNow: world.logs.filter((l) => /numbered by the executor's count now/.test(l)).length,
   }
 }
 
 /** Seeds `from`..`to`, each on this tree and on origin/main: { violations, totals }. [goal 168d R3-1] `insideReads`: see the header. */
-export async function runProperty(from, to, { insideReads = false } = {}) {
+export async function runProperty(from, to, { insideReads = false, prunedThird = false } = {}) {
   const violations = []
   const t = { seeds: 0, skipped: 0, weekly: 0, inside: 0, restarted: 0, cancelled: 0, outsideAfter: 0, faults: {}, searchFails: 0, gaveUp: 0, equalsChain: 0, mainEqualsChain: 0, longestHold: 0, longestHoldSeed: null, drawnLegFewerSends: [], drawnLegMoreSends: 0, headRows: 0, mainRows: 0 }
   if (insideReads) Object.assign(t, { insideLanded: {}, insideLandedMain: {}, seedsWithInsideFill: 0, numbersChecked: 0 })
+  if (prunedThird) Object.assign(t, { archiveDraws: 0, refusedAtBlock: 0, servedAtBlock: 0, seedsRefused: 0, numberedNow: 0, seedsNumberedNow: 0, mainRefusedAtBlock: 0 })
   for (let seed = from; seed <= to; seed++) {
-    const head = await runSeed(seed, null, { insideReads })
+    // [goal 168e R4-4] the node, drawn from a stream of its own (the round 4 draws unchanged): a third of the seeds. The
+    // others are the round 4 property's own draws (basket-leg-boot-read*.property.test.mjs runs them, unchanged): skipped.
+    const prunedNode = prunedThird && mulberry32((seed * 104_729) ^ 0x168e44)() < 1 / 3
+    if (prunedThird && !prunedNode) {
+      t.archiveDraws++
+      continue
+    }
+    const head = await runSeed(seed, null, { insideReads, prunedNode })
     // [goal 168d R3-1] main faces the same chain: the fills that landed inside this tree's reads, before the same cycle
-    const main = await runSeed(seed, mainExecutorSource(MAIN_SHA_168), insideReads ? { sameWorldAt: head.insideCycles } : {})
+    const main = await runSeed(seed, mainExecutorSource(MAIN_SHA_168), { ...(insideReads ? { sameWorldAt: head.insideCycles } : {}), prunedNode })
+    if (prunedNode && head.pruned && main.pruned) {
+      t.refusedAtBlock += head.pruned.refused
+      t.servedAtBlock += head.pruned.served
+      t.mainRefusedAtBlock += main.pruned.refused + main.pruned.served
+      if (head.pruned.refused > 0) t.seedsRefused++
+      t.numberedNow += head.numberedNow
+      if (head.numberedNow > 0) t.seedsNumberedNow++
+    }
     if (head.skip || main.skip) {
       t.skipped++
       continue
@@ -346,6 +368,28 @@ export async function runProperty(from, to, { insideReads = false } = {}) {
     if (main.rows.length === main.chainTx.length) t.mainEqualsChain++
   }
   return { violations, totals: t }
+}
+
+/**
+ * [goal 168e R4-4, audit A123d] The round 4 seeds again (the boot-read property's draws, fills inside every read of the
+ * boot path), with a node without archive state in a third of the draws (its own stream): 0 seeds below origin/main (its
+ * count and every fill it recorded), 0 fills twice, every number the chain's place. Run for those seeds only (the
+ * others are the round 4 property's, run unchanged by basket-leg-boot-read*.property.test.mjs).
+ */
+export async function prunedNodeProperty(from, to) {
+  const { violations, totals: t } = await runProperty(from, to, { insideReads: true, prunedThird: true })
+  console.log(`[168e R4-4 pruned-node property, seeds ${from}-${to}] ${JSON.stringify(t)}`)
+  assert.deepEqual(violations.slice(0, 20), [], `${violations.length} violation(s)`)
+  assert.equal(t.seeds + t.skipped + t.archiveDraws, to - from + 1, "control: every seed drawn")
+  // the node was drawn in about a third of the seeds and mattered: it refused reads at a block, the count now numbered fills
+  assert.ok(t.seeds + t.skipped >= Math.floor((to - from + 1) / 4) && t.seeds + t.skipped <= Math.ceil((to - from + 1) / 2.4), `control: the node in ${t.seeds + t.skipped} of ${to - from + 1} seeds`)
+  assert.ok(t.seedsRefused >= Math.floor(t.seeds / 2), `control: only ${t.seedsRefused} seed(s) of ${t.seeds} had a read at a block refused`)
+  assert.ok(t.seedsNumberedNow > 0, "control: no fill numbered by the count now")
+  assert.equal(t.mainRefusedAtBlock, 0, "control: origin/main reads no state at a past block")
+  for (const key of ["restarted", "searchFails", "gaveUp"]) assert.ok(t[key] > 0, `control: no seed with ${key}`)
+  assert.ok(t.numbersChecked > t.seeds, "control: numbers checked")
+  assert.ok(t.headRows > t.mainRows, "control: this tree records fills main does not")
+  assert.ok(t.longestHold <= 200, `the longest hold: ${t.longestHold} cycles (seed ${t.longestHoldSeed})`)
 }
 
 /** [goal 168d R3-1] The run and its controls, for seeds `from`..`to` (shared with the -2 file). */

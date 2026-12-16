@@ -9,9 +9,10 @@
 //       only B; origin/main records A);
 //   R1a control: the search answering: both recorded (f12409b8 too);
 //   R1b control: no B: A as #2 (f12409b8 and origin/main too);
-//   S1  the node cannot serve the state at A's block for 5 tries: A is held (the reconcile list's, unrecorded, never
-//       under a guessed number), then recorded as #2 once it answers;
-//   S2  the same on R1's give-up: A and B held while the node refuses, then both under their own numbers;
+//   S1  [goal 168e R4-4] the node cannot serve the state at A's block: one fill behind, A recorded as #2 by the count now at
+//       once (on dc887eba it was held until the node answered: for good on a node without archive state);
+//   S2  [goal 168e R4-4] the same on R1's give-up: A and B recorded at once by the count now, each under its own number
+//       (the latest the count, the first boot's one below it; on dc887eba both held while the node refused);
 //   N1  the window's latest fill is the row's own last recorded fill F, and a fill G lands while the boot reads the
 //       count (one behind by that count): F is never renumbered and the row never claims G without its row; G is found
 //       and recorded as #2 (f12409b8: F's row patched as #2, G never recorded);
@@ -237,55 +238,53 @@ describe("[168d R3-1] a boot-found fill is numbered from the chain, never by a c
     assertChainNumbers(s.world, s.leg)
   })
 
-  test("S1: one behind, the node has no state at A's block for 5 tries: A held (never recorded under a guessed number), then #2", async () => {
+  // [goal 168e R4-4, audit A123d] CHANGED EXPECTATION: A IS NO LONGER HELD WHILE THE NODE REFUSES THE READ AT ITS BLOCK (ON A
+  // NODE WITHOUT ARCHIVE STATE IT NEVER ANSWERS: HELD FOR GOOD, WHERE ORIGIN/MAIN RECORDS IT); ONE FILL BEHIND, IT IS
+  // RECORDED AS #2 BY THE COUNT NOW IN THE FIRST CYCLE
+  test("S1: one behind, the node has no state at A's block: A recorded as #2 by the count now at once, never held", async () => {
     const s = await leftOneBehind()
     const bootSec = s.t0 + 2 * T + 400
     await bootAt(s, bootSec)
-    const calls = stateAtBlockRefused(s, () => calls.refused < 5)
-    const seen = []
-    const lines = await cyclesFrom(s, bootSec, {
-      max: 20,
-      until: () => {
-        seen.push({ rows: rowsOf(s.world, s.leg).length, status: s.world.db.row(s.leg.id).status })
-        return s.world.db.row(s.leg.id).dca_executed === 2
-      },
-    })
-    assert.equal(calls.refused, 5, "control: the node refused the read at A's block 5 times")
-    assert.ok(calls.served >= 1, "then answered")
-    const refusedCycles = seen.slice(0, 5)
-    assert.ok(refusedCycles.every((c) => c.rows === 1 && c.status === "executing"), `held while refused: ${JSON.stringify(refusedCycles)}`)
-    assert.ok(lines.slice(0, 5).some((ls) => ls.some((l) => /unreadable \(try \d+\) -- the order stays held/.test(l))), "the reconcile says it is held")
+    const calls = stateAtBlockRefused(s, () => true)
+    const lines = await cyclesFrom(s, bootSec, { max: 20, until: () => s.world.db.row(s.leg.id).dca_executed === 2 })
+    assert.equal(lines.length, 1, "recorded in the boot's own cycle")
+    assert.equal(calls.refused, 1, "control: the node refused the read at A's block")
+    assert.ok(lines[0].some((l) => /the chain's fill #2 is recorded \(status active; numbered by the executor's count now: the node cannot serve the state at its block\)/.test(l)))
+    assert.equal(lines.flat().some((l) => /unreadable \(try \d+\) -- the order stays held/.test(l)), false, "never held")
+    assert.equal(s.world.db.row(s.leg.id).status, "active")
     assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.own], [2, s.A]])
     assertChainNumbers(s.world, s.leg)
   })
 
-  test("S2: R1's give-up while the node has no state at those blocks: A and B held, then each under its own number", async () => {
+  // [goal 168e R4-4, audit A123d] CHANGED EXPECTATION: AT R1'S GIVE-UP, A AND B ARE NO LONGER HELD WHILE THE NODE REFUSES THE
+  // READS AT THEIR BLOCKS: BOTH ARE RECORDED AT ONCE BY THE COUNT NOW (B THE COUNT, #3; A, THE FIRST BOOT'S, ONE BELOW, #2),
+  // AS ORIGIN/MAIN NUMBERS A BOOT'S FILL
+  test("S2: R1's give-up while the node has no state at those blocks: A and B recorded at once by the count now, each under its own number", async () => {
     const s = await leftOneBehind()
     const B = fillInsideCountRead(s)
     const bootSec = s.t0 + 2 * T + 400
     await bootAt(s, bootSec)
     B.armed = true
     failLegSearch(s)
-    let refusing = true
-    const calls = stateAtBlockRefused(s, () => refusing)
+    const calls = stateAtBlockRefused(s, () => true)
     let gaveUpAt = null
     let cur = 0
     await cyclesFrom(s, bootSec, {
       max: 4 * 60,
       each: (i) => {
         cur = i
-        if (gaveUpAt !== null && i === gaveUpAt + 10) refusing = false
         return i === 60 ? { restart: true } : null
       },
       until: () => {
         if (gaveUpAt === null && s.world.logs.some((l) => /gave up \(not finished 2 hours after it began\)/.test(l))) gaveUpAt = cur
-        if (gaveUpAt !== null && cur < gaveUpAt + 10) assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.own]], `nothing recorded while the node refuses (cycle ${cur})`)
         return s.world.db.row(s.leg.id).status !== "executing"
       },
     })
     assert.notEqual(gaveUpAt, null, "control: given up")
-    assert.ok(calls.refused >= 9, `control: the node refused ${calls.refused} reads at a block`)
+    assert.ok(calls.refused >= 2, `control: the node refused ${calls.refused} reads at a block`)
+    assert.ok(cur <= gaveUpAt + 1, `recorded at the give-up (cycle ${gaveUpAt}), not held (released at cycle ${cur})`)
     assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.own], [2, s.A], [3, B.fill]])
+    assert.equal(s.world.db.row(s.leg.id).status, "active")
     assertChainNumbers(s.world, s.leg)
   })
 
@@ -416,7 +415,10 @@ describe("[168d R3-1] a boot-found fill is numbered from the chain, never by a c
     assertChainNumbers(s.world, s.leg)
   })
 
-  test("R5: the row stays executing while the recount's reads fail, then the later fill is recorded", async () => {
+  // [goal 168e R4-4, audit A123d] CHANGED EXPECTATION: THE RECOUNT NO LONGER ASKS THE COUNT AT A PAST BLOCK AGAIN AFTER THE
+  // NODE REFUSED IT (6 REFUSALS ON DC887EBA, FOR GOOD ON A NODE WITHOUT ARCHIVE STATE): REFUSED ONCE, IT GOES ON IN THE LOGS
+  // (legFillsFromChain, FROM THE ROW'S LAST RECORDED FILL) AND RECORDS THE LATER FILL, THE ROW HELD UNTIL THEN
+  test("R5: the row stays executing while the recount's reads fail, then the later fill is recorded (from the logs after the first refused count at a block)", async () => {
     const s = await leftOneBehind({ lockAfterOwnS: 200 })
     const G = fillInsideCountRead(s)
     const bootSec = s.t0 + T + 400
@@ -441,9 +443,10 @@ describe("[168d R3-1] a boot-found fill is numbered from the chain, never by a c
       until: () => rowsOf(s.world, s.leg).length === 2 && s.world.db.row(s.leg.id).status !== "executing",
     })
     assert.notEqual(ownBlock, undefined, "control: the own fill's block")
-    assert.equal(calls.refused, 6, "control: the recount's reads were refused 6 times")
-    assert.ok(heldCycles >= 3, `control: the row was seen held ${heldCycles} cycle(s)`)
+    assert.equal(calls.refused, 1, "control: the recount's count at a block was refused once, never asked again")
+    assert.ok(heldCycles >= 1, `control: the row was seen held ${heldCycles} cycle(s)`)
     assert.ok(lines.some((ls) => ls.some((l) => /the search for the fill\(s\) after its last recorded one is not answered/.test(l))))
+    assert.ok(lines.some((ls) => ls.some((l) => /the node did not serve the executor's count at a past block -- the search for the fill\(s\) after its last recorded one goes on in the logs/.test(l))))
     assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.own], [2, G.fill]])
     assert.equal(s.world.db.row(s.leg.id).status, "active")
     assertChainNumbers(s.world, s.leg)
