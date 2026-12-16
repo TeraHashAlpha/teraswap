@@ -511,6 +511,8 @@ describe("[A123e R5-2] the line after a failed count read at a past block names 
     ["a timeout", { hang: true }, notRead("TimeoutError")],
     ["a 429", { http: 429, body: "Too Many Requests" }, notRead("HttpRequestError, HTTP 429")],
     ["a 429 whose page speaks of historical state", { http: 429, body: "historical state needs a paid plan" }, notRead("HttpRequestError, HTTP 429")],
+    // viem keeps no HTTP status when the body is a JSON-RPC error, and its innermost cause is that body, which has no name
+    ["a 429 with a JSON-RPC body", { http: 429, rpc: { code: -32005, message: "rate limited" } }, notRead("LimitExceededRpcError")],
   ]
   /** The errors the shipped viem throws for each answer, taken before any test mocks the timers. */
   const errors = new Map()

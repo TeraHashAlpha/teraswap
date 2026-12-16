@@ -1884,25 +1884,30 @@ function legSearchNextTry(orderId) {
 /** A node's words for a block whose state it no longer has. */
 const PAST_STATE_MISSING = /missing trie node|historical state|state (?:is )?not available|state at block [^\n]{0,80}pruned/
 
+/** viem's wrappers round every failed readContract: their names say nothing of the cause. */
+const READ_WRAPPERS = /^(?:ContractFunctionExecutionError|CallExecutionError)$/
+
 /**
  * [A123e R5-2] The kind of a failed count read at a past block, for its line only. null: the node says it has no state
- * there (the line keeps "the node did not serve ..."). Else the name of the innermost cause (viem wraps a 429, a timeout
- * and a refusal alike in ContractFunctionExecutionError), with its HTTP status when there is one: names and a number,
- * never the message. With an HTTP status the text is a provider's page, not the node's words (as classifyFailure).
+ * there (the line keeps "the node did not serve ..."). Else the name of the first cause inside viem's wrappers (a 429, a
+ * timeout and a refusal all arrive as ContractFunctionExecutionError), with the HTTP status when there is one: names and
+ * a number, never the message. With an HTTP status the text is a provider's page, not the node's words (as
+ * classifyFailure). Not the innermost cause: under a JSON-RPC error that is the raw body, which has no name.
  */
 function pastReadKind(err) {
-  let cause = err
+  let cause = null
   let status = null
   try {
     for (let e = err, depth = 0; depth < 10 && e !== null && typeof e === "object"; depth++, e = e.cause) {
-      cause = e
+      if (cause === null && typeof e.name === "string" && !READ_WRAPPERS.test(e.name)) cause = e
       if (Number.isInteger(e.status)) status = e.status
     }
   } catch {
     /* a hostile link ends the walk */
   }
-  if (status !== null) return `${errorName(cause)}, HTTP ${status}`
-  return PAST_STATE_MISSING.test(collectErrorText(err)) ? null : errorName(cause)
+  const kind = errorName(cause ?? err)
+  if (status !== null) return `${kind}, HTTP ${status}`
+  return PAST_STATE_MISSING.test(collectErrorText(err)) ? null : kind
 }
 
 function legSearchNoted(orderId, outcome, nowMs) {
