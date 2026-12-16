@@ -36,6 +36,8 @@ interface Case {
 }
 let C: Case
 let vspArgs: unknown = null
+/** [goal 174] Set when the seeded adapter answered with a transaction, i.e. the case reached the route's checks with a `tx.to`. */
+let answeredTx = false
 
 vi.mock('@/lib/circuit-breaker', () => ({ isSystemHalted: async () => C.halted }))
 vi.mock('@/lib/kv-rate-limiter', () => ({
@@ -53,6 +55,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
       if (C.adapter === 'zerox-cap') throw new actual.ZeroXQuoteCapExceededError()
       if (C.adapter === 'no-route') throw new Error('1inch: No route found for this pair')
       if (C.adapter === 'error') throw new Error('upstream 500 at https://api.example.invalid/swap?apiKey=SECRET123')
+      answeredTx = C.result.tx != null
       return JSON.parse(JSON.stringify(C.result))
     },
   }
@@ -99,9 +102,13 @@ import { POST } from './route'
 import { GENERATED_TOKEN_CATALOG } from '@/lib/chains/token-catalog.generated'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { AGGREGATOR_APIS } from '@/lib/constants'
+import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 
 // ── Seeded generator ─────────────────────────────────────────────────────────────
 export const CASES = 800
+/** [goal 174] Measured on this branch: the seeds compared with main, and the seeds left to the router test. */
+const COMPARED_WITH_MAIN = 761
+const NO_ROUTER_ANSWERED = 39
 const SEED = 0x5ec11
 
 function mulberry32(seed: number): () => number {
@@ -116,6 +123,17 @@ function mulberry32(seed: number): () => number {
 }
 
 const NATIVE = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE'
+// [goal 174] CHANGED SEED: EVERY ADAPTER ANSWER CARRIED THIS ONE `tx.to` (1INCH V5, A LEGACY ENTRY OF THE MAINNET LIST), WHATEVER THE
+// SOURCE AND CHAIN. AN HONEST ANSWER CARRIES THE SOURCE'S OWN ROUTER, SO THE SEED IS NOW THE SOURCE'S PRIMARY ROUTER ON THE
+// REQUEST'S CHAIN (ROUTER_WHITELIST_BY_CHAIN, ON MAIN TOO), DRAWN WITHOUT ANY RANDOM NUMBER (EVERY OTHER CHOICE OF EVERY SEED IS
+// UNCHANGED). A SOURCE WITH NO ROUTER ON THE CHAIN ('uniswap' AND 'teraswap_order_engine' HAVE NO ADAPTER, SO NO HONEST ANSWER)
+// KEEPS THIS VALUE: see the comparison below.
+const MAIN_SEEDED_ROUTER = '0x1111111254EEB25477B68fb85Ed929f73A960582'
+function seededRouter(source: unknown, chainChoice: string | number): string {
+  const chainId = chainChoice === 'absent' ? 1 : Number(chainChoice)
+  const table = ROUTER_WHITELIST_BY_CHAIN[chainId]
+  return typeof source === 'string' && table && Object.prototype.hasOwnProperty.call(table, source) ? table[source] : MAIN_SEEDED_ROUTER
+}
 const OFF_CATALOG = '0x00000000000000000000000000000000DeaDBeef'
 /** What the chain answers for OFF_CATALOG's decimals(): one value per chain, as for any deployed token. */
 const OFF_CATALOG_DECIMALS: Record<number, number> = { 1: 6, 8453: 8, 42161: 18 }
@@ -190,7 +208,7 @@ function generate(i: number): Generated {
   }
   if (chance(0.85)) c.result.toAmount = pick(['0', '1', '2950000000', '3000000000000000000', '75000000000'])
   if (chance(0.9)) {
-    c.result.tx = { to: '0x1111111254EEB25477B68fb85Ed929f73A960582', value: '0', data: pick([`${pick(known)}00ff`, `${pick(known)}00ff`, '0xdeadbeef00ff', '']) }
+    c.result.tx = { to: seededRouter(body.source, chainChoice), value: '0', data: pick([`${pick(known)}00ff`, `${pick(known)}00ff`, '0xdeadbeef00ff', '']) }
   }
   for (const t of [src, dst]) {
     c.llama[t.toLowerCase()] = priced()
@@ -207,6 +225,7 @@ async function runCase(i: number): Promise<Record_> {
   const g = generate(i)
   C = g.c
   vspArgs = null
+  answeredTx = false
   const req = new NextRequest('http://localhost/api/swap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'content-length': String(g.body.length) },
@@ -218,10 +237,13 @@ async function runCase(i: number): Promise<Record_> {
   try { body = JSON.parse(text) } catch { body = { __raw: text } }
   const headers: Record<string, string | null> = {}
   for (const h of ['x-ratelimit-remaining', 'x-ratelimit-reset', 'cache-control', 'retry-after', 'content-type']) headers[h] = res.headers.get(h)
+  if (answeredTx && g.c.result.tx?.to === MAIN_SEEDED_ROUTER) noRouterAnswered.add(i)
   return { i, status: res.status, body, headers, validateSwapPriceArgs: vspArgs }
 }
 
 const GOLDEN = join(__dirname, 'route.differential.golden.json')
+/** [goal 174] Seeds whose source has no router on the request's chain and whose adapter answered with a transaction. */
+const noRouterAnswered = new Set<number>()
 
 // [goal 145c / A116b R2-1] THE FORM OF THIS ONE COMPARISON CHANGED: IT WAS BYTE FOR BYTE; A FLOAT FIELD NOW MATCHES WHEN IT AGREES TO
 // 12 SIGNIFICANT DIGITS, AND deviation / oracleDeviation ALSO WHEN THEY ARE WITHIN 1e-12 OF EACH OTHER (OWNER 2026-12-07).
@@ -255,6 +277,7 @@ describe('/api/swap differential vs origin/main f34f8632 [SEC-11]', () => {
   beforeAll(async () => {
     for (const m of ['log', 'warn', 'error', 'info'] as const) vi.spyOn(console, m).mockImplementation(() => {})
     records = []
+    noRouterAnswered.clear()
     for (let i = 0; i < CASES; i++) records.push(await runCase(i))
     if (process.env.SWAP_DIFFERENTIAL_WRITE === '1') {
       writeFileSync(GOLDEN, JSON.stringify({ base: 'origin/main f34f8632', seed: SEED, cases: CASES, records }) + '\n')
@@ -269,16 +292,47 @@ describe('/api/swap differential vs origin/main f34f8632 [SEC-11]', () => {
     const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as { cases: number; records: Record_[] }
     expect(golden.cases).toBe(CASES)
     const notJson = new Set(records.filter((rec) => generate(rec.i).body === '{"source": not json').map((rec) => rec.i))
+    // [goal 174] CHANGED COMPARISON: MAIN'S 200 BODY ECHOES THE SEEDED `tx.to`; THE GOLDEN HOLDS 1INCH V5 THERE, WHICH IS NOW
+    // REPLACED BY THE ROUTER THIS SEED CARRIES (ITS SOURCE'S PRIMARY). NOTHING ELSE IN THE RECORD IS TOUCHED. The seeds whose source
+    // has no router on the chain and whose adapter answered with a transaction are not compared here: the next test pins them.
+    const withSeededRouter = (main: Record_, i: number): Record_ => {
+      const b = main.body as { tx?: { to?: unknown } } | null
+      const to = generate(i).c.result.tx?.to
+      if (main.status !== 200 || b?.tx?.to !== MAIN_SEEDED_ROUTER || to == null) return main
+      return { ...main, body: { ...(main.body as object), tx: { ...b.tx, to } } }
+    }
     const expected = (i: number): Record_ => {
-      const main = golden.records[i]
+      const main = withSeededRouter(golden.records[i], i)
       if (!notJson.has(i) || main.status !== 502) return main
       return { ...main, status: 400, body: { error: 'Invalid JSON body' } }
     }
-    const diffs = records.filter((rec, i) => !sameAnswer(rec, expected(i))).map((rec) => rec.i)
+    const diffs = records.filter((rec, i) => !noRouterAnswered.has(i) && !sameAnswer(rec, expected(i))).map((rec) => rec.i)
     expect(diffs, `cases that differ from main: ${diffs.slice(0, 20).join(', ')}`).toEqual([])
     // The 16 not-JSON seeds main answered with the parser's 502; the halted ones answered 503 before any read, as now.
     expect(golden.records.filter((rec) => notJson.has(rec.i) && rec.status === 502).length).toBe(16)
     expect(golden.records.filter((rec) => notJson.has(rec.i) && rec.status === 502).every((rec) => /Unexpected token/.test(String((rec.body as { error?: unknown }).error)))).toBe(true)
+    // [goal 174] How many seeds were compared, and how many were left to the next test: both pinned.
+    expect(records.length - noRouterAnswered.size).toBe(COMPARED_WITH_MAIN)
+    expect(noRouterAnswered.size).toBe(NO_ROUTER_ANSWERED)
+  })
+
+  // [goal 174] NEW EXPECTATION: an adapter answer for a source that has no router on the request's chain ('uniswap' and
+  // 'teraswap_order_engine': no adapter, so no honest answer ever carries a transaction) is refused before any other check.
+  it('a transaction from a source with no router on the chain is refused: 400, the router error, no address echoed', () => {
+    expect(noRouterAnswered.size).toBe(NO_ROUTER_ANSWERED)
+    for (const i of noRouterAnswered) {
+      const rec = records[i]
+      const g = generate(i)
+      const sent = JSON.parse(g.body) as { source: string; chainId?: unknown }
+      const chainId = sent.chainId == null ? 1 : Number(sent.chainId)
+      expect({ i, status: rec.status, body: rec.body }).toEqual({
+        i, status: 400, body: { error: 'Swap target is not the router for this source', source: sent.source, chainId },
+      })
+      expect(JSON.stringify(rec.body)).not.toContain(MAIN_SEEDED_ROUTER.slice(2, 12))
+      expect(rec.validateSwapPriceArgs).toBeNull()
+    }
+    const sources = new Set([...noRouterAnswered].map((i) => (JSON.parse(generate(i).body) as { source: string }).source))
+    expect(sources).toEqual(new Set(['uniswap', 'teraswap_order_engine']))
   })
 
   it('the seeds reach every outcome of the route', () => {

@@ -138,7 +138,7 @@ vi.mock('@/lib/constants', async () => {
 
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { useAccount } from 'wagmi'
-import { submitCowOrder, pollCowOrderStatus } from '@/lib/api'
+import { submitCowOrder, pollCowOrderStatus, usesFeeCollector } from '@/lib/api'
 import { useSwap, type QuoteToAmountBySource } from './useSwap'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { AGGREGATOR_META, type AggregatorName } from '@/lib/constants'
@@ -530,7 +530,14 @@ describe('useSwap: back-to-back swaps each require their own tx before success [
 })
 
 // ─────────────────────────────────────────────────────────────
-describe('useSwap: [P209] simulation fail-open warning', () => {
+// [goal 174] CHANGED SETUP: THESE TWO TESTS RAN ON THIS FILE'S DEFAULT DIRECT ROUTE (usesFeeCollector → false). A DIRECT ROUTE
+// WHOSE SIMULATION STAYS INCONCLUSIVE NOW STOPS BEFORE THE WALLET (swap-simulation-gate.ts; pinned by
+// useSwap.router-and-simulation.test.ts), SO THE FAIL-OPEN WARNING THEY PIN IS NOW THE FEE-ROUTED CASE: THEY RUN FEE-ROUTED. Their
+// expectations are unchanged.
+describe('useSwap: [P209] simulation fail-open warning (fee-routed)', () => {
+  beforeEach(() => { vi.mocked(usesFeeCollector).mockImplementation(() => true) })
+  afterEach(() => { vi.mocked(usesFeeCollector).mockImplementation(() => false) })
+
   it('sets simulationSkipped when the simulation is inconclusive', async () => {
     mockSwapFetch(swapResponse())
     // Inconclusive sim: proceeds (success) but unsimulated.

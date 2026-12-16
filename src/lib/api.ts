@@ -38,7 +38,8 @@ function recordDisplayDrops(dropped: NormalizedQuote[]): void {
     .then(m => Promise.all(dropped.map(d => m.recordQuoteDisplayDrop(d.source))))
     .catch(() => { /* observability is best-effort */ })
 }
-import { isWhitelistedRouter, ROUTER_WHITELIST_BY_CHAIN } from './chains/routers'
+import { ROUTER_WHITELIST_BY_CHAIN } from './chains/routers'
+import { isSourceRouter } from './chains/source-routers'
 import { DEFAULT_CHAIN_ID, getChainConfig } from './chains/registry'
 import { isSequencerUp, SequencerDownError } from './chains/sequencer-check'
 import { getPublicClientForChain } from './chains/clients'
@@ -803,27 +804,26 @@ export const ROUTER_WHITELIST: Set<string> = new Set([
 ])
 
 /**
- * Validate that a swap transaction targets a whitelisted router.
+ * Validate that a swap transaction targets the SOURCE's own router on `chainId`.
+ *
+ * [goal 174] It tests the source's set for the chain (src/lib/chains/source-routers.ts), the same table the server's
+ * runSwapChecks uses on both swap routes. It used to test membership of the chain's whole list (ROUTER_WHITELIST on
+ * mainnet, getRouterWhitelist elsewhere), where `source` only named the message: 1inch answering with Uniswap's router
+ * passed. Same signature and same `reason` text as before. ROUTER_WHITELIST / getRouterWhitelist stay the spender lists
+ * (trusted-addresses.ts) and are not consulted here any more.
  */
 export function validateRouterAddress(
   txTo: string,
   source: AggregatorName,
   chainId: number = DEFAULT_CHAIN_ID,
 ): { valid: boolean; reason?: string } {
-  const normalized = txTo.toLowerCase()
-
-  // [P222] Mainnet uses the existing ROUTER_WHITELIST set verbatim (byte-
-  // identical behaviour). Other chains delegate to the per-chain whitelist.
-  const whitelisted = chainId === DEFAULT_CHAIN_ID
-    ? ROUTER_WHITELIST.has(normalized)
-    : isWhitelistedRouter(normalized, chainId)
-  if (whitelisted) {
+  if (isSourceRouter(txTo, source, chainId)) {
     return { valid: true }
   }
 
   console.error(
     `[TeraSwap] BLOCKED: Swap target ${txTo} for ${source} is NOT in the router whitelist. ` +
-    `If this is a legitimate new router, add it to ROUTER_WHITELIST in api.ts.`
+    `If this is a legitimate new router, add it to SOURCE_ROUTERS_BY_CHAIN (src/lib/chains/source-routers.ts).`
   )
 
   return {

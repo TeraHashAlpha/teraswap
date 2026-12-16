@@ -23,12 +23,15 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
 const swapAnswer = { toAmount: '0' }
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
+  // [goal 174] CHANGED FIXTURE: THE SEEDED `tx.to` WAS 1INCH V5 (0x1111111254EE…0582), A LEGACY ENTRY OF THE MAINNET LIST THAT NO
+  // HONEST 1INCH QUOTE RETURNS TODAY AND THE SERVER NOW REFUSES FOR 1INCH; IT IS NOW 1INCH'S PRIMARY ROUTER, READ FROM THE TABLE.
+  const { ROUTER_WHITELIST_BY_CHAIN } = await import('@/lib/chains/routers')
   return {
     ...actual,
     usesFeeCollector: () => true,
     fetchSwapFromSource: async () => ({
       toAmount: swapAnswer.toAmount,
-      tx: { to: '0x1111111254EEB25477B68fb85Ed929f73A960582', data: '0x12aa3caf00', value: '0' },
+      tx: { to: ROUTER_WHITELIST_BY_CHAIN[1]['1inch'], data: '0x12aa3caf00', value: '0' },
     }),
   }
 })

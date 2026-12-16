@@ -222,12 +222,14 @@ export async function POST(req: NextRequest) {
     // /api/v1/swap (src/lib/swap-checks.ts), so the two routes cannot drift. Moved there unchanged from this file
     // (route.ts:221-402 at f34f8632); route.differential.test.ts pins this route byte-identical to main. The recipient
     // check (R1) stays this route's own and runs where it always did: after the selector check, before the price check.
+    // [goal 174] The adapter's `tx.to` is checked first, against this source's routers on the swap's chain (runSwapChecks).
     const swapChainId = chainId != null ? Number(chainId) : DEFAULT_CHAIN_ID
     const checks = await runSwapChecks({
       source,
       src,
       dst,
       amount,
+      tx: result.tx != null ? { to: (result.tx as { to?: unknown }).to } : null,
       txData: result.tx?.data,
       toAmount: result.toAmount,
       chainId: swapChainId,
