@@ -11,7 +11,8 @@ import { getPublicClientForChain } from '@/lib/chains/clients'
 import { validateFeeIntegrity, validateRouterAddress, usesFeeCollector, submitCowOrder, pollCowOrderStatus, type NormalizedQuote, type QuoteMeta } from '@/lib/api'
 import { DEFAULT_SLIPPAGE, AGGREGATOR_META, COW_SETTLEMENT, COW_VAULT_RELAYER, COW_MAX_ORDER_DURATION_SEC, FEE_COLLECTOR_ABI, FEE_BPS, FEE_NATIVE_SOURCES, type AggregatorName } from '@/lib/constants'
 import { buildFeeCollectorSwapArgs } from '@/lib/simulation'
-import { buildSimulationTx, simulateSwapTx } from '@/lib/swap-simulation'
+import { buildSimulationTx } from '@/lib/swap-simulation'
+import { simulateBeforeWallet, SimulationUnavailableError } from '@/lib/swap-simulation-gate'
 import { getChainConfig } from '@/lib/chains'
 import { deriveMinimumOutput, assertSwapConsistentWithQuote, StaleOrTamperedSwapError } from '@/lib/minimum-output'
 import { isNativeETH, type Token } from '@/lib/tokens'
@@ -623,7 +624,13 @@ export function useSwap(
         })
 
         setStatus('simulating' as SwapStatus)
-        const sim = await simulateSwapTx(simTx)
+        // [goal 174] A direct route (no FeeCollector in the path) gets one retry on an inconclusive simulation, then stops
+        // here, before the wallet prompt; a fee-routed one is simulated once, exactly as before (swap-simulation-gate.ts).
+        const sim = await simulateBeforeWallet(simTx, routeViaFeeCollector)
+        if (sim.stopped) {
+          setSimulationPassed(null) // it was not simulated: neither "passed" nor "caught a revert"
+          throw new SimulationUnavailableError()
+        }
         setSimulationPassed(sim.success)
 
         // [P209] Inconclusive simulation (RPC hiccup / un-parseable error):
@@ -787,10 +794,13 @@ export function useSwap(
       // response can't be trusted — auto-retrying would just repeat the
       // fetch that already produced it, and the user should see WHY before
       // anything is retried (copy: "please review and try again").
+      // [goal 174] A direct route stopped for an unavailable simulation is not walked either (owner 2026-12-15): the
+      // person sees why the swap stopped and tries again.
       if (
         fallbacks.length > 0 &&
         !(err instanceof PriceGuardError) &&
         !(err instanceof StaleOrTamperedSwapError) &&
+        !(err instanceof SimulationUnavailableError) &&
         shouldFallbackToNextSource(err)
       ) {
         const [next, ...rest] = fallbacks
