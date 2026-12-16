@@ -23,6 +23,25 @@
 .ts-dca-chips--buys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; }
 .ts-dca-chips--buys .ts-v2-chip { justify-content: center; padding-inline: 0; }
 
+/* [goal 175, owner 2026-12-16] A desktop window holds the whole DCA page, footer included: at 1440×800 and larger there is no vertical
+   scroll with Advanced settings closed. Vertical rhythm only, inside the page (the shell's header, tab strip and footer are as on every
+   tab); nothing moves or changes its words. Below 1280 px wide the 44 px hit areas and the roomier rhythm stay. e2e: fit.pw.ts. */
+@media (min-width: 1280px) {
+  .ts-v2 main:has(.ts-dca) { padding-block: 12px; }
+  .ts-dca-tabs { margin-bottom: 8px; }
+  .ts-dca .ts-dca-field { margin-top: 8px; }
+  .ts-dca .ts-swap-field .ts-v2-input { padding-block: 2px; }
+  .ts-dca .ts-swap-out { padding-block: 4px; }
+  .ts-dca .ts-dca-balance { margin-top: 0; }
+  .ts-dca .ts-dca-arrow { margin-top: 0; height: 16px; align-items: center; }
+  .ts-dca .ts-dca-hint { margin-top: 4px; line-height: 16px; }
+  .ts-dca .ts-dca-notices { margin-top: 8px; }
+  .ts-dca .ts-dca-notices:empty { margin-top: 0; }
+  .ts-dca .ts-dca-buys-head { margin-top: 8px; }
+  .ts-dca .ts-dca-buys-head button { min-height: 32px; }
+  .ts-dca .ts-dca-form .ts-v2-chip { min-height: 32px; }
+}
+
 /* Orders list: hairline rows, no card. */
 .ts-dca-row { border-top: 1px solid var(--hairline); padding: 12px 0; }
 .ts-dca-row:first-child { border-top: 0; }
