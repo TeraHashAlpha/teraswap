@@ -179,3 +179,73 @@ Rule: everything the page shows belongs to ONE wallet on ONE chain; when either 
 Commits (SSH-signed, no force-push/rebase/amend): 243ee638, c8e8a570, 9c128c2c, then this file (docs only). Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/portfolio-limits-and-message (no PR action).
 **NOT verified:** CI; a real wagmi (`useBalance` is faked: relies on no data for a new address until its read lands); real Alchemy, DefiLlama, Upstash; the browser rig (`e2e/portfolio-limits`) was not rerun this round; `--keeper`; a deployed preview.
 
+## Round 3 (tests) (A124b blocked 0C/1H, R2-1; goal 171c)
+
+Start head c076f455. Tests only: `src/hooks/usePortfolio.ts` is unchanged (its blob `5bc8be4dcf39…`, 40 hex, equals c076f455's before and after, computed). Changed expectations: none, no existing
+assertion touched; "the error of A is not shown under B" (A's PRICES read fails) is kept as it was. One helper grew: `installFetch` in the wallet-switch file takes an optional answerer
+for wallet A; existing callers pass one argument and behave as before. origin/main moved afc025c0 -> 4d6bc703 during this round (Dependabot: `package.json`, `package-lock.json` only, no file
+of this branch): not merged, so the diff stays tests + this file.
+
+- [x] Hook tests (N8, N14) - [x] v1 + v2 tests on the real hook - [x] Mutants N8, N14 - [x] Verify on the test commit - [x] This section, push
+
+**Reads beyond the list:** `src/ui/v2/portfolio/portfolio-truncated.test.tsx:1-20` (how the note is asserted), a grep of `src/lib/portfolio-view.ts` and the two `PortfolioTab.tsx` for the two sentences
+(`PORTFOLIO_FAILED_NOTE` :15, `PORTFOLIO_TRUNCATED_NOTE` :19), the header of `scripts/agent-verify.sh`. The v1 counterpart `src/components/PortfolioTab.test.tsx` mocks `usePortfolio` outright, so
+it cannot see the reset: v1's tests on the real hook are in `portfolio-wallet-switch.test.tsx` (`describe.each` v1, v2), where the new ones went.
+
+**1. New tests (be7b6b5d).**
+
+| file:line | test | pins |
+|---|---|---|
+| `src/hooks/usePortfolio.test.ts:1186` | A's DISCOVERY error is not shown under B: false from the first state after the switch, while B's slow first read and its unanswered second one are open [A124b R2-1, N8] | :148 |
+| `src/hooks/usePortfolio.test.ts:1219` | A's "list may be incomplete" is not B's: `truncated` is false after the switch, through B's 500 and while B's next read never answers [A124b R2-1, N14] | :147 |
+| `src/ui/v2/portfolio/portfolio-wallet-switch.test.tsx:185` (v1 and v2) | A's DISCOVERY fails with its rows on screen; B's first read is slow, then one never answers: A's "Failed to load portfolio." is never on screen under B [A124b R2-1, N8] | :148 |
+| `src/ui/v2/portfolio/portfolio-wallet-switch.test.tsx:216` (v1 and v2) | A's answer says its list may be incomplete; B's read answers 500, then one never answers: A's note is never on screen under B [A124b R2-1, N14] | :147 |
+
+A's error is its DISCOVERY read's: a good answer, then a 502 on the page's timer, rows kept, prices answering. B's slow read answers at +5 s; the next one never answers. My one first-draft
+mistake, fixed before the commit: the v1/v2 N8 test expected B's row `BBB` on screen, but B's one token is unpriced and under $1, so both UIs hide it ("Show all tokens (1 hidden)"); the check
+is now B's own line "No token in this wallet is worth $1.00 or more." plus nothing of A.
+
+**2. Mutants N8, N14.** A script deletes the one line only if its text matches and the file's blob equals HEAD's, runs every portfolio test file (`usePortfolio.test.ts`, `src/ui/v2/portfolio`,
+`src/components/PortfolioTab.test.tsx`, `src/lib/portfolio-*`: 239 tests, 15 files), restores from a copy and recomputes the blob. Run on the committed tree be7b6b5d (and once before the
+commit: same three failures each).
+
+| mutant | line removed | fails (of 239) | where each fails | after restore |
+|---|---|---|---|---|
+| N8 | `usePortfolio.ts:148` `setIsError(false)` | 3: the hook N8 test, v1 N8, v2 N8 | hook `:1201`, v1/v2 `:201`: the first state after the switch | blob = HEAD's, `cmp` identical, `git status --short` empty |
+| N14 | `usePortfolio.ts:147` `setTruncated(...)` | 3: the hook N14 test, v1 N14, v2 N14 | hook `:1229`, v1/v2 `:233`: the first state after the switch | blob = HEAD's, `cmp` identical, `git status --short` empty |
+
+Logs: `~/ts-worktrees/portfolio-limits-r3.mutant-{N8,N14}.log` (and `.precommit.log`). No other test of the 239 fails under either mutant.
+
+**3. Diff, verify, node, SHAs.**
+
+```
+$ git diff --stat c076f455..HEAD
+ docs/feedback/fix-portfolio-limits-and-message.md  | 70 +++++++++++++++++++++
+ src/hooks/usePortfolio.test.ts                     | 55 +++++++++++++++++
+ .../v2/portfolio/portfolio-wallet-switch.test.tsx  | 72 +++++++++++++++++++++-
+ 3 files changed, 195 insertions(+), 2 deletions(-)
+```
+
+`node -v` **v22.23.5** (`/opt/homebrew/opt/node@22/bin` first on PATH; `npm ci` at the root, exit 0). Before the commit: eslint on the two files exit 0, `tsc --noEmit` exit 0. Load gate
+`LC_ALL=C sysctl -n vm.loadavg | LC_ALL=C awk '{ v=$2; gsub(",", ".", v); if (v+0 < 10) {print "GO field2=" v; exit 0} else {print "WAIT field2=" v; exit 1} }'`, tested first:
+`{ 15.66 3.00 3.00 }` printed WAIT field2=15.66, exit 1; `{ 9.5 3.00 3.00 }` printed GO field2=9.5, exit 0. Worktree listing 5587 bytes (under 16 KB).
+
+| run | commit | load1 at start | result |
+|---|---|---|---|
+| 1 | be7b6b5d (base origin/main 4d6bc703) | 7.98 (gate waited 12:03:29-12:05:29 from 16.65; run 12:05:29-12:17:14, `caffeinate -i`) | PASS: suite 13312 passed, 0 failed, 636 files (round 2's 13306 + these 6); lint-delta +0 errors +0 warnings (87/87); tsc 0; build ok; v1-css OK; v1v2-parity 126; rpc-budget 36; codeql security-extended head 4 / base 4 / new 0 (pack 2.5.0, CLI 2.27.5) |
+
+One run, no rerun. Log: `~/ts-worktrees/portfolio-limits-r3.verify.log`.
+
+SHAs: start c076f455; test commit **be7b6b5d** (the verified commit, the only one with a test change); this FEEDBACK commit after it (docs only). All SSH-signed (`G`), no force-push,
+rebase or amend. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/portfolio-limits-and-message (no PR action, CI not polled).
+
+### Known, not fixed here
+
+- **L-1** (A124b): the S-1 tests, and these four, read the state after `act()`, not each render: a reset moved from the render into an effect (N2, N2b) still passes, though it would
+  paint one commit of A's time, prices error or rows under B. Some test titles claim more than they check ("from the first state" means the first state `act()` returns).
+- **L-2** (A124b): mutants N12, N13, N17 (loading flags) survive the kill set; low effect.
+- **P-1** (pre-existing, A124b): `src/lib/portfolio-reads.ts` has no timeout or abort on the discovery request; the 60 s timer and "Try again" join the hung request, so a hung read
+  leaves the page loading with no error.
+
+**NOT verified:** CI; the browser rig (A124b's production-build measurement of the leak was not re-run; these are unit and component tests on the real hook, jsdom); a real wallet
+connector's event order; `--keeper` (not touched).
