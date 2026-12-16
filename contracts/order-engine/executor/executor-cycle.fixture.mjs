@@ -589,7 +589,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
       if (s.revert) throw revertError()
       return { data: answerOf(nonce) }
     },
-    async readContract({ address, functionName, args }) {
+    async readContract({ address, functionName, args, blockNumber }) {
       if (functionName === "canExecute") {
         const nonce = args[0].nonce.toString()
         chain.calls.push({ kind: "path", ids: [nonce], gas: undefined, to: address })
@@ -608,7 +608,19 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
         const feed = chain.registry.get(String(args[0]).toLowerCase())
         return [feed ?? ZERO_ADDRESS, feed ? 8 : 0, feed ? 6 : 0, 0n, Boolean(feed)]
       }
-      if (functionName === "dcaExecutions") return BigInt(chain.dcaCount.get(String(args[0]).toLowerCase()) ?? 0)
+      if (functionName === "dcaExecutions") {
+        const hash = String(args[0]).toLowerCase()
+        const now = chain.dcaCount.get(hash) ?? 0
+        if (blockNumber === undefined) return BigInt(now)
+        // [goal 168d R3-1] the count AT a block (eth_call with a block number): the count now less this order's fills
+        // mined after that block (a count set without a receipt counts as older than any block)
+        let after = 0
+        for (const r of chain.receipts.values()) {
+          if (r.pending || r.status !== "success" || BigInt(r.blockNumber) <= BigInt(blockNumber)) continue
+          if (r.logs.some((lg) => lg.topics[1].toLowerCase() === hash)) after++
+        }
+        return BigInt(Math.max(0, now - after))
+      }
       throw new Error(`fake chain: readContract ${functionName} is not modelled`)
     },
     async waitForTransactionReceipt({ hash }) {
@@ -754,6 +766,22 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     const url = new URL(typeof input === "string" ? input : input.url)
     if (url.origin === FAKE_SUPABASE_URL) return db.handle(url, init)
     if (url.host === "api.telegram.org") {
+      // [goal 168b S-2] `telegram.fault()` (a test's, shared by a restart): an HTTP status Telegram answers instead
+      // (429, 502), or "network" (fetch throws); null or unset: delivered
+      // [goal 168c R2-3] or "hang": no answer, the request ends only when the keeper aborts it (its 10 s time limit);
+      // fault() is given the message's text
+      // [goal 168d R3-2] or "late": delivered (it is in the list) but answered only after the keeper's 10 s limit (a hang)
+      const fault = typeof telegram.fault === "function" ? telegram.fault(JSON.parse(init.body || "{}").text ?? "") : null
+      if (fault === "network") throw new TypeError("fetch failed")
+      if (fault === "late") telegram[telegram.length] = JSON.parse(init.body || "{}").text ?? ""
+      if (fault === "hang" || fault === "late") {
+        return new Promise((_, reject) => {
+          const abort = () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }))
+          if (init.signal?.aborted) abort()
+          else init.signal?.addEventListener("abort", abort, { once: true })
+        })
+      }
+      if (fault) return json(fault, { ok: false, error_code: fault, description: "fixture: Telegram refused" })
       telegram.push(JSON.parse(init.body || "{}").text ?? "")
       return json(200, { ok: true })
     }
@@ -782,12 +810,18 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     other.push(`${init.method || "GET"} ${url.origin}${url.pathname}`)
     return json(501, { message: "fixture: host not modelled" })
   }
+  // [goal 168 S-5] The machine's home: the keeper keeps state files under $HOME/.teraswap-keeper (rpc-auth.js
+  // keeperStateDir; a leg alert's "sent by an earlier process" mark is one). Each world has a home of its own, made the
+  // first time a cycle runs in it; a restart (`from`) is the same machine: the same home. Never the real one.
+  const machine = from ? from.machine : { home: null }
+  let realHome
   const world = {
     db,
     chain,
     api,
     telegram,
     other,
+    machine,
     logs: loaded.logs,
     clock: loaded.clock,
     mod: loaded.mod,
@@ -797,10 +831,14 @@ export function createWorld({ loaded, rows = [], registry, abis, from = null, ba
     install() {
       globalThis.fetch = fakeFetch
       process.memoryUsage.rss = () => world.rss
+      if (machine.home === null) machine.home = scratchDir("keeper-world-home-")
+      realHome = process.env.HOME
+      process.env.HOME = machine.home
     },
     uninstall() {
       globalThis.fetch = realFetch
       process.memoryUsage.rss = realRss
+      process.env.HOME = realHome
     },
     /** [goal 158] Run `fn(mod)` inside this world (its fetch installed), e.g. an exported boot step. */
     async run(fn) {

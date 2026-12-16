@@ -9,6 +9,9 @@
 // For a LEG only, such a miss is the owner's wallet, not the order: not failed, not counted, the chunk stays due.
 // [A122 S-1] Only the executor's own error is read: its two selectors, and the text rules on the outer error. The router's
 // revert text inside SwapFailed (`swapReason`, even "transfer amount exceeds balance") is decided as on origin/main.
+// [goal 168 R2-1, A122b] Revert data whose selector is SwapFailed(bytes) is never a shortfall, whatever the node's own
+// message says (anvil prints the router's raw text there): the contract checks the owner's balance and allowance with its
+// own errors (:513, :515) before it calls the router (:570), and SwapFailed wraps only that call's failure (:571).
 // A transaction that was sent and reverted stays on the ladder (its bound); an expired order, or a miss that is already
 // ours (ADR-026 infra), is decided as before.
 //
@@ -29,6 +32,9 @@ export const UNFUNDED_SELECTORS = Object.freeze({
   [selectorOf("InsufficientBalance()")]: "balance",
   [selectorOf("InsufficientAllowance()")]: "allowance",
 })
+
+/** [goal 168 R2-1] The V3 executor's SwapFailed(bytes): the router's failure, wrapped (computed from its signature, never typed). */
+export const SWAP_FAILED = selectorOf("SwapFailed(bytes)")
 
 /** The reason stored for a cause. */
 export const unfundedReason = (cause) => `${UNFUNDED_PREFIX}${cause}`
@@ -52,7 +58,9 @@ export function unfundedCauseOf({ dbOrder, err, swapReason = null, executorError
     data = null
   }
   if (typeof data === "string" && data.length >= 10) {
-    const cause = UNFUNDED_SELECTORS[data.slice(0, 10).toLowerCase()]
+    const selector = data.slice(0, 10).toLowerCase()
+    if (selector === SWAP_FAILED) return null // [goal 168 R2-1] the router's failure, before any text rule: decided as before
+    const cause = UNFUNDED_SELECTORS[selector]
     if (cause) return cause
   }
   // [A122 S-1] The text rules read the executor's OWN error only, never `swapReason`: that is the ROUTER's revert text the

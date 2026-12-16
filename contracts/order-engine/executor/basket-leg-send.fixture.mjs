@@ -200,6 +200,20 @@ export const ROUTER_SHORT_TEXTS = Object.freeze({
   "router-insufficient-allowance": "ERC20: insufficient allowance",
 })
 
+/**
+ * [goal 168 R2-1, A122b] SwapFailed around the ROUTER's text while the NODE's own message names that text: viem's error
+ * then carries it on the outer error too. anvil 1.5.1 answers so for a raw-UTF-8 inner revert (A122b); no public Base
+ * node did in commit 1's measurement. Both inner shapes: the router's Error(string), and its raw UTF-8 bytes.
+ */
+export const NODE_ROUTER_TEXTS = Object.freeze({
+  "node-error-exceeds-balance": { inner: "error", text: "ERC20: transfer amount exceeds balance" },
+  "node-error-exceeds-allowance": { inner: "error", text: "ERC20: transfer amount exceeds allowance" },
+  "node-error-insufficient-allowance": { inner: "error", text: "ERC20: insufficient allowance" },
+  "node-raw-exceeds-balance": { inner: "raw", text: "ERC20: transfer amount exceeds balance" },
+  "node-raw-exceeds-allowance": { inner: "raw", text: "ERC20: transfer amount exceeds allowance" },
+  "node-raw-insufficient-allowance": { inner: "raw", text: "ERC20: insufficient allowance" },
+})
+
 /** [A122 S-1] The same kind of text as the executor's OWN revert, Error(string) on the outer error (no SwapFailed). */
 export const OUTER_SHORT_TEXTS = Object.freeze({
   "outer-exceeds-balance": "ERC20: transfer amount exceeds balance",
@@ -211,7 +225,8 @@ export const OUTER_SHORT_TEXTS = Object.freeze({
  * canExecute both passed). Returns `short`, changeable during a test: nonce -> "balance" | "allowance" (the executor's
  * InsufficientBalance() / InsufficientAllowance(), made by viem against a node: simulationRevert), a key of
  * ROUTER_SHORT_TEXTS (viem's error for SwapFailed(Error(text))) or of OUTER_SHORT_TEXTS (viem's error for Error(text),
- * the node's message naming it), both made by nodeRevert, or a key of RACE_TEXTS.
+ * the node's message naming it), both made by nodeRevert, or a key of RACE_TEXTS. [goal 168] Or a key of NODE_ROUTER_TEXTS
+ * (viem's error for SwapFailed around the router's text, the node's message naming it).
  * `short.attempts` counts the sends tried per nonce while short (nothing is broadcast for them). Installed once per chain
  * (a restarted keeper shares it).
  */
@@ -224,6 +239,9 @@ export async function raceShort(world) {
   }
   for (const [kind, text] of Object.entries(ROUTER_SHORT_TEXTS)) errors[kind] = await nodeRevert(abi, { data: swapFailedData(errorStringData(text)), message: "execution reverted" })
   for (const [kind, text] of Object.entries(OUTER_SHORT_TEXTS)) errors[kind] = await nodeRevert(abi, { data: errorStringData(text), message: `execution reverted: ${text}` })
+  for (const [kind, { inner, text }] of Object.entries(NODE_ROUTER_TEXTS)) {
+    errors[kind] = await nodeRevert(abi, { data: swapFailedData(inner === "raw" ? toHex(text) : errorStringData(text)), message: `execution reverted: ${text}` })
+  }
   const short = new Map()
   short.attempts = new Map()
   short.errors = errors // [A122 S-1] the viem errors by kind, for a test's own controls

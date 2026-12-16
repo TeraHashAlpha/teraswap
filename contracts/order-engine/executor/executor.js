@@ -102,6 +102,8 @@ import {
   hashStruct,
 } from "viem"
 import { createServer } from "http"
+import { createHash } from "crypto" // [goal 168 S-5] the name of a leg alert's state file
+import { join } from "path" // [goal 168 S-5]
 import { createExecutorAccount } from "./kms-signer.js"  // [C-02/B-01] HSM/KMS support
 import { startEventWatcher } from "./event-watcher.js"
 // [PERF-KEEPER-IDLE-BACKOFF] Orders-driven idle backoff for RPC work (pure, unit-tested in
@@ -165,6 +167,7 @@ import {
   alertLowGas,
   alertUnexplainedOutflow,
   alertOps as sendOpsAlert,
+  deliverOpsAlert, deliverOpsAlertOutcome, TELEGRAM_OUTCOMES, // [goal 168b S-2] a leg alert's mark only once Telegram took it
   alertRpcAuth,
   createOpsAlertGate,
   readOpsAlertCooldownMs,
@@ -177,7 +180,7 @@ import { redactError, redactUrl } from "./redact.js"
 // boot says `rpc: AUTH REJECTED …` and alerts (rate-limited across pm2 restarts); at runtime 3
 // consecutive auth errors ⇒ ONE high-urgency alert + `paused: rpc-auth` on /health, /metrics and
 // keeper_runtime_config. Reporting only — no gate, no change to what a cycle executes.
-import { classifyRpcError, createRpcAuthMonitor, createBootAlertGate, RPC_AUTH, PAUSED_RPC_AUTH } from "./rpc-auth.js"
+import { classifyRpcError, createRpcAuthMonitor, createBootAlertGate, keeperStateDir, readOwnedState, writeOwnedState, RPC_AUTH, PAUSED_RPC_AUTH } from "./rpc-auth.js"
 // [chore/dca-resilience] Transient-vs-permanent failure classification + retry
 // decision + reason-bearing orders patches (pure, unit-tested in
 // retry-policy.test.mjs). Replaces the old blunt MAX_RETRIES=3 → 'failed' (no
@@ -208,6 +211,7 @@ import {
   buildOrderFailurePatch,
   MISS_CAUSE,
   buildInfraMissPatch, // [goal 167 B] a leg's unfunded miss records the ADR-026 trail
+  backoffMs, // [goal 168e R4-6] the wait a leg search's line names
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -250,7 +254,7 @@ import { createCycleQuoteContext } from "./price-sources.js"
 import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publishPausedState } from "./runtime-config.js"
 // [goal 158] Split DCA: the basket tables' adapter (details C) and the keeper's side of the coordinator (B, C.3, D).
 import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
-import { LEG_CHAIN_READ_TIMEOUT_MS, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
+import { LEG_CHAIN_READ_TIMEOUT_MS, createCountSearch, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
 import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
@@ -1059,7 +1063,7 @@ async function flagUnroutable(dbOrder, which) {
   log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${which} order but ${variable} is unset on this keeper -- not asked, left active`)
   try {
     await alertOps(
-      { kind: "submission-blocked", detail: `${which} order ${dbOrder.id} received but ${variable} is unset for chain ${CHAIN_ID} -- it is not examined until that executor is configured` },
+      { kind: "submission-blocked", id: dbOrder.id, detail: `${which} order ${dbOrder.id} received but ${variable} is unset for chain ${CHAIN_ID} -- it is not examined until that executor is configured` },
       TIER_WARN_THRESHOLD,
     )
   } catch {}
@@ -1227,8 +1231,10 @@ function reconcileDeps(publicClient) {
     },
     getOrderExecutedLogs: ({ address, orderHash, blockNumber }) =>
       publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash }, fromBlock: blockNumber, toBlock: blockNumber }),
-    readDcaExecutions: ({ address, orderHash }) =>
-      publicClient.readContract({ address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [orderHash] }),
+    // [goal 168d R3-1] `blockNumber`: the count at that block (a Split DCA leg's fill numbered from the chain, reconcile.js
+    // numberAtBlock); without it the call is the one origin/main makes
+    readDcaExecutions: ({ address, orderHash, blockNumber }) =>
+      publicClient.readContract({ address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [orderHash], ...(blockNumber !== undefined ? { blockNumber } : {}) }),
     recordExecution: (row) => recordExecutionRow(supabaseFetch, row),
     patchOrder: (orderId, patch) => patchFillRow(orderId, patch), // [goal 167 C] never out of cancelled, expired or failed
   }
@@ -1257,7 +1263,14 @@ async function reconcilePending(publicClient) {
       pinnedRouteReverts.delete(entry.orderId)
       clearQuorumSkips(quorumSkips, entry.orderId)
       stats.reconciled++
-      log(`  Reconciled order ${tag}: the chain's fill #${res.executionNumber} is recorded (status ${res.status})`)
+      log(`  Reconciled order ${tag}: the chain's fill #${res.executionNumber} is recorded (${res.counted ? "the row counts it already: not patched" : `status ${res.status}`}${numberedNowNote(res)})`) // [goal 168d R3-1] counted
+      if (res.chainAhead !== undefined) legRecount(entry.orderId, res, entry.execAddress) // [goal 168d R3-1]
+      // [goal 168 S-2] a leg's fill found on the chain, held with the fills found after it: those next, in order
+      if (Array.isArray(entry.rest) && entry.rest.length > 0) await recordFoundFills(publicClient, entry.orderId, entry.rest, { execAddress: entry.execAddress, atIso: entry.atIso, recount: entry.recount === true })
+    } else if (res.outcome === "moved" && legSearchFromReconcile(entry, res)) {
+      // [goal 168e R4-4] its block's state not served and the chain two or more fills beyond the row: a leg boot search
+      // records every missing fill from the logs (the row held meanwhile); its give-up records this one under the count now
+      scanState.reconcile.remove(entry.orderId)
     } else if (res.done) {
       scanState.reconcile.remove(entry.orderId)
       if (res.outcome === "unresolved") {
@@ -1267,6 +1280,7 @@ async function reconcilePending(publicClient) {
           await alertOps(
             {
               kind: "reconcile-unresolved",
+              id: entry.orderId, // [ADR-028 / goal 168b S-2] named in a failed send's line
               detail:
                 `Order ${entry.orderId} on chain ${CHAIN_ID}: transaction ${entry.txHash} still has no receipt (or holds no fill of this order) after ${RECONCILE_MAX_CYCLES} cycles. ` +
                 `The order is released to the normal flow. If that transaction lands later, its fill is NOT recorded by the keeper: check it and use list-missing-fills.mjs / backfill-execution.mjs. ` +
@@ -1286,6 +1300,7 @@ async function reconcilePending(publicClient) {
           await alertOps(
             {
               kind: "reconcile-pending",
+              id: entry.orderId, // [ADR-028 / goal 168b S-2] named in a failed send's line
               detail:
                 `Order ${entry.orderId} on chain ${CHAIN_ID}: the record of transaction ${entry.txHash} is still owed after ${entry.tries} cycles (${res.outcome}). ` +
                 `The order is held (not examined, not executed) until it is recorded. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
@@ -1300,6 +1315,7 @@ async function reconcilePending(publicClient) {
 
 // [goal 167 A] The searches for a leg's missing fills (leg-chain-count.js), and the orders already alerted in this process.
 const legFillSearch = createFillSearch({ chainId: CHAIN_ID })
+const legCountSearch = createCountSearch() // [goal 168d R3-1] legRecount's: no ranged log read
 const legChainAlerted = new Set()
 const legCatchUpDone = new Map() // order id -> the last_infra_miss_at its catch-up read has settled (once per miss and process)
 
@@ -1357,7 +1373,8 @@ async function legChainGate(publicClient, dbOrder, execAddress) {
  * than `dca_last_exec`): the hold for reconcile lived in memory and this process may not have it. A pick whose chunk
  * is the leg's last is never sent again (the contract says it is complete), so the gate before the send never sees it.
  * The executor's count is read once per order and miss in this process; ahead, the missing fills are recorded as at
- * the gate (recordChainAhead). Rows held for reconcile are left to it. Never throws.
+ * the gate (recordChainAhead). Rows held for reconcile are left to it. [goal 168] Every other leg picked this cycle that
+ * the scan did not find ready: legPickCount (once per pick). Never throws.
  */
 async function catchUpLegFills(publicClient, rows, readyBatch) {
   if (!basketCycle || basketCycle.picks.size === 0 || !Array.isArray(rows)) return
@@ -1365,11 +1382,15 @@ async function catchUpLegFills(publicClient, rows, readyBatch) {
   const held = new Set(scanState.reconcile.ids())
   for (const row of rows) {
     if (!basketCycle.picks.has(row.id) || ready.has(row.id) || held.has(row.id) || row.status !== "active") continue
-    if (row.last_infra_miss_reason !== "receipt-unavailable") continue
     const missMs = Date.parse(row.last_infra_miss_at ?? "")
     const lastMs = Date.parse(row.dca_last_exec ?? "")
-    if (!Number.isFinite(missMs) || (Number.isFinite(lastMs) && missMs <= lastMs)) continue
+    const lostReceipt = row.last_infra_miss_reason === "receipt-unavailable" && Number.isFinite(missMs) && !(Number.isFinite(lastMs) && missMs <= lastMs)
+    if (!lostReceipt) {
+      await legPickCount(publicClient, row)
+      continue
+    }
     if (legCatchUpDone.get(row.id) === row.last_infra_miss_at) continue
+    if (legSearchWaits(row.id, Date.now())) continue // [goal 168b S-3] its search failed: the boot search's back-off
     const tag = `Order ${String(row.id).slice(0, 8)}...`
     let target = null
     let chainCount = null
@@ -1393,9 +1414,50 @@ async function catchUpLegFills(publicClient, rows, readyBatch) {
     }
     if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
     log(`  ${tag} Split DCA leg: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} after a lost receipt -- the missing fill(s) are recorded from the chain`)
-    const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount })
+    const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount }, { backoff: true, lock: true }) // [goal 168c R2-1] locked before its found fills are recorded
     if (recorded !== null) legCatchUpDone.set(row.id, row.last_infra_miss_at)
   }
+}
+
+const legPickRead = new Map() // [goal 168] order id -> the pick and row count its read has settled (once per pick and process)
+
+/**
+ * [goal 168, A122 pre-existing] A leg the journal picked this cycle that the scan did not find ready (canExecute said
+ * no), with no lost receipt to catch up: the executor's count is read once per pick and row count in this process. A
+ * leg whose whole remainder was filled elsewhere is never ready again (the contract says complete), so the read just
+ * before a send never comes; it stayed active and unrecorded with no alert. Ahead, the missing fills are recorded
+ * through the same search as at the gate (recordChainAhead). Equal or behind: nothing more for that pick (the gate
+ * reads again before any send). A read that fails is asked again next cycle. Never throws.
+ */
+async function legPickCount(publicClient, row) {
+  const pick = basketCycle.picks.get(row.id)
+  const key = `${pick.basketId}:${pick.tick}:${pick.slot}:${row.dca_executed}`
+  if (legPickRead.get(row.id) === key) return
+  if (legSearchWaits(row.id, Date.now())) return // [goal 168b S-3] its search failed: the boot search's back-off
+  const tag = `Order ${String(row.id).slice(0, 8)}...`
+  let target = null
+  let chainCount = null
+  try {
+    target = orderTargetOf(row)
+    if (!target) throw new Error("no order hash")
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: target.address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [target.orderHash] }),
+    )
+    chainCount = typeof raw === "bigint" && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null
+  } catch (err) {
+    const kind = errorName(err)
+    scanState.now.readErrors++
+    log(`  ${tag} Split DCA leg picked, not ready: the executor's count could not be read (${kind}) -- asked again next cycle`)
+    return
+  }
+  if (legChainVerdict({ chainCount, pickCount: row.dca_executed }) !== "ahead") {
+    legPickRead.set(row.id, key)
+    return
+  }
+  if (basketStatsNow) basketStatsNow.chainAhead = (basketStatsNow.chainAhead ?? 0) + 1
+  log(`  ${tag} Split DCA leg picked, not ready: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} -- the missing fill(s) are recorded from the chain`)
+  const recorded = await recordChainAhead(publicClient, row, { target, execAddress: target.address, chainCount }, { backoff: true, lock: true }) // [goal 168c R2-1] locked before its found fills are recorded
+  if (recorded !== null) legPickRead.set(row.id, key)
 }
 
 /**
@@ -1433,6 +1495,195 @@ async function legRowFirst(dbOrder, fill, { txHash, receipt, execAddress, nextBe
 const legUnfundedAlerted = new Set() // [goal 167 B] the baskets alerted `basket-leg-unfunded` in this process
 
 /**
+ * [goal 168 S-5, A122] A Split DCA leg alert (`kind`, for the basket or order `id`) is said once per basket or order on
+ * a machine, across restarts: the in-process sets say once per process, and a mark that survives a restart says that
+ * an EARLIER process delivered it. One owned state file per alert and id under ~/.teraswap-keeper (rpc-auth.js
+ * readOwnedState / writeOwnedState: 0700 / 0600, never via a link), with no expiry; the id is hashed into the file's
+ * name (never a path from a row).
+ * [goal 168b S-2, A123] The mark is written only once Telegram answered OK (alert.js deliverOpsAlert). A send that
+ * failed, or Telegram not configured, writes nothing: the same process tries it again no more than once every
+ * LEG_ALERT_RETRY_MS (retryLegAlerts, every cycle), and a later process sends it. Before, the mark was written when the
+ * gate was asked, before the send, whose answer was never read: a failed first send was lost on that machine for good.
+ * [goal 168c R2-3, A123b] "A later process sends it" held only for an alert raised again: a one-shot alert (the boot
+ * search's give-up) was retried only in memory, and a restart lost it. Now every leg alert not delivered yet is PENDING
+ * ON DISK (legAlertPendingFile: written before its first send, the entry removed once Telegram answered OK and its mark is
+ * written); a new process loads it at its first cycle and sends it then, then at most once every LEG_ALERT_RETRY_MS, until
+ * Telegram answers OK. An alert pending already is never sent again by its path's raise (the retry owns it).
+ */
+const LEG_ALERT_RETRY_MS = 10 * 60_000
+/**
+ * [goal 168d R3-2, audit A123c] A leg alert whose send TIMED OUT (no answer in 10 s: a Telegram that delivers but answers
+ * late looks the same) is tried again 10, 20 and 40 minutes later, then every hour, while its sends keep timing out; a
+ * refusal (a 4xx), a 429 or any other failure keeps the 10-minute retry and ends the ladder. A Telegram that delivers
+ * every send but answers each one late gets the alert at minutes 0, 10, 30 and 70, then hourly: 26 sends in its first
+ * 24 hours (25 duplicates), 24 a day after (f12409b8: every 10 minutes, 7 in the first hour, 144 a day). The ladder
+ * lives in the process: a new process sends a pending alert at its first cycle (goal 168c R2-3, unchanged) and starts
+ * the ladder again, so a keeper restarted every hour sends it 3 times an hour, 72 a day (f12409b8: 6, 144).
+ */
+const LEG_ALERT_TIMEOUT_LADDER_MS = Object.freeze([10 * 60_000, 20 * 60_000, 40 * 60_000, 60 * 60_000])
+/** The wait before an alert's next try after `timeouts` sends in a row timed out (0: the 10-minute retry). */
+function legAlertRetryDelayMs(timeouts) {
+  if (!Number.isSafeInteger(timeouts) || timeouts < 1) return LEG_ALERT_RETRY_MS
+  return LEG_ALERT_TIMEOUT_LADDER_MS[Math.min(timeouts, LEG_ALERT_TIMEOUT_LADDER_MS.length) - 1]
+}
+const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTryMs, timeouts }: the leg alerts not delivered yet
+const legAlertPendingFile = () => join(keeperStateDir(), `pending-leg-alerts-${CHAIN_ID}.json`)
+const LEG_ALERT_KIND = /^basket-leg-[a-z-]{1,40}$/
+let legAlertPendingLoaded = false
+
+/**
+ * [goal 168c, CodeQL js/http-to-file-access] The pending file holds text from ONE fixed alphabet: printable ASCII and "§",
+ * what every leg alert text is made of. A database value (an order or basket id, inside a detail) reaches the file only
+ * through this filter: any other character is stored as "?", the text cut at `max` (the loader's own bounds). The keeper's
+ * own texts pass unchanged.
+ */
+const LEG_ALERT_STORABLE = new Set([...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), "§"])
+function storableText(s, max) {
+  let out = ""
+  for (const ch of String(s).slice(0, max)) out += LEG_ALERT_STORABLE.has(ch) ? ch : "?"
+  return out
+}
+const legAlertNotStorable = new Set() // the keys whose id the filter would change: said once per process
+
+/**
+ * [goal 168c R2-3] legAlertRetry to its file (kind, id, detail only, through storableText); false (and one line) when it
+ * cannot be written. An id the filter would change is not stored (its mark's name is its hash, so a changed id would
+ * never find it): that alert is retried by this process only, with one line.
+ */
+function saveLegAlertPending() {
+  const out = {}
+  for (const [key, r] of legAlertRetry) {
+    const id = storableText(r.id, 200)
+    if (id.length === 0 || id !== r.id) {
+      if (!legAlertNotStorable.has(key)) {
+        legAlertNotStorable.add(key)
+        log(`  Split DCA leg alert ${r.kind}: its id has characters the pending file does not hold -- not stored, retried by this process only`)
+      }
+      continue
+    }
+    out[`${r.kind}:${id}`] = { kind: r.kind, id, detail: storableText(r.detail, 8000) }
+  }
+  try {
+    writeOwnedState(legAlertPendingFile(), JSON.stringify(out))
+    return true
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Split DCA leg alerts not delivered yet could not be stored (${kind}) -- a restart before Telegram takes them would not send them`)
+    return false
+  }
+}
+
+/**
+ * [goal 168c R2-3] Once per process, before its first leg alert or retry: the alerts an earlier process left pending,
+ * each due now (sent at this cycle's retry). An entry that is not one is skipped; a file that cannot be read or parsed
+ * holds none, with one line. Never throws.
+ */
+function loadLegAlertPending() {
+  legAlertPendingLoaded = true
+  let stored = {}
+  try {
+    const parsed = JSON.parse(readOwnedState(legAlertPendingFile()))
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = parsed
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      const kind = errorName(err)
+      log(`  Split DCA: the leg alerts an earlier process left pending could not be read (${kind}) -- none is sent from it`)
+    }
+  }
+  let n = 0
+  for (const r of Object.values(stored)) {
+    if (!r || typeof r !== "object" || typeof r.kind !== "string" || !LEG_ALERT_KIND.test(r.kind)) continue
+    if (typeof r.id !== "string" || r.id.length === 0 || r.id.length > 200 || typeof r.detail !== "string" || r.detail.length > 8000) continue
+    const key = `${r.kind}:${r.id}`
+    if (legAlertRetry.has(key)) continue
+    legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity })
+    n++
+  }
+  if (n > 0) log(`  Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
+}
+function legAlertFile(kind, id) {
+  const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
+  return join(keeperStateDir(), `leg-alert-${CHAIN_ID}-${digest}.json`)
+}
+
+/**
+ * Did an earlier keeper process on this machine deliver this leg alert (its mark)? A mark that cannot be read, is not
+ * one, or is dated in the future means "no": louder, never quieter. Never throws.
+ */
+function legAlertSentBefore(kind, id, { quiet = false } = {}) {
+  let sent = false
+  try {
+    const parsed = JSON.parse(readOwnedState(legAlertFile(kind, id)))
+    sent = Boolean(parsed) && Number.isFinite(parsed.lastSentAt) && parsed.lastSentAt <= Date.now()
+  } catch {
+    sent = false
+  }
+  if (sent && !quiet) log(`  Split DCA ${kind} for ${String(id).slice(0, 8)}... was already sent by an earlier keeper process -- not sent again`)
+  return sent
+}
+
+/**
+ * One try of a leg alert: delivered, its mark (a mark that cannot be written: the next process says it again), then it
+ * leaves the pending file; else retried later. [goal 168c R2-3] Pending on disk BEFORE its first send.
+ */
+async function tryLegAlert(kind, id, detail) {
+  const key = `${kind}:${id}`
+  if (!legAlertRetry.has(key)) {
+    if (!legAlertPendingLoaded) loadLegAlertPending()
+    legAlertRetry.set(key, { kind, id, detail, lastTryMs: Date.now(), timeouts: 0 })
+    saveLegAlertPending()
+  }
+  let outcome = TELEGRAM_OUTCOMES.failed
+  try {
+    outcome = await deliverOpsAlertOutcome({ kind, detail, id }, TIER_WARN_THRESHOLD) // [goal 168d R3-2]
+  } catch {
+    outcome = TELEGRAM_OUTCOMES.failed
+  }
+  const delivered = outcome === TELEGRAM_OUTCOMES.delivered
+  if (!delivered) {
+    const r = legAlertRetry.get(key)
+    if (r) {
+      r.lastTryMs = Date.now()
+      r.timeouts = outcome === TELEGRAM_OUTCOMES.timeout ? (r.timeouts ?? 0) + 1 : 0 // [goal 168d R3-2] a timeout climbs the ladder; anything else ends it
+    }
+    return
+  }
+  try {
+    writeOwnedState(legAlertFile(kind, id), JSON.stringify({ lastSentAt: Date.now(), suppressed: 0 }))
+  } catch { /* cannot persist: a later process says it again (louder, never quieter) */ }
+  legAlertRetry.delete(key)
+  saveLegAlertPending()
+}
+
+/** A leg alert, first time in this process: sent unless an earlier process delivered it. Never throws. */
+async function sendLegAlert(kind, id, detail) {
+  if (legAlertSentBefore(kind, id)) return
+  if (!legAlertPendingLoaded) loadLegAlertPending()
+  if (legAlertRetry.has(`${kind}:${id}`)) return // [goal 168c R2-3] pending already: its retry sends it
+  await tryLegAlert(kind, id, detail)
+}
+
+/**
+ * [goal 168b S-2] Every cycle: each leg alert not delivered yet, again once LEG_ALERT_RETRY_MS has passed. Never throws.
+ * [goal 168c R2-4, A123b] The due ones are sent together, not one after another: a Telegram that does not answer holds
+ * the cycle for one send's time limit (alert.js, 10 s) in total, whatever their number (on 99c2bea3: one limit each).
+ */
+async function retryLegAlerts() {
+  const nowMs = Date.now()
+  const due = []
+  for (const r of [...legAlertRetry.values()]) {
+    if (nowMs - r.lastTryMs < legAlertRetryDelayMs(r.timeouts)) continue // [goal 168d R3-2] the timeout ladder
+    if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
+      legAlertRetry.delete(`${r.kind}:${r.id}`) // another process on this machine delivered it meanwhile
+      saveLegAlertPending()
+      continue
+    }
+    due[due.length] = r
+  }
+  await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+}
+
+/**
  * [goal 167 B] A Split DCA leg's miss, from the order loop's catch, BEFORE the ladder: when its owner was short of
  * balance or allowance at the send's own gas estimate (leg-unfunded.js: the executor's two selectors, or the text rules),
  * no transaction was sent and the miss is the wallet's, not the order's. The row stays `active` with the ADR-026 trail
@@ -1456,9 +1707,7 @@ async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, tx
   const pick = basketCycle ? basketCycle.picks.get(dbOrder.id) : undefined
   if (pick && !legUnfundedAlerted.has(pick.basketId)) {
     legUnfundedAlerted.add(pick.basketId)
-    try {
-      await alertOps({ kind: "basket-leg-unfunded", detail: `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}` }, TIER_WARN_THRESHOLD)
-    } catch { /* alert is best-effort */ }
+    await sendLegAlert("basket-leg-unfunded", pick.basketId, `Split DCA basket ${pick.basketId}: leg ${pick.leg} short of ${cause}`) // [goal 168 S-5, 168b S-2]
   }
   return cause
 }
@@ -1474,12 +1723,8 @@ async function legChainAlert(dbOrder, kind, what) {
   const key = `${kind}:${dbOrder.id}`
   if (legChainAlerted.has(key)) return
   legChainAlerted.add(key)
-  try {
-    await alertOps(
-      { kind, detail: `Split DCA basket ${basketCycle?.picks.get(dbOrder.id)?.basketId ?? "(unknown)"} on chain ${CHAIN_ID}, leg order ${dbOrder.id}: ${what} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11.` },
-      TIER_WARN_THRESHOLD,
-    )
-  } catch { /* alert is best-effort */ }
+  // [goal 168 S-5, 168b S-2] once per order across restarts; its mark only once Telegram took it
+  await sendLegAlert(kind, dbOrder.id, `Split DCA basket ${basketCycle?.picks.get(dbOrder.id)?.basketId ?? "(unknown)"} on chain ${CHAIN_ID}, leg order ${dbOrder.id}: ${what} Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 11.`)
 }
 
 /**
@@ -1487,20 +1732,62 @@ async function legChainAlert(dbOrder, kind, what) {
  * its last recorded fill) and record each through reconcile.js, in order, exactly once. "recorded" (the row now says
  * what the chain says), "held" (a write did not land: the reconcile list records it next cycle), or null (not found
  * yet: the search goes on next cycle, or found incomplete: alerted once). Never throws.
+ * [goal 168b S-3, A123] `backoff`: the search of a picked leg that is not ready (legPickCount, catchUpLegFills) notes
+ * its outcome, so a failed read is followed by the boot search's back-off (legSearchWaits, 30 s doubling to 30 min)
+ * instead of a read every cycle. The send gate passes nothing: its behaviour is unchanged.
+ * [goal 168c R2-1] `lock`: the same two callers' row is `active`; it is locked before its found fills are recorded
+ * (legFillsFromChain), so a fill held for a failed write is never only in memory.
  */
-async function recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount }) {
-  const id8 = String(dbOrder.id).slice(0, 8)
-  const rowCount = Number(dbOrder.dca_executed)
-  const fromMs = Date.parse(dbOrder.dca_last_exec ?? "") || Date.parse(dbOrder.created_at ?? "") || 0
+async function recordChainAhead(publicClient, dbOrder, { target, execAddress, chainCount }, { backoff = false, lock = false } = {}) {
+  const r = await legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount }, { lock, wait: backoff ? "backoff" : null })
+  if (backoff) legSearchNoted(dbOrder.id, r.outcome, Date.now())
+  if (r.outcome === "incomplete") {
+    log(`  Order ${String(dbOrder.id).slice(0, 8)}... the chain's logs since its last recorded fill hold ${r.found} fill(s), the database misses ${r.need} -- nothing recorded`)
+    await legChainAlert(dbOrder, "basket-leg-fill-unrecorded", `the executor counts ${chainCount} fill(s), the database ${Number(dbOrder.dca_executed)}, and the logs since the last recorded fill hold ${r.found} of the ${r.need} missing. The leg is not sent until they agree: list-missing-fills.mjs / backfill-execution.mjs.`)
+  }
+  return r.outcome === "recorded" || r.outcome === "held" ? r.outcome : null
+}
+
+/**
+ * [goal 168b S-1] recordChainAhead's search and record, with its outcome named: "recorded", "held" (the reconcile list
+ * records the rest), "pending" (the range goes on next cycle), "error" (a read failed), "incomplete" (the whole range
+ * read, not exactly the fills the database misses: nothing recorded, `found` / `need`) or "lost" (a found fill reverted
+ * or its row is gone: nothing more recorded). Logs as recordChainAhead did; alerts nothing. Never throws.
+ * [goal 168c R2-1, A123b] `lock`: a leg whose row is `active` (picked, not ready) is locked (`executing`, lockOrder) once
+ * its fills are found and before the first is recorded: with recordFoundFills keeping it `executing` until the last, a
+ * fill held for a failed write is on a row a restart's boot reconcile reads. A lock that does not take (the row is no
+ * longer active, or the write failed) changes nothing else: the fills are recorded as before.
+ */
+/**
+ * [goal 168d R3-1] legRecount's search: the fills made after the row's last recorded fill, by the executor's count at a
+ * block and one block's log (leg-chain-count.js createCountSearch), each recorded under that count (its place on the
+ * chain), the last counting again (recordFoundFills `recount`). "recorded", "held", "released" (no fill after the row's),
+ * "pending", "error", "incomplete" (with `why`), "lost". Each count read within LEG_CHAIN_READ_TIMEOUT_MS. Never throws.
+ */
+async function legFillsByCount(publicClient, s) {
+  const id8 = String(s.row.id).slice(0, 8)
   let r
   try {
-    r = await legFillSearch.step(
-      dbOrder.id,
-      { fromSec: Math.floor(fromMs / 1000), rowTxHash: typeof dbOrder.tx_hash === "string" ? dbOrder.tx_hash : null, rowCount, chainCount },
+    r = await legCountSearch.step(
+      s.row.id,
+      { rowTxHash: typeof s.row.tx_hash === "string" ? s.row.tx_hash : null, rowCount: Number(s.row.dca_executed) },
       {
         getBlockNumber: () => publicClient.getBlockNumber(),
-        getLogs: ({ fromBlock, toBlock }) => publicClient.getLogs({ address: execAddress, event: ORDER_EXECUTED_EVENT, args: { orderHash: target.orderHash }, fromBlock, toBlock }),
-        nowSec: () => Math.floor(Date.now() / 1000),
+        blockOf: async (hash) => {
+          const receipt = await reconcileDeps(publicClient).getReceipt(hash) // null: the chain has no receipt for it
+          return receipt ? receipt.blockNumber : null
+        },
+        countAt: async (blockNumber) => {
+          try {
+            return await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+              publicClient.readContract({ address: s.target.address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [s.target.orderHash], blockNumber }),
+            )
+          } catch (err) {
+            s.pastStateRefused = true // [goal 168e R4-4] the search goes on in the logs (continueLegBootSearches)
+            throw err
+          }
+        },
+        logsAt: (blockNumber) => publicClient.getLogs({ address: s.execAddress, event: ORDER_EXECUTED_EVENT, args: { orderHash: s.target.orderHash }, fromBlock: blockNumber, toBlock: blockNumber }),
       },
     )
   } catch {
@@ -1508,17 +1795,507 @@ async function recordChainAhead(publicClient, dbOrder, { target, execAddress, ch
   }
   if (r.outcome === "pending" || r.outcome === "error") {
     if (r.outcome === "error") scanState.now.readErrors++
-    log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === "error" ? "not answered" : "not finished"} -- it goes on next cycle`)
-    return null
+    // [goal 168e R4-6, A123d] what happens next: a failed read waits the back-off (legSearchNoted, the caller's)
+    log(`  Order ${id8}... the search for the fill(s) after its last recorded one is ${r.outcome === "error" ? `not answered -- the row stays held; next try in ${legSearchNextTry(s.row.id)}` : "not finished -- the row stays held; it goes on next cycle"}`)
+    return { outcome: r.outcome }
   }
-  if (r.outcome === "incomplete") {
-    log(`  Order ${id8}... the chain's logs since its last recorded fill hold ${r.found} fill(s), the database misses ${r.need} -- nothing recorded`)
-    await legChainAlert(dbOrder, "basket-leg-fill-unrecorded", `the executor counts ${chainCount} fill(s), the database ${rowCount}, and the logs since the last recorded fill hold ${r.found} of the ${r.need} missing. The leg is not sent until they agree: list-missing-fills.mjs / backfill-execution.mjs.`)
-    return null
+  if (r.outcome === "incomplete") return { outcome: "incomplete", why: r.why }
+  if (r.fills.length === 0) return { outcome: "released" }
+  const done = await recordFoundFills(publicClient, s.row.id, r.fills.map((f) => ({ txHash: f.txHash, executionNumber: f.executionNumber })), { execAddress: s.execAddress, atIso: new Date().toISOString(), recount: true })
+  if (done !== "recorded") return { outcome: done === null ? "lost" : done }
+  orderRetries.delete(s.row.id)
+  clearInfraMisses(orderInfraMisses, s.row.id)
+  return { outcome: "recorded" }
+}
+
+async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, chainCount }, { lock = false, recount = false, wait = null } = {}) {
+  const id8 = String(dbOrder.id).slice(0, 8)
+  const rowCount = Number(dbOrder.dca_executed)
+  const fromMs = Date.parse(dbOrder.dca_last_exec ?? "") || Date.parse(dbOrder.created_at ?? "") || 0
+  const createdMs = Date.parse(dbOrder.created_at ?? "")
+  let r
+  try {
+    r = await legFillSearch.step(
+      dbOrder.id,
+      // [goal 168 S-2] the range starts at the block of the row's transaction (its last recorded fill), not at dca_last_exec
+      { fromSec: Math.floor(fromMs / 1000), rowTxHash: typeof dbOrder.tx_hash === "string" ? dbOrder.tx_hash : null, rowCount, chainCount, createdSec: Number.isFinite(createdMs) ? Math.floor(createdMs / 1000) : 0 },
+      {
+        getBlockNumber: () => publicClient.getBlockNumber(),
+        getLogs: ({ fromBlock, toBlock }) => publicClient.getLogs({ address: execAddress, event: ORDER_EXECUTED_EVENT, args: { orderHash: target.orderHash }, fromBlock, toBlock }),
+        nowSec: () => Math.floor(Date.now() / 1000),
+        blockOf: async (hash) => {
+          const receipt = await reconcileDeps(publicClient).getReceipt(hash) // null: the chain has no receipt for it
+          return receipt ? receipt.blockNumber : null
+        },
+      },
+    )
+  } catch {
+    r = { outcome: "error" }
   }
-  const atIso = new Date().toISOString()
-  for (const f of r.fills) {
-    const entry = { orderId: dbOrder.id, txHash: f.txHash, kind: RECONCILE_FILL, execAddress, atIso, nextBestOut: null, nextBestSource: null, cycles: 0, executionNumber: f.executionNumber }
+  if (r.outcome === "pending" || r.outcome === "error") {
+    if (r.outcome === "error") scanState.now.readErrors++
+    // [goal 168e R4-6, A123d] what happens next, by the caller (`wait`): "held" the boot search (its row held, a failed
+    // read waits the back-off), "backoff" a picked leg not ready (the same back-off), null the send gate (no back-off)
+    const next = r.outcome !== "error" ? "it goes on next cycle" : wait === null ? "asked again before its next send" : `next try in ${legSearchNextTry(dbOrder.id)}`
+    log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === "error" ? "not answered" : "not finished"} -- ${wait === "held" ? "the row stays held; " : ""}${next}`)
+    return { outcome: r.outcome }
+  }
+  if (r.outcome === "incomplete") return { outcome: "incomplete", found: r.found, need: r.need }
+  if (lock) {
+    let locked = false
+    try {
+      locked = await lockOrder(dbOrder.id)
+    } catch {
+      locked = false
+    }
+    if (!locked) log(`  Order ${id8}... was not locked before its missing fill(s) are recorded (no longer active, or the write failed) -- they are recorded all the same`)
+  }
+  const done = await recordFoundFills(publicClient, dbOrder.id, r.fills, { execAddress, atIso: new Date().toISOString(), recount }) // [goal 168d R3-1] the boot search's
+  if (done !== "recorded") return { outcome: done === null ? "lost" : done }
+  orderRetries.delete(dbOrder.id)
+  clearInfraMisses(orderInfraMisses, dbOrder.id)
+  return { outcome: "recorded" }
+}
+
+/**
+ * [goal 168b S-1] The back-off of a leg's search after a failed read: retry-policy.js's (30 s doubling to 30 min), on
+ * the failed steps in a row (`errors`, the last at `lastErrorAt`). A step that read its part of the range ends the run.
+ * The boot search (continueLegBootSearches) and, [S-3], the search of a picked leg that is not ready (legPickCount,
+ * catchUpLegFills, through recordChainAhead's `backoff`) both use it, one state per order. A not-ready search never
+ * gives up: its leg stays active, and the gate before any send reads the count again.
+ */
+const legSearchErrors = new Map() // order id -> { errors, lastErrorAt }
+const legSearchWaits = (orderId, nowMs) => {
+  const e = legSearchErrors.get(orderId)
+  return Boolean(e) && isInBackoffWindow({ count: e.errors, lastAttempt: e.lastErrorAt, nowMs })
+}
+/** Notes a search step's outcome; returns the failed steps in a row (0 after any other outcome). */
+/**
+ * [goal 168e R4-6, A123d] The wait before a leg search's next try after the failed read about to be noted (legSearchNoted:
+ * retry-policy.js backoffMs of the failed reads in a row, this one included), as a line says it.
+ */
+function legSearchNextTry(orderId) {
+  const ms = backoffMs((legSearchErrors.get(orderId)?.errors ?? 0) + 1)
+  return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`
+}
+
+function legSearchNoted(orderId, outcome, nowMs) {
+  if (outcome !== "error") {
+    legSearchErrors.delete(orderId)
+    return 0
+  }
+  const errors = (legSearchErrors.get(orderId)?.errors ?? 0) + 1
+  legSearchErrors.set(orderId, { errors, lastErrorAt: nowMs })
+  return errors
+}
+
+/**
+ * [goal 168c R2-2, A123b] A boot search not finished this long after it BEGAN gives up: the wall clock, from its start
+ * stored in the keeper's state folder (legBootSearchStored), so the bound is the same across restarts (on bacd3dd7 it was
+ * 10 failed reads in a row in one process: hourly restarts held a row 30 h). Checked every cycle, whatever the back-off.
+ */
+const LEG_BOOT_SEARCH_GIVE_UP_MS = 2 * 3_600_000
+const LEG_BOOT_SEARCH_GIVE_UP_WHY = `not finished ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000} hours after it began`
+/** [goal 168b S-1] order id -> { row, target, execAddress, chainCount, fill, startedAt, firstFill? }: the boot searches not finished yet. */
+const legBootSearches = new Map()
+
+/**
+ * [goal 168c R2-2] What a restart must not lose of a boot search, one file per chain in the keeper's state folder (the
+ * marks' rules: readOwnedState / writeOwnedState, 0700 / 0600, never via a link): order id -> { lock, startedAt, fill }.
+ *   lock       the row's updated_at when the search began: the row keeps it while the search's fills are recorded (a
+ *              hold patch keeps the lock, reconcile.js), so an entry whose lock differs is an older episode, never used;
+ *   startedAt  when the search began (ms): the give-up is LEG_BOOT_SEARCH_GIVE_UP_MS after it, in every process; null
+ *              once the search found every fill and one is held for a failed write (the reconcile list's, unbounded as on
+ *              origin/main): a restart before it lands searches again, from a new start, keeping `fill`;
+ *   fill       the latest fill the FIRST boot reconcile found { txHash, execAddress, blockNumber, logIndex } (origin/main
+ *              records it at that boot), or null: the give-up records it, also when a later boot found a newer one (then
+ *              both, in chain order, each under its own number). [goal 168d R3-1] Identified by its transaction and placed
+ *              by its block and log index; it carries NO number: a number read at the boot was the count AFTER the boot
+ *              window (a fill made meanwhile gave it that fill's number); the reconcile reads it from the chain at its
+ *              block (reconcile.js numberAtBlock).
+ * Read when the boot reconcile hands out a row (syncLegBootSearchStored: entries of rows this boot did not find left
+ * `executing`, or of another lock, are dropped); an entry is written when its search begins and removed when it ends
+ * with every fill recorded, released, or given up with nothing recorded. A search whose found fill is held keeps it
+ * (startedAt null), and so does a give-up that handed a fill to the reconcile list, until a boot finds the row no longer
+ * `executing` (giveUpLegBootSearch).
+ */
+const legBootSearchStored = new Map()
+const legBootSearchFile = () => join(keeperStateDir(), `leg-boot-searches-${CHAIN_ID}.json`)
+const HASH_32 = /^0x[0-9a-fA-F]{64}$/
+const ADDRESS_20 = /^0x[0-9a-fA-F]{40}$/
+const BLOCK_DEC = /^[0-9]{1,20}$/
+/**
+ * [goal 168d R3-1] A fill as stored: its transaction and executor; its place on the chain (block, log index) when known.
+ * [goal 168e R4-4] `count`: the executor's count read at the boot that found it, when known: its number only when the node
+ * cannot serve its block's state (the give-up's numberIfUnread); never compared, never a dedup key.
+ */
+const storedFillOf = (f) => {
+  if (!f || typeof f !== "object" || !HASH_32.test(String(f.txHash)) || !ADDRESS_20.test(String(f.execAddress))) return null
+  const out = { txHash: f.txHash, execAddress: f.execAddress }
+  if (BLOCK_DEC.test(String(f.blockNumber ?? ""))) out.blockNumber = String(f.blockNumber)
+  if (Number.isSafeInteger(f.logIndex) && f.logIndex >= 0) out.logIndex = f.logIndex
+  if (Number.isSafeInteger(f.count) && f.count >= 1) out.count = f.count
+  return out
+}
+const sameTx = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase()
+/**
+ * [goal 168d R3-1] `a` lies before `b` on the chain (block, then log index). A fill with no stored place is the first
+ * boot's (a later boot's window reads from the same lock, so its latest fill is at or after it): before.
+ */
+const chainBefore = (a, b) => {
+  if (a.blockNumber === undefined || b.blockNumber === undefined) return true
+  const ba = BigInt(a.blockNumber)
+  const bb = BigInt(b.blockNumber)
+  return ba !== bb ? ba < bb : (a.logIndex ?? 0) < (b.logIndex ?? 0)
+}
+
+/** Writes legBootSearchStored to its file; false (and one line) when it cannot: a restart then starts the bound again. */
+function saveLegBootSearchStored() {
+  try {
+    writeOwnedState(legBootSearchFile(), JSON.stringify(Object.fromEntries(legBootSearchStored)))
+    return true
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Boot reconcile: the boot searches' start times could not be stored (${kind}) -- a restart would start their ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000}-hour bound again`)
+    return false
+  }
+}
+
+/**
+ * [goal 168c R2-2] Each cycle the boot reconcile hands out rows: each boot search it began takes, once, its stored start
+ * (and the fill the first boot found) when the file holds one for the same lock, else starts now; the file is written back
+ * with these entries and those of rows this boot found left `executing` under the same lock (not handed out yet, or
+ * ended with a fill held). A file that is missing holds none; one that cannot be read or parsed holds none, with one
+ * line. Never throws.
+ */
+function syncLegBootSearchStored(nowMs) {
+  let stored = {}
+  try {
+    const parsed = JSON.parse(readOwnedState(legBootSearchFile()))
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = parsed
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      const kind = errorName(err)
+      log(`  Boot reconcile: the boot searches' start times could not be read (${kind}) -- every boot search starts now`)
+    }
+  }
+  const entryOf = (id) => (Object.prototype.hasOwnProperty.call(stored, id) && stored[id] && typeof stored[id] === "object" ? stored[id] : null)
+  legBootSearchStored.clear()
+  for (const [id, row] of bootLegRows) {
+    const e = entryOf(id)
+    if (e && !legBootSearches.has(id) && e.lock === String(row.updated_at ?? "")) legBootSearchStored.set(id, e)
+  }
+  for (const [id, s] of legBootSearches) {
+    const lock = String(s.row.updated_at ?? "")
+    if (!s.synced) {
+      s.synced = true
+      const e = entryOf(id)
+      const same = e !== null && e.lock === lock
+      const kept = same && Number.isFinite(e.startedAt) && e.startedAt > 0
+      s.startedAt = kept ? Math.min(e.startedAt, nowMs) : nowMs
+      keepFirstFill(s, same ? storedFillOf(e.fill) : null)
+      if (kept) {
+        log(`  Boot reconcile: order ${String(id).slice(0, 8)}... its search for the missing fill(s) began ${Math.round((nowMs - s.startedAt) / 60_000)} min ago (stored) -- it gives up at ${new Date(s.startedAt + LEG_BOOT_SEARCH_GIVE_UP_MS).toISOString()}`)
+      }
+    }
+    legBootSearchStored.set(id, { lock, startedAt: s.startedAt, fill: storedFillOf(s.firstFill ?? s.fill), ...(s.recount === true ? { recount: true } : {}) }) // [goal 168d R3-1]
+  }
+  saveLegBootSearchStored()
+}
+
+/**
+ * The fill origin/main recorded at the first boot (`first`, stored): the give-up records it (and this boot's newer one
+ * after it). [goal 168d R3-1, A123c] Kept whenever its TRANSACTION differs from this boot's (and from the row's own last
+ * recorded fill), never compared by number: on f12409b8 two numbers read as counts compared equal and dropped it. Placed in
+ * chain order; a fill the row counts already is never patched back (reconcile.js `counted`). [goal 168e R4-4] One rule for
+ * syncLegBootSearchStored and legSearchFromReconcile.
+ */
+function keepFirstFill(s, first) {
+  if (!first || sameTx(first.txHash, s.row.tx_hash)) return
+  if (!s.fill) s.fill = first
+  else if (!sameTx(first.txHash, s.fill.txHash)) {
+    if (chainBefore(first, s.fill)) s.firstFill = first
+    else {
+      s.firstFill = s.fill
+      s.fill = first
+    }
+  }
+}
+
+/** [goal 168c R2-2] The boot search of `id` has ended (recorded, released, given up): its stored entry goes. */
+function forgetLegBootSearchStored(id) {
+  if (legBootSearchStored.delete(id)) saveLegBootSearchStored()
+}
+
+/** [goal 168c R2-2] The boot search of `id` found every fill and one is held: its bound ends, its first boot's fill stays. */
+function endLegBootSearchBound(id) {
+  const e = legBootSearchStored.get(id)
+  if (!e) return
+  legBootSearchStored.set(id, { ...e, startedAt: null })
+  saveLegBootSearchStored()
+}
+
+/**
+ * [goal 168b S-1, A123] Every cycle, whatever the picks or the row's status: each boot search not finished goes on
+ * (legBootFill started it) until it records every fill or gives up. Its row stays held (`executing`, never unlocked:
+ * unlockStaleOrders), as the reconcile list holds a fill's row, so a restart's boot reconcile finds it again.
+ *   recorded / held   done (a held fill and the fills found after it are the reconcile list's);
+ *   pending           goes on next cycle (the range is finite: 200 000 blocks a cycle);
+ *   error             goes on after the back-off (legSearchWaits) [goal 168c R2-2: until the wall-clock bound];
+ *   incomplete / lost gives up.
+ * Giving up: the latest fill the boot reconcile found goes to the ordinary reconcile, as on origin/main (it records it
+ * as the executor's count), and one alert. Never throws.
+ * [goal 168c R2-1] A search legBootCount registered (no fill in the boot window) reads the executor's count first
+ * (`chainCount` null): ahead, it goes on as any boot search; equal or behind, or a count that is not a whole number, the
+ * row is released as before; a read that fails is a failed step (the back-off).
+ * [goal 168c R2-2] `error` no longer gives up by a count of failures in one process: a search not finished
+ * LEG_BOOT_SEARCH_GIVE_UP_MS after it began (its stored start) gives up, at the first cycle at or after that moment.
+ */
+async function continueLegBootSearches(publicClient) {
+  const nowMs = Date.now()
+  for (const [id, s] of [...legBootSearches]) {
+    if (nowMs - s.startedAt >= LEG_BOOT_SEARCH_GIVE_UP_MS) {
+      await giveUpLegBootSearch(id, s, LEG_BOOT_SEARCH_GIVE_UP_WHY)
+      continue
+    }
+    if (legSearchWaits(id, nowMs)) continue
+    if (s.chainCount === null) {
+      const counted = await legBootCountStep(publicClient, id, s, nowMs)
+      if (counted !== "ahead") continue
+    }
+    let r
+    try {
+      // [goal 168d R3-1] legRecount's search: by the executor's count at a block, no ranged log read
+      // [goal 168e R4-4, A123d] a count at a past block is an improvement when the node serves it, never a requirement:
+      // after a refused one (a node without archive state never serves it) the search goes on in the logs, from the row's
+      // last recorded fill, each fill numbered by its position after it (legFillsFromChain, as a search two behind)
+      if (s.recount === true && s.pastStateRefused === true && s.inLogs !== true) {
+        s.inLogs = true
+        legCountSearch.forget(id)
+        log(`  Order ${String(id).slice(0, 8)}... the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`)
+      }
+      r = s.recount === true && s.inLogs !== true ? await legFillsByCount(publicClient, s) : await legFillsFromChain(publicClient, s.row, { target: s.target, execAddress: s.execAddress, chainCount: s.chainCount }, { recount: true, wait: "held" })
+    } catch {
+      r = { outcome: "error" }
+    }
+    if (r.outcome === "released") {
+      // [goal 168d R3-1] the chain counts no fill after the row's last: released (the stale-lock release of this cycle)
+      legBootSearches.delete(id)
+      legSearchErrors.delete(id)
+      forgetLegBootSearchStored(id)
+      log(`  Boot reconcile: order ${String(id).slice(0, 8)}... the chain counts no fill after its last recorded one -- released to the normal flow`)
+      continue
+    }
+    // [goal 168d R3-1] its last fill recorded with the chain beyond it: legRecount began the next search, which stays
+    if (r.outcome === "recorded" && legBootSearches.get(id) !== s) continue
+    legSearchNoted(id, r.outcome, nowMs)
+    if (r.outcome === "recorded" || r.outcome === "held") {
+      legBootSearches.delete(id)
+      // [goal 168c R2-2] the search has found every fill: its bound ends. Held (a fill's write failed: the reconcile list's,
+      // unbounded as on origin/main), the entry keeps the first boot's fill: a restart before it lands searches again,
+      // from a new start, and a give-up then records that fill too
+      if (r.outcome === "recorded") forgetLegBootSearchStored(id)
+      else endLegBootSearchBound(id)
+      continue
+    }
+    if (r.outcome === "pending" || r.outcome === "error") continue
+    await giveUpLegBootSearch(id, s, r.outcome === "incomplete" ? (typeof r.why === "string" ? r.why : `the logs hold ${r.found} of the ${r.need} missing`) : "a found fill could not be recorded")
+  }
+}
+
+/**
+ * [goal 168c R2-1, A123b] The executor's count of a leg legBootCount registered: "ahead" (the search goes on this cycle),
+ * "released" (equal, behind or not a whole number: the row is released to the normal flow, as before), "error" (a failed
+ * step: the back-off; the search's wall-clock bound gives up). Never throws.
+ */
+async function legBootCountStep(publicClient, id, s, nowMs) {
+  const id8 = String(id).slice(0, 8)
+  const rowCount = Number(s.row.dca_executed)
+  let chainCount = null
+  try {
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: s.target.address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [s.target.orderHash] }),
+    )
+    chainCount = typeof raw === "bigint" && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null
+  } catch (err) {
+    const kind = errorName(err)
+    scanState.now.readErrors++
+    legSearchNoted(id, "error", nowMs)
+    log(`  Boot reconcile: order ${id8}... the executor's count could not be read (${kind}) -- the row stays held, asked again after the back-off`)
+    return "error"
+  }
+  legSearchNoted(id, "pending", nowMs)
+  if (legChainVerdict({ chainCount, pickCount: rowCount }) !== "ahead") {
+    legBootSearches.delete(id)
+    legSearchErrors.delete(id)
+    forgetLegBootSearchStored(id)
+    log(`  Boot reconcile: order ${id8}... was left executing with no fill in the boot window and the chain counts ${chainCount} fill(s), the database ${rowCount} -- released to the normal flow`)
+    return "released"
+  }
+  s.chainCount = chainCount
+  stats.bootReconciled++
+  log(`  Boot reconcile: order ${id8}... was left executing with no fill in the boot window and the chain counts ${chainCount} fill(s), the database ${rowCount} -- every missing fill is recorded from the chain`)
+  return "ahead"
+}
+
+/**
+ * [goal 168d R3-1] The last fill a boot path found for a Split DCA leg is recorded (reconcile.js `recount`) and the
+ * executor's count, read with it, is beyond the row: fills were made after it, by another executor, while the row was
+ * held. The row stays `executing` and a boot search records them from the chain (from the row's last recorded fill, by
+ * transaction, in chain order: legFillsFromChain); its last fill counts again, until the row equals the chain's count.
+ * Released instead, a basket over or a cancel left them unrecorded and the row below origin/main's count (which numbered
+ * the found fill by that count). Bounded as every boot search (LEG_BOOT_SEARCH_GIVE_UP_MS, stored): a stored recount of
+ * the same lock keeps its start across a restart; any other entry of the row (the episode just ended) is replaced.
+ */
+function legRecount(orderId, res, execAddress) {
+  const row = res.row
+  let target = null
+  try {
+    target = orderTargetOf(row)
+  } catch {
+    target = null
+  }
+  if (!target) return // not a V3 order a search can read: the stale-lock release frees the row, as before
+  const lock = String(row.updated_at ?? "")
+  const e = legBootSearchStored.get(orderId)
+  const nowMs = Date.now()
+  const kept = Boolean(e) && e.recount === true && e.lock === lock && Number.isFinite(e.startedAt) && e.startedAt > 0
+  const startedAt = kept ? Math.min(e.startedAt, nowMs) : nowMs
+  legSearchErrors.delete(orderId)
+  legFillSearch.forget(orderId)
+  legCountSearch.forget(orderId)
+  legBootSearches.set(orderId, { row, target, execAddress, chainCount: res.chainAhead, fill: null, startedAt, synced: true, recount: true })
+  legBootSearchStored.set(orderId, { lock, startedAt, fill: null, recount: true })
+  saveLegBootSearchStored()
+  log(`  Boot reconcile: order ${String(orderId).slice(0, 8)}... the chain counts ${res.chainAhead} fill(s), the database ${Number(row.dca_executed)} after its fill #${res.executionNumber} -- the later fill(s) are recorded from the chain too (the row stays held)`)
+}
+
+/** [goal 168e R4-4] The reconcile line's note for a leg's fill numbered by the count now (its block's state not served). */
+const numberedNowNote = (res) => (res?.numberedNow === true ? "; numbered by the executor's count now: the node cannot serve the state at its block" : "")
+
+/**
+ * [goal 168e R4-4, audit A123d] A Split DCA leg's boot-found fill on the reconcile list (one fill behind at the boot) whose
+ * block's state the node does not serve (reconcile.js "moved"), with the chain now two or more fills beyond the row: the
+ * fills made since are not known by number without that state. On dc887eba the fill was held for good there (no number by
+ * guess; a node without archive state never answers); origin/main records it under the count now. Now the row gets a leg
+ * boot search, as legBootFill gives one two or more behind: held, every missing fill found in the logs from the row's last
+ * recorded fill and recorded by its position (no state read at a past block), and bounded by LEG_BOOT_SEARCH_GIVE_UP_MS
+ * (a stored start of the same lock kept, with the first boot's fill: keepFirstFill), whose give-up records this fill under
+ * the executor's count read when the node could not serve that block's state (`numberIfUnread`). False (the entry stays on the list) when the row signs no order a search can read, or a
+ * search of the row is already running. Never throws.
+ */
+function legSearchFromReconcile(entry, res) {
+  const row = res.row
+  const id = entry.orderId
+  let target = null
+  try {
+    target = row ? orderTargetOf(row) : null
+  } catch {
+    target = null
+  }
+  if (!target || legBootSearches.has(id) || !Number.isSafeInteger(res.chainCount)) return false
+  const lock = String(row.updated_at ?? "")
+  const e = legBootSearchStored.get(id)
+  const same = Boolean(e) && e.lock === lock
+  const nowMs = Date.now()
+  const kept = same && Number.isFinite(e.startedAt) && e.startedAt > 0
+  const s = {
+    row,
+    target,
+    execAddress: entry.execAddress,
+    chainCount: res.chainCount,
+    fill: { txHash: entry.txHash, execAddress: entry.execAddress, blockNumber: res.blockNumber, ...(Number.isSafeInteger(res.logIndex) ? { logIndex: res.logIndex } : {}), count: res.chainCount },
+    startedAt: kept ? Math.min(e.startedAt, nowMs) : nowMs,
+    synced: true,
+  }
+  keepFirstFill(s, same ? storedFillOf(e.fill) : null)
+  legSearchErrors.delete(id)
+  legFillSearch.forget(id)
+  legCountSearch.forget(id)
+  legBootSearches.set(id, s)
+  legBootSearchStored.set(id, { lock, startedAt: s.startedAt, fill: storedFillOf(s.firstFill ?? s.fill) })
+  saveLegBootSearchStored()
+  log(`  Boot reconcile: order ${String(id).slice(0, 8)}... the node cannot serve the state at its fill's block and the chain counts ${res.chainCount} fill(s), the database ${Number(row.dca_executed)} -- every missing fill is recorded from the chain (tx ${String(entry.txHash).slice(0, 10)}... is the latest; the row stays held)`)
+  return true
+}
+
+/**
+ * [goal 168b S-1] The boot search of `id` ends without every fill: the latest goes to the ordinary reconcile, one alert.
+ * [goal 168c R2-1] A search legBootCount registered has no latest fill (the boot window held none): nothing is recorded,
+ * the row is released (origin/main records nothing for it either); its count never read: no alert (nothing is known to
+ * be missing), the line only.
+ * [goal 168c R2-2] The fill recorded is the one the FIRST boot reconcile found (stored: origin/main recorded it at that
+ * boot), under its own number, and, when a later boot found a newer one, that one after it (one reconcile
+ * entry: the first held with the newer as its `rest`, so they land in chain order); the row leaves `executing` when the
+ * last lands (or, nothing recorded, at the stale-lock release of this cycle). Its stored entry goes when nothing is
+ * recorded; a fill handed to the reconcile list keeps it (the row is still `executing` until the fill lands: a restart
+ * before then gives up again at once, with the same fill, instead of a new 2 hours; the next boot drops it once the row
+ * has left `executing`).
+ */
+async function giveUpLegBootSearch(id, s, why) {
+  legBootSearches.delete(id)
+  legSearchErrors.delete(id)
+  legFillSearch.forget(id)
+  legCountSearch.forget(id) // [goal 168d R3-1]
+  if (!s.fill) forgetLegBootSearchStored(id)
+  const id8 = String(id).slice(0, 8)
+  if (s.fill) {
+    const atIso = new Date().toISOString()
+    // [goal 168d R3-1, A123c] each fill under its place on the chain: the executor's count at its own block (reconcile.js
+    // numberAtBlock), never a number read at a boot (the count after the window, which a fill made meanwhile moves)
+    // [goal 168e R4-4, A123d] `numberIfUnread`: a node that does not serve that block's state numbers it by the executor's
+    // count read at the boot that found it (`count`; origin/main numbers it so, at its boot), never by the count at the
+    // give-up (a fill made in the 2 hours since moves it); the first boot's fill below the latest's. Never held for good.
+    const latestNumber = Number.isSafeInteger(s.fill.count) ? s.fill.count : s.chainCount
+    if (s.firstFill) {
+      const firstNumber = Number.isSafeInteger(latestNumber) ? Math.min(Number.isSafeInteger(s.firstFill.count) ? s.firstFill.count : latestNumber - 1, latestNumber - 1) : null
+      scanState.reconcile.add({ orderId: id, txHash: s.firstFill.txHash, kind: RECONCILE_FILL, execAddress: s.firstFill.execAddress, atIso, nextBestOut: null, nextBestSource: null, numberAtBlock: true, numberIfUnread: firstNumber, hold: true, rest: [{ txHash: s.fill.txHash, numberAtBlock: true, numberIfUnread: latestNumber }], recount: true })
+      log(`  Boot reconcile: order ${id8}... the fill its first boot reconcile found (tx ${String(s.firstFill.txHash).slice(0, 10)}...) is recorded too, before the latest, under its number on the chain`)
+    } else {
+      scanState.reconcile.add({ orderId: id, txHash: s.fill.txHash, kind: RECONCILE_FILL, execAddress: s.fill.execAddress, atIso, nextBestOut: null, nextBestSource: null, numberAtBlock: true, numberIfUnread: latestNumber, recount: true })
+    }
+    stats.bootReconciled++
+    // [goal 168e R4-6, A123d] what happens: the reconcile list records it (from the next cycle; held while its write fails)
+    log(`  Boot reconcile: order ${id8}... the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) goes to the reconcile list, the row held until it is recorded: under the executor's count at its block, or, when the node does not serve that block's state, the count read when it was found`)
+  } else if (s.recount === true) {
+    // [goal 168d R3-1] legRecount's search: the fills after the row's last recorded one were not found
+    log(`  Boot reconcile: order ${id8}... the search for the fill(s) after its last recorded one gave up (${why}) -- nothing more is recorded: released to the normal flow`)
+  } else {
+    log(`  Boot reconcile: order ${id8}... the search for its missing fill(s) gave up (${why}) -- nothing is recorded (the boot window held no fill of it): released to the normal flow`)
+  }
+  // [goal 168e R4-4] the alert names what is still missing: by number, between the row's count and the executor's
+  const rowCount = Number(s.row.dca_executed)
+  const between = s.chainCount - rowCount - 1 - (s.firstFill ? 1 : 0)
+  const fillsText = (from, to) => (from === to ? `fill #${from}` : `fills #${from} to #${to}`)
+  if (s.chainCount === null) return
+  await legChainAlert(
+    s.row,
+    "basket-leg-fill-unrecorded",
+    `the previous keeper process left it executing; the executor counts ${s.chainCount} fill(s), the database ${rowCount}, and the search for the missing fills gave up (${why}). ` +
+      (s.fill
+        ? `Its latest fill (tx ${s.fill.txHash}) is recorded under its number on the chain (the executor's count at its block; the count read when it was found, when the node does not serve that block's state)` +
+          (s.firstFill ? `, with the first boot's fill (tx ${s.firstFill.txHash}) before it` : "") +
+          `. Still missing: ${between > 0 ? `${between} of the ${fillsText(rowCount + 1, s.chainCount - 1)}, with no execution row` : "none below it"}`
+        : `None of them is recorded. Still missing: the ${fillsText(rowCount + 1, s.chainCount)}, with no execution row`) + // [goal 168d R3-1]
+      ": list-missing-fills.mjs / backfill-execution.mjs.",
+  )
+}
+
+/**
+ * [goal 167 A.3 / goal 168 S-2] A leg's missing fills found on the chain, recorded in chain order through reconcile.js,
+ * each exactly once. The first that does not land is held for reconcile WITH the fills found after it (`rest`):
+ * reconcilePending records it and then them, so no fill the search found is dropped (A122 S-2: they were, and the next
+ * search could not see them). "recorded", "held", or null (a fill reverted or its row is gone: nothing more). Never throws.
+ * [goal 168c R2-1, A123b] Every fill but the last is recorded with the row kept `executing` (reconcile.js `hold`): the row
+ * leaves `executing` only with the last found fill, so while one is held (in this process's memory) the row is where a
+ * restart's boot reconcile reads it, and the next process finds the held fill again from the row's last recorded one.
+ */
+async function recordFoundFills(publicClient, orderId, fills, { execAddress, atIso, recount = false }) {
+  const id8 = String(orderId).slice(0, 8)
+  for (let k = 0; k < fills.length; k++) {
+    const f = fills[k]
+    // [goal 168d R3-1] `recount`: fills a boot path found (the last reads the executor's count again: legRecount)
+    const entry = { orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress, atIso, nextBestOut: null, nextBestSource: null, cycles: 0, executionNumber: f.executionNumber, ...(f.numberAtBlock === true ? { numberAtBlock: true } : {}), ...(Number.isSafeInteger(f.numberIfUnread) ? { numberIfUnread: f.numberIfUnread } : {}), hold: k < fills.length - 1, ...(recount ? { recount: true } : {}) } // [goal 168e R4-4] numberIfUnread
     let res
     try {
       res = await reconcileEntry(entry, reconcileDeps(publicClient))
@@ -1527,20 +2304,23 @@ async function recordChainAhead(publicClient, dbOrder, { target, execAddress, ch
     }
     if (res.outcome === "recorded") {
       stats.reconciled++
-      log(`  Reconciled order ${id8}... tx ${String(f.txHash).slice(0, 10)}...: the chain's fill #${res.executionNumber} is recorded (status ${res.status})`)
+      log(`  Reconciled order ${id8}... tx ${String(f.txHash).slice(0, 10)}...: the chain's fill #${res.executionNumber} is recorded (${res.counted ? "the row counts it already: not patched" : `status ${res.status}`}${numberedNowNote(res)})`) // [goal 168d R3-1] counted
+      if (res.chainAhead !== undefined) legRecount(orderId, res, execAddress) // [goal 168d R3-1]
       continue
     }
     if (!res.done) {
-      scanState.reconcile.add(entry)
-      scanState.ready.remove(dbOrder.id)
-      log(`  Order ${id8}... tx ${String(f.txHash).slice(0, 10)}... -- fill #${f.executionNumber} is not recorded yet (${res.outcome}): the order is held and the next cycle records it`)
+      const rest = fills.slice(k + 1)
+      scanState.reconcile.add(rest.length > 0 ? { ...entry, rest } : entry)
+      scanState.ready.remove(orderId)
+      log(
+        `  Order ${id8}... tx ${String(f.txHash).slice(0, 10)}... -- fill ${Number.isSafeInteger(f.executionNumber) ? `#${f.executionNumber}` : "(numbered from the chain at its block)"} is not recorded yet (${res.outcome}): the order is held and the next cycle records it` + // [goal 168d R3-1]
+          (rest.length > 0 ? ` and the ${rest.length} found after it` : ""),
+      )
       return "held"
     }
     log(`  Order ${id8}... tx ${String(f.txHash).slice(0, 10)}... -- ${res.outcome}: nothing recorded`)
     return null
   }
-  orderRetries.delete(dbOrder.id)
-  clearInfraMisses(orderInfraMisses, dbOrder.id)
   return "recorded"
 }
 
@@ -1936,6 +2716,7 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
       await alertOps(
         {
           kind: "failed-exec",
+          id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
           detail: `Order ${dbOrder.id.slice(0, 8)}… (${dbOrder.order_type}) hit ${plan.failures} consecutive transient failures — flagging FAILED (${plan.reason}). Completed chunks (dca_executed=${dbOrder.dca_executed ?? 0}) are kept.`,
         },
         scoreFromContext(obsCtx || {}),
@@ -1973,6 +2754,7 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
         await alertOps(
           {
             kind: "infra-miss-streak",
+            id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
             detail: `Order ${dbOrder.id} (${dbOrder.order_type}) on chain ${CHAIN_ID} missed ${infra.unrecognisedStreak} consecutive cycles for an UNRECOGNISED infra reason (${plan.causeReason}) over ~${Math.max(1, Math.round((Date.now() - infra.unrecognisedSince) / 60_000))} min. NOT counted against the order (ADR-026) — this points at the keeper or /api/swap, not the order: read this order's "infra miss" log lines; docs/Runbooks/EXECUTOR-OPERATIONS.md § 8. Next reminder in ≥ 1 h while it persists.`,
           },
           TIER_CRITICAL_THRESHOLD,
@@ -2175,7 +2957,7 @@ async function basketAlerts(events, obsCtx) {
       const basket = `${String(e.basketId ?? e.basket?.id).slice(0, 8)}...`
       if (e.kind === "new-basket") await announceBasket(e, obsCtx)
       else if (e.kind === "basket-blocked") {
-        await alertOps({ kind: "basket-blocked", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has been blocked in ${e.ticks} ticks in a row (last reason: ${e.reason}); none of its legs executes while it is. ${runbook}` }, TIER_WARN_THRESHOLD)
+        await alertOps({ kind: "basket-blocked", id: e.basketId ?? e.basket?.id ?? null, detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has been blocked in ${e.ticks} ticks in a row (last reason: ${e.reason}); none of its legs executes while it is. ${runbook}` }, TIER_WARN_THRESHOLD)
       } else if (e.kind === "basket-read-failing") {
         // [goal 158b §2, A118 S-1 / S-3] once per run of failed reads (10 cycles in a row, or column drift at once)
         // [goal 158c §1] or 5 minutes of failed reads by the clock: the run's length is said when that is what raised it
@@ -2188,9 +2970,11 @@ async function basketAlerts(events, obsCtx) {
       } else if (e.kind === "basket-leg-stopped") {
         // the basket, the leg and its order's status (the coordinator's three words): nothing else of the order
         const which = e.legs.map((l) => `leg ${l.leg} (${l.status})`).join(", ")
-        await alertOps({ kind: "basket-leg-stopped", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID} has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on. ${runbook}` }, TIER_WARN_THRESHOLD)
+        // [goal 168 S-5, 168b S-2] once per basket across restarts too (the wiring's set says once per process); its mark
+        // only once Telegram took it
+        await sendLegAlert("basket-leg-stopped", e.basketId, `Split DCA basket ${basket} on chain ${CHAIN_ID} has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on. ${runbook}`)
       } else if (e.kind === "basket-leg-without-pick") {
-        await alertOps({ kind: "basket-leg-without-pick", detail: `Split DCA basket ${basket} on chain ${CHAIN_ID}: leg ${e.leg} has ${e.fills} fill(s) and ${e.picks} stored pick(s) -- a leg executed with no stored pick. ${runbook}` }, TIER_WARN_THRESHOLD)
+        await alertOps({ kind: "basket-leg-without-pick", id: e.basketId ?? e.basket?.id ?? null, detail: `Split DCA basket ${basket} on chain ${CHAIN_ID}: leg ${e.leg} has ${e.fills} fill(s) and ${e.picks} stored pick(s) -- a leg executed with no stored pick. ${runbook}` }, TIER_WARN_THRESHOLD)
       }
     } catch { /* alerts are best-effort */ }
   }
@@ -2213,6 +2997,7 @@ async function announceBasket({ basket, legs }, obsCtx) {
         legs: ordered.map((r) => ({ symbol: r.token_out_symbol || "?", parts: Number(r.dca_total) })),
         cadence: basket.cadence_s,
         cycles: basket.cycles,
+        basketId: basket.id, // [ADR-028 / goal 168b S-2] named in a failed send's line (not in the alert's text)
       },
       scoreFromContext(obsCtx),
     )
@@ -2224,7 +3009,7 @@ async function unlockStaleOrders() {
   if (bootHeld === null) return true
   const cutoff = new Date(Date.now() - LOCK_TIMEOUT_MS).toISOString()
   // [ADR-028 §4.7] An order whose fill is still to be reconciled is left as it is until the chain was read.
-  const held = [...new Set([...scanState.reconcile.ids(), ...bootHeld])]
+  const held = [...new Set([...scanState.reconcile.ids(), ...bootHeld, ...legBootSearches.keys()])] // [goal 168b S-1] and the leg boot searches
   try {
     const res = await supabaseFetch(
       // [CHORE-ORDER-API-CHAIN-AWARE] Chain-scope the stale-unlock so a per-chain keeper only releases
@@ -2269,6 +3054,74 @@ function orderTargetOf(row) {
   }
 }
 
+const bootLegRows = new Map() // [goal 168 S-2] the Split DCA legs among the rows the boot reconcile read `executing`
+
+/**
+ * [goal 168 S-2] A Split DCA leg the previous process left `executing`, whose fill the boot reconcile found (the LATEST
+ * fill of the order since shortly before its lock). The reconcile records that fill as the executor's count, which is
+ * right when the row misses one fill only; when the chain counts more than one fill beyond the row, the fills between
+ * would never be recorded (the row would then equal the chain's count). So then the leg's own search (recordChainAhead:
+ * from the block of the row's last recorded fill) records every missing fill, in chain order. True when it took the
+ * fill: [goal 168b S-1] the search is registered (legBootSearches) and goes on every cycle until it records every fill
+ * or gives up, the row held meanwhile; false: the plain reconcile records it, as before (one fill behind, or the count
+ * not read). Never throws.
+ * [goal 168c R2-1] One fill behind: a number, the found fill's own (the executor's count read now: it is the latest
+ * fill), for the plain reconcile's entry. The reconcile numbers a fill without one by the count it reads when the write
+ * lands; a leg's row is now `executing` at a restart also while a found fill is held (recordFoundFills, the not-ready
+ * lock), and a fill made elsewhere before that write landed made the held fill the later one's number (the property's
+ * seed 211: fill #1 recorded as #2, #2 never). The same number as before whenever nothing moved meanwhile.
+ * [goal 168d R3-1, A123c] No number from here: the count read now is read AFTER the boot window, and a fill made by
+ * another executor meanwhile is in it (the window's fill A took B's number; a later boot's B then had the same number and
+ * A was dropped). Every boot-found fill of a leg (the plain reconcile's, the boot search's) is identified by its
+ * transaction, placed by its block and log index, and numbered by the reconcile from the chain at its own block
+ * (reconcile.js numberAtBlock). The count read here only DECIDES: two or more behind, the boot search; else (one
+ * behind, equal, behind, not read) the plain reconcile.
+ */
+async function legBootFill(publicClient, row, f) {
+  let target = null
+  let chainCount = null
+  try {
+    target = orderTargetOf(row)
+    if (!target) return false
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: target.address, abi: DCA_EXECUTIONS_ABI, functionName: "dcaExecutions", args: [target.orderHash] }),
+    )
+    chainCount = typeof raw === "bigint" && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null
+  } catch {
+    scanState.now.readErrors++
+    return false
+  }
+  const rowCount = Number(row.dca_executed)
+  if (legChainVerdict({ chainCount, pickCount: rowCount }) !== "ahead") return false
+  if (chainCount <= rowCount + 1) return false // [goal 168d R3-1] the plain reconcile, its number from the chain at its block
+  stats.bootReconciled++
+  log(`  Boot reconcile: order ${String(row.id).slice(0, 8)}... was left executing and the chain counts ${chainCount} fill(s), the database ${rowCount} -- every missing fill is recorded from the chain (tx ${String(f.txHash).slice(0, 10)}... is the latest)`)
+  // [goal 168b S-1] its first step runs this cycle, right after the reconcile list (continueLegBootSearches), then every cycle
+  // [goal 168d R3-1] the window's fill by its transaction and place, never by the count read now
+  // [goal 168e R4-4] `count`: this boot's count, the fill's number only when the node cannot serve its block (the give-up)
+  legBootSearches.set(row.id, { row, target, execAddress: f.execAddress, chainCount, fill: { txHash: f.txHash, execAddress: f.execAddress, blockNumber: f.blockNumber, logIndex: f.logIndex, count: chainCount }, startedAt: Date.now() })
+  return true
+}
+
+/**
+ * [goal 168c R2-1, A123b] A Split DCA leg the previous process left `executing` that the boot reconcile RELEASES (its
+ * window, from shortly before the row's last update, holds no fill of it). A found fill held for a failed write is older
+ * than that update (the row stays `executing` until the last found fill is recorded: recordFoundFills), so it is not in
+ * the window: its count is read (continueLegBootSearches, this cycle, before the stale-lock release) and, ahead, every
+ * missing fill is searched for from the row's last recorded fill; equal or behind, the row is released as before. Held
+ * meanwhile. Never throws.
+ */
+function legBootCount(row) {
+  let target = null
+  try {
+    target = orderTargetOf(row)
+  } catch {
+    target = null
+  }
+  if (!target || legBootSearches.has(row.id)) return
+  legBootSearches.set(row.id, { row, target, execAddress: target.address, chainCount: null, fill: null, startedAt: Date.now() })
+}
+
 /**
  * [goal 150b R3.5 / A114 S-1] The first cycles of a process: the rows the previous process left `executing` are looked
  * up on the chain (boot-reconcile.js). A fill found goes to the reconcile list and is recorded this same cycle, exactly
@@ -2282,7 +3135,9 @@ async function runBootReconcile(publicClient, walletAddress) {
       readExecuting: async () => {
         const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return jsonOf(res)
+        const rows = await jsonOf(res)
+        if (Array.isArray(rows)) for (const row of rows) if (row && typeof row.id === "string" && basketLegs.isLeg(row, null)) bootLegRows.set(row.id, row) // [goal 168 S-2]
+        return rows
       },
       target: (row) => orderTargetOf(row),
       getBlockNumber: () => publicClient.getBlockNumber(),
@@ -2304,10 +3159,18 @@ async function runBootReconcile(publicClient, walletAddress) {
   scanState.now.readErrors += r.readErrors
   const atIso = new Date().toISOString()
   for (const f of r.fills) {
-    scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null })
+    // [goal 168 S-2] a Split DCA leg more than one fill behind the chain: every missing fill through the leg's search
+    const leg = bootLegRows.has(f.orderId) ? await legBootFill(publicClient, bootLegRows.get(f.orderId), f) : false
+    if (leg === true) continue
+    // [goal 168d R3-1] a leg's fill (one behind, or its count not ahead or not read): numbered from the chain at its own block
+    scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(bootLegRows.has(f.orderId) ? { numberAtBlock: true, recount: true } : {}) })
     stats.bootReconciled++
     log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... was left executing and the chain holds its fill (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now`)
   }
+  // [goal 168c R2-1] a Split DCA leg released with no fill in the window: its count is read before it is released
+  for (const id of r.released) if (bootLegRows.has(id)) legBootCount(bootLegRows.get(id))
+  // [goal 168c R2-2] rows handed out: each boot search takes its stored start before its first step
+  if (r.fills.length > 0 || r.released.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
   if (r.outcome === "unresolved") {
     log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
     try {
@@ -2811,6 +3674,10 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   basketCapability.update()
   // [goal 150b R3.3] The memory the process holds after the previous cycle (resident memory does not shrink much).
   await checkProcessMemory()
+  // [goal 168b S-2] A Split DCA leg alert Telegram did not take: again, once every 10 minutes at most.
+  // [goal 168c R2-3] In a new process, first: the ones an earlier process left pending on disk (sent now).
+  if (!legAlertPendingLoaded) loadLegAlertPending()
+  if (legAlertRetry.size > 0) await retryLegAlerts()
 
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a
   // transaction was sent, or its receipt could not be read). The chain is asked what happened, and that is
@@ -2819,6 +3686,8 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // looked up on the chain; a fill found joins the reconcile list just below. Until then no unlock touches them.
   if (!scanState.boot.done()) await runBootReconcile(publicClient, walletAddress)
   if (scanState.reconcile.size > 0) await reconcilePending(publicClient)
+  // [goal 168b S-1] A Split DCA leg's boot search not finished yet: every cycle, whatever the picks or its status.
+  if (legBootSearches.size > 0) await continueLegBootSearches(publicClient)
 
   // 0. Unlock stale orders [goal 150b R3.6: a failure is a read error of this cycle, never its end]
   if (!(await unlockStaleOrders())) scanState.now.readErrors++
@@ -2844,7 +3713,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return Math.max(1, scanState.lastActiveCount)
   }
 
-  if ((scanState.reconcile.size > 0 || !scanState.boot.done()) && orders.length === 0 && !scanRead.error) {
+  if ((scanState.reconcile.size > 0 || !scanState.boot.done() || legBootSearches.size > 0) && orders.length === 0 && !scanRead.error) {
     // [ADR-028 §4.7] No active order, but a fill is still to be reconciled: the keeper stays in its ACTIVE
     // cadence (a full cycle every poll) until it is. [goal 150b R3.5] So while the boot reconcile is not done.
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
@@ -3041,7 +3910,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${routing.reason}`)
         try {
           await alertOps(
-            { kind: "submission-blocked", detail: `v3 order ${dbOrder.id} received but ORDER_EXECUTOR_V3_ADDRESS is unset for chain ${CHAIN_ID} -- v3 not deployed/configured here yet` },
+            { kind: "submission-blocked", id: dbOrder.id, detail: `v3 order ${dbOrder.id} received but ORDER_EXECUTOR_V3_ADDRESS is unset for chain ${CHAIN_ID} -- v3 not deployed/configured here yet` },
             TIER_WARN_THRESHOLD,
           )
         } catch {}
@@ -3057,7 +3926,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         log(`  Order ${dbOrder.id.slice(0, 8)}... -- v2 order but ORDER_EXECUTOR_ADDRESS is unset on this keeper -- skipping, never mis-routed to v3`)
         try {
           await alertOps(
-            { kind: "submission-blocked", detail: `v2 order ${dbOrder.id} received but ORDER_EXECUTOR_ADDRESS is unset for chain ${CHAIN_ID} -- this keeper is v3-only` },
+            { kind: "submission-blocked", id: dbOrder.id, detail: `v2 order ${dbOrder.id} received but ORDER_EXECUTOR_ADDRESS is unset for chain ${CHAIN_ID} -- this keeper is v3-only` },
             TIER_WARN_THRESHOLD,
           )
         } catch {}
@@ -3173,7 +4042,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
           log(`  Order ${dbOrder.id.slice(0, 8)}... pinned route unusable -- ${pinned.reason}`)
           try {
             await alertOps(
-              { kind: "pinned-route-unusable", detail: `Order ${dbOrder.id}: ${pinned.reason}` },
+              { kind: "pinned-route-unusable", id: dbOrder.id, detail: `Order ${dbOrder.id}: ${pinned.reason}` },
               TIER_WARN_THRESHOLD,
             )
           } catch {}
@@ -3293,6 +4162,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
               await alertOps(
                 {
                   kind: "dca-price-quorum-skip",
+                  id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                   detail: `Order ${dbOrder.id} skipped ${skip.count} consecutive cycles: no price quorum on chain ${CHAIN_ID} (${skipReason}). Order untouched; resumes when sources return.`,
                 },
                 TIER_WARN_THRESHOLD,
@@ -3328,6 +4198,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "dca-floor-breach",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail: `Order ${dbOrder.id} DCA fill rejected by oracle floor: ${floorDecision.reason}; built=${swapData.toAmount}, floor=${floorDecision.floorOut ?? "n/a"} (band ${floorBps} bps, ${quorumMode}: in ${floorIn.sources.join("+")}, out ${floorOut.sources.join("+")})`,
               },
               TIER_WARN_THRESHOLD,
@@ -3358,6 +4229,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
               await alertOps(
                 {
                   kind: "dca-floor-delay",
+                  id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                   detail:
                     `Order ${dbOrder.id} DCA fill delayed: ${cap.reason}` +
                     (skip.alert
@@ -3376,6 +4248,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "dca-floor-single-source",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail: `Order ${dbOrder.id} DCA fill priced by a single source (in: ${floorIn.sources.join("+") || "-"}; out: ${floorOut.sources.join("+") || "-"}) on chain ${CHAIN_ID}; ${cap.reason}`,
               },
               0,
@@ -3441,6 +4314,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "dca-deviation",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail: `Order ${dbOrder.id} executed at window-end still deviated ${(deviation * 100).toFixed(2)}% vs best cross-agg quote`,
               },
               0,
@@ -3496,7 +4370,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
         log(`  Order ${dbOrder.id.slice(0, 8)}... submission REFUSED -- ${submission.reason}`)
         try {
           await alertOps(
-            { kind: "submission-blocked", detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },
+            { kind: "submission-blocked", id: dbOrder.id, detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },
             TIER_WARN_THRESHOLD,
           )
         } catch {}
@@ -3690,6 +4564,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
             await alertOps(
               {
                 kind: "pinned-route-revert",
+                id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
                 detail:
                   `Order ${dbOrder.id} (${dbOrder.order_type}) pinned route reverted ` +
                   `${consecutiveReverts}x consecutively: ${observedReason}. The order remains ACTIVE ` +
