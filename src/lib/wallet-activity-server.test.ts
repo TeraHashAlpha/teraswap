@@ -19,7 +19,6 @@ let warn: ReturnType<typeof vi.spyOn>
 let error: ReturnType<typeof vi.spyOn>
 
 const created = () => Promise.resolve(new Response(null, { status: 201 }))
-const hung = () => new Promise<Response>(() => {})
 /** What Node's `fetch` throws when the socket is gone, as after a function was frozen. */
 const networkFailure = (message = 'other side closed', code: string | null = 'UND_ERR_SOCKET') =>
   Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(message), code ? { code } : {}) })
