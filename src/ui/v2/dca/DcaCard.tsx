@@ -60,7 +60,7 @@ export const oracleIntegrityTail = (symbol: string) =>
 
 function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
   return (
-    <div className="mt-5">
+    <div className="mt-5 ts-dca-field">
       <label htmlFor={htmlFor} className={LABEL}>{label}</label>
       {children}
     </div>
@@ -125,7 +125,7 @@ export function DcaCreate({ form, onReviewReady }: { form: DcaForm; onReviewRead
             />
             <TokenButton token={tokenIn} side="sell" onOpen={() => setPicker('sell')} />
           </div>
-          <div className="mt-1 flex items-center justify-between gap-3 text-[13px] text-v2-muted">
+          <div className="ts-dca-balance mt-1 flex items-center justify-between gap-3 text-[13px] text-v2-muted">
             <span data-testid="dca-spend-balance">Balance: {form.balanceDisplay}</span>
             <span className="flex gap-1">
               {([25, 50, 100] as const).map((p) => (
@@ -145,7 +145,7 @@ export function DcaCreate({ form, onReviewReady }: { form: DcaForm; onReviewRead
           {form.routeBlock && <p className="mt-1 text-[12px] text-v2-red" data-testid="dca-route-block">{form.routeBlock}</p>}
         </Field>
 
-        <div className="mt-2 flex justify-center" aria-hidden="true">
+        <div className="ts-dca-arrow mt-2 flex justify-center" aria-hidden="true">
           <span className="text-[18px] text-v2-muted">↓</span>
         </div>
 
@@ -156,7 +156,7 @@ export function DcaCreate({ form, onReviewReady }: { form: DcaForm; onReviewRead
           </div>
           {hint && (
             <p
-              className={`mt-2 text-[12px] leading-relaxed ${hint.tier === 'onchain-feed' ? 'text-v2-muted' : 'text-v2-amber'}`}
+              className={`ts-dca-hint mt-2 text-[12px] leading-relaxed ${hint.tier === 'onchain-feed' ? 'text-v2-muted' : 'text-v2-amber'}`}
               data-testid="dca-tier-hint"
               data-tier={hint.tier}
             >
@@ -165,7 +165,7 @@ export function DcaCreate({ form, onReviewReady }: { form: DcaForm; onReviewRead
           )}
         </Field>
 
-        <div className="mt-3 flex flex-col gap-2">
+        <div className="ts-dca-notices mt-3 flex flex-col gap-2">
           {form.depegHardBlocked && (
             <Notice tone="red" testId="dca-depeg-block">
               <span className="font-semibold">DCA blocked: {form.depegCheck.symbol} depeg.</span> {form.depegCheck.message}
@@ -219,7 +219,7 @@ export function DcaCreate({ form, onReviewReady }: { form: DcaForm; onReviewRead
           )}
         </div>
 
-        <div className="mt-5 flex items-center justify-between">
+        <div className="ts-dca-buys-head mt-5 flex items-center justify-between">
           <span className={LABEL}>Number of Buys</span>
           <Button variant="text" onClick={() => { form.setCustomMode(!form.customMode); form.playClick() }} data-testid="dca-custom-toggle">
             {form.customMode ? 'Use presets' : 'Custom'}

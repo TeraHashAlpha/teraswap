@@ -39,11 +39,13 @@ describe('the DCA cards\' prices are display only', () => {
     expect(FILES.length).toBeGreaterThan(300)
   })
 
-  it('only the two cards read prices from the module; usePortfolio takes the cap constant and nothing else', () => {
+  it('only the two cards read prices from the module; usePortfolio takes the page read (peekPrices, readPrices) and nothing else', () => {
     expect(importersOf('portfolio-prices-client')).toEqual({
       [CARDS[0]]: ['usePairPrices'],
       [CARDS[1]]: ['usePairPrices'],
-      'hooks/usePortfolio.ts': ['PORTFOLIO_PRICES_MAX_TOKENS'],
+      // [goal 171] CHANGED EXPECTATION: was ['PORTFOLIO_PRICES_MAX_TOKENS']. The Portfolio page now shares this module's book (batches, 60 s keep,
+      // one read per chain) instead of its own loop. It takes the page's two functions, never `usePairPrices`; the cards' facts below are unchanged.
+      'hooks/usePortfolio.ts': ['peekPrices', 'readPrices'],
     })
   })
 

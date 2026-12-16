@@ -5,7 +5,9 @@
  *   directory.base.json  14 entries of Chainlink's Base directory (ten "X / USD" names, SVR siblings included; only the fields the lib reads)
  *   catalog.base.json    10 tokens of src/config/generated/token-catalog.8453.json
  *   config.base.json     3 rows of src/config/dca-feed-registrations.json (USDC phase 0 enabled, MOG and DEGEN phase 2 disabled)
- *   live.base.json       description() / decimals() / latestRoundData(), token decimals() and tokenUsdFeeds() on two RPCs
+ *   live.base.json       description() / decimals() / latestRoundData(), token decimals() and tokenUsdFeeds() on two RPCs;
+ *                        [goal 160c] `proxies` (owner(), aggregator(), the owner's code size) added 2026-12-11 by archive reads on the
+ *                        same two RPCs at block 57377827, the block of the recording's own second
  * Every address in a test comes from a fixture; an exclusion is provoked by mutating a copy of one.
  */
 import { describe, it, expect } from 'vitest'
@@ -161,6 +163,13 @@ describe('each exclusion reason', () => {
     expect(why(desc, 'GHO')).toContain('description "GHO / EUR" != "GHO / USD"')
     const dec = fixture(x => readings(x, 'WBTC').forEach(r => { r.decimals = 18 }))
     expect(why(dec, 'WBTC')).toContain('feed decimals 18 != 8')
+  })
+  // [goal 160c, A119b R2-1] The batch would refuse a feed whose owner has no code, so the list never offers it.
+  it('the feed proxy\'s owner has no code', () => {
+    expect(status(fixture(), 'WBTC')).toBe('candidate')
+    const bare = fixture(x => { for (const r of (x.live.proxies as Record<string, object[]>)[feedOf(x, 'WBTC')]) Object.assign(r, { ownerCodeSize: 0, ownerCodeHead: '0x' }) })
+    expect(status(bare, 'WBTC')).toBe('excluded')
+    expect(why(bare, 'WBTC')).toMatch(/^feed owner: owner\(\) of 0x[0-9a-fA-F]{40} is 0x[0-9a-fA-F]{40}, which has no code \(both RPCs\): /)
   })
   it('the token decimals() on chain differ from the catalog', () => {
     const c = fixture(x => { x.live.tokenDecimals[tok(x, 'WBTC').address.toLowerCase()] = 6 })

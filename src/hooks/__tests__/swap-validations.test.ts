@@ -19,6 +19,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { encodeAbiParameters } from 'viem'
 
 import { validateRouterAddress, validateFeeIntegrity } from '@/lib/api'
+import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 import { FEE_NATIVE_SOURCES } from '@/lib/constants'
 import type { AggregatorName } from '@/lib/constants'
 import {
@@ -93,9 +94,20 @@ describe('A1: validateRouterAddress', () => {
     expect(result.valid).toBe(true)
   })
 
-  it('accepts the FeeCollector address (proxied swaps route through it)', () => {
-    const result = validateRouterAddress(FEE_COLLECTOR_ADDRESS, 'cowswap')
-    expect(result.valid).toBe(true)
+  // [goal 174] CHANGED EXPECTATION: THIS TEST WAS "accepts the FeeCollector address (proxied swaps route through it)" AND
+  // EXPECTED valid: true FOR 'cowswap'. EVERY CALLER (useSwap.ts, useSplitSwap.ts, /api/v1/swap) PASSES THE `tx.to` THE SOURCE
+  // RETURNED, BEFORE THE BROWSER WRAPS IT IN THE FEECOLLECTOR, SO THE FEECOLLECTOR IS NEVER AN HONEST ROUTER; IT IS NOW REFUSED
+  // FOR EVERY SOURCE, WITH TODAY'S MESSAGE (src/lib/chains/source-routers.ts: each source may return only its own routers).
+  it('REFUSES the FeeCollector address as a swap target, for cowswap and every other source (goal 174)', () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const sources = Object.keys(ROUTER_WHITELIST_BY_CHAIN[1])
+    expect(sources.length).toBe(12)
+    for (const source of sources) {
+      const result = validateRouterAddress(FEE_COLLECTOR_ADDRESS, source as AggregatorName)
+      expect(result.valid, source).toBe(false)
+      expect(result.reason, source).toContain('NOT in the router whitelist')
+    }
+    consoleSpy.mockRestore()
   })
 
   it('rejects an arbitrary attacker address with a clear reason', () => {

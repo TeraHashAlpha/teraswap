@@ -141,9 +141,17 @@ describe('[ADR-021] acceptance 3 — the mainnet router entry IS the adapter\'s 
       .toBe(ZEROX_ALLOWANCE_HOLDER.toLowerCase())
   })
 
-  it('the v1 Exchange Proxy stays whitelisted (rule #4 — retained, not removed)', () => {
-    expect(validateRouterAddress('0xDef1C0ded9bec7F1a1670819833240f027b25EfF', '0x', 1).valid)
-      .toBe(true)
+  // [goal 174] CHANGED EXPECTATION: THIS TEST WAS "the v1 Exchange Proxy stays whitelisted" AND EXPECTED
+  // validateRouterAddress(<v1 Exchange Proxy>, '0x', 1).valid TO BE true. THE ENTRY STAYS ON THE MAINNET LIST (RETAINED, NOT
+  // REMOVED: STILL ASSERTED BELOW), BUT A SWAP TARGET IS NOW CHECKED AGAINST 0x'S OWN ROUTERS ONLY (ITS PRIMARY, THE
+  // ALLOWANCEHOLDER THE V2 ADAPTER RETURNS), SO THE V1 PROXY IS NO LONGER ACCEPTED AS 0x's `tx.to`.
+  it('the v1 Exchange Proxy stays on the mainnet list, but is NO LONGER a 0x swap target (goal 174)', () => {
+    const v1Proxy = '0xDef1C0ded9bec7F1a1670819833240f027b25EfF'
+    expect(getRouterWhitelist(1)).toContain(v1Proxy.toLowerCase())
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(validateRouterAddress(v1Proxy, '0x', 1).valid).toBe(false)
+    consoleSpy.mockRestore()
+    expect(validateRouterAddress(ZEROX_ALLOWANCE_HOLDER, '0x', 1).valid).toBe(true)
   })
 })
 

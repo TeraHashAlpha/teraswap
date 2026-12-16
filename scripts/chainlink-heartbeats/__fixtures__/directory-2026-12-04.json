@@ -1,5 +1,5 @@
 {
- "$comment": "Subset of Chainlink reference-data-directory files (reference-data-directory.vercel.app), read 2026-12-04: the entries of every feed with a recorded heartbeat or read by a price path, plus the Base ETH/USD entry matched by aggregator. Fields as published.",
+ "$comment": "Subset of Chainlink reference-data-directory files (reference-data-directory.vercel.app), read 2026-12-04: the entries of every feed with a recorded heartbeat or read by a price path, plus the Base ETH/USD entry matched by aggregator. Fields as published. [feat/dca-feed-batch-2026-12] One Base entry appended, read 2026-12-09 from the same URL: vvv-usd, the feed of the batch 2026-12 row VVV (SOL left the batch in round 2 and cbXRP in round 3, goal 160c, and their entries with them).",
  "directories": {
   "1": [
    {
@@ -492,6 +492,16 @@
     "heartbeat": 86400,
     "docs": {
      "clicProductName": "ZRO/USD-RefPrice-DF-Base-001"
+    }
+   },
+   {
+    "name": "VVV / USD",
+    "path": "vvv-usd",
+    "proxyAddress": "0xaABc55Ca55D70B034e4daA2551A224239890282F",
+    "contractAddress": "0xe18a8d430d611e79d978cf7396fDa01018b1102b",
+    "heartbeat": 86400,
+    "docs": {
+     "clicProductName": "VVV/USD-RefPrice-DF-Base-001"
     }
    }
   ],

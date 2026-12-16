@@ -147,3 +147,67 @@ describe('Portfolio states: v2 text equals v1\'s', () => {
     expect(h.refresh).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('Portfolio states: a refused read (429) says what to do, in v1 and v2, in the same words [goal 171]', () => {
+  const NOW = Date.parse('2026-12-15T10:00:00Z')
+  const TOO_MANY = 'Too many requests. Try again in 41 seconds.'
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('one sentence with the seconds to wait, no dash, the same text node order as v1; "Try again" is disabled and sends nothing', () => {
+    h.data = state({ tokens: [], totalValueUsd: null, isError: true, lastUpdated: null, rateLimitedUntil: NOW + 41_000 })
+    const { v1, v2 } = expectParity('429')
+    for (const view of [v1, v2]) {
+      expect(within(view).getByText(TOO_MANY)).toBeTruthy()
+      expect(view.textContent).not.toContain('Failed to load portfolio.')
+      expect(view.textContent).not.toMatch(/[–—]/)
+      const button = within(view).getByText('Try again') as HTMLButtonElement
+      expect(button.disabled).toBe(true)
+      fireEvent.click(button)
+    }
+    expect(h.refresh).not.toHaveBeenCalled()
+  })
+
+  it('counts down once a second; at zero the old sentence is back and "Try again" works', () => {
+    h.data = state({ tokens: [], totalValueUsd: null, isError: true, lastUpdated: null, rateLimitedUntil: NOW + 3_000 })
+    const { v1, v2 } = both()
+    for (const view of [v1, v2]) expect(within(view).getByText('Too many requests. Try again in 3 seconds.')).toBeTruthy()
+    act(() => { vi.advanceTimersByTime(2_000) })
+    for (const view of [v1, v2]) expect(within(view).getByText('Too many requests. Try again in 1 second.')).toBeTruthy()
+    act(() => { vi.advanceTimersByTime(1_000) })
+    for (const view of [v1, v2]) {
+      expect(within(view).getByText('Failed to load portfolio.')).toBeTruthy()
+      const button = within(view).getByText('Try again') as HTMLButtonElement
+      expect(button.disabled).toBe(false)
+      fireEvent.click(button)
+    }
+    expect(h.refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('any other failure keeps the current sentence and an enabled button (no rateLimitedUntil, or one that has passed)', () => {
+    h.data = state({ tokens: [], totalValueUsd: null, isError: true, lastUpdated: null })
+    const a = both()
+    for (const view of [a.v1, a.v2]) {
+      expect(within(view).getByText('Failed to load portfolio.')).toBeTruthy()
+      expect((within(view).getByText('Try again') as HTMLButtonElement).disabled).toBe(false)
+    }
+    cleanup()
+    h.data = state({ tokens: [], totalValueUsd: null, isError: true, lastUpdated: null, rateLimitedUntil: NOW - 1_000 })
+    const b = both()
+    for (const view of [b.v1, b.v2]) expect(within(view).getByText('Failed to load portfolio.')).toBeTruthy()
+  })
+
+  it('rows already on screen stay when the read is refused', () => {
+    h.data = state({ isError: true, rateLimitedUntil: NOW + 41_000 })
+    const { v1, v2 } = both()
+    for (const view of [v1, v2]) {
+      expect(within(view).getByText(TOO_MANY)).toBeTruthy()
+      expect(within(view).getByText('ETH')).toBeTruthy()
+    }
+  })
+})

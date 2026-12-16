@@ -11,6 +11,11 @@ import type { PortfolioToken } from '@/hooks/usePortfolio'
 // ── Wording (one copy for both UIs) ─────────────────────────────────────────
 
 /** Shown when /api/portfolio/tokens answered `truncated: true`: catalog tokens are complete, the long tail may not be. */
+/** [goal 171] The failure line of the Portfolio page, v1 and v2 (the same words). A 429 says what to do: wait. Anything else keeps the old sentence. */
+export const PORTFOLIO_FAILED_NOTE = 'Failed to load portfolio.'
+export const tooManyRequestsNote = (seconds: number): string => `Too many requests. Try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`
+/** `secondsLeft` is the wait still to come from a 429 (0 = none): the line and the button follow it. */
+export const portfolioFailureNote = (secondsLeft: number): string => (secondsLeft > 0 ? tooManyRequestsNote(secondsLeft) : PORTFOLIO_FAILED_NOTE)
 export const PORTFOLIO_TRUNCATED_NOTE = 'This wallet holds a very large number of tokens, so the list may be incomplete.'
 export const HIDE_SMALL_LABEL = 'Hide small balances'
 export const showAllLabel = (hidden: number): string => `Show all tokens (${hidden} hidden)`

@@ -352,8 +352,9 @@ function buildFeeCollectorTx(args: {
   const router = args.swapData.tx.to
   const routerData = args.swapData.tx.data
   // [N-05 / R1] Validate router is whitelisted. Same defense layer the
-  // frontend applies pre-encode in useSwap.ts.
-  const routerCheck = validateRouterAddress(router, args.swapData.source)
+  // frontend applies pre-encode in useSwap.ts. [goal 174] On the request's own chain, CHAIN_ID: v1 builds on no other
+  // (owner 2026-12-15); it used to rely on validateRouterAddress's mainnet default.
+  const routerCheck = validateRouterAddress(router, args.swapData.source, CHAIN_ID)
   if (!routerCheck.valid) {
     throw new Error(`Router not whitelisted: ${routerCheck.reason ?? 'unknown reason'}`)
   }
@@ -519,11 +520,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // [SEC-11 / goal 145] The checks /api/swap runs, in the same order, through the one shared function: the selector
   // allow-list (SC-04), then this route's recipient check (below, unchanged), then the oracle price check on the NET
   // amount the router swaps. Before this, v1 ran only the recipient check.
+  // [goal 174] The router check runs first in runSwapChecks: swapData.tx.to must be this source's router on CHAIN_ID, the
+  // only chain v1 builds on (it has no chain field; owner 2026-12-15).
   const checks = await runSwapChecks({
     source,
     src: parsed.tokenIn,
     dst: parsed.tokenOut,
     amount: netAmount.toString(),
+    tx: { to: swapData.tx.to },
     txData: swapData.tx.data,
     toAmount: swapData.toAmount,
     chainId: CHAIN_ID,

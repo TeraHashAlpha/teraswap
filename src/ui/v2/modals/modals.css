@@ -12,6 +12,16 @@
 .ts-sheet[data-size='xl'] { max-width: 1000px; }
 .ts-sheet-grab { display: none; }
 
+/* [goal 175, owner 2026-12-16] The review sheet shows CONFIRM & SIGN without scrolling: it may start higher and stand taller than the
+   other sheets. From 601 px up only — the phone's bottom sheet below is unchanged. e2e: fit.pw.ts. */
+@media (min-width: 601px) {
+  .ts-sheet-root:has(> [data-sheet='review']) { padding-top: 4vh; }
+  .ts-sheet[data-sheet='review'] { max-height: 92vh; }
+  .ts-sheet[data-sheet='review'] .ts-review-row { padding-block: 4px; }
+  .ts-sheet[data-sheet='review'] .ts-review-block { margin-top: 4px; padding-top: 4px; }
+  .ts-sheet[data-sheet='review'] .ts-review-actions { margin-top: 12px; }
+}
+
 /* Bottom sheet (mobile, m02/m03): anchored to the foot, full width, a short grab bar, the safe-area inset under the last control. */
 @media (max-width: 600px) {
   .ts-sheet-root { align-items: flex-end; padding: 0; }
