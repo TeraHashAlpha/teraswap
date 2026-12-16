@@ -62,4 +62,5 @@ code).
 - Read beyond the goal's list: `boot-reconcile.js`, `reconcile.js`, `basket-db.js`, `retry-policy.js`, `redact.js`,
   other `executor.js` ranges, the leg/viem test fixtures, `wrapped-viem-errors.test.mjs`,
   `runbook-basket-section.test.mjs`, SPEC §4, one memory note; `ps`/`lsof` to check for another session.
-- Left in place: the registered worktree `agent-verify.DHvd4H/base-wt` under `$TMPDIR`, most likely run 2's.
+- Run 2 left a worktree registered (`agent-verify.DHvd4H/base-wt` under `$TMPDIR`); after run 3 none was. I did not
+  remove it.
