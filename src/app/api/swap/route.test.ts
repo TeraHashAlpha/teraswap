@@ -119,6 +119,8 @@ vi.mock('@/lib/chains/clients', () => ({
 
 import { POST, maxDuration } from './route'
 import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
+import { ADAPTER_SOURCE_NAMES } from '@/lib/adapters'
+import { AGGREGATOR_APIS } from '@/lib/constants'
 
 // ── Helpers ───────────────────────────────────────────────
 
@@ -195,6 +197,28 @@ describe('POST /api/swap — source allow-list [P121]', () => {
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
     // Guard fired BEFORE upstream call
     expect(mockFetchSwapFromSource).not.toHaveBeenCalled()
+  })
+
+  // [goal 176 / A125 P-2] Both are keys of AGGREGATOR_APIS (labels) with no adapter: they answered 502 "Unknown source".
+  it.each(['uniswap', 'teraswap_order_engine'])('rejects %s, a name with no adapter, with 400 INVALID_SOURCE before any rate-limit deduction', async (source) => {
+    const res = await POST(makeRequest({ source, ...VALID_BASE }))
+    expect({ status: res.status, body: await res.json() }).toEqual({ status: 400, body: { error: 'Unknown aggregator source', code: 'INVALID_SOURCE' } })
+    expect(mockCheckRateLimit).not.toHaveBeenCalled()
+    expect(mockFetchSwapFromSource).not.toHaveBeenCalled()
+  })
+
+  it.each([...ADAPTER_SOURCE_NAMES])('lets %s, a name with an adapter, through to the rate limit and the adapter', async (source) => {
+    mockFetchSwapFromSource.mockResolvedValue({ toAmount: '2950000000' })
+    const res = await POST(makeRequest({ source, ...VALID_BASE }))
+    expect((await res.json()).code).not.toBe('INVALID_SOURCE')
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockFetchSwapFromSource.mock.calls[0]?.[0]).toBe(source)
+  })
+
+  it('every adapter is a key of AGGREGATOR_APIS, and the two other keys have none', () => {
+    const keys = Object.keys(AGGREGATOR_APIS)
+    expect(ADAPTER_SOURCE_NAMES.filter((n) => !keys.includes(n))).toEqual([])
+    expect(keys.filter((k) => !(ADAPTER_SOURCE_NAMES as readonly string[]).includes(k))).toEqual(['uniswap', 'teraswap_order_engine'])
   })
 })
 

@@ -134,6 +134,17 @@ describe('A1: validateRouterAddress', () => {
     expect(lower.valid).toBe(true)
     expect(upper.valid).toBe(true)
   })
+
+  // [goal 176 / A125 P-1, mutant M10] The check runs against the chain it is GIVEN (the hooks pass the active one), not the default.
+  it("accepts uniswapv3's Base router on 8453 and refuses it on 1, and its mainnet router the reverse", () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const mainnet = ROUTER_WHITELIST_BY_CHAIN[1].uniswapv3
+    const base = ROUTER_WHITELIST_BY_CHAIN[8453].uniswapv3
+    expect(base.toLowerCase()).not.toBe(mainnet.toLowerCase())
+    expect([validateRouterAddress(base, 'uniswapv3', 8453).valid, validateRouterAddress(base, 'uniswapv3', 1).valid]).toEqual([true, false])
+    expect([validateRouterAddress(mainnet, 'uniswapv3', 1).valid, validateRouterAddress(mainnet, 'uniswapv3', 8453).valid]).toEqual([true, false])
+    consoleSpy.mockRestore()
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { fetchSwapFromSource, usesFeeCollector, ZeroXQuoteCapExceededError } from '@/lib/api'
 import { AGGREGATOR_APIS, type AggregatorName } from '@/lib/constants'
+import { isAdapterSourceName } from '@/lib/adapters'
 import { runSwapChecks } from '@/lib/swap-checks'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 import { checkRateLimit, SWAP_RATE_LIMIT } from '@/lib/kv-rate-limiter'
@@ -26,7 +27,9 @@ export const maxDuration = 60
 // adding/removing a source in constants.ts automatically updates this guard.
 // Rejects unknown sources at the entry point before any upstream fetch,
 // rate-limit deduction, or Supabase write.
-const ALLOWED_SOURCES: Set<string> = new Set(Object.keys(AGGREGATOR_APIS))
+// [goal 176] Only the keys that also have an adapter: AGGREGATOR_APIS names two sources this route cannot serve
+// ('uniswap', 'teraswap_order_engine'), which used to pass here and answer 502 "Unknown source".
+const ALLOWED_SOURCES: Set<string> = new Set(Object.keys(AGGREGATOR_APIS).filter(isAdapterSourceName))
 
 /**
  * Server-side proxy for swap calldata requests.

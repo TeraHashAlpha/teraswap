@@ -142,3 +142,50 @@ describe('a 429 says when to ask again', () => {
     expect(urls()).toHaveLength(2)
   })
 })
+
+describe('a request that never answers ends at 20 s [goal 176]', () => {
+  /** Like the browser's `fetch`: it ends only when the caller's signal aborts it. */
+  const hung = (_url: unknown, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+    })
+  const FAILED = { kind: 'failed', status: null, waitSeconds: null }
+  /** What the read came to so far: undefined while it is still out. */
+  const track = (read: Promise<unknown>) => {
+    const seen: { answer?: unknown } = {}
+    void read.then((answer) => { seen.answer = answer })
+    return seen
+  }
+
+  it('is a failed read at 20 s, not before; it is not kept, and the next ask sends a new request', async () => {
+    fetchMock.mockImplementationOnce(hung)
+    const seen = track(readDiscovery(WALLET, 1))
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(seen.answer).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(seen.answer).toEqual(FAILED)
+    expect(peekDiscovery(WALLET, 1)).toBeNull()
+    expect(await readDiscovery(WALLET, 1)).toMatchObject({ kind: 'ok' })
+    expect(urls()).toHaveLength(2)
+  })
+
+  it('the limit covers the body too: headers in time and a body that never ends fail the same way', async () => {
+    fetchMock.mockImplementationOnce(async (_url: unknown, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: () => hung(_url, init),
+    }))
+    const seen = track(readDiscovery(WALLET, 1))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(seen.answer).toEqual(FAILED)
+  })
+
+  it('an answer at 19 s is served, and leaves no timer behind', async () => {
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(json(200, { tokens: [TOKEN], truncated: false })), 19_000)))
+    const seen = track(readDiscovery(WALLET, 1))
+    await vi.advanceTimersByTimeAsync(19_000)
+    expect(seen.answer).toMatchObject({ kind: 'ok', tokens: [TOKEN] })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
