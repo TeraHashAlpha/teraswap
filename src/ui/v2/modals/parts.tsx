@@ -20,7 +20,7 @@ export function ReviewRow({ label, children, tone, className, testId, wrap = fal
 /** "ENFORCED ON-CHAIN" and friends: a small mono-caps marker in a status colour — no pill, no outline. */
 export function Mark({ children, tone = 'green' }: { children: ReactNode; tone?: 'green' | 'amber' | 'cream' }) {
   const color = { green: 'text-v2-green', amber: 'text-v2-amber', cream: 'text-v2-cream' }[tone]
-  return <span className={cx('font-v2-mono text-[10px] font-semibold uppercase tracking-[1.5px]', color)}>{children}</span>
+  return <span className={cx('ts-mark font-v2-mono text-[10px] font-semibold uppercase tracking-[1.5px]', color)}>{children}</span>
 }
 
 /**

@@ -56,6 +56,13 @@
   .ts-review-amount { font-size: 28px; }
 }
 
+/* [goal 181] Controls in the site's own styles: Cancel is the text button, muted, with no underline or box; every control keeps the
+   teal focus ring. Nothing on this sheet is under 12 px (the marks are 10 px elsewhere). */
+.ts-sheet[data-sheet='review'] .ts-review-cancel { color: var(--muted); box-shadow: none; }
+.ts-sheet[data-sheet='review'] .ts-review-cancel:hover { color: var(--text); }
+.ts-sheet[data-sheet='review'] input:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.ts-sheet[data-sheet='review'] .ts-mark { font-size: 12px; }
+
 /* Bottom sheet (mobile, m02/m03): anchored to the foot, full width, a short grab bar, the safe-area inset under the last control. */
 @media (max-width: 600px) {
   .ts-sheet-root { align-items: flex-end; padding: 0; }

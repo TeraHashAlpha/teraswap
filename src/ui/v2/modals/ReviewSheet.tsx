@@ -238,6 +238,11 @@ export function ReviewSheet({
           <ReviewRow label={model.feeLabel} tone={model.feeValue ? undefined : 'green'} testId="review-fee" wrap>
             {model.feeValue ?? 'Free'}
           </ReviewRow>
+          {model.approval && (
+            <ReviewRow label="Approval" tone="green" testId="review-approval" wrap>
+              {model.approval}
+            </ReviewRow>
+          )}
           {preview && (
             <>
               {preview.validated && selectorRows}
@@ -251,9 +256,14 @@ export function ReviewSheet({
                   <span>Raw calldata ({Math.floor(pending!.calldata.length / 2)} bytes)</span>
                   <span aria-hidden="true">{showRaw ? '▲' : '▼'}</span>
                 </button>
-                {showRaw && <div className="mb-2 max-h-24 overflow-auto break-all font-v2-mono text-[10px] leading-relaxed text-v2-muted">{pending!.calldata}</div>}
+                {showRaw && <div className="mb-2 max-h-24 overflow-auto break-all font-v2-mono text-[12px] leading-relaxed text-v2-muted">{pending!.calldata}</div>}
               </div>
             </>
+          )}
+          {model.delta && (
+            <p data-testid="review-delta" className="py-1 text-right font-v2-mono text-[13px] font-semibold text-v2-green">
+              {model.delta}
+            </p>
           )}
         </div>
       )}
@@ -275,7 +285,7 @@ export function ReviewSheet({
         >
           {confirmLabel === 'Confirm & Sign' ? <>Confirm &amp; Sign</> : confirmLabel}
         </Button>
-        <Button ref={cancelRef} variant="text" className="w-full" aria-disabled={confirmBusy || undefined} onClick={() => !confirmBusy && onCancel()} data-testid="review-cancel">
+        <Button ref={cancelRef} variant="text" className="ts-review-cancel w-full" aria-disabled={confirmBusy || undefined} onClick={() => !confirmBusy && onCancel()} data-testid="review-cancel">
           Cancel
         </Button>
       </div>

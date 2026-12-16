@@ -234,7 +234,7 @@ const restOfSheet = (dlg: HTMLElement) => {
 }
 
 describe('[goal 181] the review sheet repeats the card\'s own strings', () => {
-  it('dollars: the two fiat lines are the card\'s, the eyebrow names the chain', async () => {
+  it('dollars: the two fiat lines are the card\'s, the eyebrow names the chain, Approval is the panel\'s row', async () => {
     stubRoutes(PRICES, null)
     render(<SwapCard />)
     type('1')
@@ -243,6 +243,8 @@ describe('[goal 181] the review sheet repeats the card\'s own strings', () => {
     openReview()
     expect(legFiats()).toEqual(card)
     expect(screen.getByText('Swap · Ethereum')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    expect(norm(screen.getByTestId('review-approval').textContent)).toContain('No approval needed')
   })
 
   it('NO PRICE: no fiat line on the sheet either', async () => {
