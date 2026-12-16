@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 
 // ─── Wagmi mocks (hoisted) ───────────────────────────────
 
@@ -111,6 +111,8 @@ vi.mock('@/lib/chains/tokens', async (importOriginal) => {
 // ─── Module under test ───────────────────────────────────
 
 import { usePortfolio } from './usePortfolio'
+import { _resetPortfolioReads } from '@/lib/portfolio-reads'
+import { _resetPortfolioPricesClient } from '@/lib/portfolio-prices-client'
 
 // ─── Helpers ─────────────────────────────────────────────
 
@@ -121,6 +123,9 @@ const _WBTC = '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599'.toLowerCase()
 const fetchMock = vi.fn()
 
 beforeEach(() => {
+  // [goal 171] The page's reads are kept for 60 s per wallet and chain (module state): every test starts with none.
+  _resetPortfolioReads()
+  _resetPortfolioPricesClient()
   accountMock = {
     address: '0x1111111111111111111111111111111111111111',
     isConnected: true,
@@ -897,5 +902,505 @@ describe('usePortfolio: truncated discovery [fix/portfolio-tokens-view]', () => 
     const b = renderHook(() => usePortfolio())
     await waitFor(() => expect(b.result.current.lastUpdated).not.toBeNull())
     expect(b.result.current.truncated).toBe(false)
+  })
+})
+
+// ─── [goal 171] one shared read per wallet and chain ──────
+
+describe('usePortfolio: one shared read per wallet and chain, kept 60 s [goal 171]', () => {
+  const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+  const NOW = Date.parse('2026-12-15T10:00:00Z')
+  const row = (address: string, symbol: string, balance: string) => ({ address, symbol, name: symbol, decimals: 6, logoURI: null, balance, isDefault: true })
+  const rows: Record<number, unknown> = { 1: row(USDC, 'USDC', '2000000000'), 8453: row(BASE_USDC, 'USDC', '3000000000') }
+
+  let tokenCalls: number[]
+  let priceCalls: Array<{ chain: number; list: string[] }>
+  let tokensAnswer: () => Response
+  let pricesStatus: number
+
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers })
+  const switchTo = (id: number) => { accountMock = { ...accountMock, chain: { id, name: `chain ${id}` } } }
+
+  beforeEach(() => {
+    // Earlier tests of this file leave their hooks mounted (no auto cleanup here): unmount them, or they read the shared mocks below.
+    cleanup()
+    _resetPortfolioReads()
+    _resetPortfolioPricesClient()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    tokenCalls = []
+    priceCalls = []
+    pricesStatus = 200
+    fetchMock.mockReset() // also the one-shot answers an earlier test queued and never used
+    let chainOfRead = 1
+    tokensAnswer = () => reply(200, { tokens: [rows[chainOfRead]], truncated: false })
+    fetchMock.mockImplementation((url: string) => {
+      const q = new URL(url, 'http://localhost').searchParams
+      const chain = Number(q.get('chainId'))
+      if (url.startsWith('/api/portfolio/tokens')) {
+        tokenCalls.push(chain)
+        chainOfRead = chain
+        return Promise.resolve(tokensAnswer())
+      }
+      const list = (q.get('tokens') ?? '').split(',')
+      priceCalls.push({ chain, list })
+      if (pricesStatus !== 200) return Promise.resolve(reply(pricesStatus, { error: 'down' }))
+      return Promise.resolve(reply(200, { prices: Object.fromEntries(list.map((a) => [a, a === NATIVE_ETH ? 3000 : 1])) }))
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('Ethereum, Base and back to Ethereum inside a minute: each chain is read once, and no chain is asked the prices of another chain\'s tokens', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    switchTo(8453); rerender(); await settle()
+    switchTo(1); rerender(); await settle()
+    expect(tokenCalls).toEqual([1, 8453])
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.balanceFormatted).toBeDefined()
+    // the render that follows a switch still holds the previous chain's list: its tokens are never priced on the new chain
+    expect(priceCalls.filter((c) => c.chain === 8453).some((c) => c.list.includes(USDC))).toBe(false)
+    // and what Ethereum already answered is not asked again when it comes back
+    const before = { tokens: tokenCalls.length, prices: priceCalls.length }
+    switchTo(8453); rerender(); await settle()
+    switchTo(1); rerender(); await settle()
+    expect({ tokens: tokenCalls.length, prices: priceCalls.length }).toEqual(before)
+  })
+
+  it('shows the kept list of a chain at once when the wallet comes back to it (no empty list, no n/a)', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    switchTo(8453); rerender(); await settle()
+    switchTo(1); rerender()
+    await settle()
+    const usdc = result.current.tokens.find((t) => t.token.symbol === 'USDC')
+    expect(usdc?.priceUsd).toBe(1)
+    expect(usdc?.valueUsd).toBe(2000)
+  })
+
+  it('"Try again" and the refresh button inside the minute send nothing and keep the answer on screen', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    const calls = fetchMock.mock.calls.length
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(fetchMock.mock.calls.length).toBe(calls)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000)
+    expect(result.current.isError).toBe(false)
+  })
+
+  it('a failed prices read after a good one never wipes the values on screen', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    pricesStatus = 500
+    await advance(60_000) // the page's own timer asks fresh
+    expect(result.current.isError).toBe(true)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000)
+    expect(result.current.totalValueUsd).not.toBeNull()
+  })
+
+  it('a refused discovery (429) twice in a row keeps the list and does not swap the page to the multicall', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    tokensAnswer = () => reply(429, { error: 'Rate limit exceeded. Try again in a minute.' }, { 'X-RateLimit-Reset': String(Date.now() + 5_000) })
+    await advance(60_000)
+    await advance(60_000)
+    expect(result.current.isError).toBe(true)
+    const usdc = result.current.tokens.find((t) => t.token.symbol === 'USDC')
+    expect(usdc?.balanceFormatted).not.toMatch(/1,000,000|1M/) // the multicall fixture holds 1,000,000 USDC; discovery said 2,000
+    expect(usdc?.valueUsd).toBe(2000)
+  })
+
+  it('a 429 says when to ask again, and the buttons send nothing until then', async () => {
+    tokensAnswer = () => reply(429, { error: 'Rate limit exceeded. Try again in a minute.' }, { 'X-RateLimit-Reset': String(NOW + 41_000) })
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.isError).toBe(true)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 41_000)
+    const calls = fetchMock.mock.calls.length
+    await advance(10_000)
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(fetchMock.mock.calls.length).toBe(calls)
+
+    tokensAnswer = () => reply(200, { tokens: [rows[1]], truncated: false })
+    await advance(31_000)
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(calls)
+    expect(result.current.isError).toBe(false)
+    expect(result.current.rateLimitedUntil ?? null).toBeNull()
+  })
+})
+
+// ─── [goal 171b / A124 S-1] one wallet on one chain ───────
+
+describe('usePortfolio: everything on the page belongs to ONE wallet on ONE chain [goal 171b, A124 S-1]', () => {
+  const WALLET_A = '0x1111111111111111111111111111111111111111'
+  const WALLET_B = '0x2222222222222222222222222222222222222222'
+  const B_TOKEN = '0x00000000000000000000000000000000000b0b0b'
+  const NOW = Date.parse('2026-12-15T10:00:00Z')
+  const row = (address: string, symbol: string, balance: string) => ({ address, symbol, name: symbol, decimals: 6, logoURI: null, balance, isDefault: true })
+
+  let reads: Record<string, number> // discovery requests per wallet
+  let priceCalls: number
+  let tokensAnswer: (wallet: string, n: number) => Promise<Response>
+  let pricesStatus: number
+
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => Promise.resolve(new Response(JSON.stringify(body), { status, headers }))
+  const never = () => new Promise<Response>(() => {})
+  const switchWallet = (address: string) => { accountMock = { ...accountMock, address: address as `0x${string}` } }
+  const symbols = (r: { current: ReturnType<typeof usePortfolio> }) => r.current.tokens.map((t) => t.token.symbol)
+  /** What the page shows right now, as one value, so a failure prints the whole picture. */
+  const shown = (r: { current: ReturnType<typeof usePortfolio> }) => ({
+    rows: symbols(r),
+    total: r.current.totalValueUsd,
+    updated: r.current.lastUpdated,
+  })
+
+  beforeEach(() => {
+    cleanup()
+    _resetPortfolioReads()
+    _resetPortfolioPricesClient()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    reads = {}
+    priceCalls = 0
+    pricesStatus = 200
+    tokensAnswer = (wallet) =>
+      reply(200, { tokens: [wallet === WALLET_A ? row(USDC, 'USDC', '2000000000') : row(B_TOKEN, 'BBB', '5000000')], truncated: false })
+    fetchMock.mockReset()
+    fetchMock.mockImplementation((url: string) => {
+      const q = new URL(url, 'http://localhost').searchParams
+      if (url.startsWith('/api/portfolio/tokens')) {
+        const wallet = (q.get('address') ?? '').toLowerCase()
+        reads[wallet] = (reads[wallet] ?? 0) + 1
+        return tokensAnswer(wallet, reads[wallet])
+      }
+      priceCalls += 1
+      if (pricesStatus !== 200) return reply(pricesStatus, { error: 'down' })
+      const list = (q.get('tokens') ?? '').split(',')
+      return reply(200, { prices: Object.fromEntries(list.map((a) => [a, a === NATIVE_ETH ? 3000 : 1])) })
+    })
+    accountMock = { address: WALLET_A, isConnected: true, chain: { id: 1, name: 'mainnet' } }
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('A loaded, B\'s discovery answers 500, then 429, then never answers: at no moment is a row, a value or a time of A on screen under B', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(symbols(result)).toContain('USDC') // A is on screen
+    expect(result.current.lastUpdated).not.toBeNull()
+
+    // B's native balance is not known (nothing priced for B but what discovery says), so any row, value or time is A's.
+    balanceMock = { ...balanceMock, data: undefined }
+    tokensAnswer = (wallet, n) => {
+      if (wallet !== WALLET_B) return reply(200, { tokens: [row(USDC, 'USDC', '2000000000')], truncated: false })
+      if (n === 1) return reply(500, { error: 'down' })
+      if (n === 2) return reply(429, { error: 'slow down' }, { 'X-RateLimit-Reset': String(Date.now() + 70_000) })
+      return never()
+    }
+    const empty = { rows: [], total: null, updated: null }
+
+    switchWallet(WALLET_B); rerender()
+    expect(shown(result)).toEqual(empty) // the very render that follows the switch
+    await settle()
+    expect(result.current.isError).toBe(true) // B's 500
+    expect(shown(result)).toEqual(empty)
+    await advance(60_000) // the page's timer: B's 429
+    expect(result.current.rateLimitedUntil).not.toBeNull()
+    expect(shown(result)).toEqual(empty)
+    await advance(60_000) // B's third read never answers
+    expect(shown(result)).toEqual(empty)
+    await advance(60_000)
+    expect(shown(result)).toEqual(empty)
+    expect(reads[WALLET_A]).toBe(1) // and A was never asked again on B's behalf
+  })
+
+  it('A -> B -> A inside 60 s: A is on screen at once with its own time and sends no third request; B is never shown A\'s rows', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    const aUpdated = result.current.lastUpdated
+    expect(aUpdated).not.toBeNull()
+    await advance(20_000)
+
+    balanceMock = { ...balanceMock, data: undefined }
+    switchWallet(WALLET_B); rerender()
+    expect(symbols(result)).not.toContain('USDC') // the render after the switch is already B's
+    await settle()
+    expect(symbols(result)).toEqual(['BBB'])
+    // The time of the oldest price B shows. The native token's price is one read per chain, shared by every wallet (goal 171), so it can be A's
+    // read (never an earlier time); a fully fresh read of B's own is the next test.
+    expect(result.current.lastUpdated?.getTime()).toBeGreaterThanOrEqual(aUpdated!.getTime())
+
+    const before = { reads: { ...reads }, prices: priceCalls }
+    await advance(20_000)
+    switchWallet(WALLET_A); rerender()
+    expect(symbols(result)).toEqual(['USDC']) // A's kept answer, at once, nothing of B's
+    expect(result.current.lastUpdated?.getTime()).toBe(aUpdated!.getTime())
+    await settle()
+    expect(symbols(result)).toEqual(['USDC'])
+    expect(reads[WALLET_A]).toBe(before.reads[WALLET_A])
+    expect(reads[WALLET_B]).toBe(before.reads[WALLET_B])
+    expect(priceCalls).toBe(before.prices)
+  })
+
+  it('a kept answer older than 60 s is not shown: the page is an empty loading state until the wallet\'s own read lands', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(symbols(result)).toContain('USDC')
+    const aUpdated = result.current.lastUpdated!.getTime()
+    balanceMock = { ...balanceMock, data: undefined }
+    switchWallet(WALLET_B); rerender(); await settle()
+    await advance(30_000)
+    expect(symbols(result)).toEqual(['BBB'])
+    await advance(31_000) // A's answer is now 61 s old; B's own timer has read the prices again
+    expect(reads[WALLET_A]).toBe(1)
+    expect(result.current.lastUpdated!.getTime()).toBeGreaterThan(aUpdated) // B's own fresh read, later than anything of A's
+
+    tokensAnswer = (wallet) => (wallet === WALLET_A ? never() : reply(200, { tokens: [row(B_TOKEN, 'BBB', '5000000')], truncated: false }))
+    switchWallet(WALLET_A); rerender()
+    expect(shown(result)).toEqual({ rows: [], total: null, updated: null })
+    expect(result.current.isLoading).toBe(true)
+    expect(result.current.isError).toBe(false)
+  })
+
+  it('the error of A is not shown under B', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    pricesStatus = 500
+    await advance(60_000) // A's prices read fails: A's values stay, the failure line shows
+    expect(result.current.isError).toBe(true)
+
+    tokensAnswer = (wallet) => (wallet === WALLET_B ? never() : reply(200, { tokens: [row(USDC, 'USDC', '2000000000')], truncated: false }))
+    switchWallet(WALLET_B); rerender()
+    expect(result.current.isError).toBe(false)
+    expect(result.current.rateLimitedUntil ?? null).toBeNull()
+    await settle()
+    expect(result.current.isError).toBe(false)
+  })
+
+  it('A\'s DISCOVERY error is not shown under B: false from the first state after the switch, while B\'s slow first read and its unanswered second one are open [A124b R2-1, N8]', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(symbols(result)).toContain('USDC') // A holds a good answer
+    const bRead1 = () => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(new Response(JSON.stringify({ tokens: [row(B_TOKEN, 'BBB', '5000000')], truncated: false }), { status: 200 })), 5_000)
+    })
+    tokensAnswer = (wallet, n) => (wallet === WALLET_A ? reply(502, {}) : n === 1 ? bRead1() : never())
+    await advance(60_000) // the page's timer: A's DISCOVERY read answers 502 (its prices read answers 200)
+    expect(reads[WALLET_A]).toBe(2)
+    expect(result.current.isError).toBe(true) // A's discovery error...
+    expect(symbols(result)).toContain('USDC') // ...with A's rows
+
+    balanceMock = { ...balanceMock, data: undefined }
+    switchWallet(WALLET_B); rerender()
+    expect(result.current.isError).toBe(false) // the first state after the switch
+    await settle()
+    expect(reads[WALLET_B]).toBe(1) // B's first read is open: it answers at +5 s
+    expect(result.current.isLoading).toBe(true)
+    expect(result.current.isError).toBe(false)
+    await advance(4_000)
+    expect(result.current.isLoading).toBe(true) // still open
+    expect(result.current.isError).toBe(false)
+    await advance(1_000) // B's first read lands
+    expect(symbols(result)).toEqual(['BBB'])
+    expect(result.current.isError).toBe(false)
+    await advance(60_000) // the page's timer: B's second read never answers
+    expect(reads[WALLET_B]).toBe(2)
+    expect(result.current.isError).toBe(false)
+    await advance(60_000)
+    expect(result.current.isError).toBe(false)
+  })
+
+  it('A\'s "list may be incomplete" is not B\'s: `truncated` is false after the switch, through B\'s 500 and while B\'s next read never answers [A124b R2-1, N14]', async () => {
+    tokensAnswer = (wallet, n) =>
+      wallet === WALLET_A ? reply(200, { tokens: [row(USDC, 'USDC', '2000000000')], truncated: true }) : n === 1 ? reply(500, { error: 'down' }) : never()
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.truncated).toBe(true) // A's answer: its list may be incomplete
+    expect(symbols(result)).toContain('USDC')
+
+    balanceMock = { ...balanceMock, data: undefined }
+    switchWallet(WALLET_B); rerender()
+    expect(result.current.truncated).toBe(false) // the first state after the switch
+    await settle()
+    expect(reads[WALLET_B]).toBe(1)
+    expect(result.current.isError).toBe(true) // B's own 500
+    expect(result.current.truncated).toBe(false)
+    await advance(60_000) // the page's timer: B's second read never answers
+    expect(reads[WALLET_B]).toBe(2)
+    expect(result.current.truncated).toBe(false)
+    await advance(60_000)
+    expect(result.current.truncated).toBe(false)
+  })
+
+  it('B\'s first failure after a switch behaves as a first load: it shows the error, the second one falls back to the multicall', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(symbols(result)).toContain('USDC') // A holds a good answer
+    tokensAnswer = (wallet) => (wallet === WALLET_B ? reply(502, {}) : reply(200, { tokens: [row(USDC, 'USDC', '2000000000')], truncated: false }))
+    switchWallet(WALLET_B); rerender(); await settle()
+    expect(result.current.isError).toBe(true) // first failure: the error, no fallback yet
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')).toBeUndefined()
+    await act(async () => { result.current.refresh() })
+    await settle()
+    // second failure of a wallet with no answer: the multicall of THIS wallet (the fixture holds 1,000,000 USDC)
+    expect(result.current.isError).toBe(false)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.balance).toBe(1_000_000n * 10n ** 6n) // not A's 2 000
+  })
+
+  it('A\'s one failure does not count toward B\'s fallback: B\'s first failure is still only the error', async () => {
+    tokensAnswer = () => reply(502, {})
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.isError).toBe(true) // A: first failure
+    switchWallet(WALLET_B); rerender(); await settle()
+    expect(reads[WALLET_B]).toBe(1)
+    expect(result.current.isError).toBe(true) // B: ITS first failure
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')).toBeUndefined() // not the multicall fixture
+  })
+
+  it('a good read followed by two 502s keeps the same rows, sets the error and calls no multicall [A124 S-2]', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    const goodRows = result.current.tokens.map((t) => ({ symbol: t.token.symbol, balance: t.balance, valueUsd: t.valueUsd }))
+    expect(goodRows.find((r) => r.symbol === 'USDC')).toEqual({ symbol: 'USDC', balance: 2_000_000_000n, valueUsd: 2000 })
+
+    const { useReadContracts } = await import('wagmi')
+    const callsBefore = vi.mocked(useReadContracts).mock.calls.length
+    tokensAnswer = () => reply(502, {})
+    await advance(60_000) // the page's timer: the first 502
+    expect(result.current.isError).toBe(true)
+    await advance(60_000) // the second 502: with an answer on screen this is NOT the threshold of the fallback
+    expect(result.current.isError).toBe(true)
+    expect(result.current.tokens.map((t) => ({ symbol: t.token.symbol, balance: t.balance, valueUsd: t.valueUsd }))).toEqual(goodRows)
+    // the multicall hook was rendered after the good read (the page re-rendered), but only ever parked: no contracts, query disabled
+    const after = vi.mocked(useReadContracts).mock.calls.slice(callsBefore)
+    expect(after.length).toBeGreaterThan(0)
+    for (const [config] of after) {
+      expect((config as { contracts: unknown[] }).contracts).toEqual([])
+      expect((config as { query: { enabled: boolean } }).query.enabled).toBe(false)
+    }
+  })
+})
+
+// ─── [goal 171b / A124 S-3] only the prices route refuses ──
+
+describe('usePortfolio: ONLY the prices route answers 429 [goal 171b, A124 S-3]', () => {
+  const NOW = Date.parse('2026-12-15T10:00:00Z')
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers })
+
+  const OTHER_WALLET = '0x2222222222222222222222222222222222222222'
+  let pricesRefused: boolean
+  let refusalMs: number // what the prices route asks the client to wait (X-RateLimit-Reset - now)
+  let calls: { tokens: number; prices: number }
+
+  beforeEach(() => {
+    cleanup()
+    _resetPortfolioReads()
+    _resetPortfolioPricesClient()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    pricesRefused = false
+    refusalMs = 41_000
+    calls = { tokens: 0, prices: 0 }
+    fetchMock.mockReset()
+    fetchMock.mockImplementation((url: string) => {
+      const q = new URL(url, 'http://localhost').searchParams
+      if (url.startsWith('/api/portfolio/tokens')) {
+        calls.tokens += 1
+        return Promise.resolve(reply(200, { tokens: [{ address: USDC, symbol: 'USDC', name: 'USDC', decimals: 6, logoURI: null, balance: '2000000000', isDefault: true }], truncated: false }))
+      }
+      calls.prices += 1
+      if (pricesRefused) return Promise.resolve(reply(429, { error: 'Rate limit exceeded. Try again in a minute.' }, { 'X-RateLimit-Reset': String(Date.now() + refusalMs) }))
+      const list = (q.get('tokens') ?? '').split(',')
+      return Promise.resolve(reply(200, { prices: Object.fromEntries(list.map((a) => [a, a === NATIVE_ETH ? 3000 : 1])) }))
+    })
+    accountMock = { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 1, name: 'mainnet' } }
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('the wait is set from the prices route\'s 429 alone: the failure line has something to count down, the rows stay', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    expect(result.current.isError).toBe(false)
+    pricesRefused = true
+    await advance(60_000) // the page's own timer asks fresh: the prices route refuses, the tokens route answers
+    expect(result.current.isError).toBe(true)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 60_000 + 41_000) // the route's X-RateLimit-Reset, not "no wait"
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000) // a refused read never wipes the values
+  })
+
+  it('nothing is sent to either route while that wait lasts; when it is over the buttons ask again', async () => {
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    pricesRefused = true
+    await advance(60_000)
+    expect(result.current.rateLimitedUntil).not.toBeNull()
+    const sent = { ...calls }
+
+    await advance(10_500) // not a whole number of seconds: a button that re-asked would recompute (round up) the wait
+    await act(async () => { result.current.refresh() })
+    await settle()
+    await advance(10_000)
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(calls).toEqual(sent) // no tokens request, no prices request, however often the button is pressed
+    expect(result.current.isError).toBe(true)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 60_000 + 41_000) // the same wait: pressing it did not move it
+
+    pricesRefused = false
+    await advance(21_500) // the wait (41 s from the refusal) is over
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(calls.prices).toBeGreaterThan(sent.prices)
+    expect(result.current.isError).toBe(false)
+    expect(result.current.rateLimitedUntil ?? null).toBeNull()
+  })
+
+  it('the page\'s own timer sends no prices while a wait that outlasts it lasts (the tokens route, which did not refuse, is still asked)', async () => {
+    refusalMs = 100_000
+    const { result } = renderHook(() => usePortfolio())
+    await settle()
+    pricesRefused = true
+    await advance(60_000) // timer: the prices route refuses and asks for 100 s (until +160 s)
+    expect(result.current.rateLimitedUntil).toBe(NOW + 60_000 + 100_000)
+    const sent = { ...calls }
+    pricesRefused = false // even a route that would answer now is not asked: the client was told to wait
+    await advance(60_000) // timer at +120 s, inside the wait
+    expect(calls.prices).toBe(sent.prices)
+    expect(result.current.isError).toBe(true)
+    expect(result.current.tokens.find((t) => t.token.symbol === 'USDC')?.valueUsd).toBe(2000)
+    await advance(41_000) // +161 s: the wait is over, the next ask goes out
+    await act(async () => { result.current.refresh() })
+    await settle()
+    expect(calls.prices).toBeGreaterThan(sent.prices)
+  })
+
+  it('a wallet switch inside the wait reads the new wallet\'s holdings but sends no prices; the page shows the wait the route asked for', async () => {
+    const { result, rerender } = renderHook(() => usePortfolio())
+    await settle()
+    pricesRefused = true
+    await advance(60_000)
+    const refusedUntil = NOW + 60_000 + 41_000
+    expect(result.current.rateLimitedUntil).toBe(refusedUntil)
+    const sent = { ...calls }
+
+    await advance(10_500)
+    accountMock = { ...accountMock, address: OTHER_WALLET as `0x${string}` }
+    rerender()
+    await settle()
+    expect(calls.tokens).toBe(sent.tokens + 1) // the new wallet's own holdings
+    expect(calls.prices).toBe(sent.prices) // but nothing priced for it until the wait is over
+    expect(result.current.isError).toBe(true)
+    // its own read said "wait" (rounded up to a whole second), the same refusal: never an earlier time, never a later one by a second
+    expect(result.current.rateLimitedUntil).toBeGreaterThanOrEqual(refusedUntil)
+    expect(result.current.rateLimitedUntil).toBeLessThan(refusedUntil + 1_000)
   })
 })

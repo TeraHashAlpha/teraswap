@@ -31,6 +31,7 @@ vi.mock('@/lib/defillama', () => ({
 
 import { GET } from './route'
 import { PORTFOLIO_SUPPORTED_CHAINS } from '@/lib/portfolio-chains'
+import { PORTFOLIO_PRICES_LIMIT } from '@/lib/portfolio-limits'
 
 // ── Fixtures ─────────────────────────────────────────────
 
@@ -181,5 +182,37 @@ describe('GET /api/portfolio/prices — chain-aware slug [E-3]', () => {
     const body = await res.json()
     expect(body.error).toMatch(/chain/i)
     expect(mockFetchDefiLlamaPrices).not.toHaveBeenCalled()
+  })
+})
+
+// [goal 171] The limit is the constant of @/lib/portfolio-limits (read here, not typed again), and a refusal leaves one line, the route's name only.
+describe('GET /api/portfolio/prices: the per-visitor limit [goal 171]', () => {
+  it('asks the limiter for exactly PORTFOLIO_PRICES_LIMIT, in the bucket "portfolio-prices:<key>"', async () => {
+    await GET(makeRequest(`?tokens=${USDC}`))
+    const [key, limit, windowMs] = mockCheckRateLimit.mock.calls[0]
+    expect(limit).toBe(PORTFOLIO_PRICES_LIMIT.limit)
+    expect(windowMs).toBe(PORTFOLIO_PRICES_LIMIT.windowMs)
+    expect(String(key)).toMatch(/^portfolio-prices:[0-9a-f]+$/)
+  })
+
+  it('writes ONE log line per refusal: the route name and nothing about the visitor', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mockCheckRateLimit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: Date.now() + 30_000 })
+      const res = await GET(makeRequest(`?tokens=${USDC}`, { 'x-forwarded-for': '203.0.113.7', 'x-real-ip': '203.0.113.7' }))
+      expect(res.status).toBe(429)
+      const lines = [...warn.mock.calls, ...log.mock.calls, ...error.mock.calls].map((c) => c.map(String).join(' '))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('[portfolio-prices]')
+      expect(lines[0]).not.toContain('203.0.113.7')
+      expect(lines[0].toLowerCase()).not.toContain(USDC.slice(2).toLowerCase())
+      expect(lines[0]).not.toContain(String(mockCheckRateLimit.mock.calls[0][0]))
+    } finally {
+      warn.mockRestore()
+      log.mockRestore()
+      error.mockRestore()
+    }
   })
 })
