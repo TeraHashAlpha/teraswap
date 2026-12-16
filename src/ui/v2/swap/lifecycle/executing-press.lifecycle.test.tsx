@@ -88,7 +88,12 @@ function openReview() {
 }
 /** What the open sheet says, and what the card handed useSwap on its latest render. */
 const row = (id: string, label: string) => norm(dlg().getByTestId(id).textContent).replace(label, '')
-const sheet = () => ({ receive: row('review-receive', 'Receive (est.)'), source: row('review-source', 'Source'), rate: row('review-rate', 'Rate') })
+/** [goal 175] THE RATE ROW IS BEHIND "DETAILS": OPEN IT FIRST (THE TOGGLE STAYS OPEN WHILE THE SHEET DOES). */
+const openDetails = () => {
+  const toggle = dlg().getByRole('button', { name: 'Details' })
+  if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle)
+}
+const sheet = () => (openDetails(), { receive: row('review-receive', 'Receive (est.)'), source: row('review-source', 'Source'), rate: row('review-rate', 'Rate') })
 const lastSwapCtorBySource = () => (h.swapArgs[h.swapArgs.length - 1][4] as Record<string, string>)
 
 beforeEach(() => {
