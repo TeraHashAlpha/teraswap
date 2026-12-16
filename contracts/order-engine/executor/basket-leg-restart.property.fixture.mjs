@@ -371,6 +371,26 @@ export async function runProperty(from, to, { insideReads = false, prunedThird =
 }
 
 /**
+ * [goal 168e R4-4] The two seeds of prunedNodeProperty below origin/main, ACCEPTED BY THE OWNER IN WRITING ON 2026-12-16
+ * (FEEDBACK, "Accepted by the owner, 2026-12-16"): reopen before a second executor is ever whitelisted on the V3 contract.
+ * Both draw pSearchFail 0.9 (9 in 10 of the leg's ranged log reads refused) and a fill a SECOND executor makes inside the
+ * boot path's log search; without past state no read the keeper makes finds that fill. origin/main is ahead by its timing:
+ *   170  it numbered the boot's fill (#2) by a later count (3): its count 3, this tree's 2 (the recount still searching);
+ *   226  it released the row at once and sent that fill itself (#3); this tree held the row for its search, and the fill was
+ *        made by the second executor meanwhile: never found (and two other legs each sent one fill fewer).
+ * Pinned whole: on dc887eba 29 seeds were below origin/main.
+ */
+export const PRUNED_ACCEPTED_VIOLATIONS = Object.freeze({
+  170: Object.freeze(["seed 170 below main: count 2, main 3", "seed 170 still executing at the end"]),
+  226: Object.freeze([
+    "seed 226 below main: count 2, main 3",
+    "seed 226 below main: main recorded 0x8046e461 (#3), this tree did not",
+    "seed 226 leg 0 lost a fill: chain 1 (main 2), count 1 (main 2)",
+    "seed 226 leg 2 lost a fill: chain 0 (main 1), count 0 (main 1)",
+  ]),
+})
+
+/**
  * [goal 168e R4-4, audit A123d] The round 4 seeds again (the boot-read property's draws, fills inside every read of the
  * boot path), with a node without archive state in a third of the draws (its own stream): 0 seeds below origin/main (its
  * count and every fill it recorded), 0 fills twice, every number the chain's place. Run for those seeds only (the
@@ -379,11 +399,23 @@ export async function runProperty(from, to, { insideReads = false, prunedThird =
 export async function prunedNodeProperty(from, to) {
   const { violations, totals: t } = await runProperty(from, to, { insideReads: true, prunedThird: true })
   console.log(`[168e R4-4 pruned-node property, seeds ${from}-${to}] ${JSON.stringify(t)}`)
-  assert.deepEqual(violations.slice(0, 20), [], `${violations.length} violation(s)`)
+  // [goal 168e] CHANGED EXPECTATION, ACCEPTED BY THE OWNER IN WRITING ON 2026-12-16: SEEDS 170 AND 226 STAY BELOW ORIGIN/MAIN
+  // (PRUNED_ACCEPTED_VIOLATIONS). Every other seed: no violation. Those two: exactly these violations, no more, no fewer.
+  const seedOf = (v) => Number(String(v).split(" ")[1])
+  const isAccepted = (v) => Object.hasOwn(PRUNED_ACCEPTED_VIOLATIONS, seedOf(v))
+  const others = violations.filter((v) => !isAccepted(v))
+  assert.deepEqual(others.slice(0, 20), [], `${others.length} violation(s) outside the seeds the owner accepted`)
+  const expected = Object.entries(PRUNED_ACCEPTED_VIOLATIONS)
+    .filter(([seed]) => Number(seed) >= from && Number(seed) <= to)
+    .flatMap(([, v]) => v)
+  assert.deepEqual(violations.filter(isAccepted).sort(), [...expected].sort(), "the accepted seeds' violations, exactly (a change is a finding: fixed, or worse)")
   assert.equal(t.seeds + t.skipped + t.archiveDraws, to - from + 1, "control: every seed drawn")
   // the node was drawn in about a third of the seeds and mattered: it refused reads at a block, the count now numbered fills
   assert.ok(t.seeds + t.skipped >= Math.floor((to - from + 1) / 4) && t.seeds + t.skipped <= Math.ceil((to - from + 1) / 2.4), `control: the node in ${t.seeds + t.skipped} of ${to - from + 1} seeds`)
-  assert.ok(t.seedsRefused >= Math.floor(t.seeds / 2), `control: only ${t.seedsRefused} seed(s) of ${t.seeds} had a read at a block refused`)
+  // CHANGED CONTROL (goal 168e, before its first full run): A QUARTER, NOT HALF, OF THE NODE'S SEEDS HAD A READ AT A BLOCK
+  // REFUSED: measured 25 of 71 (seeds 1-170) and 17 of 58 (171-340); dcd59051's half was a guess the violations hid (many
+  // draws never reach a past-block read: no leg left behind, or every fill numbered by the logs)
+  assert.ok(t.seedsRefused >= Math.floor(t.seeds / 4), `control: only ${t.seedsRefused} seed(s) of ${t.seeds} had a read at a block refused`)
   assert.ok(t.seedsNumberedNow > 0, "control: no fill numbered by the count now")
   assert.equal(t.mainRefusedAtBlock, 0, "control: origin/main reads no state at a past block")
   for (const key of ["restarted", "searchFails", "gaveUp"]) assert.ok(t[key] > 0, `control: no seed with ${key}`)

@@ -4,7 +4,9 @@
 // from a stream of its own (basket-leg-restart.property.fixture.mjs prunedNodeProperty). Seeds 171 to 340 here, 1 to 170
 // in basket-leg-pruned-node.property.test.mjs, side by side.
 //   0 seeds below origin/main (its count, and every fill it recorded); 0 fills recorded twice (transaction or number);
-//   every number this tree records is the fill's place on the chain; the other legs lose no fill.
+//   every number this tree records is the fill's place on the chain; the other legs lose no fill. CHANGED EXPECTATION:
+//   SEEDS 170 AND 226, ACCEPTED BY THE OWNER IN WRITING ON 2026-12-16, KEEP EXACTLY THEIR PINNED VIOLATIONS (they need a
+//   second whitelisted executor: PRUNED_ACCEPTED_VIOLATIONS, basket-leg-restart.property.fixture.mjs).
 //
 // Run: node --test contracts/order-engine/executor/basket-leg-pruned-node-2.property.test.mjs
 
