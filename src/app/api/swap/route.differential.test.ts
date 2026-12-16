@@ -106,9 +106,18 @@ import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 
 // ── Seeded generator ─────────────────────────────────────────────────────────────
 export const CASES = 800
-/** [goal 174] Measured on this branch: the seeds compared with main, and the seeds left to the router test. */
-const COMPARED_WITH_MAIN = 761
-const NO_ROUTER_ANSWERED = 39
+// [goal 176] CHANGED EXPECTATION: 'uniswap' AND 'teraswap_order_engine' HAVE NO ADAPTER AND ARE NO LONGER ON THE ALLOW-LIST. EVERY SEED
+// NAMING ONE OF THEM THAT GETS AS FAR AS THE SOURCE GUARD (81 OF THE 96) NOW ANSWERS 400 INVALID_SOURCE, WITH NO RATE-LIMIT HEADERS AND
+// NO PRICE CHECK. 39 OF THE 81 ANSWERED 400 WITH THE ROUTER ERROR (goal 174, listed below); THE OTHER 42 ANSWERED WHATEVER THE SEED
+// DREW AFTER THE GUARD (200, 400, 409, 422, 429, 502, 503). WAS: 761 compared with main, 39 left to the router test.
+const COMPARED_WITH_MAIN = 719
+const REFUSED_BY_NAME = 81
+const NO_ADAPTER_SOURCES = ['uniswap', 'teraswap_order_engine']
+/** The seeds that answered the router error before goal 176. */
+const WAS_ROUTER_REFUSAL = [
+  33, 107, 124, 129, 136, 152, 160, 180, 188, 228, 285, 287, 320, 326, 342, 452, 454, 472, 492, 499,
+  556, 559, 565, 569, 575, 578, 619, 639, 659, 679, 682, 685, 710, 720, 752, 764, 779, 786, 796,
+]
 const SEED = 0x5ec11
 
 function mulberry32(seed: number): () => number {
@@ -245,6 +254,23 @@ const GOLDEN = join(__dirname, 'route.differential.golden.json')
 /** [goal 174] Seeds whose source has no router on the request's chain and whose adapter answered with a transaction. */
 const noRouterAnswered = new Set<number>()
 
+/** [goal 176] Main answered these before the source guard (body cap, halt, missing fields): they stay compared with main. */
+const answeredBeforeTheGuard = (main: Record_): boolean => {
+  const b = main.body as { halted?: unknown; error?: unknown }
+  return main.status === 413 || b.halted === true || String(b.error).startsWith('Missing required fields')
+}
+const sourceOf = (i: number): unknown => {
+  try { return (JSON.parse(generate(i).body) as { source?: unknown }).source } catch { return undefined }
+}
+const INVALID_SOURCE_ANSWER = {
+  status: 400,
+  body: { error: 'Unknown aggregator source', code: 'INVALID_SOURCE' },
+  headers: { 'x-ratelimit-remaining': null, 'x-ratelimit-reset': null, 'cache-control': null, 'retry-after': null, 'content-type': 'application/json' },
+  validateSwapPriceArgs: null,
+}
+const refusedByName = (golden: Record_[]): number[] =>
+  golden.filter((main) => NO_ADAPTER_SOURCES.includes(String(sourceOf(main.i))) && !answeredBeforeTheGuard(main)).map((main) => main.i)
+
 // [goal 145c / A116b R2-1] THE FORM OF THIS ONE COMPARISON CHANGED: IT WAS BYTE FOR BYTE; A FLOAT FIELD NOW MATCHES WHEN IT AGREES TO
 // 12 SIGNIFICANT DIGITS, AND deviation / oracleDeviation ALSO WHEN THEY ARE WITHIN 1e-12 OF EACH OTHER (OWNER 2026-12-07).
 // EVERYTHING ELSE (STATUS, CODE, HEADERS, EVERY OTHER FIELD, KEY ORDER) IS STILL EXACT.
@@ -306,33 +332,31 @@ describe('/api/swap differential vs origin/main f34f8632 [SEC-11]', () => {
       if (!notJson.has(i) || main.status !== 502) return main
       return { ...main, status: 400, body: { error: 'Invalid JSON body' } }
     }
-    const diffs = records.filter((rec, i) => !noRouterAnswered.has(i) && !sameAnswer(rec, expected(i))).map((rec) => rec.i)
+    const refused = new Set(refusedByName(golden.records))
+    const diffs = records.filter((rec, i) => !refused.has(i) && !sameAnswer(rec, expected(i))).map((rec) => rec.i)
     expect(diffs, `cases that differ from main: ${diffs.slice(0, 20).join(', ')}`).toEqual([])
     // The 16 not-JSON seeds main answered with the parser's 502; the halted ones answered 503 before any read, as now.
     expect(golden.records.filter((rec) => notJson.has(rec.i) && rec.status === 502).length).toBe(16)
     expect(golden.records.filter((rec) => notJson.has(rec.i) && rec.status === 502).every((rec) => /Unexpected token/.test(String((rec.body as { error?: unknown }).error)))).toBe(true)
-    // [goal 174] How many seeds were compared, and how many were left to the next test: both pinned.
-    expect(records.length - noRouterAnswered.size).toBe(COMPARED_WITH_MAIN)
-    expect(noRouterAnswered.size).toBe(NO_ROUTER_ANSWERED)
+    // [goal 174, goal 176] How many seeds were compared, and how many were left to the next test: both pinned.
+    expect(records.length - refused.size).toBe(COMPARED_WITH_MAIN)
+    expect(refused.size).toBe(REFUSED_BY_NAME)
   })
 
-  // [goal 174] NEW EXPECTATION: an adapter answer for a source that has no router on the request's chain ('uniswap' and
-  // 'teraswap_order_engine': no adapter, so no honest answer ever carries a transaction) is refused before any other check.
-  it('a transaction from a source with no router on the chain is refused: 400, the router error, no address echoed', () => {
-    expect(noRouterAnswered.size).toBe(NO_ROUTER_ANSWERED)
-    for (const i of noRouterAnswered) {
-      const rec = records[i]
-      const g = generate(i)
-      const sent = JSON.parse(g.body) as { source: string; chainId?: unknown }
-      const chainId = sent.chainId == null ? 1 : Number(sent.chainId)
-      expect({ i, status: rec.status, body: rec.body }).toEqual({
-        i, status: 400, body: { error: 'Swap target is not the router for this source', source: sent.source, chainId },
-      })
-      expect(JSON.stringify(rec.body)).not.toContain(MAIN_SEEDED_ROUTER.slice(2, 12))
-      expect(rec.validateSwapPriceArgs).toBeNull()
+  // [goal 176] CHANGED EXPECTATION (goal 174 pinned the router error for these): A NAME WITH NO ADAPTER IS REFUSED BY NAME, 400
+  // INVALID_SOURCE, BEFORE THE RATE LIMIT AND THE ADAPTER, SO NO SEED REACHES THE ROUTER CHECK WITHOUT A ROUTER ANY MORE.
+  it('a source with no adapter is refused by name: 400 INVALID_SOURCE, whatever else the seed drew', () => {
+    const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as { records: Record_[] }
+    const refused = refusedByName(golden.records)
+    expect(refused.length).toBe(REFUSED_BY_NAME)
+    for (const i of refused) {
+      const { status, body, headers, validateSwapPriceArgs } = records[i]
+      expect({ i, status, body, headers, validateSwapPriceArgs }).toEqual({ i, ...INVALID_SOURCE_ANSWER })
     }
-    const sources = new Set([...noRouterAnswered].map((i) => (JSON.parse(generate(i).body) as { source: string }).source))
-    expect(sources).toEqual(new Set(['uniswap', 'teraswap_order_engine']))
+    expect(WAS_ROUTER_REFUSAL.length).toBe(39)
+    expect(WAS_ROUTER_REFUSAL.filter((i) => !refused.includes(i))).toEqual([])
+    expect(new Set(refused.map((i) => sourceOf(i)))).toEqual(new Set(NO_ADAPTER_SOURCES))
+    expect(noRouterAnswered.size).toBe(0)
   })
 
   it('the seeds reach every outcome of the route', () => {
