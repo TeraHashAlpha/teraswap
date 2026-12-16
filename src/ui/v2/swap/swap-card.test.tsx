@@ -410,6 +410,7 @@ describe('26: the review sheet opened from the card (B4 sheet; Confirm is B5)', 
     cta().focus()
     fireEvent.click(cta())
     const dlg = screen.getByRole('dialog', { name: 'Review Transaction' })
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Details' })) // [goal 175] OPENED FIRST: GAS AND SLIPPAGE ARE BEHIND "DETAILS"
     const panel = document.querySelector('[data-quote-panel]')!.textContent!.replace(/[\u00a0\u2009\u202f]/g, ' ')
     const sheet = dlg.textContent!.replace(/[\u00a0\u2009\u202f]/g, ' ')
     for (const s of ['2 480.2211 USDC', '0.001 ETH ($2.49)', '~0.000012 ETH ($0.03)', '0.3%']) {
@@ -429,6 +430,7 @@ describe('26: the review sheet opened from the card (B4 sheet; Confirm is B5)', 
     fireEvent.click(document.querySelector('[data-edit-slippage]') as HTMLElement)
     fireEvent.click(screen.getByRole('button', { name: '1%' }))
     fireEvent.click(cta())
+    fireEvent.click(screen.getByRole('button', { name: 'Details' })) // [goal 175] OPENED FIRST: THE SLIPPAGE ROW IS BEHIND "DETAILS"
     expect(screen.getByTestId('review-slippage').textContent).toContain('1%')
   })
 

@@ -231,6 +231,7 @@ describe('the review sheet never carries a euro figure', () => {
     expect(norm(document.querySelector('[data-quote-panel]')?.textContent)).toContain('~0.000012 ETH (€0.03)')
     fireEvent.click(document.querySelector('[data-cta]') as HTMLButtonElement)
     const dlg = screen.getByRole('dialog', { name: 'Review Transaction' })
+    fireEvent.click(screen.getByRole('button', { name: 'Details' })) // [goal 175] OPENED FIRST: GAS AND FEE ARE BEHIND "DETAILS"
     const sheet = norm(dlg.textContent)
     expect(sheet).toContain('~0.000012 ETH ($0.03)')
     expect(sheet).toContain('0.001 ETH ($2.49)')

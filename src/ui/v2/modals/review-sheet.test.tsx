@@ -48,10 +48,13 @@ const cell = (id: string) => {
   return out.join(' ')
 }
 const sp = (x: string) => x.replace(/[\u00a0\u2009\u202f]/g, ' ')
+/** [goal 175] RATE, MAX SLIPPAGE, EST. GAS, PLATFORM FEE, VALIDATION, SELECTOR AND RAW CALLDATA SIT BEHIND "DETAILS": OPEN IT FIRST. */
+const openDetails = () => fireEvent.click(screen.getByRole('button', { name: 'Details' }))
 
 describe('fields match the quote object', () => {
   it('Send / Receive / Rate / Route / Max slippage / Min. output / Fee / Est. gas, recomputed from the fixture', () => {
     render(<ReviewSheet model={model()} onConfirm={() => {}} onCancel={() => {}} />)
+    openDetails()
     const best = meta.best
     const expectedOut = fmtToken(BigInt(best.toAmount), USDC.decimals)
     expect(cell('review-send')).toBe(`Send ${sp(fmtToken(10n ** 18n, 18))} ETH`)
@@ -77,6 +80,7 @@ describe('fields match the quote object', () => {
     const panelText = visibleText(panel.container)
     cleanup()
     render(<ReviewSheet model={model()} onConfirm={() => {}} onCancel={() => {}} />)
+    openDetails()
     const dlg = visibleText(screen.getByRole('dialog'))
     for (const x of [v.rate, v.route, v.slippage, v.gas, v.feeLabel, v.feeValue!]) expect(dlg).toContain(sp(x).toLowerCase())
     for (const x of [v.rate, v.route, v.slippage, v.gas, v.feeValue!, v.minOutput]) expect(panelText).toContain(sp(x).toLowerCase())
@@ -140,6 +144,7 @@ describe('the calldata half is v1 TransactionPreview (parity on the same props)'
     const snap = v1.container.cloneNode(true) as HTMLElement
     cleanup()
     const v2 = render(<ReviewSheet model={model()} pending={pending} onConfirm={() => {}} onCancel={() => {}} />)
+    openDetails()
     const result = compareContent(snap, v2.container, [
       // v1 renders the raw-calldata chevron from an entity inside a JS string ('&#9660;' literal) — a v1 quirk; v2 draws ▼/▲.
       { text: '&#9660;', reason: 'v1 bug: the chevron is an unescaped entity string; v2 renders the glyph' },
@@ -162,6 +167,7 @@ describe('the calldata half is v1 TransactionPreview (parity on the same props)'
   it('an undecodable calldata gets v1\'s warning and still lets the user read the raw bytes', () => {
     render(<ReviewSheet model={model()} pending={pending} onConfirm={() => {}} onCancel={() => {}} />)
     expect(screen.getByText('Could not decode transaction details. Verify in your wallet before signing.')).toBeTruthy()
+    openDetails()
     // 65, not 64: v1 counts `calldata.length / 2` including the 0x prefix — copied as-is (parity), recorded as a v1 finding.
     expect(screen.getByRole('button', { name: /Raw calldata \(65 bytes\)/ }).getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: /Raw calldata/ }))

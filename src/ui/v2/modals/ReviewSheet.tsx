@@ -50,6 +50,10 @@ function formatDeadline(timestamp: number): string {
  * the owner's extras from the quote object (rate, route path, max slippage, platform fee, est. gas, price-tier line). The unpriced
  * consent (#608) sits inline and GATES Confirm; a server 409 (`ackRequired`) brings it back unticked. Confirm is the screen's one
  * solid cream CTA; B5 drives its label and handler from the swap hooks.
+ *
+ * [goal 175, owner 2026-12-16] The button shows without scrolling: Source, Send, Receive, Minimum output, Route and Recipient stay on
+ * the sheet; rate, max slippage, est. gas, platform fee, validation, selector and raw calldata sit behind "Details", closed on every
+ * open. Nothing that warns, refuses or asks goes behind it — a selector that is not validated brings Validation and Selector out.
  */
 export function ReviewSheet({
   model,
@@ -88,6 +92,8 @@ export function ReviewSheet({
     if (ackRequired) setAck(false)
   }
   const [showRaw, setShowRaw] = useState(false)
+  // Per mount, so every opening of the sheet starts closed.
+  const [showDetails, setShowDetails] = useState(false)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const consentRef = useRef<HTMLInputElement>(null)
   // A 409 turns the (focused) Confirm into a gated button and brings the consent back unticked: put focus on the box so it is not
@@ -117,6 +123,26 @@ export function ReviewSheet({
   // keeps focus (`aria-disabled`) so the sheet never drops it to the page behind while approving / preparing / simulating.
   const consentGated = needsConsent && !ack
 
+  // One row each, two places: behind Details when the selector is validated, on the sheet when it is not.
+  const selectorRows = preview && (
+    <>
+      <ReviewRow label="Validation" tone={preview.validated ? 'green' : 'amber'} testId="review-validation" wrap>
+        {preview.validated ? (
+          <>
+            <span aria-hidden="true">✓</span> Validated selector
+          </>
+        ) : (
+          <>
+            <span aria-hidden="true">⚠</span> {preview.validationReason ?? 'Unvalidated'}
+          </>
+        )}
+      </ReviewRow>
+      <ReviewRow label="Selector" testId="review-selector">
+        {preview.selector}
+      </ReviewRow>
+    </>
+  )
+
   return (
     <Sheet name="review" size="md" title="Review Transaction" subtitle="Verify the details before signing" onClose={onCancel} initialFocusRef={cancelRef} dismissOnEscape={!confirmBusy}>
       {decodeFailed && <p className="mt-4 border-l-2 ts-v2-accent-stroke pl-3 text-[13px] text-v2-amber">Could not decode transaction details. Verify in your wallet before signing.</p>}
@@ -134,7 +160,7 @@ export function ReviewSheet({
         )}
       </div>
 
-      <div className="mt-2 ts-v2-rule-t pt-2" data-testid="review-amounts">
+      <div className="ts-review-block mt-2 ts-v2-rule-t pt-2" data-testid="review-amounts">
         <ReviewRow label="Send" testId="review-send">
           {model.send} {model.symbolIn}
         </ReviewRow>
@@ -161,27 +187,15 @@ export function ReviewSheet({
         )}
       </div>
 
-      <div className="mt-2 ts-v2-rule-t pt-2">
-        <ReviewRow label="Rate" testId="review-rate">
-          {model.rate}
-        </ReviewRow>
+      <div className="ts-review-block mt-2 ts-v2-rule-t pt-2">
         <ReviewRow label="Route" testId="review-route" wrap>
           <span className="break-words">{model.route}</span>
           {pending?.routeViaFeeCollector && <span className="block text-v2-cream">Via TeraSwap FeeCollector (0.1% fee)</span>}
         </ReviewRow>
-        <ReviewRow label="Max slippage" testId="review-slippage">
-          {model.slippage}
-        </ReviewRow>
-        <ReviewRow label="Est. gas" tone={model.gasFree ? 'green' : undefined} testId="review-gas" wrap>
-          {model.gas}
-        </ReviewRow>
-        <ReviewRow label={model.feeLabel} tone={model.feeValue ? undefined : 'green'} testId="review-fee" wrap>
-          {model.feeValue ?? 'Free'}
-        </ReviewRow>
       </div>
 
       {preview && recipient && (
-        <div className="mt-2 ts-v2-rule-t pt-2" data-testid="review-decoded">
+        <div className="ts-review-block mt-2 ts-v2-rule-t pt-2" data-testid="review-decoded">
           <ReviewRow label="Recipient" testId="review-recipient" wrap>
             {recipient.text}{' '}
             {recipient.badge === 'match' && <Mark>Your wallet</Mark>}
@@ -190,32 +204,7 @@ export function ReviewSheet({
             {recipient.badge === 'other' && <Mark tone="amber">Unknown</Mark>}
           </ReviewRow>
           {preview.deadline != null && preview.deadline > 0 && <ReviewRow label="Deadline">{formatDeadline(preview.deadline)}</ReviewRow>}
-          <ReviewRow label="Validation" tone={preview.validated ? 'green' : 'amber'} testId="review-validation" wrap>
-            {preview.validated ? (
-              <>
-                <span aria-hidden="true">✓</span> Validated selector
-              </>
-            ) : (
-              <>
-                <span aria-hidden="true">⚠</span> {preview.validationReason ?? 'Unvalidated'}
-              </>
-            )}
-          </ReviewRow>
-          <ReviewRow label="Selector" testId="review-selector">
-            {preview.selector}
-          </ReviewRow>
-          <div className="mt-1 ts-v2-rule-t">
-            <button
-              type="button"
-              aria-expanded={showRaw}
-              onClick={() => setShowRaw(!showRaw)}
-              className="flex min-h-[44px] w-full items-center justify-between text-[13px] text-v2-muted hover:text-v2-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-v2-teal"
-            >
-              <span>Raw calldata ({Math.floor(pending!.calldata.length / 2)} bytes)</span>
-              <span aria-hidden="true">{showRaw ? '▲' : '▼'}</span>
-            </button>
-            {showRaw && <div className="mb-2 max-h-24 overflow-auto break-all font-v2-mono text-[10px] leading-relaxed text-v2-muted">{pending!.calldata}</div>}
-          </div>
+          {!preview.validated && selectorRows}
         </div>
       )}
 
@@ -227,9 +216,46 @@ export function ReviewSheet({
       )}
       {needsConsent && <ConsentBlock values={model.consent} checked={ack} onChange={setAck} checkboxRef={consentRef} />}
 
+      <Button variant="text" className="mt-2" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)}>
+        <span aria-hidden="true">{showDetails ? '▾' : '▸'}&nbsp;</span>Details
+      </Button>
+      {showDetails && (
+        <div data-testid="review-details">
+          <ReviewRow label="Rate" testId="review-rate">
+            {model.rate}
+          </ReviewRow>
+          <ReviewRow label="Max slippage" testId="review-slippage">
+            {model.slippage}
+          </ReviewRow>
+          <ReviewRow label="Est. gas" tone={model.gasFree ? 'green' : undefined} testId="review-gas" wrap>
+            {model.gas}
+          </ReviewRow>
+          <ReviewRow label={model.feeLabel} tone={model.feeValue ? undefined : 'green'} testId="review-fee" wrap>
+            {model.feeValue ?? 'Free'}
+          </ReviewRow>
+          {preview && (
+            <>
+              {preview.validated && selectorRows}
+              <div className="mt-1 ts-v2-rule-t">
+                <button
+                  type="button"
+                  aria-expanded={showRaw}
+                  onClick={() => setShowRaw(!showRaw)}
+                  className="flex min-h-[44px] w-full items-center justify-between text-[13px] text-v2-muted hover:text-v2-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-v2-teal"
+                >
+                  <span>Raw calldata ({Math.floor(pending!.calldata.length / 2)} bytes)</span>
+                  <span aria-hidden="true">{showRaw ? '▲' : '▼'}</span>
+                </button>
+                {showRaw && <div className="mb-2 max-h-24 overflow-auto break-all font-v2-mono text-[10px] leading-relaxed text-v2-muted">{pending!.calldata}</div>}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {step}
 
-      <div className="mt-6 flex flex-col gap-1">
+      <div className="ts-review-actions mt-6 flex flex-col gap-1">
         <Button
           variant="primary"
           disabled={consentGated || confirmDisabled}

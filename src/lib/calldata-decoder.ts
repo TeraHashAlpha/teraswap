@@ -71,7 +71,7 @@ export const SELECTOR_INFO: Record<string, { functionName: string; dexLabel: str
   '0x46c67b6d': { functionName: 'simpleSwap', dexLabel: 'ParaSwap' },
   // [R1 Group I] ParaSwap / Velora (Augustus V6.2 — generic + single-DEX Curve).
   // Keys derived in calldata-recipient.ts, never typed, so the two cannot drift.
-  [AUGUSTUS_GENERIC_EXACT_IN_SELECTOR]: { functionName: 'swapExactAmountIn', dexLabel: 'ParaSwap V6' },
+  [AUGUSTUS_GENERIC_EXACT_IN_SELECTOR]: { functionName: 'swapExactAmountIn', dexLabel: 'Velora V6.2' },
   [AUGUSTUS_CURVE_V1_EXACT_IN_SELECTOR]: { functionName: 'swapExactAmountInOnCurveV1', dexLabel: 'Velora V6.2' },
   [AUGUSTUS_CURVE_V2_EXACT_IN_SELECTOR]: { functionName: 'swapExactAmountInOnCurveV2', dexLabel: 'Velora V6.2' },
   // [R1 Group H] Velora (Augustus V6.2 — single-DEX Uniswap V3). Key derived in
