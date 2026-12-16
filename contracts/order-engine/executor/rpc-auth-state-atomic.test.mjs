@@ -17,6 +17,11 @@
 //       renamed over either folder's state file (A74 S-12's swap, with the rename as the last step).
 // Each crash is a real one: a child process killed (SIGKILL) at that step, its `node:fs` calls observed through
 // syncBuiltinESMExports. HOME is a temp directory, so nothing touches the real home.
+// [goal 168e CI, audit A123d] A5 failed on Linux with `spawn E2BIG` (both keeper CI jobs; macOS passed): Linux refuses a
+// single argument or environment value over 128 KB, and A5 gave its child the texts (about 350 KB) in an environment
+// value. The child's program and its case now reach it through files in a temporary folder of this test, its
+// environment is HOME and two short values, and every child call is checked: no argument and no environment value
+// over CHILD_VALUE_MAX_BYTES (A8 is that check's negative control).
 //
 // Run: node --test contracts/order-engine/executor/rpc-auth-state-atomic.test.mjs
 
@@ -34,6 +39,29 @@ const temps = []
 after(() => {
   for (const d of temps) rmSync(d, { recursive: true, force: true })
 })
+
+/** [goal 168e CI] The longest argument or environment value (`NAME=value`, in bytes) this file gives a child. */
+const CHILD_VALUE_MAX_BYTES = 4096
+
+/** [goal 168e CI] Every argument and every environment value of a child call: at most CHILD_VALUE_MAX_BYTES. */
+function childCall(argv, vars) {
+  for (const [what, v] of [...argv.map((a, i) => [`argument ${i}`, a]), ...Object.entries(vars).map(([k, v]) => [`environment value ${k}`, `${k}=${v}`])]) {
+    const n = Buffer.byteLength(String(v), "utf8")
+    assert.ok(n <= CHILD_VALUE_MAX_BYTES, `the child's ${what} is ${n} bytes (at most ${CHILD_VALUE_MAX_BYTES}: Linux refuses one over 128 KB, E2BIG)`)
+  }
+  return { argv, vars }
+}
+
+/** [goal 168e CI] This test's temporary folder for the child's program and its cases (0700). */
+const CHILD_DIR = mkdtempSync(join(tmpdir(), "keeper-atomic-child-"))
+temps.push(CHILD_DIR)
+let cases = 0
+/** A child's case, written to a file of CHILD_DIR: its path goes to the child, never the case itself. */
+function caseFile(c) {
+  const f = join(CHILD_DIR, `case-${++cases}.json`)
+  writeFileSync(f, JSON.stringify(c), { mode: 0o600 })
+  return f
+}
 
 const OLD = JSON.stringify({ v: "old", pad: "o".repeat(64_000) })
 const NEW = JSON.stringify({ v: "new", pad: "n".repeat(96_000) })
@@ -54,7 +82,7 @@ function stateFile(text = OLD) {
 const CHILD = `
 import fs from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
-const { file, text, killAt, loop } = JSON.parse(process.env.STATE_CASE)
+const { file, text, killAt, loop } = JSON.parse(fs.readFileSync(process.env.STATE_CASE_FILE, "utf8"))
 const real = { openSync: fs.openSync, writeFileSync: fs.writeFileSync, writeSync: fs.writeSync, fsyncSync: fs.fsyncSync, renameSync: fs.renameSync, ftruncateSync: fs.ftruncateSync }
 const calls = []
 const die = () => process.kill(process.pid, "SIGKILL")
@@ -110,20 +138,26 @@ if (loop) {
 }
 `
 
-const childEnv = (home, c) => ({ ...process.env, HOME: home, RPC_AUTH_URL, STATE_CASE: JSON.stringify(c) })
+/** [goal 168e CI] The child's program, a file of CHILD_DIR (never an `-e` argument). */
+const CHILD_FILE = join(CHILD_DIR, "child.mjs")
+writeFileSync(CHILD_FILE, CHILD, { mode: 0o600 })
+
+/** [goal 168e CI] The child's environment: HOME, the module's URL and its case's file; nothing inherited. */
+const childEnv = (home, c) => ({ HOME: home, RPC_AUTH_URL, STATE_CASE_FILE: caseFile(c) })
 
 /** Runs the child; `blocks`: a file-size limit (512-byte blocks, `ulimit -f`), as a full disk. */
 function runChild(s, { text, killAt = null, blocks = null }) {
-  const args = ["--input-type=module", "-e", CHILD]
-  const r =
-    blocks === null
-      ? spawnSync(process.execPath, args, { env: childEnv(s.home, { file: s.file, text, killAt }), encoding: "utf8" })
-      : // [verify run 1: CodeQL js/shell-command-injection-from-environment] a constant command: the limit, node's path and
-        // the child's code reach the shell as environment variables, never in its text
-        spawnSync("/bin/sh", ["-c", 'ulimit -f "$FSIZE_BLOCKS" && exec "$NODE_BIN" --input-type=module -e "$CHILD_CODE"'], {
-          env: { ...childEnv(s.home, { file: s.file, text, killAt }), FSIZE_BLOCKS: String(blocks), NODE_BIN: process.execPath, CHILD_CODE: CHILD },
-          encoding: "utf8",
-        })
+  const vars = childEnv(s.home, { file: s.file, text, killAt })
+  let r
+  if (blocks === null) {
+    const c = childCall([CHILD_FILE], vars)
+    r = spawnSync(process.execPath, c.argv, { env: c.vars, encoding: "utf8" })
+  } else {
+    // [verify run 1: CodeQL js/shell-command-injection-from-environment] a constant command: the limit, node's path and
+    // the child's program file reach the shell as environment variables, never in its text
+    const c = childCall(["-c", 'ulimit -f "$FSIZE_BLOCKS" && exec "$NODE_BIN" "$CHILD_FILE"'], { ...vars, FSIZE_BLOCKS: String(blocks), NODE_BIN: process.execPath, CHILD_FILE })
+    r = spawnSync("/bin/sh", c.argv, { env: c.vars, encoding: "utf8" })
+  }
   let out = null
   try {
     out = JSON.parse(r.stdout)
@@ -198,10 +232,8 @@ describe("[168d R3-3] a state file is written to a temporary file and renamed ov
     const s = stateFile()
     const A = JSON.stringify({ v: "A", pad: "a".repeat(200_000) })
     const B = JSON.stringify({ v: "B", pad: "b".repeat(150_000) })
-    const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD], {
-      env: childEnv(s.home, { file: s.file, text: null, killAt: null, loop: { n: 300, texts: [A, B] } }),
-      stdio: ["ignore", "pipe", "pipe"],
-    })
+    const c = childCall([CHILD_FILE], childEnv(s.home, { file: s.file, text: null, killAt: null, loop: { n: 300, texts: [A, B] } }))
+    const child = spawn(process.execPath, c.argv, { env: c.vars, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
     child.stdout.on("data", (d) => (stdout += d))
     let exited = false
@@ -261,5 +293,20 @@ describe("[168d R3-3] a state file is written to a temporary file and renamed ov
     )
     assert.equal(readFileSync(s.file, "utf8"), fresh, "the new folder's file untouched")
     assert.equal(readFileSync(join(`${s.dir}.old`, "pending-leg-alerts-8453.json"), "utf8"), OLD, "the old folder's file untouched")
+  })
+
+  test("A8: no argument or environment value over 4096 bytes reaches a child: the check refuses one (A5's old case), passes this file's", () => {
+    const A = JSON.stringify({ v: "A", pad: "a".repeat(200_000) })
+    const B = JSON.stringify({ v: "B", pad: "b".repeat(150_000) })
+    // negative controls: A5's case as dc887eba gave it (an environment value), the program as an `-e` argument, one byte over
+    assert.throws(() => childCall([CHILD_FILE], { STATE_CASE: JSON.stringify({ loop: { n: 300, texts: [A, B] } }) }), /environment value STATE_CASE is 350\d{3} bytes/)
+    assert.throws(() => childCall(["--input-type=module", "-e", CHILD.repeat(3)], {}), /argument 2 is \d+ bytes/)
+    assert.throws(() => childCall([], { X: "x".repeat(CHILD_VALUE_MAX_BYTES - 1) }), /environment value X is 4097 bytes/)
+    assert.doesNotThrow(() => childCall([], { X: "x".repeat(CHILD_VALUE_MAX_BYTES - 2) }), "4096 bytes: passed")
+    // this file's: A5's case through its file
+    const s = stateFile(null)
+    const big = childEnv(s.home, { file: s.file, text: null, killAt: null, loop: { n: 300, texts: [A, B] } })
+    assert.doesNotThrow(() => childCall([CHILD_FILE], big))
+    assert.ok(readFileSync(big.STATE_CASE_FILE, "utf8").length > 350_000, "control: the case reaches the child through its file, whole")
   })
 })
