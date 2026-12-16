@@ -470,9 +470,9 @@ PRODUCTION, and `scripts/orders/production-columns.test.ts` fails when the code 
    Never add a name by hand: the file is only worth what was read.
 4. `npx vitest run scripts/orders/production-columns.test.ts`, and commit the file in the same PR.
 
-A red test means the code names a column production does not have: apply the migration, then refresh. `basket_id`
-(`20261116120000_baskets_split_dca.sql`) is not in production, by decision: code that names it stays red until
-that migration is applied.
+A red test means the code names a column production does not have: apply the migration, then refresh.
+`orders.basket_id` and the tables `baskets` and `basket_ticks` (`20261116120000_baskets_split_dca.sql`) are in
+production (read on 2026-12-16; `baskets.json` and `basket_ticks.json` beside `orders.json` hold the two tables).
 
 **Not covered:** column types, constraints, indexes, functions and every other table. `order_executions` has no
 snapshot yet; the read that would start one:

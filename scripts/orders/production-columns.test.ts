@@ -95,10 +95,10 @@ describe('orders: the code names only columns production has', () => {
 
 // ── [goal 158 details C.4] The Split DCA tables ──────────────────────────────────────────────────────────────────
 // Every column the keeper reads or writes on `baskets` and `basket_ticks` is named where the collector reads it, and
-// must be in that table's snapshot. Production has neither table yet (migration 20261116120000 not applied), so their
-// snapshots are marked as such and carry the migration's columns; the guard accepts that state for these two tables
-// ONLY. `orders` stays a dated read of production, and the keeper never names `orders.basket_id` (owner answer 3,
-// 2026-12-08: it is read from `select=*` rows only, so the strict orders guard stays green).
+// must be in that table's snapshot. Migration 20261116120000 is applied in production and both snapshots are reads of
+// it (the owner's reads of 2026-12-16, goal 180); the guard would still accept the not-in-production state, for these
+// two tables ONLY. The keeper never names `orders.basket_id` (owner answer 3, 2026-12-08: it is read from `select=*`
+// rows only).
 const BASKET_TABLES = ['baskets', 'basket_ticks']
 const NOT_IN_PRODUCTION = 'NOT in production yet (migration 20261116120000 not applied)'
 const BASKETS_MIGRATION = 'supabase/migrations/20261116120000_baskets_split_dca.sql'
@@ -143,6 +143,24 @@ describe.each(BASKET_TABLES)('%s: the keeper names only columns its snapshot has
           'leg2_price', 'leg2_price_source', 'next_state', 'per_leg', 'picks', 'tick'].sort(),
       )
     }
+  })
+})
+
+// [goal 180] The owner read the three tables from the live database on 2026-12-16: the Split DCA migration is applied.
+// A record that still says otherwise is stale.
+describe('migration 20261116120000 is recorded as applied in production', () => {
+  it.each(BASKET_TABLES)('%s is a read of production holding every column the migration creates', (table) => {
+    const snap = readSnapshot(`${table}.json`)
+    const created = migrationTableColumns(ROOT, BASKETS_MIGRATION, table)
+    expect(created.length).toBeGreaterThan(10)
+    expect(snap.inProduction).toBe(true)
+    expect(snap.readOn! >= '2026-12-16').toBe(true)
+    expect(snap.columns).toEqual(expect.arrayContaining(created))
+  })
+
+  it('orders has basket_id, the column that migration adds to it', () => {
+    expect(snapshot.readOn >= '2026-12-16').toBe(true)
+    expect(snapshot.columns).toContain('basket_id')
   })
 })
 
