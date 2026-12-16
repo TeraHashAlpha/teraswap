@@ -8,12 +8,15 @@
  *  - One read per wallet and chain: a good answer is kept for 60 s, and a page that asks for it again in that time (a chain switch back,
  *    "Try again", the refresh button) is handed the kept one, with no request. A read already on its way is waited for, not repeated.
  *  - Only a good answer is kept. A failed read is not: the next ask goes out (unless the route said to wait, below).
+ *  - A request with no whole answer after 20 s is aborted and is a failed read, so it cannot hold the shared read for ever.
  *  - The page's own timer (every 60 s while the tab is visible) asks for a FRESH read: a kept answer would make it skip every other tick.
  *  - A 429 says when the client may ask again (X-RateLimit-Reset). Until then no request is sent for this route from this tab: it would
  *    only be refused again and cost the visitor another slot of the minute.
  */
 
 export const PORTFOLIO_KEEP_MS = 60_000
+/** [goal 176] How long one discovery request may take, headers and body together. */
+export const DISCOVERY_TIMEOUT_MS = 20_000
 /** What a 429 without a readable X-RateLimit-Reset asks for: the window of both routes. */
 const DEFAULT_WAIT_S = 60
 const MAX_WAIT_S = 3_600
@@ -87,8 +90,11 @@ export function peekDiscovery(address: string, chainId: number): Kept['read'] | 
 }
 
 async function request(address: string, chainId: number, mine: number): Promise<DiscoveryRead> {
+  // A controller and a timer, not AbortSignal.timeout(): older browsers do not have it.
+  const limit = new AbortController()
+  const timer = setTimeout(() => limit.abort(), DISCOVERY_TIMEOUT_MS)
   try {
-    const res = await fetch(`/api/portfolio/tokens?address=${encodeURIComponent(address)}&chainId=${chainId}`)
+    const res = await fetch(`/api/portfolio/tokens?address=${encodeURIComponent(address)}&chainId=${chainId}`, { signal: limit.signal })
     if (res.status === 503) return { kind: 'unavailable', at: Date.now() }
     if (res.status === 429) {
       const waitSeconds = waitSecondsOf(res)
@@ -100,6 +106,8 @@ async function request(address: string, chainId: number, mine: number): Promise<
     return { kind: 'ok', tokens: data?.tokens ?? [], truncated: data?.truncated === true, at: Date.now() }
   } catch {
     return { kind: 'failed', status: null, waitSeconds: null }
+  } finally {
+    clearTimeout(timer)
   }
 }
 
