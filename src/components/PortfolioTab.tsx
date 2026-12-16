@@ -7,12 +7,14 @@ import { type Token } from '@/lib/tokens'
 import { usePortfolio, type PortfolioToken } from '@/hooks/usePortfolio'
 import { useTokenImport } from '@/hooks/useTokenImport'
 import { useActiveChainId } from '@/hooks/useChainId'
+import { useSecondsLeft } from '@/hooks/useSecondsLeft'
 import { getChainConfig } from '@/lib/chains/registry'
 import {
   ALL_HIDDEN_NOTE,
   HIDE_SMALL_LABEL,
   PORTFOLIO_TRUNCATED_NOTE,
   THIRD_PARTY_NOTE,
+  portfolioFailureNote,
   UNVERIFIED_TOKEN_NAME,
   buildPortfolioView,
   shortAddress as shortenAddress,
@@ -208,7 +210,9 @@ function RefreshIcon({ spinning }: { spinning?: boolean }) {
 
 export default function PortfolioTab({ onSwapToken }: PortfolioTabProps) {
   const { isConnected } = useAccount()
-  const { tokens, totalValueUsd, isLoading, isError, lastUpdated, refresh, isChainSupported, truncated } = usePortfolio()
+  const { tokens, totalValueUsd, isLoading, isError, lastUpdated, refresh, isChainSupported, truncated, rateLimitedUntil } = usePortfolio()
+  // [goal 171] After a 429 the line says how long to wait and the button waits with it.
+  const waitSeconds = useSecondsLeft(isError ? rateLimitedUntil : null)
   const { importToken } = useTokenImport()
   const activeChainId = useActiveChainId()
   // [FIX-CHAIN-SCOPED-FEATURE-MESSAGES] The chain's own display name, from the registry — never a
@@ -309,10 +313,11 @@ export default function PortfolioTab({ onSwapToken }: PortfolioTabProps) {
       {/* Error */}
       {isError && (
         <div className="flex items-center justify-between rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-          <span>Failed to load portfolio.</span>
+          <span>{portfolioFailureNote(waitSeconds)}</span>
           <button
             onClick={refresh}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border border-danger/40 px-2 text-[11px] font-semibold text-danger transition hover:bg-danger/20"
+            disabled={waitSeconds > 0}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border border-danger/40 px-2 text-[11px] font-semibold text-danger transition hover:bg-danger/20 disabled:opacity-50"
           >
             Try again
           </button>
