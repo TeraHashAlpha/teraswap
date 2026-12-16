@@ -28,12 +28,14 @@
 //       the only rows that read is made for): found and recorded under its place;
 //   K2  a fill lands inside the read of the count AT A's block (the plain reconcile's): A keeps its own number (#2),
 //       the later fill is found after it and recorded as #3;
+//   W   [A123e R5-2] the line after a failed count read at a past block names what failed: the node has no state there, a
+//       timeout, a 429 (on the errors the shipped viem throws); the fills and their numbers are the same in each;
 //   M   every number recorded equals the fill's place on the chain, and `dca_executed` never goes down, in every test.
 // The chain's blocks follow the clock (2 s, as on Base).
 //
 // Run: node --test contracts/order-engine/executor/basket-leg-boot-fill-number.test.mjs
 
-import { test, describe, mock, beforeEach, afterEach } from "node:test"
+import { test, describe, mock, before, after, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -42,6 +44,7 @@ import { basketWorld, loadedAt } from "./basket-cycle.fixture.mjs"
 import { T, chainCountOf, chainHashOf, contractGate, cycleAt, executionsOf, fillElsewhere, opsAlertsOf, restart, sendsOf } from "./basket-leg-send.fixture.mjs"
 import { blocksFollowTime } from "./basket-leg-search.fixture.mjs"
 import { makeBasket } from "./basket.fixture.mjs"
+import { startRpcStub } from "./viem-wrapped-errors.fixture.mjs"
 
 const realRandom = Math.random
 beforeEach(() => {
@@ -495,4 +498,57 @@ describe("[168d R3-1] a boot-found fill is numbered from the chain, never by a c
     assert.equal(s.world.db.row(s.leg.id).status, "active")
     assertChainNumbers(s.world, s.leg)
   })
+})
+
+describe("[A123e R5-2] the line after a failed count read at a past block names the error's kind", () => {
+  const GOES_ON = "-- the search for the fill(s) after its last recorded one goes on in the logs"
+  const noState = `the node did not serve the executor's count at a past block ${GOES_ON}`
+  const notRead = (kind) => `the executor's count at a past block could not be read (${kind}) ${GOES_ON}`
+  // [what, what the node's provider answers, the line]
+  const CASES = [
+    ["a pruned node (a missing trie node)", { rpc: { code: -32000, message: "missing trie node 0f1e (path ) <nil>" } }, noState],
+    ["a pruned node (historical state)", { rpc: { code: -32000, message: "required historical state unavailable" } }, noState],
+    ["a timeout", { hang: true }, notRead("TimeoutError")],
+    ["a 429", { http: 429, body: "Too Many Requests" }, notRead("HttpRequestError, HTTP 429")],
+    ["a 429 whose page speaks of historical state", { http: 429, body: "historical state needs a paid plan" }, notRead("HttpRequestError, HTTP 429")],
+  ]
+  /** The errors the shipped viem throws for each answer, taken before any test mocks the timers. */
+  const errors = new Map()
+  before(async () => {
+    const stub = await startRpcStub()
+    for (const [what, spec] of CASES) errors.set(what, await stub.readError(spec))
+    await stub.stop()
+  })
+  after(() => errors.clear())
+
+  for (const [what, , line] of CASES) {
+    test(`W: ${what}: the line names it, the later fill recorded the same`, async () => {
+      const s = await leftOneBehind({ lockAfterOwnS: 200 })
+      const G = fillInsideCountRead(s)
+      const bootSec = s.t0 + T + 400
+      await bootAt(s, bootSec)
+      G.armed = true
+      // the recount's first count at a block after the own fill's fails with viem's own error
+      const ownBlock = s.world.chain.receipts.get(s.world.db.row(s.leg.id).tx_hash)?.blockNumber ?? s.world.chain.receipts.get(s.own)?.blockNumber
+      const pc = s.world.chain.publicClient
+      const read = pc.readContract
+      let refused = 0
+      pc.readContract = async (args) => {
+        if (args?.functionName === "dcaExecutions" && args.blockNumber !== undefined && BigInt(args.blockNumber) > BigInt(ownBlock)) {
+          refused++
+          throw errors.get(what)
+        }
+        return read(args)
+      }
+      const lines = await cyclesFrom(s, bootSec, { max: 60, until: () => rowsOf(s.world, s.leg).length === 2 && s.world.db.row(s.leg.id).status !== "executing" })
+      assert.notEqual(ownBlock, undefined, "control: the own fill's block")
+      assert.equal(refused, 1, "control: one failed read at a past block")
+      const said = lines.flat().filter((l) => l.includes(GOES_ON))
+      assert.equal(said.length, 1, "one line")
+      assert.ok(said[0].endsWith(`Order ${s.leg.id.slice(0, 8)}... ${line}`), said[0])
+      assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.own], [2, G.fill]])
+      assert.equal(s.world.db.row(s.leg.id).status, "active")
+      assertChainNumbers(s.world, s.leg)
+    })
+  }
 })
