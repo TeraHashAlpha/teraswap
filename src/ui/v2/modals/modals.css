@@ -37,6 +37,25 @@
   .ts-sheet[data-sheet='review'] .ts-sheet-title { font-size: 36px; }
 }
 
+/* [goal 181] The two amounts as the hero. The label, amount and token sit in the test-id box; the chain and the fiat line beside it.
+   Under 860 px of height the amounts step down, like the title above. */
+.ts-review-leg { position: relative; padding: 16px 0 14px; }
+.ts-review-leg-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 16px; }
+.ts-review-leg-main > :first-child { grid-column: 1 / -1; }
+.ts-review-leg-chain { position: absolute; top: 16px; right: 0; }
+.ts-review-amount { font-size: 32px; line-height: 1.15; }
+.ts-review-arrow { display: flex; align-items: center; gap: 12px; margin: -4px 0; }
+.ts-review-arrow::before, .ts-review-arrow::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
+.ts-review-logo-fallback::before { content: attr(data-letter); }
+@media (max-width: 600px) {
+  .ts-review-leg { padding: 12px 0; }
+  .ts-review-leg-chain { top: 12px; }
+  .ts-review-amount { font-size: 28px; }
+}
+@media (max-height: 859.98px) {
+  .ts-review-amount { font-size: 28px; }
+}
+
 /* Bottom sheet (mobile, m02/m03): anchored to the foot, full width, a short grab bar, the safe-area inset under the last control. */
 @media (max-width: 600px) {
   .ts-sheet-root { align-items: flex-end; padding: 0; }

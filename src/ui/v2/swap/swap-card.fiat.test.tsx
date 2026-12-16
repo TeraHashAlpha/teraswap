@@ -221,18 +221,55 @@ describe('the on-card $ / € switch: reachable WITHOUT a wallet', () => {
   })
 })
 
-describe('the review sheet never carries a euro figure', () => {
-  it('euros chosen: the panel reads €, the review sheet (built from the dollar view) reads $', async () => {
+const openReview = () => {
+  fireEvent.click(document.querySelector('[data-cta]') as HTMLButtonElement)
+  return screen.getByRole('dialog', { name: 'Review Transaction' })
+}
+const legFiats = () => Array.from(document.querySelectorAll('[role="dialog"] [data-leg-fiat]')).map((el) => norm(el.textContent))
+/** The sheet's text with the two amount lines' fiat strings taken out. */
+const restOfSheet = (dlg: HTMLElement) => {
+  const copy = dlg.cloneNode(true) as HTMLElement
+  copy.querySelectorAll('[data-leg-fiat]').forEach((el) => el.remove())
+  return norm(copy.textContent)
+}
+
+describe('[goal 181] the review sheet repeats the card\'s own strings', () => {
+  it('dollars: the two fiat lines are the card\'s, the eyebrow names the chain', async () => {
+    stubRoutes(PRICES, null)
+    render(<SwapCard />)
+    type('1')
+    await flush()
+    const card = [fiat('sell'), fiat('receive')]
+    openReview()
+    expect(legFiats()).toEqual(card)
+    expect(screen.getByText('Swap · Ethereum')).toBeTruthy()
+  })
+
+  it('NO PRICE: no fiat line on the sheet either', async () => {
+    stubRoutes({}, null)
+    render(<SwapCard />)
+    type('1')
+    await flush()
+    const dlg = openReview()
+    expect(legFiats()).toEqual([])
+    expect(norm(dlg.textContent)).not.toContain('≈')
+  })
+
+  // [goal 181] CHANGED EXPECTATION: THE SHEET NOW CARRIES THE CARD'S OWN FIAT STRING UNDER EACH AMOUNT, EUROS INCLUDED (owner's spec:
+  // "the same string"). WAS: NO "€" AND NO "≈" ANYWHERE ON THE SHEET. NOW: NONE ANYWHERE BUT THOSE TWO LINES.
+  it('euros chosen: the two amount lines read as the card does; gas, fee and all else stay in dollars', async () => {
     stubRoutes(PRICES, FRESH())
     setFiatCurrency('EUR')
     render(<SwapCard />)
     type('1')
     await flush()
     expect(norm(document.querySelector('[data-quote-panel]')?.textContent)).toContain('~0.000012 ETH (€0.03)')
-    fireEvent.click(document.querySelector('[data-cta]') as HTMLButtonElement)
-    const dlg = screen.getByRole('dialog', { name: 'Review Transaction' })
+    const card = [fiat('sell'), fiat('receive')]
+    const dlg = openReview()
     fireEvent.click(screen.getByRole('button', { name: 'Details' })) // [goal 175] OPENED FIRST: GAS AND FEE ARE BEHIND "DETAILS"
-    const sheet = norm(dlg.textContent)
+    expect(legFiats()).toEqual(card)
+    expect(card.every((s) => s.includes('€'))).toBe(true)
+    const sheet = restOfSheet(dlg)
     expect(sheet).toContain('~0.000012 ETH ($0.03)')
     expect(sheet).toContain('0.001 ETH ($2.49)')
     expect(sheet).not.toContain('€')

@@ -79,6 +79,16 @@ export interface ReviewModel {
   consent: ConsentValues
   /** The swap's chain, from the chain registry (the card's own string). Null → the eyebrow reads "Swap" and no leg names a chain. */
   chainName: string | null
+  /** The token list's logo reference for each side; empty when the list has none. */
+  logoIn: string
+  logoOut: string
+  /** The card's fiat line under each amount, the same string. Null when the card shows none. */
+  fiatIn: string | null
+  fiatOut: string | null
+  /** The quote panel's "Approval" row (green), null when the panel shows none. */
+  approval: string | null
+  /** The quote panel's "vs" line, null when the panel shows none. */
+  delta: string | null
 }
 
 export function buildReviewModel(i: {
@@ -90,6 +100,9 @@ export function buildReviewModel(i: {
   slippage: number
   tier: SwapPriceTierResponse | null | undefined
   chainName?: string | null
+  fiatIn?: string | null
+  fiatOut?: string | null
+  approval?: string | null
 }): ReviewModel {
   const { view: v, meta, tokenIn, tokenOut } = i
   let send = 'n/a'
@@ -118,6 +131,12 @@ export function buildReviewModel(i: {
     tier: i.tier ?? null,
     consent: unpricedConsentValues(meta, tokenIn, tokenOut, i.slippage),
     chainName: i.chainName ?? null,
+    logoIn: tokenIn.logoURI,
+    logoOut: tokenOut.logoURI,
+    fiatIn: i.fiatIn ?? null,
+    fiatOut: i.fiatOut ?? null,
+    approval: i.approval ?? null,
+    delta: v.delta,
   }
 }
 
@@ -159,6 +178,8 @@ export function withFrozenSwap(
   sourceLabel: string,
 ): ReviewModel {
   const out = safeBigInt(frozen.swapToAmount)
+  // A source fallback: the receive fiat line and the "vs" line were the quoted source's, so neither is shown for another one.
+  const otherSource = frozen.source !== model.source
   return {
     ...model,
     source: frozen.source,
@@ -167,5 +188,9 @@ export function withFrozenSwap(
     symbolOut: frozen.tokenOut.symbol,
     send: fmtToken(frozen.rawAmountBn, frozen.tokenIn.decimals),
     receive: out !== null ? fmtToken(out, frozen.tokenOut.decimals) : 'n/a',
+    logoIn: frozen.tokenIn.logoURI,
+    logoOut: frozen.tokenOut.logoURI,
+    fiatOut: otherSource ? null : model.fiatOut,
+    delta: otherSource ? null : model.delta,
   }
 }

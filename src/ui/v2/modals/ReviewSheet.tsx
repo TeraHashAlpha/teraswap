@@ -7,6 +7,7 @@ import { fmtToken } from '@/lib/format'
 import { Button, EyebrowLabel, Skeleton } from '../primitives'
 import { shortAddress } from '../shell/format-address'
 import { TierNotice } from '../swap/TierNotice'
+import { AmountLeg } from './AmountLeg'
 import { Sheet } from './Sheet'
 import { ConsentBlock, Mark, ReviewRow } from './parts'
 import { consentRequired, decodedMinimumOutput, type ReviewModel } from './review-model'
@@ -157,7 +158,15 @@ export function ReviewSheet({
     >
       {decodeFailed && <p className="mt-4 border-l-2 ts-v2-accent-stroke pl-3 text-[13px] text-v2-amber">Could not decode transaction details. Verify in your wallet before signing.</p>}
 
-      <div className="mt-4">
+      <div className="mt-5 ts-v2-rule-t" data-testid="review-amounts">
+        <AmountLeg testId="review-send" label="Send" chain={model.chainName} amount={model.send} symbol={model.symbolIn} logo={model.logoIn} fiat={model.fiatIn} />
+        <div aria-hidden="true" className="ts-review-arrow text-v2-cream">
+          ↓
+        </div>
+        <AmountLeg testId="review-receive" label="Receive (est.)" chain={model.chainName} amount={model.receive} symbol={model.symbolOut} logo={model.logoOut} fiat={model.fiatOut} cream />
+      </div>
+
+      <div className="ts-review-block mt-2 ts-v2-rule-t pt-2">
         <ReviewRow label="Source" testId="review-source">
           <span className="font-sans text-[15px] font-semibold text-v2-text">{preview ? preview.sourceDex : model.sourceLabel}</span>
           {preview && preview.functionName !== 'unknown' && <span className="ml-2 text-[12px] text-v2-muted">{preview.functionName}()</span>}
@@ -168,41 +177,27 @@ export function ReviewSheet({
             $0.00 <span className="text-[12px] text-v2-muted">(paid by solver)</span>
           </ReviewRow>
         )}
-      </div>
-
-      <div className="ts-review-block mt-2 ts-v2-rule-t pt-2" data-testid="review-amounts">
-        <ReviewRow label="Send" testId="review-send">
-          {model.send} {model.symbolIn}
-        </ReviewRow>
-        <div aria-hidden="true" className="py-0.5 text-center text-v2-muted">
-          ↓
-        </div>
-        <ReviewRow label="Receive (est.)" testId="review-receive">
-          {model.receive} {model.symbolOut}
-        </ReviewRow>
-        {(minOutShown !== null || awaitingFrozen) && (
-          <div className="mt-1 ts-v2-rule-t pt-1">
-            <ReviewRow
-              label={
-                <span className="inline-flex flex-wrap items-center gap-x-2">
-                  Minimum output
-                  {enforcedMinOut && <Mark>Enforced on-chain</Mark>}
-                </span>
-              }
-              testId={minOutShown !== null ? 'review-min' : 'review-min-pending'}
-            >
-              {minOutShown ?? <Skeleton height={14} width={96} />}
-            </ReviewRow>
-          </div>
-        )}
-      </div>
-
-      <div className="ts-review-block mt-2 ts-v2-rule-t pt-2">
         <ReviewRow label="Route" testId="review-route" wrap>
           <span className="break-words">{model.route}</span>
           {pending?.routeViaFeeCollector && <span className="block text-v2-cream">Via TeraSwap FeeCollector (0.1% fee)</span>}
         </ReviewRow>
       </div>
+
+      {(minOutShown !== null || awaitingFrozen) && (
+        <div className="ts-review-block mt-2 ts-v2-rule-t pt-2">
+          <ReviewRow
+            label={
+              <span className="inline-flex flex-wrap items-center gap-x-2">
+                Minimum output
+                {enforcedMinOut && <Mark>Enforced on-chain</Mark>}
+              </span>
+            }
+            testId={minOutShown !== null ? 'review-min' : 'review-min-pending'}
+          >
+            {minOutShown ?? <Skeleton height={14} width={96} />}
+          </ReviewRow>
+        </div>
+      )}
 
       {preview && recipient && (
         <div className="ts-review-block mt-2 ts-v2-rule-t pt-2" data-testid="review-decoded">
