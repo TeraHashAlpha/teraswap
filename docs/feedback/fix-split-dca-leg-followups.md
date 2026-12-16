@@ -953,3 +953,111 @@ After the fix:
    SHAs: audited f12409b8 (last code commit d52579c2); round 4's last code commit 3e5602ce (verified, run 2); this section's commit sits on it and changes only this file.
    Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/split-dca-leg-followups
 5. **Probes:** written from the findings file in this session; no other session's probes were copied.
+
+## Checklist (round 5, last: goal 168e, after A123d)
+Spec: `goals/168e-details.md` (BINDING), `audits/A123d-pr775-round4-findings.md`. Owner decision 2026-12-16: fix R4-4 and the
+red CI test, R4-5 and R4-6 ride along; R4-1, R4-2, R4-3 accepted in writing, not touched. Audited head dc887eba.
+Second owner decision, the same day: the pruned-node property's seeds 170 and 226 accepted in writing (the block below).
+- [x] 1. R4-4: a failed count read at the fill's block never leaves the head below origin/main (dcd59051); tests (a) (b) (c)
+      through the shipped keeper on a node without past state; the round 4 property seeds with that node in a third of the
+      draws: 2 seeds left, accepted by the owner and pinned exactly (53fbbbb9).
+- [x] 2. CI: test A5 `spawn E2BIG` on Linux; no argument or environment value over 4096 bytes to a child; every keeper
+      test's spawn searched (3d225c0d).
+- [x] 3. R4-6 and R4-5: the give-up line and the "goes on next cycle" lines; runbook :635; two tests killing Q10, Q11, Q16
+      (a82874ec).
+- [x] 4. This section: evidence, and "Accepted by the owner, 2026-12-16".
+- [x] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (Node 22 first, load gate): run 2
+      PASS on 53fbbbb9 (run 1 stopped, below); then this commit and the push.
+
+## Round 5 (last): evidence (one screen)
+Commits (SSH-signed, on `fix/split-dca-leg-followups` after dc887eba): 1 `dcd59051` R4-4; 2 `3d225c0d` CI E2BIG;
+3 `a82874ec` R4-6 + R4-5; `53fbbbb9` the two property seeds the owner accepted, pinned; 4 this FEEDBACK.
+Line numbers are at a82874ec (53fbbbb9 changes test files only).
+
+1. R4-4 (dcd59051, 53fbbbb9).
+   - reconcile.js:149-171: the count at the fill's block failing (or not a whole number above 0), the count now decides:
+     the row's own fill keeps its number; a give-up's fill takes `numberIfUnread` (:163, the count read at the boot that
+     found it: origin/main's number); one beyond the row takes the count now; further, "moved" (:167), which
+     executor.js:1270 hands to `legSearchFromReconcile` (:2187): a leg boot search in the logs.
+   - executor.js:3102 and :2249: the boot's count is stored with the fill and is the give-up's `numberIfUnread`.
+   - executor.js:1786 and :2072: legRecount's count search goes on in the logs after one refused read at a past block.
+   - Tests through the shipped keeper, a stub node serving logs and present state, refusing state older than 128 blocks
+     (basket-leg-search.fixture.mjs `prunedState`), basket-leg-pruned-node.test.mjs:
+     - (a) :216 FAILED on dc887eba: rows [[1, 0x03bc52e3]], origin/main [[1, ...], [2, 0x6da4bd85]]; here #2 recorded,
+       row released, the leg sent again at the same tick as origin/main.
+     - (b) :235 FAILED on dc887eba: rows [[1, 0x03bc52e3]], origin/main also [3, 0x181d8e5b]; here #3, one alert.
+     - (c) :276 archive node: passes on dc887eba and here, no read at a block refused, no count-now note.
+     - (d) :251 and (e) :264 (the boot's count read failing once: the "moved" hand-off) FAILED on dc887eba, pass here.
+   - CHANGED EXPECTATIONS (CAPITALS in each): reconcile.test.mjs:254; basket-leg-boot-fill-number.test.mjs S1, S2, R5;
+     basket-leg-boot-search-bound.test.mjs B3 (the stored fill carries `count`); the property's accepted seeds and its
+     CHANGED CONTROL (a quarter, not half, of the node's seeds had a read at a block refused: measured 25 of 71, 17 of 58;
+     the guess was never reached before, the violations failed first).
+   - Property, the round 4 seeds 1-340 with that node in a third of the draws (its own stream: 129 seeds), against
+     origin/main 08c697db (basket-leg-pruned-node.property.test.mjs, -2):
+
+     | tree | seeds below origin/main | seeds with any violation | violations |
+     |---|---|---|---|
+     | dc887eba | 29 | 32 | 130 |
+     | dcd59051 and later | 2 (170, 226: accepted, below) | 2 | 6 (pinned exactly) |
+
+     Fix attempts: 1 the count now (6 seeds), 2 the boot's count (4), 3 the recount in the logs (2: kept), 4 the row set
+     to the count now at the give-up (seeds 88 and 226: it hid fills the logs then find; reverted). The goal's rule
+     stopped further attempts; the owner accepted the 2 seeds in writing.
+2. CI (3d225c0d). rpc-auth-state-atomic.test.mjs A5 gave its child the texts in an environment value: STATE_CASE
+   350 248 bytes (Linux refuses one over 131 072: E2BIG), and the program as an `-e` argument of 1 762 bytes. Now files
+   in the test's temporary folder; the child's environment is HOME and two short values; `childCall` (:50) asserts
+   every argument and environment value is at most 4 096 bytes; A8 (:324) its negative control. Measured with a recorder
+   on every keeper test that starts a child (15 files, 130 calls): after, this file's longest argument 85 bytes and
+   environment value 117; across all, 947 and 583 (PATH). No other file needed the fix. Linux was NOT run here.
+3. R4-6 and R4-5 (a82874ec). Texts: the give-up line (executor.js:2259), the two "goes on next cycle" lines (:1839 and
+   legFillsByCount: "next try in N" from backoffMs, :1877; basket-leg-search-backoff.test.mjs pins each wait to the gap
+   after it), runbook § 11 :625, :635 (archive state no longer required; what a node without it changes), :636, :637.
+   Mutants, planted one at a time in the worktree, each killed by one test:
+
+   | mutant | planted | killed by |
+   |---|---|---|
+   | Q10 | rpc-auth.js writeOwnedState: the temporary file's identity re-check by path removed | A9 rpc-auth-state-atomic.test.mjs:301 |
+   | Q11 | the clean-up unlinks whatever is at the temporary name (not by inode) | A9 |
+   | Q16a | storedFillOf drops a stored fill with no block (round 3's format) | R1c basket-leg-boot-fill-number.test.mjs:225 |
+   | Q16b | chainBefore puts a fill with no place after the later boot's | R1c |
+
+   Each survived the rest of those files (1 failing test each). My plantings, from the findings' one-line descriptions,
+   not the Auditor's probes.
+4. Verify runs (Node 22 first on PATH; load gate self-tested: 15.66 WAIT, 9.5 GO):
+
+| run | code commit | `node -v` | load at start | result |
+   |---|---|---|---|---|
+   | 1 | a82874ecc44931b1ff4d1f7a517a74c2e870e945 | v22.23.5 | 6.49 | none: started 12:08:28Z, stopped by its own task ID when the owner accepted seeds 170 and 226 (the property files were about to change; it would have been red on them) |
+   | 2 | 53fbbbb93a0f437f73c8a78447ae6c840887c3e2 | v22.23.5 | 3.69 | PASS, 12:18:31Z to 12:42:48Z: suite 13145 passed/0 failed (628 files); lint-delta errors +0, warnings +0; tsc 0; build ok; v1-css ok; v1v2-parity 126/0; rpc-budget 36/0; codeql head 4, base 4, new 0 (pack 2.5.0, CLI 2.27.5); keeper node20 3584/0, node22 3584/0 |
+
+   Base: origin/main c0c0342830317f9c07c240e2a8eb65dc93e77faf (merge-base 27a9f607e93b9cdf5e8626077f105c49242eff88: main not
+   merged into the branch, the goal allows new commits only). Run 2 is on the last code commit; this FEEDBACK commit
+   changes only this file.
+
+   NOT verified: Linux (the E2BIG fix is measured on macOS only); CI not polled.
+
+Read outside the goal's list: a grep of the A123c findings file (R3-1 to R3-3 lines); retry-policy.js `backoffMs` and
+`isInBackoffWindow` (to state N); rpc-auth.js `writeOwnedState` (to plant Q10 and Q11).
+
+### Accepted by the owner, 2026-12-16
+Not fixed, on the owner's written decision; reopen before a second executor is ever whitelisted on the V3 contract.
+- R4-1 (H on the code; not realistic: needs a reorg between two reads), reconcile.js:133, leg-chain-count.js:211-226:
+  "count and logs read by block number, not tied to the receipt's block hash. A recorded as #1 twice."
+- R4-2 (H on the code; not realistic; needs a second executor), executor.js:2984-2987 with :1966-1980: "R3-1's loss
+  through another path: one failed count read at a later boot sends the row to the plain reconcile with a newer fill;
+  the stored first-boot fill is never recorded, no alert (seeds 9043, 9353)."
+- R4-3 (L; needs a second executor): "a count-search step that advanced and then failed counts as an error; back-off
+  reaches 30 min and the 2 h bound ends the search (seed 9177)."
+- R4-4 property, seeds 170 and 226 (need a second whitelisted executor's fill, which the owner states has never existed
+  on the V3 contract). The pruned-node property: 29 seeds below origin/main on dc887eba, 2 after (of 129). Both draw
+  pSearchFail 0.9 (9 in 10 of the leg's ranged log reads refused) and a fill the second executor makes inside the boot
+  path's log search; without past state no read the keeper makes finds that fill. Pinned exactly in
+  basket-leg-restart.property.fixture.mjs `PRUNED_ACCEPTED_VIOLATIONS` (53fbbbb9): any other violation, or a change of
+  these, fails.
+  - Seed 170 (2 violations): origin/main numbered the boot's fill (#2) by a later count (3), so its count is 3; this
+    tree records #2 under its place and its recount was still searching the logs when the run ended (count 2, the row
+    `executing`).
+  - Seed 226 (4 violations): origin/main recorded #2, released the row and sent the next fill itself (#3); this tree held
+    the row for its search, the second executor made that fill meanwhile, and it was never found (count 2, not 3); two
+    other legs each sent one fill fewer while the row was held.
+(Line numbers of R4-1 to R4-3 are the Auditor's, at dc887eba.)
