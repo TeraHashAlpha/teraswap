@@ -384,7 +384,7 @@ describe('decodeTransactionPreview', () => {
 
   describe('[Group I] Augustus V6.2 swapExactAmountIn / Curve V1 / Curve V2 preview', () => {
     const METHODS = [
-      { name: 'swapExactAmountIn', literal: '0xe3ead59e', dex: 'ParaSwap V6', argTypes: AUGUSTUS_GENERIC_ARG_TYPES, structArg: 1, feeRouted: VELORA_GENERIC_MAINNET_FEE_ROUTED_CALLDATA },
+      { name: 'swapExactAmountIn', literal: '0xe3ead59e', dex: 'Velora V6.2', argTypes: AUGUSTUS_GENERIC_ARG_TYPES, structArg: 1, feeRouted: VELORA_GENERIC_MAINNET_FEE_ROUTED_CALLDATA },
       { name: 'swapExactAmountInOnCurveV1', literal: '0x1a01c532', dex: 'Velora V6.2', argTypes: AUGUSTUS_CURVE_V1_ARG_TYPES, structArg: 0, feeRouted: VELORA_CURVE_V1_MAINNET_FEE_ROUTED_CALLDATA },
       { name: 'swapExactAmountInOnCurveV2', literal: '0xe37ed256', dex: 'Velora V6.2', argTypes: AUGUSTUS_CURVE_V2_ARG_TYPES, structArg: 0, feeRouted: VELORA_CURVE_V2_MAINNET_FEE_ROUTED_CALLDATA },
     ] as const
