@@ -41,7 +41,7 @@ after(() => {
  * answer that lets list-missing-fills.mjs pass its chain verification (chain 8453, code at the executor, the v3
  * ORDER_TYPEHASH).
  */
-async function startStub({ failAt, spec }) {
+async function startStub({ failAt, spec, answered = [] }) {
   const seen = []
   const sockets = new Set()
   const server = createServer((req, res) => {
@@ -56,7 +56,7 @@ async function startStub({ failAt, spec }) {
       }
       const method = String(call.method ?? "")
       seen.push(method)
-      if (failAt === "*" || method === failAt) {
+      if ((failAt === "*" && !answered.includes(method)) || method === failAt) {
         if (spec.hang) return
         res.writeHead(spec.http, { "content-type": "text/plain" }).end("Service Unavailable")
         return
@@ -174,7 +174,9 @@ describe("[A92 S-1] list-missing-fills.mjs never prints the keyed RPC URL", { co
 describe("[A92 S-1] backfill-execution.mjs never prints the keyed RPC URL", { concurrency: true }, () => {
   for (const [name, spec] of Object.entries(PROVIDERS)) {
     test(`a provider that ${name}: the banner at :149 and the FATAL line at :297`, { timeout: 90_000 }, async () => {
-      const stub = await startStub({ failAt: "*", spec })
+      // [goal 168c R2-5] CHANGED INPUT: the chain id is answered (the backfill checks it first), so the run reaches the
+      // receipt's read as before; the assertions are unchanged
+      const stub = await startStub({ failAt: "*", spec, answered: ["eth_chainId"] })
       try {
         const run = await runCli("backfill-execution.mjs", [TX_HASH], stub)
         assert.equal(run.exitCode, 1, run.stderr)

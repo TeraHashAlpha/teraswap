@@ -258,7 +258,7 @@ export class ExecutorMonitor {
     if (now - lastSent < ALERT_COOLDOWN_MS) return
 
     this.alertCooldown.set(type, now)
-    sendTelegramAlert(capAlertText(message, MONITOR_ALERT_MAX))
+    sendTelegramAlert(capAlertText(message, MONITOR_ALERT_MAX), { kind: `monitor-${type}` }) // [goal 168b S-2] named in a failed send's line
   }
 }
 

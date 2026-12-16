@@ -21,11 +21,15 @@
 // PATCH only execution_number/created_at to the chain-derived values. Never touches amounts,
 // status, or the parent order. Refuses unless exactly one row matches tx_hash.
 //
-// Usage (load creds from your .env.executor / .env.production first):
-//   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... \
-//   [BACKFILL_RPC_URL=https://mainnet.base.org] \
-//   node backfill-execution.mjs <txHash> [expectedOrderIdPrefix]
-//   node backfill-execution.mjs <txHash> --repair
+// Usage, from this folder, with the chain's env file (env.js loads it: RPC_URL, CHAIN_ID, SUPABASE_URL,
+// SUPABASE_SERVICE_ROLE_KEY, as the keeper of that chain reads them):
+//   EXECUTOR_ENV_FILE=<the chain's env file> node backfill-execution.mjs <txHash> [expectedOrderIdPrefix]
+//   EXECUTOR_ENV_FILE=<the chain's env file> node backfill-execution.mjs <txHash> --repair
+//   BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=<the chain's env file> node backfill-execution.mjs <txHash>   (writes)
+//
+// [goal 168c R2-5, audit A123b] The RPC is the env file's RPC_URL (BACKFILL_RPC_URL, when set, takes its place), and
+// CHAIN_ID names the chain: either missing, or an RPC that answers another chain id, and nothing is read or written.
+// There is no default RPC (before: Base's public RPC whatever the chain, the env file's RPC_URL ignored).
 //
 // No secrets are embedded; everything comes from env.
 
@@ -37,6 +41,7 @@ import { resolve } from "node:path"
 import { createPublicClient, http } from "viem"
 import { decodeOrderExecuted, ORDER_EXECUTED_EVENT, buildExecutionRow, recordExecutionRow } from "./record-execution.js"
 import { scanLogsChunked, resolveBlockFromTimestamp, isHttpUrl } from "./list-missing-fills.mjs"
+import { parseChainIdEnv } from "./boot-config.js"
 // [A92 S-1] An error is printed through redactError, never as err.message: viem's message carries `URL: <RPC_URL>`,
 // the provider key in its path (redact-a92-s1-cli.test.mjs).
 import { redactError, redactSecretLiterals } from "./redact.js"
@@ -122,7 +127,9 @@ export function resolveRepairTarget(existingRows) {
 async function main() {
   const SUPABASE_URL = process.env.SUPABASE_URL
   const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
-  const RPC_URL = process.env.BACKFILL_RPC_URL || "https://mainnet.base.org"
+  // [goal 168c R2-5] the chain's own RPC, never a default one
+  const RPC_NAME = process.env.BACKFILL_RPC_URL ? "BACKFILL_RPC_URL" : "RPC_URL"
+  const RPC_URL = process.env.BACKFILL_RPC_URL || process.env.RPC_URL || ""
   const APPLY = process.env.BACKFILL_APPLY === "1"
   const rawChunk = Number(process.env.LOGS_CHUNK || "10000")
   const LOGS_CHUNK = Number.isFinite(rawChunk) && rawChunk > 0 ? rawChunk : 10000
@@ -137,7 +144,11 @@ async function main() {
     sayErr("FATAL: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in the environment.")
     throw new CliExit(1)
   }
-  for (const [name, value] of [["SUPABASE_URL", SUPABASE_URL], ["BACKFILL_RPC_URL", RPC_URL]]) {
+  if (!RPC_URL) {
+    sayErr("FATAL: RPC_URL must be set in the environment (the chain's env file: EXECUTOR_ENV_FILE=<file>) -- there is no default RPC.")
+    throw new CliExit(1)
+  }
+  for (const [name, value] of [["SUPABASE_URL", SUPABASE_URL], [RPC_NAME, RPC_URL]]) {
     if (!isHttpUrl(value)) {
       sayErr(`FATAL: ${name} is not a valid http(s) URL.`) // [A93 R2-2] the name, never the value
       throw new CliExit(1)
@@ -148,6 +159,12 @@ async function main() {
     sayErr("       node backfill-execution.mjs <txHash> --repair")
     throw new CliExit(1)
   }
+  const chainIdResult = parseChainIdEnv(process.env.CHAIN_ID)
+  if (!chainIdResult.ok) {
+    sayErr(`FATAL: ${chainIdResult.reason}`)
+    throw new CliExit(1)
+  }
+  const CHAIN_ID = chainIdResult.chainId
 
   async function supabaseFetch(path, options = {}) {
     return fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -167,6 +184,14 @@ async function main() {
   // and `new URL(…).host` drops all three (same rule as executor.js's boot refusal). [A93 R2-2] It parses: checked above.
   const rpcHost = new URL(RPC_URL).host
   say(`\n=== Backfill ${txHash} (apply=${APPLY}${REPAIR ? ", repair" : ""}) via RPC host=${rpcHost} ===`)
+
+  // [goal 168c R2-5] the RPC answers the chain CHAIN_ID names, or nothing is read
+  const rpcChainId = await client.getChainId()
+  if (rpcChainId !== CHAIN_ID) {
+    sayErr(`REFUSING: the RPC answers chain ${rpcChainId}, CHAIN_ID is ${CHAIN_ID} -- the env file must describe one chain.`)
+    throw new CliExit(1)
+  }
+  say(`chain: ${CHAIN_ID} (the RPC answers it)`)
 
   const receipt = await client.getTransactionReceipt({ hash: txHash })
   say(

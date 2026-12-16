@@ -176,6 +176,7 @@ function startBackfillStub() {
             gasUsed: "0x5208", cumulativeGasUsed: "0x5208", effectiveGasPrice: "0x1", transactionHash: BF_TX, transactionIndex: "0x0",
             logsBloom: "0x" + "00".repeat(256), type: "0x2", contractAddress: null, logs: [fill],
           })
+        case "eth_chainId": return reply("0x2105") // [goal 168c R2-5] the backfill checks its RPC's chain
         case "eth_blockNumber": return reply(hex(LATEST_BLOCK))
         case "eth_getBlockByNumber": return reply(block(Number(BigInt(p0))))
         case "eth_getLogs": {
@@ -205,7 +206,8 @@ describe("backfill-execution.mjs, dry run with hundreds of scan-retry lines", ()
       command: process.execPath,
       args: ["--import", PRELOAD, BACKFILL, BF_TX],
       cwd: work,
-      env: cleanEnv({ SUPABASE_URL: base, SUPABASE_SERVICE_ROLE_KEY: "stub-key", BACKFILL_RPC_URL: base, LOGS_CHUNK: "2" }),
+      // [goal 168c R2-5] CHANGED INPUT: the env names its chain (the backfill refuses without CHAIN_ID); assertions unchanged
+      env: cleanEnv({ SUPABASE_URL: base, SUPABASE_SERVICE_ROLE_KEY: "stub-key", BACKFILL_RPC_URL: base, CHAIN_ID: "8453", LOGS_CHUNK: "2" }),
     })
     const text = r.stdout.toString("utf8")
     assert.ok(r.signalled, `the exit point was never reached; stderr: ${r.stderr.toString("utf8").slice(0, 400)}`)

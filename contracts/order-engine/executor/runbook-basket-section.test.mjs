@@ -13,6 +13,7 @@ import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, BASKET_READ_TIMEOUT_MS, LEG_H
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_CYCLES, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, BASKET_STEP_SLOW_MS, BLOCKED_REPORT_MAX, BLOCKED_TICKS_TO_ALERT, WIRING_REASONS } from "./basket-wiring.js"
 import { BASKET_CHAINS_DEFAULT, CAPABLE_EVIDENCE_MS, CAPABLE_FRESH_MS, readBasketChains } from "./basket-capability.js"
 import { OPS_ALERT_NEVER_SUPPRESSED } from "./alert.js"
+import { backoffMs } from "./retry-policy.js"
 import { STOPPED_LEG_STATUSES } from "./basket-coordinator.js"
 import { emptyScanStats, formatScanLine } from "./scan-housekeeping.js"
 import { UNTRUSTED_POOL_MAX } from "./untrusted-scan.js"
@@ -59,7 +60,9 @@ test("the example `scan` line has the shape formatScanLine writes with the table
 })
 
 test("every basket alert kind the keeper sends has a row in § 11, and the new-basket message is named", () => {
-  const kinds = [...new Set([...EXECUTOR.matchAll(/alertOps\(\{ kind: "(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
+  // [goal 168b S-2] CHANGED EXPECTATION: THE KINDS ARE READ FROM alertOps({ kind: ... }) AND FROM sendLegAlert("...", ...) (THE TWO
+  // PER-BASKET LEG ALERTS ARE SENT THROUGH IT NOW, ITS MARK WRITTEN ONLY AFTER TELEGRAM'S OK); THE LIST BELOW IS UNCHANGED
+  const kinds = [...new Set([...EXECUTOR.matchAll(/(?:alertOps\(\{ kind: |sendLegAlert\()"(basket-[a-z-]+)"/g)].map((m) => m[1]))].sort()
   // [goal 158b §2] CHANGED EXPECTATION: ONE MORE KIND, `basket-read-failing`
   // [goal 162 C, D] CHANGED EXPECTATION: TWO MORE KINDS, `basket-leg-stopped` AND `basket-step-slow`
   // [goal 167 B] CHANGED EXPECTATION: ONE MORE KIND, `basket-leg-unfunded`
@@ -126,8 +129,170 @@ test("[162 C] the stopped leg: § 11 names the three statuses, what still blocks
   assert.ok(s.includes("chunks left whose order is `cancelled`, `expired` or `failed`"))
   assert.ok(s.includes("has a stopped leg: leg L (<status>)"))
   assert.ok(EXECUTOR.includes('has ${e.legs.length === 1 ? "a stopped leg" : `${e.legs.length} stopped legs`}: ${which}. A stopped leg is not bought; the other legs go on.'))
-  assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes("basket-leg-stopped") && s.includes("once per basket and process, never held back"))
+  // [goal 168 S-5] CHANGED EXPECTATION: WAS "ONCE PER BASKET AND PROCESS, NEVER HELD BACK"; A RESTART ON THE SAME MACHINE NO
+  // LONGER SAYS IT AGAIN (executor.js legAlertSentBefore).
+  assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes("basket-leg-stopped") && s.includes("once per basket, never held back, and a restart on the same machine does not say it again"))
   assert.ok(s.includes("`executed` with chunks left"), "what still refuses the basket")
+})
+
+// [goal 168, audits A122 and A122b] § 11 says what goal 168's keeper does, in its own words: the operator's script by its
+// real path and argument (R2-2), the search window and the held fills (S-2), the read of a picked leg not ready (commit 4),
+// the boot line, and the leg alerts across restarts (S-5).
+test("[168] § 11: the missing-fills script, the search window, the held fills, the picked leg's read, the restart marks", () => {
+  const s = section11()
+  // R2-2: the script is in the keeper's directory, and --from-ts takes unix seconds (the script's own usage)
+  const SCRIPT = readFileSync(new URL("./list-missing-fills.mjs", import.meta.url), "utf-8")
+  assert.ok(SCRIPT.includes("--from-ts <unix>"), "the script's usage")
+  // [goal 168b S-4] CHANGED EXPECTATION: WAS `node contracts/order-engine/executor/list-missing-fills.mjs ...` FROM THE REPO ROOT,
+  // WHICH STOPS AT "FATAL: RPC_URL must be set" (env.js reads the env file from the folder it runs in); NOW FROM THE
+  // KEEPER'S FOLDER WITH EXECUTOR_ENV_FILE, AS THE SCRIPT'S OWN USAGE SAYS
+  assert.ok(SCRIPT.includes("//   EXECUTOR_ENV_FILE=.env.executor node list-missing-fills.mjs --from-ts <unix> [--out <file>]"), "the script's usage")
+  assert.ok(readFileSync(new URL("./env.js", import.meta.url), "utf-8").includes('resolve(process.cwd(), process.env.EXECUTOR_ENV_FILE || ".env.executor")'))
+  assert.ok(SCRIPT.includes("sayErr(`FATAL: ${name} must be set in the environment.`)") && s.includes("`FATAL: RPC_URL must be set in the environment.`"))
+  assert.ok(s.includes("`cd contracts/order-engine/executor`, then `EXECUTOR_ENV_FILE=<the chain's env file, e.g. .env.executor.arbitrum> node list-missing-fills.mjs --from-ts <the order's created_at, in unix seconds> --out missing.json`"))
+  assert.ok(s.includes("`EXECUTOR_ENV_FILE=<the same file> node backfill-execution.mjs <txHash>` for each transaction it lists"))
+  // [goal 168c R2-5] CHANGED EXPECTATION: THE SCRIPT'S USAGE NAMES THE CHAIN'S ENV FILE (ITS RPC_URL AND CHAIN_ID)
+  assert.ok(readFileSync(new URL("./backfill-execution.mjs", import.meta.url), "utf-8").includes("//   EXECUTOR_ENV_FILE=<the chain's env file> node backfill-execution.mjs <txHash> [expectedOrderIdPrefix]"))
+  assert.ok(!s.includes("`node contracts/order-engine/executor/list-missing-fills.mjs"), "no command that runs from the repo root")
+  assert.ok(!s.includes("scripts/list-missing-fills.mjs"), "no path under scripts/: the script is not there")
+  assert.ok(!s.includes("--from-ts <the order's created_at>`"), "no ISO date for --from-ts")
+  // S-2: the window starts at the block of the last recorded fill; the fills found after a held one are kept with it
+  assert.ok(EXECUTOR.includes("rowTxHash: typeof dbOrder.tx_hash === \"string\" ? dbOrder.tx_hash : null"))
+  assert.ok(s.includes("from the BLOCK the order's last recorded fill was mined in (the row's `tx_hash`"))
+  assert.ok(!s.includes("the OTHER fills found with it are dropped"), "no found fill is dropped")
+  assert.ok(EXECUTOR.includes("(rest.length > 0 ? ` and the ${rest.length} found after it` : \"\")"))
+  assert.ok(s.includes("(`and the K found after it` at its end)") && s.includes("Fill #N is held for the reconcile WITH the K fills found after it"))
+  // commit 4: the read of a picked leg the scan did not find ready, and the boot line
+  const lines = [
+    ["Split DCA leg picked, not ready: the executor counts C fill(s), the database D -- the missing fill(s) are recorded from the chain", "Split DCA leg picked, not ready: the executor counts ${chainCount} fill(s), the database ${row.dca_executed} -- the missing fill(s) are recorded from the chain"],
+    ["Split DCA leg picked, not ready: the executor's count could not be read (<kind>) -- asked again next cycle", "Split DCA leg picked, not ready: the executor's count could not be read (${kind}) -- asked again next cycle"],
+    ["was left executing and the chain counts C fill(s), the database D -- every missing fill is recorded from the chain (tx <hash>... is the latest)", "was left executing and the chain counts ${chainCount} fill(s), the database ${rowCount} -- every missing fill is recorded from the chain (tx ${String(f.txHash).slice(0, 10)}... is the latest)"],
+    ["Split DCA <kind> for <id>... was already sent by an earlier keeper process -- not sent again", "Split DCA ${kind} for ${String(id).slice(0, 8)}... was already sent by an earlier keeper process -- not sent again"],
+  ]
+  for (const [inRunbook, inSource] of lines) {
+    assert.ok(EXECUTOR.includes(inSource), `executor.js lacks ${inSource}`)
+    assert.ok(s.includes(inRunbook), `§ 11 lacks ${inRunbook}`)
+  }
+  // S-5: the four leg alerts, once per basket or order across restarts; the mark's file
+  assert.ok(EXECUTOR.includes("`leg-alert-${CHAIN_ID}-${digest}.json`") && s.includes("`~/.teraswap-keeper/leg-alert-<chain>-<hash>.json`"))
+  for (const kind of ["basket-leg-stopped", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded"]) {
+    assert.ok(OPS_ALERT_NEVER_SUPPRESSED.includes(kind))
+    assert.ok(s.includes(`\`${kind}\``), `§ 11 names ${kind}`)
+  }
+  // any case: a row's own sentence starts with a capital ("Once per basket and process", mutant J4)
+  assert.ok(!/once per (basket|order) and process/i.test(s.slice(s.indexOf("### Alerts"))), "no leg alert is said to be once per process")
+})
+
+// [goal 168b S-5, audit A123] § 11 and SPEC §4 say what round 2's keeper does: the boot search goes on every cycle until it
+// records every fill or gives up (its bound, the give-up line), a picked leg's read is not only once per pick while its
+// search is unfinished, the back-off, and a leg alert's mark is written only after Telegram's OK.
+test("[168b] § 11 and SPEC §4: the boot search and its bound, the give-up line, the back-off, the mark after Telegram's OK", () => {
+  const s = section11()
+  const SPEC = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf-8")
+  const ALERT = readFileSync(new URL("./alert.js", import.meta.url), "utf-8")
+  // the bound: 10 failed reads in a row; 9 back-offs of 30 s doubling = 7 290 s; 200 000 blocks a step
+  // [goal 168c R2-2] CHANGED EXPECTATION: THE BOUND IS THE WALL CLOCK, 2 HOURS FROM THE SEARCH'S STORED START (NOT A COUNT OF
+  // FAILED READS IN ONE PROCESS); the back-off between failed reads is unchanged
+  assert.ok(EXECUTOR.includes("const LEG_BOOT_SEARCH_GIVE_UP_MS = 2 * 3_600_000\n"))
+  assert.ok(!EXECUTOR.includes("LEG_BOOT_SEARCH_MAX_ERRORS"))
+  assert.equal([1, 2, 3, 4, 5, 6, 7, 8, 9].reduce((a, n) => a + backoffMs(n), 0), 7_290_000, "the 9 back-offs (retry-policy.js backoffMs)")
+  // [goal 168c R2-2] CHANGED EXPECTATION: § 11 NO LONGER SAYS THE 10TH FAILED READ GIVES UP; IT SAYS THE 2 HOURS BY THE CLOCK
+  assert.ok(!s.includes("at most 9 failed reads in a row between two that answer (7 290 s of back-off); the 10th failed read in a row gives up"))
+  assert.ok(s.includes("2 hours by the wall clock from when the search BEGAN, the same across restarts"))
+  assert.ok(s.includes("one step per 200 000 blocks of its window, plus one"))
+  // the give-up line, the keeper's own text
+  // [goal 168d R3-1] CHANGED EXPECTATION: THE GIVEN-UP FILL IS RECORDED UNDER ITS NUMBER ON THE CHAIN (THE EXECUTOR'S COUNT AT
+  // ITS BLOCK), NOT "AS THE EXECUTOR'S COUNT" (read after the boot window, which a fill made meanwhile moved)
+  // [goal 168e R4-6, audit A123d] CHANGED EXPECTATION: THE GIVE-UP LINE SAYS WHAT HAPPENS: THE FILL GOES TO THE RECONCILE LIST,
+  // THE ROW HELD UNTIL IT IS RECORDED, AND BY WHICH COUNT (on dc887eba: "is recorded under its number on the chain (the
+  // executor's count at its block)", while on a node without archive state it was held)
+  assert.ok(EXECUTOR.includes("the search for its missing fill(s) gave up (${why}) -- its latest fill (tx ${String(s.fill.txHash).slice(0, 10)}...) goes to the reconcile list, the row held until it is recorded: under the executor's count at its block, or, when the node does not serve that block's state, the count read when it was found"))
+  assert.ok(s.includes("| `Boot reconcile: order <id>... the search for its missing fill(s) gave up (<why>) -- its latest fill (tx <hash>...) goes to the reconcile list, the row held until it is recorded: under the executor's count at its block, or, when the node does not serve that block's state, the count read when it was found` |"))
+  assert.ok(!EXECUTOR.includes("...) is recorded under its number on the chain (the executor's count at its block)`)"), "the old give-up line is gone")
+  assert.ok(!EXECUTOR.includes("is recorded as the executor's count") && !s.includes("is recorded as the executor's count`"))
+  // [goal 168c R2-2] CHANGED EXPECTATION: THE FIRST REASON IS THE WALL-CLOCK BOUND'S
+  for (const why of ["`not finished ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000} hours after it began`", "the logs hold ${r.found} of the ${r.need} missing", "a found fill could not be recorded"]) assert.ok(EXECUTOR.includes(why), why)
+  // [goal 168c R2-2] CHANGED EXPECTATION: THE FIRST REASON § 11 NAMES IS `not finished 2 hours after it began`
+  assert.ok(!s.includes("`10 failed reads in a row`"))
+  assert.ok(s.includes("`not finished 2 hours after it began`") && s.includes("`the logs hold X of the Y missing`") && s.includes("`a found fill could not be recorded`"))
+  // :630: not "every missing fill is recorded" as a promise; the search goes on every cycle, whatever the picks
+  assert.ok(!s.includes("Every missing fill is found in the logs and recorded, each once (as for `chain_ahead`), not only the latest."))
+  assert.ok(s.includes("every cycle, whatever the picks or the row's status"))
+  // :628: not "once per pick and process"; again while the search is unfinished, with the back-off
+  assert.ok(!s.includes("Its count is read once per pick and process"))
+  assert.ok(s.includes("While that search is not finished, or after it failed, the count is read again and the search goes on every cycle the leg is picked"))
+  assert.ok(EXECUTOR.includes("  if (legSearchWaits(row.id, Date.now())) return // [goal 168b S-3]") && EXECUTOR.includes("    if (legSearchWaits(row.id, Date.now())) continue // [goal 168b S-3]"))
+  // the mark after Telegram's OK, the retry every 10 minutes, the failed send's line
+  assert.ok(EXECUTOR.includes("const LEG_ALERT_RETRY_MS = 10 * 60_000\n"))
+  assert.ok(!s.includes("A mark is left when the alert is attempted"))
+  assert.ok(s.includes("A mark is written only once Telegram answered OK") && s.includes("the same process tries it again no more than once every 10 minutes"))
+  assert.ok(ALERT.includes("`[ALERT] Telegram send failed: kind=${kind} id=${id ?? \"none\"} (${why})`"))
+  assert.ok(s.includes("`[ALERT] Telegram send failed: kind=<kind> id=<basket or order id, or none> (<HTTP status, the error, or Telegram not configured>)`"))
+  // SPEC §4 says the same
+  assert.ok(!SPEC.includes("has every one of them found and recorded at boot, not only the latest"))
+  // [goal 168c R2-2] CHANGED EXPECTATION: SPEC §4 SAYS THE WALL-CLOCK BOUND, NOT 10 FAILED READS
+  assert.ok(!SPEC.includes("After 10 failed reads in a row (about 2 hours)"))
+  assert.ok(SPEC.includes("until every one of them is recorded") && SPEC.includes("A search not finished 2 hours after it began, by the wall clock"))
+  assert.ok(!SPEC.includes("has its count read once per pick and process,"))
+  assert.ok(SPEC.includes("the first one Telegram accepts leaves a mark"))
+})
+
+// [goal 168c R2-5, audit A123b] § 11 and SPEC §4 say what round 3's keeper does: the row held until every found fill is
+// recorded (:626), the boot search's wall-clock bound and its stored start (:630, :631, and their lines), the
+// basket-leg-fill-unrecorded row's three columns and its recovery commands, BACKFILL_APPLY=1 named (:693), the pending
+// leg alerts on disk (:707); each pinned to the code that does it.
+test("[168c] § 11 and SPEC §4: the held row, the 2-hour bound and its stored start, the alert row, the pending alerts", () => {
+  const s = section11()
+  const SPEC = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf-8")
+  const BACKFILL = readFileSync(new URL("./backfill-execution.mjs", import.meta.url), "utf-8")
+  const RECONCILE = readFileSync(new URL("./reconcile.js", import.meta.url), "utf-8")
+  // :626 the row stays executing until the last found fill is recorded
+  assert.ok(RECONCILE.includes(': entry.hold === true ? "executing" : "active"'))
+  assert.ok(s.includes("The order's row stays `executing` (locked, its lock kept) until the last of them is recorded"))
+  assert.ok(SPEC.includes("The order's row stays `executing` until the last of them is recorded, so a restart finds them again"))
+  // :630 the bound and the stored file; :631 the give-up
+  assert.ok(EXECUTOR.includes("const LEG_BOOT_SEARCH_GIVE_UP_MS = 2 * 3_600_000\n"))
+  assert.ok(EXECUTOR.includes("`leg-boot-searches-${CHAIN_ID}.json`") && s.includes("`~/.teraswap-keeper/leg-boot-searches-<chain>.json`"))
+  assert.ok(s.includes("`not finished 2 hours after it began` (goal 168c: the wall clock, from its stored start)"))
+  const lines = [
+    ["its search for the missing fill(s) began N min ago (stored) -- it gives up at <time>", "its search for the missing fill(s) began ${Math.round((nowMs - s.startedAt) / 60_000)} min ago (stored) -- it gives up at ${"],
+    ["was left executing with no fill in the boot window and the chain counts C fill(s), the database D -- every missing fill is recorded from the chain", "was left executing with no fill in the boot window and the chain counts ${chainCount} fill(s), the database ${rowCount} -- every missing fill is recorded from the chain"],
+    ["the executor's count could not be read (<kind>) -- the row stays held, asked again after the back-off", "the executor's count could not be read (${kind}) -- the row stays held, asked again after the back-off"],
+    ["the boot searches' start times could not be stored (<kind>) -- a restart would start their 2-hour bound again", "the boot searches' start times could not be stored (${kind}) -- a restart would start their ${LEG_BOOT_SEARCH_GIVE_UP_MS / 3_600_000}-hour bound again"],
+    ["could not be read (<kind>) -- every boot search starts now", "could not be read (${kind}) -- every boot search starts now"],
+    // [goal 168d R3-1] CHANGED EXPECTATION: THE LINE NAMES NO NUMBER (the stored fill carries none; the reconcile reads it at its block)
+    ["the fill its first boot reconcile found (tx <hash>...) is recorded too, before the latest, under its number on the chain", "the fill its first boot reconcile found (tx ${String(s.firstFill.txHash).slice(0, 10)}...) is recorded too, before the latest, under its number on the chain"],
+    ["-- nothing is recorded (the boot window held no fill of it): released to the normal flow", "-- nothing is recorded (the boot window held no fill of it): released to the normal flow"],
+    ["Split DCA: N leg alert(s) an earlier keeper process could not deliver -- sent now, ...", "Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, "],
+    ["Split DCA leg alerts not delivered yet could not be stored (<kind>)", "Split DCA leg alerts not delivered yet could not be stored (${kind})"],
+    ["the leg alerts an earlier process left pending could not be read (<kind>)", "the leg alerts an earlier process left pending could not be read (${kind})"],
+    // [goal 168c, the verify's CodeQL fix] the pending file's alphabet, and the line of an id it cannot hold
+    ["Split DCA leg alert <kind>: its id has characters the pending file does not hold -- not stored, retried by this process only", "Split DCA leg alert ${r.kind}: its id has characters the pending file does not hold -- not stored, retried by this process only"],
+    ["The file holds printable ASCII and `§` only (what the keeper's leg alert texts are made of): any other character of a database value is stored as `?`.", "const LEG_ALERT_STORABLE = new Set([...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), \"§\"])"],
+  ]
+  for (const [inRunbook, inSource] of lines) {
+    assert.ok(EXECUTOR.includes(inSource), `executor.js lacks ${inSource}`)
+    assert.ok(s.includes(inRunbook), `§ 11 lacks ${inRunbook}`)
+  }
+  // :693 every row of the Alerts table has its three columns (Kind | Means | Do)
+  const alerts = s.slice(s.indexOf("### Alerts"), s.indexOf("\n### ", s.indexOf("### Alerts") + 5))
+  const rows = alerts.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("|---"))
+  assert.ok(rows.length >= 8, "control: the table's rows")
+  for (const row of rows) assert.equal(row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").length, 3, `three columns: ${row.slice(0, 60)}`)
+  // :693 the recovery commands: the dry run, then BACKFILL_APPLY=1, the chain's RPC from the env file, no default
+  assert.ok(BACKFILL.includes('const APPLY = process.env.BACKFILL_APPLY === "1"'))
+  assert.ok(s.includes("then `BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=<the same file> node backfill-execution.mjs <txHash>` for each, in the same order, to write them"))
+  assert.ok(BACKFILL.includes('const RPC_URL = process.env.BACKFILL_RPC_URL || process.env.RPC_URL || ""'))
+  // no URL literal anywhere in the script: no default RPC of any chain (the old one was Base's public RPC)
+  assert.ok(!/["'`]https?:\/\//.test(BACKFILL), "a URL literal in backfill-execution.mjs")
+  assert.ok(s.includes("Both scripts read the chain's `RPC_URL` and `CHAIN_ID` from that file and refuse to run without them"))
+  // :707 the pending alerts on disk; SPEC §4 the same
+  assert.ok(EXECUTOR.includes("`pending-leg-alerts-${CHAIN_ID}.json`") && s.includes("`~/.teraswap-keeper/pending-leg-alerts-<chain>.json`"))
+  assert.ok(s.includes("A new process sends the pending ones at its first cycle"))
+  assert.ok(s.includes("a Telegram that does not answer holds a cycle for one send's 10 s limit, whatever their number"))
+  assert.ok(EXECUTOR.includes("await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))"))
+  assert.ok(!SPEC.includes("is tried again by the same process no more than once every 10 minutes (goal 168b)."))
+  assert.ok(SPEC.includes("the alert is pending in the keeper's state directory, tried again no more than once every 10 minutes and by any later process at its first cycle"))
 })
 
 // [goal 162 D, audit A118c R3-1] The slow step, as § 11 says it.
@@ -328,3 +493,51 @@ test("[158c §3] the thrown step's line and its alert reason are the keeper's, a
   assert.ok(!/the basket step failed \(\$\{redactError/.test(EXECUTOR), "the message is logged again")
 })
 
+// [goal 168d, audit A123c] § 11 and SPEC §4 say what round 4's keeper does: a boot-found fill numbered by the executor's
+// count at its own block (R3-1), the recount and its lines, a give-up whose count was never read sends no alert (R3-5),
+// each recovery script's line from the repo root (R3-4: its run is backfill-chain-rpc.test.mjs RR), the timed-out leg
+// alert's ladder (R3-2) and the state files renamed over (R3-3).
+test("[168d] § 11 and SPEC §4: numbered from the chain at the fill's block, the recount's lines, the timeout ladder", () => {
+  const s = section11()
+  const SPEC = readFileSync(new URL("../../../docs/Prompts/SPEC-BASKET-DCA.md", import.meta.url), "utf-8")
+  // R3-1: the give-up row (:635) and the code it describes
+  assert.ok(s.includes("Each is numbered from the chain (goal 168d, audit A123c): the executor's count at the fill's own block (`dcaExecutions` read at its receipt's block), never a count read at a boot or when the write lands"))
+  assert.ok(s.includes("`Reconcile <id>... tx <hash>...: unreadable (try N) -- the order stays held`"))
+  assert.ok(EXECUTOR.includes("log(`  Reconcile ${tag}: ${res.outcome} (try ${entry.tries}) -- the order stays held`)"))
+  assert.ok(!s.includes("Recorded: the fill the FIRST boot reconcile found (what the keeper recorded before goal 168), under its own number,"), "the old text is gone")
+  // the recount's lines, each as the keeper writes it
+  for (const [line, code] of [
+    ["`Boot reconcile: order <id>... the chain counts N fill(s), the database M after its fill #n -- the later fill(s) are recorded from the chain too (the row stays held)`", "after its fill #${res.executionNumber} -- the later fill(s) are recorded from the chain too (the row stays held)`)"],
+    // [goal 168e R4-6, audit A123d] CHANGED EXPECTATION: THE LINE SAYS THE ROW IS HELD, AND A FAILED READ NAMES THE BACK-OFF'S
+    // WAIT (on dc887eba every outcome said "it goes on next cycle", while the back-off waited up to 30 minutes)
+    ["`Order <id>... the search for the fill(s) after its last recorded one is not finished -- the row stays held; it goes on next cycle`", "the search for the fill(s) after its last recorded one is ${r.outcome === \"error\" ? `not answered -- the row stays held; next try in ${legSearchNextTry(s.row.id)}` : \"not finished -- the row stays held; it goes on next cycle\"}`)"],
+    ["`Boot reconcile: order <id>... the chain counts no fill after its last recorded one -- released to the normal flow`", "the chain counts no fill after its last recorded one -- released to the normal flow`)"],
+    ["`Boot reconcile: order <id>... the search for the fill(s) after its last recorded one gave up (<why>) -- nothing more is recorded: released to the normal flow`", "the search for the fill(s) after its last recorded one gave up (${why}) -- nothing more is recorded: released to the normal flow`)"],
+    ["`Reconciled order <id>... the chain's fill #N is recorded (the row counts it already: not patched)`", "\"the row counts it already: not patched\""],
+  ]) {
+    assert.ok(s.includes(line), `§ 11 has ${line}`)
+    assert.ok(EXECUTOR.includes(code), `the keeper writes ${line}`)
+  }
+  // [goal 168e R4-6, R4-4, audit A123d] the log search's line, its wait; :635: archive state no longer required, what a node
+  // without it changes
+  assert.ok(EXECUTOR.includes("const next = r.outcome !== \"error\" ? \"it goes on next cycle\" : wait === null ? \"asked again before its next send\" : `next try in ${legSearchNextTry(dbOrder.id)}`"))
+  assert.ok(EXECUTOR.includes("log(`  Order ${id8}... the search for its missing fill(s) is ${r.outcome === \"error\" ? \"not answered\" : \"not finished\"} -- ${wait === \"held\" ? \"the row stays held; \" : \"\"}${next}`)"))
+  assert.ok(!EXECUTOR.includes("-- it goes on next cycle`)"), "no line says next cycle whatever the outcome")
+  assert.ok(s.includes("`not answered -- next try in <N s or min>`: a read failed and the search waits the back-off (30 s doubling to 30 min, the failed reads in a row)"))
+  assert.ok(s.includes("an RPC that serves archive state is no longer required; that read is an improvement when the node serves it, never a requirement"))
+  assert.ok(!s.includes("give the keeper an RPC that serves archive state"), "the old requirement is gone")
+  assert.ok(s.includes("`Order <id>... the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`"))
+  assert.ok(EXECUTOR.includes("the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`)"))
+  assert.ok(s.includes("`numbered by the executor's count now: the node cannot serve the state at its block`") && EXECUTOR.includes("\"; numbered by the executor's count now: the node cannot serve the state at its block\""))
+  // R3-5: the alert only when the count was read
+  assert.ok(s.includes("when the executor's count was read; a search whose count was never read (its read refused until the bound) sends none"))
+  assert.ok(EXECUTOR.includes("  if (s.chainCount === null) return\n  await legChainAlert("))
+  // R3-2: :711, the ladder, and the constant it names
+  assert.ok(s.includes("is tried again 10, 20 and 40 minutes later, then every hour, while its sends keep timing out; a refusal or a 429 keeps the 10 minutes"))
+  assert.ok(EXECUTOR.includes("const LEG_ALERT_TIMEOUT_LADDER_MS = Object.freeze([10 * 60_000, 20 * 60_000, 40 * 60_000, 60 * 60_000])"))
+  // SPEC §4 says the same
+  assert.ok(SPEC.includes("Every fill a boot path records is numbered from the chain: the executor's count at the fill's own block, never a count read at a boot or when the write lands"))
+  assert.ok(!SPEC.includes("the fill the first boot reconcile found is recorded under its own number (as before goal 168)"), "the old text is gone")
+  assert.ok(SPEC.includes("a send that timed out (no answer in 10 s) is tried again 10, 20 and 40 minutes later, then hourly (goal 168d)"))
+  assert.ok(SPEC.includes("The keeper's state files are written to a temporary file and renamed over, never cut in place (goal 168d)."))
+})
