@@ -77,6 +77,8 @@ export interface ReviewModel {
   /** The server's tier; null = unknown → nothing shown. */
   tier: SwapPriceTierResponse | null
   consent: ConsentValues
+  /** The swap's chain, from the chain registry (the card's own string). Null → the eyebrow reads "Swap" and no leg names a chain. */
+  chainName: string | null
 }
 
 export function buildReviewModel(i: {
@@ -87,6 +89,7 @@ export function buildReviewModel(i: {
   amountIn: string
   slippage: number
   tier: SwapPriceTierResponse | null | undefined
+  chainName?: string | null
 }): ReviewModel {
   const { view: v, meta, tokenIn, tokenOut } = i
   let send = 'n/a'
@@ -114,6 +117,7 @@ export function buildReviewModel(i: {
     gasFree: v.gasFree,
     tier: i.tier ?? null,
     consent: unpricedConsentValues(meta, tokenIn, tokenOut, i.slippage),
+    chainName: i.chainName ?? null,
   }
 }
 

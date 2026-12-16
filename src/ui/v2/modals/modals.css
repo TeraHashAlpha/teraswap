@@ -22,11 +22,28 @@
   .ts-sheet[data-sheet='review'] .ts-review-actions { margin-top: 12px; }
 }
 
+/* [goal 181, owner's mockup] The review sheet's header and surface: eyebrow, display title, heavier top hairline and, for this sheet
+   only, a darker veil with a 3 px blur. Under 860 px of height the title steps down (one of the goal's two levers for the fit). */
+.ts-sheet-root:has(> [data-sheet='review']) > .ts-sheet-backdrop { background: rgba(5, 6, 7, 0.58); -webkit-backdrop-filter: blur(3px) saturate(0.85); backdrop-filter: blur(3px) saturate(0.85); }
+.ts-sheet[data-sheet='review'] { border-top-color: var(--hairline-rule); }
+.ts-sheet[data-sheet='review'] .ts-review-eyebrow { font-size: 12px; }
+.ts-sheet[data-sheet='review'] .ts-sheet-title { margin-top: 12px; font-family: var(--font-display); font-weight: 700; font-size: 40px; line-height: 0.98; text-transform: uppercase; }
+.ts-sheet[data-sheet='review'] .ts-sheet-subtitle { margin-top: 6px; font-size: 14px; }
+@media (max-width: 600px) {
+  .ts-sheet[data-sheet='review'] .ts-sheet-title { margin-top: 8px; font-size: 36px; }
+  .ts-sheet[data-sheet='review'] .ts-sheet-subtitle { margin-top: 4px; }
+}
+@media (max-height: 859.98px) {
+  .ts-sheet[data-sheet='review'] .ts-sheet-title { font-size: 36px; }
+}
+
 /* Bottom sheet (mobile, m02/m03): anchored to the foot, full width, a short grab bar, the safe-area inset under the last control. */
 @media (max-width: 600px) {
   .ts-sheet-root { align-items: flex-end; padding: 0; }
   .ts-sheet, .ts-sheet[data-size] { max-width: none; max-height: 88vh; padding: 12px 20px calc(env(safe-area-inset-bottom, 0px) + 20px); }
   .ts-sheet-grab { display: block; width: 40px; height: 2px; margin: 0 auto 18px; background: var(--hairline-ring); }
+  .ts-sheet[data-sheet='review'][data-size] { max-height: 90vh; padding-top: 10px; }
+  .ts-sheet[data-sheet='review'] .ts-sheet-grab { margin-bottom: 10px; }
 }
 
 /* Drawer placement (the Help Center, S-3/A75b): v1's right-edge drawer — flush right, full height, 420 px, a left hairline — from 1024 px up;

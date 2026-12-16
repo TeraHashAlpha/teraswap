@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { decodeTransactionPreview } from '@/lib/calldata-decoder'
 import { FEE_COLLECTOR_ADDRESS } from '@/lib/constants'
 import { fmtToken } from '@/lib/format'
-import { Button, Skeleton } from '../primitives'
+import { Button, EyebrowLabel, Skeleton } from '../primitives'
 import { shortAddress } from '../shell/format-address'
 import { TierNotice } from '../swap/TierNotice'
 import { Sheet } from './Sheet'
@@ -144,7 +144,17 @@ export function ReviewSheet({
   )
 
   return (
-    <Sheet name="review" size="md" title="Review Transaction" subtitle="Verify the details before signing" onClose={onCancel} initialFocusRef={cancelRef} dismissOnEscape={!confirmBusy}>
+    <Sheet
+      name="review"
+      size="md"
+      eyebrow={<EyebrowLabel className="ts-review-eyebrow">{model.chainName ? `Swap · ${model.chainName}` : 'Swap'}</EyebrowLabel>}
+      title="Review Transaction"
+      subtitle="Verify the details before signing"
+      onClose={onCancel}
+      closeButton
+      initialFocusRef={cancelRef}
+      dismissOnEscape={!confirmBusy}
+    >
       {decodeFailed && <p className="mt-4 border-l-2 ts-v2-accent-stroke pl-3 text-[13px] text-v2-amber">Could not decode transaction details. Verify in your wallet before signing.</p>}
 
       <div className="mt-4">
