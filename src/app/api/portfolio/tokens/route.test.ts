@@ -31,6 +31,7 @@ vi.mock('@/lib/kv-rate-limiter', () => ({
 
 import { GET } from './route'
 import { PORTFOLIO_SUPPORTED_CHAINS } from '@/lib/portfolio-chains'
+import { PORTFOLIO_TOKENS_LIMIT } from '@/lib/portfolio-limits'
 
 // ── Fixtures ─────────────────────────────────────────────
 
@@ -38,9 +39,10 @@ const WALLET = '0x1234567890abcdef1234567890abcdef12345678'
 const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 const UNKNOWN = '0xDeadBeefDeadBeefDeadBeefDeadBeefDeadBeef'
 
-function makeRequest(query: string): NextRequest {
+function makeRequest(query: string, headers: Record<string, string> = {}): NextRequest {
   return new NextRequest(`http://localhost/api/portfolio/tokens${query}`, {
     method: 'GET',
+    headers,
   })
 }
 
@@ -377,5 +379,49 @@ describe('GET /api/portfolio/tokens — chain-aware discovery [E-3]', () => {
     expect(usdc).toBeTruthy()
     expect(usdc!.isDefault).toBe(true)
     expect(usdc!.symbol).toBe('USDC')
+  })
+})
+
+// [goal 171] The limit is the constant of @/lib/portfolio-limits (read here, not typed again), and a refusal leaves one line, the route's name only.
+describe('GET /api/portfolio/tokens: the per-visitor limit [goal 171]', () => {
+  it('asks the limiter for exactly PORTFOLIO_TOKENS_LIMIT, in the bucket "portfolio-tokens:<key>"', async () => {
+    await GET(makeRequest(`?address=${WALLET}`))
+    const [key, limit, windowMs] = mockCheckRateLimit.mock.calls[0]
+    expect(limit).toBe(PORTFOLIO_TOKENS_LIMIT.limit)
+    expect(windowMs).toBe(PORTFOLIO_TOKENS_LIMIT.windowMs)
+    expect(String(key)).toMatch(/^portfolio-tokens:[0-9a-f]+$/)
+    expect(String(key)).not.toContain(WALLET.slice(2))
+  })
+
+  it('writes ONE log line per refusal: the route name and nothing about the visitor', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mockCheckRateLimit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: Date.now() + 30_000 })
+      const res = await GET(makeRequest(`?address=${WALLET}`, { 'x-forwarded-for': '203.0.113.7', 'x-real-ip': '203.0.113.7' }))
+      expect(res.status).toBe(429)
+      const lines = [...warn.mock.calls, ...log.mock.calls, ...error.mock.calls].map((c) => c.map(String).join(' '))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('[portfolio-tokens]')
+      expect(lines[0]).not.toContain('203.0.113.7')
+      expect(lines[0].toLowerCase()).not.toContain(WALLET.slice(2).toLowerCase())
+      expect(lines[0]).not.toContain(String(mockCheckRateLimit.mock.calls[0][0]))
+    } finally {
+      warn.mockRestore()
+      log.mockRestore()
+      error.mockRestore()
+    }
+  })
+
+  it('writes no refusal line for a request it serves', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ result: { tokenBalances: [] } }) }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await GET(makeRequest(`?address=${WALLET}`))
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('request refused'))).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

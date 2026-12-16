@@ -17,10 +17,11 @@
 import { useEffect, useState } from 'react'
 import { isAddress } from 'viem'
 import { isPortfolioSupportedChain } from '@/lib/portfolio-chains'
+import { PORTFOLIO_KEEP_MS, waitSecondsOf } from '@/lib/portfolio-reads'
 
 /** The route's cap per request (MAX_TOKENS_PER_REQUEST in app/api/portfolio/prices/route.ts; pinned equal by the test). */
 export const PORTFOLIO_PRICES_MAX_TOKENS = 100
-const KEEP_MS = 60_000
+const KEEP_MS = PORTFOLIO_KEEP_MS
 
 /** USD prices of a position's two tokens; null = the route has no price for it. */
 export interface PairPrices {
@@ -40,6 +41,10 @@ interface Book {
   tick: Promise<void> | null
 }
 const books = new Map<number, Book>()
+/** [goal 171] The route answered 429 and said to wait until this time (the client's clock). Read by the Portfolio page's read only. */
+let refusedUntil = 0
+/** Bumped by the test reset: a request that was on its way then must not set the wait of the new state. */
+let generation = 0
 
 function bookOf(chainId: number): Book {
   let book = books.get(chainId)
@@ -50,6 +55,8 @@ function bookOf(chainId: number): Book {
 /** Test-only. */
 export function _resetPortfolioPricesClient(): void {
   books.clear()
+  refusedUntil = 0
+  generation++
 }
 
 /** Younger than 60 s. A clock that was set back counts as expired, or the entry would be kept for as long as the jump. */
@@ -64,8 +71,10 @@ const isCovered = (book: Book, address: string) => isRecent(book.answers.get(add
 const isSendable = (address: string) => isAddress(address, { strict: false })
 
 async function fetchPrices(chainId: number, batch: string[]): Promise<Record<string, number> | null> {
+  const mine = generation
   try {
     const res = await fetch(`/api/portfolio/prices?tokens=${encodeURIComponent(batch.join(','))}&chainId=${chainId}`)
+    if (res.status === 429 && mine === generation) refusedUntil = Date.now() + waitSecondsOf(res) * 1000
     const body = res.ok ? ((await res.json()) as { prices?: Record<string, number> } | null) : null
     return body?.prices ?? null
   } catch {
@@ -123,6 +132,66 @@ export async function readPairPrices(chainId: number, tokenIn: string, tokenOut:
   await Promise.all(pair.map((a) => (isRecent(book.answers.get(a)) ? undefined : book.inFlight.get(a)?.done)))
   const [priceIn, priceOut] = pair.map((a) => book.answers.get(a)?.price)
   return priceIn === undefined || priceOut === undefined ? null : { in: priceIn, out: priceOut }
+}
+
+/**
+ * [goal 171] What the Portfolio page's read came to: every price it asked for (an address the route has no price for is absent), the time of
+ * the oldest answer, or a failure. `waitSeconds` is set when the route refused (429) and said how long to wait.
+ */
+export type PricesRead =
+  | { ok: true; prices: Record<string, number>; at: number }
+  | { ok: false; waitSeconds: number | null }
+
+const waitLeft = () => (Date.now() < refusedUntil ? Math.max(1, Math.ceil((refusedUntil - Date.now()) / 1000)) : null)
+
+/** A kept answer that is a price or "no price"; a failed read (kept for the cards) is not one. */
+const isGood = (book: Book, address: string) => {
+  const answer = book.answers.get(address)
+  return isRecent(answer) && answer!.price !== undefined
+}
+
+/** The prices for these tokens when every one has a good answer under 60 s old, else null. Sends nothing. */
+export function peekPrices(chainId: number, tokens: string[]): PricesRead | null {
+  const book = bookOf(chainId)
+  const list = [...new Set(tokens.filter(isSendable).map((t) => t.toLowerCase()))]
+  if (list.length !== tokens.length || !list.every((a) => isGood(book, a))) return null
+  return collect(book, list)
+}
+
+function collect(book: Book, list: string[]): PricesRead | null {
+  const prices: Record<string, number> = {}
+  let at = Infinity
+  for (const a of list) {
+    const answer = book.answers.get(a)
+    if (!answer || !isRecent(answer) || answer.price === undefined) return null
+    if (answer.price !== null) prices[a] = answer.price
+    at = Math.min(at, answer.at)
+  }
+  return { ok: true, prices, at: list.length > 0 ? at : Date.now() }
+}
+
+/**
+ * [goal 171] The Portfolio page's prices for its held tokens on a chain, through the same book the DCA cards use: batches of at most 100,
+ * one request for what the cards and the page both want, a good answer kept for 60 s. Unlike a card, the page asks AGAIN for a token whose
+ * last read failed (the visitor pressed "Try again"), and `fresh` (the page's own 60 s timer) asks for every token, so the timer never skips
+ * a tick on a kept answer. While the route's 429 says to wait, nothing is sent. Never rejects. All-or-nothing: one failed batch is a failed
+ * read, as before ("we'd rather render nothing than half-priced data"); the caller keeps what it shows.
+ */
+export async function readPrices(chainId: number, tokens: string[], { fresh = false }: { fresh?: boolean } = {}): Promise<PricesRead> {
+  const book = bookOf(chainId)
+  const list = [...new Set(tokens.filter(isSendable).map((t) => t.toLowerCase()))]
+  const missing = list.filter((a) => (fresh ? !isRecent(book.inFlight.get(a)) : !isGood(book, a) && !isRecent(book.inFlight.get(a))))
+  if (missing.length > 0) {
+    const wait = waitLeft()
+    if (wait !== null) return { ok: false, waitSeconds: wait }
+    for (const a of missing) {
+      book.answers.delete(a)
+      book.wanted.add(a)
+    }
+    await (book.tick ??= Promise.resolve().then(() => send(chainId, book)))
+  }
+  await Promise.all(list.map((a) => book.inFlight.get(a)?.done))
+  return collect(book, list) ?? { ok: false, waitSeconds: waitLeft() }
 }
 
 const NO_PRICES: PairPrices = { in: null, out: null }

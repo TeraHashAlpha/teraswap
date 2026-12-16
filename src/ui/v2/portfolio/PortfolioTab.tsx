@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useAccount } from 'wagmi'
 import { useActiveApprovals, type ApprovalRecord } from '@/hooks/useActiveApprovals'
 import { useActiveChainId } from '@/hooks/useChainId'
+import { useSecondsLeft } from '@/hooks/useSecondsLeft'
 import { usePortfolio, type PortfolioData } from '@/hooks/usePortfolio'
 import { useTokenImport } from '@/hooks/useTokenImport'
 import { getChainConfig } from '@/lib/chains/registry'
@@ -16,6 +17,7 @@ import {
   THIRD_PARTY_NOTE,
   UNVERIFIED_TOKEN_NAME,
   buildPortfolioView,
+  portfolioFailureNote,
   showAllLabel,
   type RowView,
 } from '@/lib/portfolio-view'
@@ -113,7 +115,9 @@ export interface PortfolioViewProps {
  * USD figures, the total, loading / error / availability. v1 is ONE chain at a time (the header's chain), so is this view. Every word is v1's.
  */
 export function PortfolioView({ isConnected, address, chainName, portfolio, importedKeys, importKey, onAdd, onSwap, approvalRows: approvalList, approvalCount, onRevoked }: PortfolioViewProps) {
-  const { tokens, totalValueUsd, isLoading, isError, lastUpdated, refresh, isChainSupported, truncated } = portfolio
+  const { tokens, totalValueUsd, isLoading, isError, lastUpdated, refresh, isChainSupported, truncated, rateLimitedUntil } = portfolio
+  // [goal 171] After a 429 the line says how long to wait and the button waits with it (the same words as v1: @/lib/portfolio-view).
+  const waitSeconds = useSecondsLeft(isError ? rateLimitedUntil : null)
   const activeChainId = useActiveChainId() // the curated/Discovered split follows the ACTIVE chain's list, as v1
 
   // v1's once-a-second clock for "Last updated …"; idle without a timestamp.
@@ -176,8 +180,8 @@ export function PortfolioView({ isConnected, address, chainName, portfolio, impo
 
         {isError && (
           <div className="ts-pf-error" role="alert" data-testid="portfolio-error">
-            <span className="text-[14px] text-v2-red">Failed to load portfolio.</span>
-            <Button variant="text" tone="danger" onClick={refresh}>Try again</Button>
+            <span className="text-[14px] text-v2-red">{portfolioFailureNote(waitSeconds)}</span>
+            <Button variant="text" tone="danger" onClick={refresh} disabled={waitSeconds > 0}>Try again</Button>
           </div>
         )}
 
