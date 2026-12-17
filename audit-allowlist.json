@@ -27,6 +27,7 @@
     "overrides `glob` (13.0.7) removed 2026-12-11: `npm ls glob --all` is empty (it left with @sentry/nextjs), so no installed package matches the key; lockfile unchanged.",
     "overrides `minimatch@10.2.5` (nested brace-expansion 5.0.12) removed 2026-12-11: `npm ls minimatch --all` lists only 3.1.5 and 11.0.10, so no installed package matches the key; brace-expansion stays 5.0.12 and 1.1.21 (the `minimatch@3.1.5` pin is kept); lockfile unchanged.",
     "2026-12-12: the gate audits two lockfiles, package-lock.json and contracts/order-engine/executor/package-lock.json; an entry covers only the one in its `lockfile` field (absent: the root one). contracts/order-engine/package-lock.json is deliberately NOT gated: Hardhat tooling the keeper does not run from, `npm ci` fails there (ERESOLVE), and its 5 high advisories are all in devDependencies (`npm audit --omit=dev`: 0).",
+    "vite (GHSA-p4f5-76q4-ffq7, critical) resolved 2026-12-17 by the `overrides` pin, not allowlisted: 8.1.6 -> 8.1.7 (published 2026-11-09, past min-release-age); the lockfile also moves rolldown 1.1.5 -> 1.1.8 with its bindings and their @napi-rs/wasm-runtime 1.2.5 -> 1.1.6, nothing else.",
     "EXPIRY IS ENFORCED by scripts/audit-gate.mjs: an entry whose `expires` (YYYY-MM-DD) is in the past stops allowlisting and",
     "the advisory blocks (`EXPIRED allowlist entry ...`). An entry with no `expires` is INVALID and blocks, unless it is explicitly",
     "`noPatch: true` with a `reviewDate` (YYYY-MM-DD) that is not yet past. Renewal needs Architect review."
