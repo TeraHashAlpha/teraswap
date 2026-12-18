@@ -51,7 +51,8 @@ export async function propertySeeds(from, to) {
 /** The differential on seeds `from`..`to` (no outside write): the totals of the counted differences. */
 export async function differentialSeeds(from, to) {
   // [goal 187 §1] heldSame / heldCut / heldRecorded / heldMainLost: the holds loaded at a restart (compareRuns)
-  const totals = { seeds: 0, basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0 }
+  // [goal 187 §2] markClears / rowsCleared: the fill writes that cleared a receipt-unavailable mark, the rows left cleared
+  const totals = { seeds: 0, basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0, markClears: 0, rowsCleared: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0 }
   for (let seed = from; seed <= to; seed++) {
     const d = drawSeed(seed)
     const main = await runSeed(d, "main", { outside: false })

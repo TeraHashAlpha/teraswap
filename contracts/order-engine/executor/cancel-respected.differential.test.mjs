@@ -31,7 +31,8 @@ afterEach(() => {
 
 test(`${SEEDS} seeds with no outside write: this tree = origin/main 20e1d1a5 but the lock's request and the added filters`, { timeout: 1_800_000 }, async () => {
   // [goal 187 §1] heldSame / heldCut / heldRecorded / heldMainLost: the holds loaded at a restart (compareRuns)
-  const totals = { basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0, legSeeds: 0, ordinarySeeds: 0 }
+  // [goal 187 §2] markClears / rowsCleared: the fill writes that cleared a receipt-unavailable mark, the rows left cleared
+  const totals = { basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0, markClears: 0, rowsCleared: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0, legSeeds: 0, ordinarySeeds: 0 }
   for (let seed = 1; seed <= SEEDS; seed++) {
     const d = drawSeed(seed)
     const main = await runSeed(d, "main", { outside: false })
@@ -56,5 +57,6 @@ test(`${SEEDS} seeds with no outside write: this tree = origin/main 20e1d1a5 but
   assert.ok(totals.lockLines > 0, "control: no refused lock")
   assert.ok(totals.failedExecWording > 0, "control: no failed-exec alert at the cap") // [goal 184b §5]
   assert.ok(totals.heldSame > 0, "control: no hold loaded at a restart") // [goal 187 §1]
+  assert.ok(totals.markClears > 0 && totals.rowsCleared > 0, "control: no fill write cleared a mark") // [goal 187 §2]
   assert.ok(totals.legSeeds >= 100 && totals.ordinarySeeds >= 100, JSON.stringify(totals))
 })

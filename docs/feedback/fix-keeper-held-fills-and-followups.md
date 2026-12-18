@@ -40,6 +40,12 @@ Commits are listed by their short SHA in the evidence below.
   the same checks run from scratch probes outside the repo (evidence 1); the committed property (540 seeds) carries
   goal 187's tightened rule (no fill lost at all), and `held-fills-persisted.test.mjs` the P-1 and R2-3 cases one by one.
   The owner decides whether the seed files should be added.
+- During commit 3 (§3's P-2 proof): the Bash command that would have written a scratch probe maker was refused with the
+  same message (`layer 0 raw-text scan (push): "push +"`). The script was to live outside the repo and would have turned a
+  scratch copy of `leg-followups-differential.test.mjs` into a run that counts differing seeds over any range instead of
+  stopping at the first. That step stopped there, not retried or reworded. What §3's table can still show for
+  `leg-followups-differential` comes from the test as it is, unmodified, under the stepping clock (evidence 3 says
+  exactly what that measures and what it cannot: seeds 200-260 and a count of differing seeds past the first).
 
 ## Reads beyond the goal's list
 
@@ -129,3 +135,73 @@ What it does (`executor.js`, the block after `holdForReconcile`; `rpc-auth.js` `
 ### Concern
 - The hold file is per machine. A keeper moved to another host loses the holds of the old one (the mark-based boot
   lookup, unchanged, still finds those with another party's status within 48 h).
+
+## Feedback — commit 2, §2: the receipt-unavailable mark is cleared when its fill is recorded
+
+**Choice: cleared in the same write.** `reconcile.js` adds `last_infra_miss_reason: null, last_infra_miss_at: null` to the
+fill write when the row it has just read (the reconcile's own fresh read, no extra request) carries
+`last_infra_miss_reason = receipt-unavailable`. The other option, comparing the boot's lookup against the hold's own time,
+was not taken: it leaves the marks on the rows, and each one still takes a place in the boot read's limit of 100 for
+48 hours. One write covers both recorders, the process that held the fill and the boot, because both record through
+`reconcileEntry`. A mark of another kind (`rpc-transport`, `unfunded:*`) is not touched. On a database without the two
+columns, `patchOrderRow` sends the patch without them, as it already does for the retry-state columns.
+
+Tests, `receipt-mark-cleared.test.mjs` (7). In every world the keeper's clock moves 5 ms at each read (`Date.now()`,
+`new Date()`), so time passes inside a cycle: the Auditor's gap. The shared fixture's clock is unchanged; the test
+redefines `clock.now` on its own loaded executor.
+- The fill write carries the clearing, and `dca_last_exec` is the hold's time. Control: the mark is later than the hold
+  (the clock moved inside the cycle).
+- R2-1: the fill is recorded by the same process, then someone else's status, then a restart an hour later. The row is
+  not looked up again, `dca_last_exec` is not written again, and there is no "is recorded now". CONTROL: with the mark put
+  back, as 465e46c8 leaves it, the restart does all three. That is R2-1 reproduced.
+- The boot records it (the held-fills file moved aside, so only the marked read can find it). The boot's write clears the
+  mark, and a second restart an hour later does not look the row up again.
+- 100 Limit orders recorded after an unread receipt, plus one fill lost under someone else's status whose mark is the
+  oldest. A new process finds the lost one. CONTROL: with the 100 marks put back, it is pushed out of the read.
+- A mark of another kind is not cleared by a fill write.
+- Planted fault (the clearing line removed, in a scratch copy): 4 of the 7 fail (the four above that are not controls).
+
+**The differential now sees it (CHANGED EXPECTATIONS, in capitals in each file).** Main 20e1d1a5's frozen copy had no
+`reconcile.js`, so main's keeper imported this tree's, and the differential compared §2 with itself. A probe measured
+42 clearing writes in 31 of the 540 seeds, with the differential green and blind. `fixtures/main-20e1d1a5/reconcile.js.txt`
+is now main's text, made by `git show 20e1d1a5:…` (sha256 9359e814…, the same at 465e46c8, 15,186 bytes). The closure is
+unchanged: its two importers, `boot-reconcile.js` and `executor.js`, are already copied.
+- `cancel-respected.property.fixture.mjs` `compareObservables`: the two null keys are taken off a fill write
+  (`markClears`), only for an order this run marked earlier (asserted); the row's two columns are compared as main's
+  (`rowsCleared`); main never clears a mark (asserted). Main 20e1d1a5 has no marked read, so nothing else follows from
+  it there. The 340-seed differential asserts `markClears > 0` and `rowsCleared > 0` (a control).
+- `status-kept.test.mjs` [184 C2] "during the receipt wait": THE MARK IS WRITTEN, THEN CLEARED BY THE FILL WRITE (was:
+  still on the row at the end).
+- `main-copy.test.mjs` [184]: A COPY OF A MODULE GOAL 187 CHANGES IS NOT THIS TREE'S TEXT EITHER (it was "equal unless
+  marked [goal 184"). A new [187] test: every keeper module goal 187 changes that main's keeper imports has main's copy,
+  except two, each argued by its own check. `rpc-auth.js`: main never passes `readOwnedState` a third argument (checked
+  on main's copies). `basket-prices.js`, §3: both sides use this tree's copy on purpose (evidence 3).
+
+### Site side (read only; `src/` untouched)
+- No page reads the two columns: no `.tsx` under `src/` names them.
+- `src/app/api/orders/order-read-columns.ts:15-17` returns them to the order reads (PR #791). Its comment, "No fill clears
+  them: a reader must not take an old one as current", is now partly untrue: a recorded fill clears a
+  `receipt-unavailable` mark (other reasons are still never cleared). The advice still holds. A one-line follow-up for the
+  owner, outside this goal (`src/` is out of scope).
+- `src/lib/keeper-health-monitor.ts:266-280` (`/api/monitor/keepers` `infraMissOrders24h`) counts LIVE orders
+  (`active`/`executing`) with `last_infra_miss_at` in the last 24 h. A live DCA order whose lost receipt is later recorded
+  now drops out of that count. The number the monitor shows can be lower than before, by the misses whose fill was found.
+  Unfunded legs (`unfunded:*`) are not affected.
+
+### Edge case
+- A reconcile that ends `counted` (a leg's fill the row already counts) writes no patch and so does not clear the mark.
+  The count that already took the fill wrote a later `dca_last_exec`, so the mark is not later than the last fill and
+  the row is not looked up again. It does still hold a place in the 48 h read until it ages out. Not changed.
+
+### Runs (commit 2)
+- `receipt-mark-cleared.test.mjs`: first run 2/6, because my test worlds had no swap API (a DCA fill builds its route
+  there; fixed in the test). Then 6/6, then 7/7 with the boot case.
+- PR #796's differentials on the §2 tree with main's `reconcile.js` still unfrozen: 5/5, blind (above). Frozen, before the
+  accounting: the 340-seed one failed at seed 9 (the fill write's two keys). With the accounting: property and
+  differentials 7/7, `markClears` 22 + 6 + 10.
+- `main-copy.test.mjs`: 4/4.
+- Keeper suite on the §2 tree, Node 22.23.5: 3766 tests, 3761 pass, 3 fail, 2 skipped, 340 s. The 3 are
+  `status-kept.test.mjs` [184 C2], "during the receipt wait", cancelled / expired / failed. Their point expected the mark
+  still on the row after the reconcile recorded the fill: the behaviour §2 changes. CHANGED EXPECTATION, in capitals in
+  the file: the mark is written during the attempt (checked in the request log), and at the end both columns are null.
+  Then `status-kept.test.mjs` 44/44. The rest of the suite was green on the same tree. The final verify runs it whole.

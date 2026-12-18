@@ -662,7 +662,25 @@ function compareObservables(h, m, what) {
   assert.equal(m.requests.filter(isBasketReread).length, 0, `${what}: main read a basket again`)
   const conditioned = kept.filter((r) => isStatusMove(r) && undoStatusCondition(r) !== r).length
   assert.equal(conditioned, m.requests.filter(isStatusMove).length, `${what}: every status move carries its condition`)
-  assert.deepEqual(kept.map(requestText), m.requests.map(requestText), `${what}: the database requests differ`)
+  // [goal 187 §2] CHANGED EXPECTATION: THE FILL WRITE OF A ROW MARKED AFTER A LOST RECEIPT CLEARS THE MARK
+  // (`last_infra_miss_reason` AND `last_infra_miss_at` NULL, reconcile.js) WHERE MAIN'S WRITE LEAVES IT: THOSE TWO KEYS TAKEN
+  // OFF THAT WRITE AND COUNTED (`markClears`), ONLY ON A ROW THIS RUN MARKED BEFORE; THE ROW THEN HOLDS NULL WHERE MAIN'S
+  // HOLDS THE MARK (`rowsCleared`, BELOW). Main 20e1d1a5 has no marked read, so nothing else follows from it in main.
+  let markClears = 0
+  const marked = new Set()
+  const cleared = new Set()
+  const unclear = (r) => {
+    const id = orderIdOf(r)
+    if (r.method === "PATCH" && r.table === "orders" && r.body?.last_infra_miss_reason === "receipt-unavailable") marked.add(id)
+    if (!isMarkClear(r)) return r
+    assert.ok(marked.has(id), `${what}: a fill write cleared a mark this run never wrote`)
+    markClears++
+    cleared.add(id)
+    const { last_infra_miss_reason: _r, last_infra_miss_at: _a, ...body } = r.body
+    return { ...r, body }
+  }
+  assert.equal(m.requests.filter(isMarkClear).length, 0, `${what}: main cleared a mark`)
+  assert.deepEqual(kept.map(unclear).map(requestText), m.requests.map(requestText), `${what}: the database requests differ`)
   // RPC: goal 184 C3's cancelledOrders read after a path canExecute refusal, taken off and counted
   // [goal 184b §3] CHANGED EXPECTATION (ROUND 2): AND THE getBlockNumber THAT GIVES THAT READ ITS BLOCK (THE CHAIN'S DEPTH
   // BELOW THE LATEST), ONCE A CYCLE: RIGHT AFTER A PATH canExecute, TAKEN OFF AND COUNTED (`cancelBlockReads`); THE
@@ -687,7 +705,14 @@ function compareObservables(h, m, what) {
   }
   assert.deepEqual(rpc, m.rpc, `${what}: the RPC calls differ`)
   assert.deepEqual(h.fills, m.fills, `${what}: the transactions differ`)
-  assert.deepEqual(h.orders, m.orders, `${what}: the order rows differ`)
+  let rowsCleared = 0
+  const hOrders = h.orders.map((row) => {
+    const twin = m.orders.find((x) => x.id === row.id)
+    if (!cleared.has(row.id) || row.last_infra_miss_reason !== null || row.last_infra_miss_at !== null || twin?.last_infra_miss_reason !== "receipt-unavailable") return row
+    rowsCleared++
+    return { ...row, last_infra_miss_reason: twin.last_infra_miss_reason, last_infra_miss_at: twin.last_infra_miss_at }
+  })
+  assert.deepEqual(hOrders, m.orders, `${what}: the order rows differ`)
   assert.deepEqual(h.executions, m.executions, `${what}: the execution rows differ`)
   assert.deepEqual(h.baskets, m.baskets, `${what}: the baskets differ`)
   assert.deepEqual(h.journal, m.journal, `${what}: the journals differ`)
@@ -738,8 +763,12 @@ function compareObservables(h, m, what) {
     logs.push(out)
   }
   assert.deepEqual(logs, m.logs, `${what}: the log lines differ`)
-  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, failedExecWording, failsNotMoved, failedExecNotSent, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
+  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, failedExecWording, failsNotMoved, failedExecNotSent, markClears, rowsCleared, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
 }
+
+/** [goal 187 §2] A fill write (it carries tx_hash) that clears the receipt-unavailable mark; the order a request names. */
+const isMarkClear = (r) => r.method === "PATCH" && r.table === "orders" && r.body !== null && typeof r.body === "object" && "tx_hash" in r.body && r.body.last_infra_miss_reason === null && r.body.last_infra_miss_at === null
+const orderIdOf = (r) => /[?&]id=eq\.([^&]+)/.exec(r.search ?? "")?.[1] ?? null
 
 /** [goal 184b §2] The boot reconcile's read of the executing rows, and its read of the rows marked after a lost receipt. */
 const isExecutingRead = (r) => r.method === "GET" && r.table === "orders" && r.search.startsWith("?status=eq.executing&")
