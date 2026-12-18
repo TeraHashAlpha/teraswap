@@ -68,7 +68,7 @@ import {
 } from './store'
 import { secondSourceUsd } from './second-price'
 import { catalogSymbolOrNull } from './symbols'
-import { capTradeUsd } from './usd-rules'
+import { capTradeUsd, cleanUsd } from './usd-rules'
 
 /** A trade at or above this many USD is recorded as a large trade (monitoring only). */
 export const LARGE_TRADE_USD = 50_000
@@ -124,8 +124,7 @@ async function usdOfSide(chainId: number, token: string | null, amount: string |
   const priceToken = token === NATIVE_PLACEHOLDER ? getWrappedNative(chainId) : token
   const priced = await computeTokenAmountUsd(priceToken, amount, chainId).catch(() => null)
   const usd = priced === null ? await secondSourceUsd(chainId, priceToken, amount).catch(() => null) : priced.usd
-  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0 || usd >= 1e15) return null
-  return Math.round(usd * 100) / 100
+  return cleanUsd(usd)
 }
 
 function buildUpdate(

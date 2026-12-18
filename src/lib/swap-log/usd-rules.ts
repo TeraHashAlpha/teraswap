@@ -25,3 +25,15 @@ export function capTradeUsd(usdIn: number | null, usdOut: number | null): Capped
   if (usdIn !== null && usdOut !== null && usdIn > TRADE_USD_MAX_RATIO * usdOut) return { in: usdOut, out: usdOut, capped: true }
   return { in: usdIn, out: usdOut, capped: false }
 }
+
+/** A USD value no stored column may hold above (the cap the first source always had). */
+export const USD_CAP = 1e15
+
+/**
+ * A priced side as it is stored: finite, not negative, under USD_CAP, rounded to cents; else null. One definition for the
+ * confirmation (both sources) and for the owner's backfill script.
+ */
+export function cleanUsd(usd: unknown): number | null {
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0 || usd >= USD_CAP) return null
+  return Math.round(usd * 100) / 100
+}
