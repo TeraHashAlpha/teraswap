@@ -5,6 +5,8 @@
  *   DCA page      header, tabs, card, summary column and footer in one window: no vertical scroll (Advanced settings closed)
  *   review sheet  CONFIRM & SIGN inside the sheet's visible area while Details is closed, in the state a person signs from: the
  *                 frozen calldata is on the sheet (recipient row) and the "1. Approve → 2. Swap" line is up
+ *
+ * The DCA page is also measured with the notification banner showing: the shell's prompt must not cost the page its fit.
  */
 import { expect, test, type Page } from '@playwright/test'
 import {
@@ -35,12 +37,33 @@ async function open(page: Page, path: string, s: Scenario) {
 /** The whole document against the window: what "no vertical scroll" means. */
 const pageFit = (page: Page) => page.evaluate(() => ({ document: document.documentElement.scrollHeight, window: window.innerHeight }))
 
+/** The banner asks for notifications only while the browser's answer is still `default`; headless Chromium has to be told it is. */
+const notificationsUnanswered = (page: Page) =>
+  page.context().addInitScript(() => {
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'default' })
+  })
+
+/** Which of the header's controls the banner covers: none, wherever the frame seats it. */
+const coveredByBanner = (page: Page) =>
+  page.evaluate(() => {
+    const banner = document.querySelector('[role="region"][aria-label="Notice"]')!.getBoundingClientRect()
+    return Array.from(document.querySelectorAll('header a, header button'))
+      .filter((el) => {
+        const b = el.getBoundingClientRect()
+        return b.left < banner.right && b.right > banner.left && b.top < banner.bottom && b.bottom > banner.top
+      })
+      .map((el) => el.textContent)
+  })
+
 for (const size of SIZES) {
   const at = `${size.width}x${size.height}`
 
-  for (const connected of [true, false]) {
-    test(`DCA ${at}, ${connected ? 'connected' : 'not connected'}: the whole page with its footer, no vertical scroll`, async ({ page }) => {
+  for (const connected of [true, false])
+  for (const banner of [false, true]) {
+    const state = `${connected ? 'connected' : 'not connected'}${banner ? ', notification banner showing' : ''}`
+    test(`DCA ${at}, ${state}: the whole page with its footer, no vertical scroll`, async ({ page }) => {
       await page.setViewportSize(size)
+      if (banner) await notificationsUnanswered(page)
       // DCA runs on Base; with no wallet the chain is the header's pick.
       await open(page, '/dca', { chainId: 8453, connected })
       if (!connected) {
@@ -50,12 +73,24 @@ for (const size of SIZES) {
       await expect(page.getByRole('heading', { name: 'Dollar Cost Averaging' })).toBeVisible()
       await expect(page.locator('[data-ts-footer]')).toBeVisible()
       await expect(page.getByRole('button', { name: /Advanced settings/ })).toHaveAttribute('aria-expanded', 'false')
+      const notice = page.getByRole('region', { name: 'Notice' })
+      if (banner) {
+        // Positive control: the fit below is measured with the whole banner on screen, its words and both its actions.
+        await expect(notice).toContainText('Enable notifications to know when your orders fill, even in background.')
+        await expect(notice.getByRole('button', { name: 'Enable' })).toBeInViewport({ ratio: 1 })
+        await expect(notice.getByRole('button', { name: 'Not now' })).toBeInViewport({ ratio: 1 })
+      }
       await expect.poll(async () => (await pageFit(page)).document, { message: 'empty form' }).toBeLessThanOrEqual(size.height)
 
       await page.locator('input[inputmode="decimal"]').first().fill('0.6')
       await expect(page.getByTestId('dca-sum-per-buy')).toContainText('0.06')
       await expect(page.getByTestId('dca-sum-protection')).toBeVisible()
       await expect.poll(async () => (await pageFit(page)).document, { message: 'amount typed' }).toBeLessThanOrEqual(size.height)
+      if (banner) {
+        expect(await coveredByBanner(page)).toEqual([])
+        await notice.getByRole('button', { name: 'Not now' }).click()
+        await expect(notice).toHaveCount(0)
+      }
     })
   }
 

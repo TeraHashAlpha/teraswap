@@ -93,8 +93,11 @@ export function AppShell({ tab, children, onLogoClick }: { tab?: V2TabId; childr
         <div data-ts-ui="v2" className={`ts-v2 relative min-h-screen ${v2FontClassNames}`}>
           <PhotoBackground tab={active} appScrim />
           <div className="relative z-10 flex min-h-screen flex-col">
-            <Header onLogoClick={onLogoClick} />
-            <NoticeBanner />
+            {/* one wrapper so shell.css can seat the notice inside the header's row on a wide screen */}
+            <div className="ts-v2-top">
+              <Header onLogoClick={onLogoClick} />
+              <NoticeBanner />
+            </div>
             <TabBar active={active} />
             {/* Round 7 D2: no solid column on mobile either — the photo (with its uniform scrim) sits behind every screen */}
             <div data-ts-column="" className="flex flex-1 flex-col">
