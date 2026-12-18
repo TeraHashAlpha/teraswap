@@ -12,6 +12,8 @@ export type SheetSize = 'sm' | 'md' | 'lg' | 'xl'
 export interface SheetProps {
   /** Esc, the dimmed page and the close control all land here. */
   onClose: () => void
+  /** Optional eyebrow above the heading (the review sheet). */
+  eyebrow?: ReactNode
   /** The visible heading — the dialog's accessible name. */
   title: ReactNode
   /** Optional line under the heading (the dialog's description). */
@@ -26,7 +28,7 @@ export interface SheetProps {
   placement?: 'center' | 'drawer'
   /** Focus lands here on open; default is the first focusable control. */
   initialFocusRef?: RefObject<HTMLElement | null>
-  /** Show the ✕ in the header (token selector). */
+  /** Show the ✕ in the header (token selector, review sheet). It does what `onClose` does, and is inert whenever Escape is. */
   closeButton?: boolean
   /** A click on the dimmed page closes the sheet (default). Consent-style sheets keep it off. */
   dismissOnBackdrop?: boolean
@@ -43,7 +45,7 @@ export interface SheetProps {
  * closes it, and focus returns to whatever opened it. One component for every v2 swap modal so none of them re-implements
  * the keyboard contract (v1's modals each carry their own copy, and the slippage / token / review ones have no trap at all).
  */
-export function Sheet({ onClose, title, subtitle, size = 'md', edge = 'top', placement = 'center', initialFocusRef, closeButton = false, dismissOnBackdrop = true, dismissOnEscape = true, name, children }: SheetProps) {
+export function Sheet({ onClose, eyebrow, title, subtitle, size = 'md', edge = 'top', placement = 'center', initialFocusRef, closeButton = false, dismissOnBackdrop = true, dismissOnEscape = true, name, children }: SheetProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
   const escRef = useRef(dismissOnEscape)
@@ -118,11 +120,12 @@ export function Sheet({ onClose, title, subtitle, size = 'md', edge = 'top', pla
         <div className="ts-sheet-grab" aria-hidden="true" />
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-[20px] font-semibold leading-tight text-v2-text">
+            {eyebrow}
+            <h2 id={titleId} className="ts-sheet-title text-[20px] font-semibold leading-tight text-v2-text">
               {title}
             </h2>
             {subtitle ? (
-              <p id={descId} className="mt-1 text-[13px] text-v2-muted">
+              <p id={descId} className="ts-sheet-subtitle mt-1 text-[13px] text-v2-muted">
                 {subtitle}
               </p>
             ) : null}
@@ -130,9 +133,10 @@ export function Sheet({ onClose, title, subtitle, size = 'md', edge = 'top', pla
           {closeButton ? (
             <button
               type="button"
-              onClick={onClose}
+              onClick={dismissOnEscape ? onClose : undefined}
+              aria-disabled={!dismissOnEscape || undefined}
               aria-label="Close"
-              className="-mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center text-v2-muted hover:text-v2-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-v2-teal"
+              className="-mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center text-v2-muted hover:text-v2-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-v2-teal aria-disabled:cursor-wait aria-disabled:text-v2-dim"
             >
               <span aria-hidden="true">✕</span>
             </button>

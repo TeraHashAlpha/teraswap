@@ -76,7 +76,9 @@ describe('Details: closed by default, open on request', () => {
     for (const id of MOVED) expect(screen.queryByTestId(id), id).toBeNull()
     expect(rawToggle()).toBeNull()
     expect(screen.queryByTestId('review-details')).toBeNull()
-    const order = ['review-source', 'review-send', 'review-receive', 'review-min', 'review-route', 'review-recipient', 'step-line', 'review-confirm', 'review-cancel'].map((id) => screen.getByTestId(id))
+    // [goal 181] CHANGED EXPECTATION: THE OWNER'S ORDER IS SEND, RECEIVE, SOURCE, ROUTE, MINIMUM OUTPUT. WAS: SOURCE, SEND, RECEIVE,
+    // MINIMUM OUTPUT, ROUTE.
+    const order = ['review-send', 'review-receive', 'review-source', 'review-route', 'review-min', 'review-recipient', 'step-line', 'review-confirm', 'review-cancel'].map((id) => screen.getByTestId(id))
     for (let i = 1; i < order.length; i++) expect(after(order[i - 1], order[i]), `${order[i - 1].dataset.testid} before ${order[i].dataset.testid}`).toBe(true)
     expect(screen.getByTestId('review-route').textContent).toContain('Via TeraSwap FeeCollector (0.1% fee)')
   })
