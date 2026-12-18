@@ -128,6 +128,13 @@ const RULES: EnvRule[] = [
     serverOnly: true,
     label: 'Supabase service role key (server-side)',
   },
+  // ── Split DCA (server-only) ──
+  {
+    key: 'BASKET_DCA_ENABLED',
+    required: false,
+    serverOnly: true,
+    label: 'Split DCA server flag — off unless exactly "true"',
+  },
 ]
 
 // ── Zero-address guard ──────────────────────────────────────────────────────

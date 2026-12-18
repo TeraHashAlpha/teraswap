@@ -128,11 +128,17 @@ async function checkGasBalance(
 
 interface OrderLivenessRow {
   created_at: string
-  executed_at: string | null
+  dca_last_exec: string | null
   dca_interval: number | null
+  basket_id: string | null
 }
 
-/** Active DCA orders on `chainId` whose next scheduled fill is overdue by >2 poll intervals. */
+/**
+ * Active DCA orders on `chainId` whose next scheduled fill is overdue by >2 poll intervals, measured from the last FILL:
+ * `dca_last_exec`, which the keeper writes at every fill (executor.js, reconcile.js). `executed_at` is written only when
+ * the order completes. With no fill yet, from `created_at`. A Split DCA leg (`basket_id`) has no schedule of its own: it
+ * buys only when its basket picks it, so it is never counted here.
+ */
 async function countOverdueDcaOrders(chainId: number): Promise<number> {
   const supabase = getSupabase()
   if (!supabase) return 0
@@ -140,7 +146,7 @@ async function countOverdueDcaOrders(chainId: number): Promise<number> {
   try {
     const { data, error } = await supabase
       .from('orders')
-      .select('created_at, executed_at, dca_interval')
+      .select('created_at, dca_last_exec, dca_interval, basket_id')
       .eq('chain_id', chainId)
       .eq('order_type', 'dca')
       .in('status', ['active', 'partially_filled'])
@@ -151,11 +157,12 @@ async function countOverdueDcaOrders(chainId: number): Promise<number> {
     let overdue = 0
     for (const row of data as OrderLivenessRow[]) {
       if (!row.dca_interval) continue // no interval → not on a schedule, can't be "overdue"
+      if (row.basket_id) continue
 
       const scheduleStartMs = Date.parse(row.created_at)
       if (!Number.isFinite(scheduleStartMs)) continue
 
-      const lastFillMs = row.executed_at ? Date.parse(row.executed_at) : null
+      const lastFillMs = row.dca_last_exec ? Date.parse(row.dca_last_exec) : null
       const nextAt = nextBuyAtMs({
         lastFillAtMs: lastFillMs !== null && Number.isFinite(lastFillMs) ? lastFillMs : null,
         scheduleStartMs,
@@ -223,9 +230,14 @@ export async function readKeeperPausedState(chainId: number): Promise<KeeperPaus
 // The keeper tags every miss `infra` (RPC auth/transport, paused, Supabase or /api/swap down, keeper
 // gas, receipt unreadable) or `order`, counts only `order` misses toward 'failed', and records an
 // infra miss on orders.last_infra_miss_at / _reason (migration 20261104120000_orders_infra_miss.sql,
-// applied manually). This is the off-host READ of that trail: one head-count per chain, read-only.
+// applied manually). This is the off-host READ of that trail: two head-counts per chain, read-only.
+// [goal 180] A Split DCA leg whose owner is short of balance or allowance is stored on the same trail, with a reason
+// that starts `unfunded:`. That is the wallet's, not our infrastructure: it is counted apart.
 
 export const INFRA_MISS_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/** The keeper's prefix for those reasons (contracts/order-engine/executor/leg-unfunded.js UNFUNDED_PREFIX). */
+export const UNFUNDED_REASON_PREFIX = 'unfunded:'
 
 /** Supabase/PostgREST "column does not exist" — the ADR-026 migration is not applied yet. */
 const MISSING_INFRA_MISS_COLUMN = /42703|PGRST204|last_infra_miss/i
@@ -237,46 +249,57 @@ const MISSING_INFRA_MISS_COLUMN = /42703|PGRST204|last_infra_miss/i
  */
 export type InfraMissStatus = 'ok' | 'missing' | 'error'
 export interface InfraMissCount {
+  /** Orders our infrastructure missed. */
   count: number | null
+  /** Orders whose stored miss is an unfunded one: not in `count`. */
+  unfunded: number | null
   status: InfraMissStatus
 }
 
+const unread = (status: 'missing' | 'error'): InfraMissCount => ({ count: null, unfunded: null, status })
+
 /**
- * LIVE orders (status active / executing — [A73 S-6]) on `chainId` the keeper could NOT attempt for an
- * infrastructure reason in the last 24 h. A filled, cancelled, expired or failed order's old trail is
- * not an order the outage is still holding up. Never throws; see InfraMissStatus for the outcomes.
+ * LIVE orders (status active / executing — [A73 S-6]) on `chainId` with a miss recorded in the last 24 h: `count` those
+ * the keeper could NOT attempt for an infrastructure reason, `unfunded` the legs not bought because the wallet was short.
+ * A filled, cancelled, expired or failed order's old trail is not an order anything is still holding up. Never throws;
+ * see InfraMissStatus for the outcomes.
  */
 export async function countInfraMissOrders24h(chainId: number, nowMs: number = Date.now()): Promise<InfraMissCount> {
   const supabase = getSupabase()
-  if (!supabase) return { count: null, status: 'error' }
+  if (!supabase) return unread('error')
   try {
     const since = new Date(nowMs - INFRA_MISS_WINDOW_MS).toISOString()
-    const { count, error } = await supabase
-      .from('orders')
-      .select('id', { count: 'exact', head: true })
-      .eq('chain_id', chainId)
-      .gte('last_infra_miss_at', since)
-      .in('status', ['active', 'executing'])
+    const trail = () =>
+      supabase
+        .from('orders')
+        .select('id', { count: 'exact', head: true })
+        .eq('chain_id', chainId)
+        .gte('last_infra_miss_at', since)
+        .in('status', ['active', 'executing'])
+    // all of the trail, then the unfunded part of it: subtracting keeps a row with no reason among ours
+    const [all, short] = await Promise.all([trail(), trail().like('last_infra_miss_reason', `${UNFUNDED_REASON_PREFIX}%`)])
+    const error = all.error ?? short.error
     if (error) {
       const text = `${(error as { code?: string }).code ?? ''} ${(error as { message?: string }).message ?? ''}`
-      if (MISSING_INFRA_MISS_COLUMN.test(text)) return { count: null, status: 'missing' }
+      if (MISSING_INFRA_MISS_COLUMN.test(text)) return unread('missing')
       console.warn(`[KEEPER] infra-miss count failed (chain ${chainId}): ${text.trim()}`)
-      return { count: null, status: 'error' }
+      return unread('error')
     }
-    return typeof count === 'number' ? { count, status: 'ok' } : { count: null, status: 'error' }
+    if (typeof all.count !== 'number' || typeof short.count !== 'number') return unread('error')
+    return { count: Math.max(0, all.count - short.count), unfunded: short.count, status: 'ok' }
   } catch {
-    return { count: null, status: 'error' }
+    return unread('error')
   }
 }
 
 /** Every chain in KEEPER_CHAINS — for GET /api/monitor/keepers (the daily report's read). */
 export async function readAllKeeperPausedStates(): Promise<
-  Array<KeeperPausedState & { active: boolean; infraMissOrders24h: number | null; infraMissStatus: InfraMissStatus }>
+  Array<KeeperPausedState & { active: boolean; infraMissOrders24h: number | null; unfundedLegs24h: number | null; infraMissStatus: InfraMissStatus }>
 > {
   return Promise.all(
     KEEPER_CHAINS.map(async (c) => {
       const [paused, infra] = await Promise.all([readKeeperPausedState(c.chainId), countInfraMissOrders24h(c.chainId)])
-      return { ...paused, active: isChainActive(c.chainId), infraMissOrders24h: infra.count, infraMissStatus: infra.status }
+      return { ...paused, active: isChainActive(c.chainId), infraMissOrders24h: infra.count, unfundedLegs24h: infra.unfunded, infraMissStatus: infra.status }
     }),
   )
 }

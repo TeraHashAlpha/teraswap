@@ -285,6 +285,9 @@ holds, within their expiry. An order that expires DURING the outage is recorded 
   > 0, with an attention bullet; ℹ️ `unknown` until migration `20261104120000_orders_infra_miss.sql` is
   applied; ⚠️ `error` when the read itself failed) — source `GET /api/monitor/keepers` →
   `chains[].infraMissOrders24h` + `infraMissStatus`.
+- A Split DCA leg whose owner is short of balance or allowance (`last_infra_miss_reason` starting
+  `unfunded:`) is NOT in that row: daily report row `Legs not bought (24 h)`, field
+  `chains[].unfundedLegs24h`. A later fill does not clear the stored reason, so it stays counted for 24 h.
 - Keeper `/health` → `stats.infraMisses` (misses not counted this process) and `stats.pausedCycles`.
 - Supabase (read-only): `SELECT id, order_type, status, consecutive_failures, last_attempt_at,
   last_infra_miss_at, last_infra_miss_reason FROM orders WHERE chain_id = <id> AND status IN ('active', 'executing') AND last_infra_miss_at > now() - interval '24 hours';`
@@ -470,9 +473,9 @@ PRODUCTION, and `scripts/orders/production-columns.test.ts` fails when the code 
    Never add a name by hand: the file is only worth what was read.
 4. `npx vitest run scripts/orders/production-columns.test.ts`, and commit the file in the same PR.
 
-A red test means the code names a column production does not have: apply the migration, then refresh. `basket_id`
-(`20261116120000_baskets_split_dca.sql`) is not in production, by decision: code that names it stays red until
-that migration is applied.
+A red test means the code names a column production does not have: apply the migration, then refresh.
+`orders.basket_id` and the tables `baskets` and `basket_ticks` (`20261116120000_baskets_split_dca.sql`) are in
+production (read on 2026-12-16; `baskets.json` and `basket_ticks.json` beside `orders.json` hold the two tables).
 
 **Not covered:** column types, constraints, indexes, functions and every other table. `order_executions` has no
 snapshot yet; the read that would start one:
