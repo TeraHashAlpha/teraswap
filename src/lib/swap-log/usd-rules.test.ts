@@ -26,7 +26,11 @@ describe('soldValueUsd: what the swap adds, by the source that priced what it so
     ['sold by the second source only, bought unpriced: no value', second(250), none, null],
     ['sold by the second source, bought by the first, in range: the sold value', second(250), first(100), 250],
     ['sold by the second source, bought by the first, 10 times smaller: 3 times the bought value', second(1000), first(100), 300],
-    ['sold by the second source, bought by the first, 100 000 against 50 000: above 10 000 is allowed with a first-source side', second(100_000), first(50_000), 100_000],
+    ['CHANGED (goal 183c, R2-1; was 100 000): sold by the second source, bought by the first, 100 000 against 50 000: 10 000, the ceiling of every second-source sold side', second(100_000), first(50_000), 10_000],
+    ['R2-1, the Auditor\'s row: sold by the second source at 1e12, bought by the first at 13 680 000: 10 000 (was 41 040 000)', second(1e12), first(13_680_000), 10_000],
+    ['sold by the second source at 9 000, bought by the first at 50 000: the sold value, under the ceiling', second(9000), first(50_000), 9000],
+    ['sold by the first source at 60 000, bought by the first at 59 000: 60 000, no ceiling for a first-source sold side', first(60_000), first(59_000), 60_000],
+    ['sold by the first source at 5 000, bought unpriced: 5 000', first(5000), none, 5000],
     ['sold by the second source, bought by the second, in range: the sold value', second(8000), second(4000), 8000],
     ['sold by the second source, bought by the second, 5 times smaller: 3 times the bought value', second(5000), second(1000), 3000],
     ['sold and bought both by the second source above 10 000: 10 000', second(50_000), second(40_000), SECOND_SOURCE_ONLY_MAX_USD],
@@ -57,9 +61,12 @@ describe('soldValueUsd: what the swap adds, by the source that priced what it so
     expect(soldValueUsd(first(300.01), first(100)).in).toBe(100)
   })
 
-  it('exactly 10 000 is allowed; above it is 10 000 when no side has a first-source price', () => {
+  it('CHANGED (goal 183c; was "when no side has a first-source price"): exactly 10 000 is allowed; above it is 10 000 for every second-source sold side, whichever source priced the bought side', () => {
     expect(soldValueUsd(second(10_000), second(10_000)).in).toBe(10_000)
     expect(soldValueUsd(second(10_000.01), second(20_000)).in).toBe(10_000)
+    expect(soldValueUsd(second(10_000.01), first(20_000)).in).toBe(10_000)
+    expect(soldValueUsd(second(10_000), first(20_000)).in).toBe(10_000)
+    expect(soldValueUsd(second(10_000.01), first(20_000)).capped).toBe(true)
   })
 
   it('a side whose source is missing is no value (a value with no source is not trusted)', () => {

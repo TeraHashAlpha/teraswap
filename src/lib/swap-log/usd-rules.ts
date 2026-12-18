@@ -8,9 +8,9 @@
  * under second-price.ts):
  *   - sold side priced by the FIRST source: that value, except that when both sides are priced it never exceeds
  *     TRADE_USD_MAX_RATIO times the bought side's value; above that the smaller one (the bought side's value) is taken;
- *   - sold side priced ONLY by the second source: the smaller of that value and TRADE_USD_MAX_RATIO times the bought side's
- *     value, and ONLY when the bought side is priced too; never more than SECOND_SOURCE_ONLY_MAX_USD unless the bought side
- *     is priced by the first source;
+ *   - sold side priced ONLY by the second source: the smallest of that value, TRADE_USD_MAX_RATIO times the bought side's
+ *     value and SECOND_SOURCE_ONLY_MAX_USD, and ONLY when the bought side is priced too; whichever source priced the bought
+ *     side changes nothing (goal 183c, A126b R2-1). Only a sold side the first source priced can count above that ceiling;
  *   - anything else (no sold value, or a second-source sold side whose bought side is unpriced): no value, the trade adds 0.
  * A sold side stored as 0.00 is "no value", exactly like null (the page reads it so). An ETH-in router row has its own,
  * stricter rule (ethInUsd in confirm.ts, ADR-029 8.2 and 9.2) and does not pass through here.
@@ -27,7 +27,7 @@ export interface PricedSide {
 }
 
 /**
- * The most a swap can add when no side is priced by the first source: the repo's own limit for a single-source price
+ * The most a swap can add when its sold side has no first-source price: the repo's own limit for a single-source price
  * (HIGH_VALUE_THRESHOLD_USD in defillama.ts, which blocks a swap above it when only DefiLlama prices it).
  */
 export const SECOND_SOURCE_ONLY_MAX_USD = HIGH_VALUE_THRESHOLD_USD
@@ -53,10 +53,10 @@ export function soldValueUsd(sold: PricedSide, bought: PricedSide): SoldValue {
     if (out !== null && sold.usd > TRADE_USD_MAX_RATIO * out) return { in: out, out, capped: true }
     return { in: sold.usd, out, capped: false }
   }
-  // Second source only: counts only against a priced bought side, and only up to 3 times its value.
+  // Second source only: counts only against a priced bought side, up to 3 times its value, and never above the ceiling,
+  // whoever priced the bought side (A126b R2-1: that side is what the caller's own pool paid out, so it proves nothing).
   if (out === null) return { in: null, out, capped: false }
-  let value = Math.min(sold.usd, TRADE_USD_MAX_RATIO * out)
-  if (bought.source !== 'first') value = Math.min(value, SECOND_SOURCE_ONLY_MAX_USD)
+  const value = Math.min(sold.usd, TRADE_USD_MAX_RATIO * out, SECOND_SOURCE_ONLY_MAX_USD)
   const stored = cleanUsd(value)
   return { in: stored, out, capped: stored !== null && stored < sold.usd }
 }

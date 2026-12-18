@@ -15,6 +15,7 @@ vi.hoisted(() => {
   process.env.NEXT_PUBLIC_ARBITRUM_FEE_COLLECTOR = '0xeFC31ADb5d10c51Ac4383bB770E2fdC65780f130'
 })
 vi.mock('@/lib/chainlink', () => ({ computeTokenAmountUsd: vi.fn(async () => null) }))
+vi.mock('@/lib/supabase', () => ({ getSupabase: () => null, getSupabaseLogger: () => null, isSupabaseEnabled: () => false }))
 vi.mock('@/lib/wallet-activity-server', () => ({ trackWalletAction: vi.fn() }))
 vi.mock('@/lib/security-tracker', () => ({ trackLargeTrade: vi.fn(), trackSwapFailed: vi.fn(), trackOracleDeviation: vi.fn(), trackOracleUnavailable: vi.fn() }))
 
@@ -23,6 +24,7 @@ import { getWrappedNative } from '@/lib/chains/registry'
 import { A107_RECEIPTS, SWAP_RECEIPTS as R, recordedChainRead, type SwapReceiptFixture } from '@/lib/__fixtures__/swap-receipts'
 import { trackLargeTrade, trackOracleDeviation, trackOracleUnavailable } from '@/lib/security-tracker'
 import { createFakeSwapsDb, type FakeSwapsDb } from '@/test-utils/fake-swaps-db'
+import { computeDashboard } from '@/app/api/analytics/route'
 import { confirmSwap } from './confirm'
 import { secondSourceUsd } from './second-price'
 
@@ -243,8 +245,12 @@ describe('goal 183b: a swap counts ONLY by what it sold, decided once when it is
     expect(await stored({ secondSold: 250, firstBought: 100 })).toEqual({ in: 250, out: 100 })
   })
 
-  it('second-source sold side and a first-source bought side above 10 000: no 10 000 limit', async () => {
-    expect(await stored({ secondSold: 100_000, firstBought: 50_000 })).toEqual({ in: 100_000, out: 50_000 })
+  it('CHANGED (goal 183c, R2-1; was { in: 100 000 }): second-source sold side and a first-source bought side above 10 000: the 10 000 ceiling holds', async () => {
+    expect(await stored({ secondSold: 100_000, firstBought: 50_000 })).toEqual({ in: 10_000, out: 50_000 })
+  })
+
+  it('R2-1, the Auditor\'s row: second-source sold 1e12, first-source bought 13 680 000: stores 10 000, the bought side beside it', async () => {
+    expect(await stored({ secondSold: 1e12, firstBought: 13_680_000 })).toEqual({ in: 10_000, out: 13_680_000 })
   })
 
   it('nothing priced by the first source: the highest one swap adds is 10 000, however large both second-source values are', async () => {
@@ -255,6 +261,52 @@ describe('goal 183b: a swap counts ONLY by what it sold, decided once when it is
 
   it('both sides priced by the first source keep the cap: a sold side 10 times the bought side counts the bought value', async () => {
     expect(await stored({ firstSold: 1000, firstBought: 100 })).toEqual({ in: 100, out: 100 })
+  })
+})
+
+describe('goal 183c, R2-1: the most one swap adds with no first-source SOLD price is 10 000, whoever priced the bought side (confirmation, then the real route)', () => {
+  const receipt = R.arbitrumFcTokenToEth
+
+  /** One confirmation on the stubbed sources, then what the page adds for the stored row. */
+  async function added(a: { firstSold?: number; firstBought?: number; secondSold?: number; secondBought?: number }) {
+    const d = await derived(receipt)
+    const sold = d.tokenIn.toLowerCase()
+    const bought = priced(42161, d.tokenOut)
+    const first: Answers = {}
+    const second: Answers = {}
+    if (a.firstSold !== undefined) first[sold] = a.firstSold
+    if (a.firstBought !== undefined) first[bought] = a.firstBought
+    if (a.secondSold !== undefined) second[sold] = a.secondSold
+    if (a.secondBought !== undefined) second[bought] = a.secondBought
+    oracles(first, second)
+    const { row } = await confirm(receipt)
+    const dash = computeDashboard([row], [])
+    return { row, volume: dash.allTime.totalVolume, fees: dash.allTime.totalFees, unpriced: dash.unpricedTradeCount }
+  }
+
+  it('the Auditor\'s row: sold 1e12 by the second source, bought 13 680 000 by the first: stored 10 000, the page adds 10 000 and a fee figure of 10 (was 41 040 000 and 41 040)', async () => {
+    const r = await added({ secondSold: 1e12, firstBought: 13_680_000 })
+    expect(r.row).toMatchObject({ amount_in_usd: 10_000, amount_out_usd: 13_680_000, fee_collected: true })
+    expect(r.volume).toBe(10_000)
+    expect(r.fees).toBeCloseTo(10, 10)
+    expect(r.unpriced).toBe(0)
+  })
+
+  it('the same with the bought side priced by the second source (unchanged): 10 000', async () => {
+    const r = await added({ secondSold: 1e12, secondBought: 13_680_000 })
+    expect(r.row).toMatchObject({ amount_in_usd: 10_000, amount_out_usd: 13_680_000 })
+    expect(r.volume).toBe(10_000)
+    expect(r.fees).toBeCloseTo(10, 10)
+  })
+
+  it('a first-source sold side is untouched by this change: 5 000 sold with the bought side unpriced adds 5 000; 60 000 sold for 59 000 adds 60 000', async () => {
+    expect((await added({ firstSold: 5000 })).volume).toBe(5000)
+    db = createFakeSwapsDb()
+    expect((await added({ firstSold: 60_000, firstBought: 59_000 })).volume).toBe(60_000)
+  })
+
+  it('a second-source sold side under the ceiling still counts as before: 8 000 sold for 50 000 (first source) adds 8 000', async () => {
+    expect((await added({ secondSold: 8000, firstBought: 50_000 })).volume).toBe(8000)
   })
 })
 

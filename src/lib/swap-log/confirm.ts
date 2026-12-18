@@ -27,8 +27,8 @@
  * [goal 183 and 183b] A side the first source (the Chainlink read) cannot price is priced by the second one (second-price.ts:
  * DefiLlama by chain and address, confidence at least 0.9, at most 1 hour old). The stored value of any row other than an
  * ETH-in router row (which has the rule above) is the value of what it SOLD, by the rule in usd-rules.ts: the sold side
- * priced by the first source, else (second source only) the smaller of it and 3 times the bought side's value when that
- * is priced, at most 10 000 unless the bought side has a first-source price, else no value. The bought side is never the
+ * priced by the first source, else (second source only) the smaller of it, 3 times the bought side's value (when that
+ * is priced) and 10 000 whichever source priced the bought side, else no value. The bought side is never the
  * value. What makes a swap confirmed or verified is not touched.
  */
 import { randomUUID } from 'node:crypto'
