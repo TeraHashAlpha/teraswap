@@ -53,6 +53,7 @@ import { MAIN_SHA_184, mainExecutorSource } from "./main-copy.fixture.mjs"
 import { isBasketReread, isPickRowRead, isStatusMove, undoStatusCondition } from "./status-condition.fixture.mjs"
 
 export const START = Date.parse("2026-12-01T00:00:00.000Z")
+const ROUND_AGE_SEC = 60
 
 const EVENTS_ORDINARY = ["none", "db-cancelled", "db-expired", "db-failed", "chain-cancel", "chain-then-db", "db-then-chain"]
 export const EVENTS = [...EVENTS_ORDINARY, "basket-cancel"]
@@ -115,10 +116,12 @@ const load = (tree, startAt) => loadExecutor({ ...(tree === "main" ? { source: s
 function instrument(world, st) {
   const { db, chain } = world
   db.fail = (req) => {
+    // the point's hook first: a write it makes lands BEFORE this request is answered (a cancel on the lock's request is
+    // one the lock sees), so the request is numbered after it
+    st.hook?.db?.(req)
     const seq = ++st.seq
     if (isLock(req)) st.locks.push({ seq, id: idOf(req) })
     if (isPickRowRead(req)) st.pickReads.push({ seq, id: idOf(req) })
-    st.hook?.db?.(req)
     if (!st.faultsOn || st.d.dbRate === 0) return null
     if (!st.outside && onlyHere(req)) return null
     const key = `db ${req.method} ${req.table}${undoStatusCondition(req).search}`
@@ -335,6 +338,12 @@ export async function runSeed(d, tree, { outside = true } = {}) {
     rows = [subject, beside]
   }
   let world = await basketWorld({ loaded, rows, baskets: made })
+  // Every Chainlink round ROUND_AGE_SEC old (the chain, kept across restarts). The shared fake stamps a round with the
+  // real clock's current second, and the basket's own-feed read takes its "now" BEFORE the read and refuses a round
+  // from the future with no skew (basket-prices.js readRoundPrice): a second boundary between the two turned the stable
+  // leg's own feed into the quorum price on one tree and not the other (seen: the differential differed on a seed that
+  // was identical when run alone). A round 60 s old is inside the own feed's 300 s and the path's 600 s.
+  world.chain.priceAgeSec = ROUND_AGE_SEC
   contractGate(world)
   st.world = world
   instrument(world, st)
