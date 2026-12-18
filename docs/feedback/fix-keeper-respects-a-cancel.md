@@ -576,7 +576,7 @@ One question, four points; the owner chose **"Name every order"**:
 - [x] 1. S-1 and M-1: `order-cancelled-on-chain` through the durable leg-alert machinery; batch; 5 reads at a time
 - [x] 2. S-2: the boot reconcile records a landed fill on a row that carries someone else's status
 - [x] 3. S-3: `cancelledOrders` read at a confirmed depth, one constant per chain
-- [ ] 4. S-4: backfill-execution.mjs conditions its PATCH on the status it read
+- [x] 4. S-4: backfill-execution.mjs conditions its PATCH on the status it read
 - [ ] 5. Lows L-1, L-2, L-4 and runbook § 9
 - [ ] 6. Property, differential, mutants; evidence 1-7
 - [ ] Verify: ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
@@ -804,3 +804,31 @@ Suite runs on this commit's tree (Node v22.23.5, in a `git archive` of the stage
   fix, before any commit. The 7 affected files on tree d2c20c07: **85/85**.
 - run 2 (18:16, tree d2c20c07, load 3.57): **3,725 tests, 3,723 pass, 0 fail, 2 skipped**, 359 s. Round 1's property, 340
   seeds: this tree overwritten 0, sends after a cancel 0, fills lost 4 (all held then restarted), main 70 / 87 / 6.
+
+## R2 commit 4. S-4: backfill-execution.mjs conditions its order PATCH
+
+The PATCH is `orders?id=eq.<id>&status=in.(active,executing)&select=id` with `Prefer: return=representation` (the statuses
+computeOrderPatch moves from, the keeper's fill write's condition). Its answer is the rows changed. If none changed, the
+status is read again and printed (`status kept: <status> (read again; ...)`) and nothing else is written to the row. If
+the answer cannot be read, the status is read again and printed.
+
+`backfill-chain-rpc.test.mjs`, 3 new cases:
+- A cancel written between the read and the PATCH stays cancelled (943e2bac: active again).
+- CONTROL, no write in between: patched (both trees).
+- A row read already `cancelled`: nothing is written to it (943e2bac: its `dca_executed` advanced).
+
+On 943e2bac, 2 of the 3 fail and the CONTROL passes.
+
+**CHANGED BEHAVIOUR**: a row read already `cancelled`, `expired` or `failed` no longer gets its `dca_executed` or
+`dca_last_exec` from the backfill (the PATCH carried no status for such a row, only those two fields). The specification's
+condition is `status=in.(active,executing)`, and "when it changes no row ... writes nothing else to that row". The
+execution row itself is still recorded (`order_executions`, written before the PATCH, unchanged).
+
+**CHANGED EXPECTATION** (in capitals in the file): the RB test (§ 11's recovery steps, run as written) now expects that
+path. Its PostgREST stub keeps the row's status and answers a conditioned PATCH as PostgREST does.
+
+Note: checklist item 4's box was ticked with `sed -i` run from Bash, not with the Edit tool every other edit of this branch
+used (one character, this file only).
+
+Suite run on this commit's tree: run 1 (18:23, tree d8e0fb7a, Node v22.23.5, load 3.48): **3,728 tests, 3,726 pass, 0 fail,
+2 skipped**, 381 s.

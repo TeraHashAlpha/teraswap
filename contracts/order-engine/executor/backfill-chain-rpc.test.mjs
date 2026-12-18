@@ -127,26 +127,45 @@ async function rpcStub(chainId = "0x2105") {
   return { url: `http://127.0.0.1:${port}/v2/stub-key`, seen }
 }
 
-/** PostgREST: fill #1 recorded; the order; writes recorded in `writes`. */
-async function supabaseStub() {
+/**
+ * PostgREST: fill #1 recorded; the order; writes recorded in `writes`.
+ * [goal 184b §4] CHANGED EXPECTATION (ROUND 2): THE ORDER'S ROW HAS A STATUS OF ITS OWN (`row.status`; the lookup by order hash
+ * answers ORDER as it was READ, `statusRead`, default the same): A PATCH ON `orders` CONDITIONED `&status=in.(<s>,…)` CHANGES
+ * THE ROW ONLY WHEN ITS STATUS IS ONE OF THEM, A PATCH WITH NO CONDITION ALWAYS (943e2bac'S); `Prefer: return=representation`
+ * ANSWERS THE ROWS CHANGED (`select=id`), AS POSTGREST DOES; BEFORE, EVERY PATCH WAS ANSWERED 204. A read of the row's status
+ * answers it.
+ */
+async function supabaseStub({ status = ORDER.status, statusRead = ORDER.status } = {}) {
   const writes = []
+  const row = { status }
   const port = await listen((req, res) => {
     let body = ""
     req.on("data", (c) => (body += c))
     req.on("end", () => {
       const path = decodeURIComponent(req.url ?? "")
       const json = (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(value === undefined ? "" : JSON.stringify(value))
+      if (req.method === "PATCH" && path.startsWith(`/rest/v1/orders?id=eq.${ORDER.id}`)) {
+        const patch = JSON.parse(body || "{}")
+        writes.push({ method: req.method, path, body: patch })
+        const cond = /&status=in\.\(([a-z_,]+)\)/.exec(path)
+        const hit = cond === null || cond[1].split(",").includes(row.status)
+        if (hit) row.patched = true
+        if (hit && patch.status !== undefined) row.status = patch.status
+        if (String(req.headers.prefer ?? "").includes("return=representation")) return json(200, hit ? [{ id: ORDER.id }] : [])
+        return json(204)
+      }
       if (req.method === "POST" || req.method === "PATCH") {
         writes.push({ method: req.method, path, body: JSON.parse(body || "{}") })
         return json(req.method === "POST" ? 201 : 204)
       }
+      if (path === `/rest/v1/orders?id=eq.${ORDER.id}&select=status`) return json(200, [{ status: row.status }])
       if (path.startsWith("/rest/v1/order_executions?select=tx_hash")) return json(200, [{ tx_hash: TX_A }])
       if (path.startsWith("/rest/v1/order_executions?tx_hash=eq.")) return json(200, [])
-      if (path.startsWith(`/rest/v1/orders?order_hash=eq.${ORDER_HASH}`)) return json(200, [ORDER])
+      if (path.startsWith(`/rest/v1/orders?order_hash=eq.${ORDER_HASH}`)) return json(200, [{ ...ORDER, status: statusRead }])
       return json(200, [])
     })
   })
-  return { url: `http://127.0.0.1:${port}`, writes }
+  return { url: `http://127.0.0.1:${port}`, writes, row }
 }
 
 /** `/bin/sh -c <command>` from `cwd`, the preload in NODE_OPTIONS, an env built from scratch (plus `env`). */
@@ -331,7 +350,48 @@ describe("[168c R2-5] the runbook's recovery steps, run as written against local
       const posts = sb.writes.filter((w) => w.method === "POST")
       const patches = sb.writes.filter((w) => w.method === "PATCH")
       assert.deepEqual(posts.map((w) => [w.path, w.body.tx_hash, w.body.execution_number]), [["/rest/v1/order_executions", TX_B, 2]])
-      assert.deepEqual(patches.map((w) => [w.path, w.body.dca_executed]), [[`/rest/v1/orders?id=eq.${ORDER.id}`, 2]])
+      // [goal 184b §4] CHANGED EXPECTATION (ROUND 2): THE PATCH IS CONDITIONED ON THE STATUS (`&status=in.(active,executing)`)
+      // AND ANSWERS THE ROWS CHANGED (`&select=id`); BEFORE: `orders?id=eq.<id>` ALONE
+      assert.deepEqual(patches.map((w) => [w.path, w.body.dca_executed]), [[`/rest/v1/orders?id=eq.${ORDER.id}&status=in.(active,executing)&select=id`, 2]])
+    })
+  }
+})
+
+// [goal 184b §4, audit A127 S-4] backfill-execution.mjs read the order, decided its patch from that read, then PATCHed it by
+// id only (943e2bac :327): a cancel written between the read and the patch was overwritten (`status` active again, the
+// cancelled order live). Now the PATCH lands only on a row still `active` or `executing` (`status=in.(active,executing)`,
+// as the keeper's fill write); when it changes no row, the status is read again and printed ("status kept: <status>") and
+// nothing else is written.
+describe("[184b §4] the backfill's order patch is conditioned on the status", () => {
+  for (const [name, statusRead, statusNow, kept] of [
+    ["a cancel written between the read and the PATCH stays cancelled (on 943e2bac: active again)", "active", "cancelled", true],
+    ["CONTROL: no write in between: the row is patched (one row changed)", "active", "active", false],
+    // CHANGED BEHAVIOUR (ROUND 2), NAMED IN FEEDBACK: A ROW READ ALREADY CANCELLED (ITS PATCH CARRIES NO STATUS, ONLY THE
+    // COUNT) IS NO LONGER WRITTEN: 943e2bac ADVANCED ITS dca_executed; THE EXECUTION ROW IS STILL RECORDED
+    ["a row read already cancelled: nothing written to it, \"status kept\" (on 943e2bac: its count advanced)", "cancelled", "cancelled", true],
+  ]) {
+    test(name, async () => {
+      const rpc = await rpcStub()
+      const sb = await supabaseStub({ status: statusNow, statusRead })
+      const dir = tempDir("bf-s4-")
+      envFile(dir, "chain.env", { RPC_URL: rpc.url, CHAIN_ID: 8453, SUPABASE_URL: sb.url, SUPABASE_SERVICE_ROLE_KEY: "stub-key" })
+      const run = await sh(`BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=chain.env ${backfill(TX_B)}`, dir)
+      assert.equal(run.code, 0, run.all)
+      noOutside(run)
+      const patches = sb.writes.filter((w) => w.method === "PATCH")
+      assert.equal(patches.length, 1, "one patch, nothing else written after it")
+      assert.equal(patches[0].body.status, statusRead === "active" ? "active" : undefined, "control: the patch is decided from the read")
+      assert.equal(sb.row.status, statusNow, kept ? "the status is kept" : "patched")
+      assert.equal(sb.row.patched === true, !kept, kept ? "the row is not written" : "the row is written")
+      if (kept) {
+        assert.match(run.stdout, /orders patch: ok=true status=200 rows=0/)
+        assert.match(run.stdout, new RegExp(`^status kept: cancelled \\(read again; the patch lands only on an active or executing row, it was read as ${statusRead}; nothing else is written\\)$`, "m"))
+      } else {
+        // the CONTROL passes on 943e2bac too: the row patched, no "status kept" line (its answer line had no row count)
+        assert.match(run.stdout, /orders patch: ok=true/)
+        assert.doesNotMatch(run.stdout, /status kept/)
+      }
+      assert.deepEqual(sb.writes.filter((w) => w.method === "POST").map((w) => w.body.tx_hash), [TX_B], "the fill's execution row, once")
     })
   }
 })
