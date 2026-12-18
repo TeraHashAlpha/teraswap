@@ -48,6 +48,26 @@ export type Row = Record<string, unknown>
 /** The price of `rawAmount` of `token` on `chainId` at `atSec`: USD, or null when no source has an honest price. May throw. */
 export type PriceAt = (chainId: number, token: string, rawAmount: string, atSec: number) => Promise<number | null>
 
+/**
+ * [goal 186, commit 1] What a price read says about a side: `answered: false` = the read FAILED (price source or chain), nothing
+ * is known; `answered: true` = the sources answered, `usd` null when none has a usable price.
+ */
+export type PriceRead = { answered: true; usd: number | null } | { answered: false }
+export type PriceReadAt = (chainId: number, token: string, rawAmount: string, atSec: number) => Promise<PriceRead>
+
+/**
+ * The `PriceAt` that `run` takes, from a read that names a failed read: a FAILED read throws (fixed words, the run's own catch
+ * turns it into `left=read_failed`), an answered "no price" is null (`left=no_price`). Before this, a failed read was null too and
+ * was printed as `no_price`, the same words as a token nobody prices (the owner's run of 2026-12-18: every chain 1 row).
+ */
+export function priceFromRead(read: PriceReadAt): PriceAt {
+  return async (chainId, token, rawAmount, atSec) => {
+    const answer = await read(chainId, token, rawAmount, atSec)
+    if (!answer.answered) throw new Error('read_failed')
+    return answer.usd
+  }
+}
+
 /** The one column this script writes: what the page counts. `amount_out_usd` is never written. */
 export interface Patch {
   amount_in_usd: number

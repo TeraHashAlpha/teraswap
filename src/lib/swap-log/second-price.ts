@@ -15,9 +15,14 @@
  * The caller passes a token address that is already a validated, derived value (never the client's); this module still
  * refuses anything that is not 40 hex digits and any amount that is not a plain non-negative integer.
  */
-import { fetchErc20Decimals } from '@/lib/chainlink'
+import { fetchErc20Decimals, readErc20Decimals } from '@/lib/chainlink'
 import { getChainConfig } from '@/lib/chains/registry'
-import { fetchDefiLlamaPriceChecked, type CheckedDefiLlamaPrice } from '@/lib/defillama'
+import {
+  fetchDefiLlamaPriceChecked,
+  fetchDefiLlamaPriceCheckedRead,
+  type CheckedDefiLlamaPrice,
+  type CheckedDefiLlamaRead,
+} from '@/lib/defillama'
 
 export interface SecondPriceDeps {
   coin: (tokenAddress: string, chainSlug: string, atSec?: number) => Promise<CheckedDefiLlamaPrice | null>
@@ -56,5 +61,58 @@ export async function secondSourceUsd(
     return Number.isFinite(usd) && usd >= 0 ? usd : null
   } catch {
     return null
+  }
+}
+
+// ── [goal 186, commit 1] The same read, naming a FAILED read apart from "no usable price" ───────────────────────────
+// Only the owner's backfill script uses this (scripts/swaps/backfill-usd.ts): a confirmation keeps `secondSourceUsd` above,
+// whose behaviour and stored values are unchanged (src/lib/swap-log/confirm.second-price.test.ts pins them).
+
+/** `answered: false` = a read FAILED, nothing is known; `answered: true` = the sources answered, `usd` null when no usable price. */
+export type SecondSourceRead = { answered: true; usd: number | null } | { answered: false }
+
+export interface SecondPriceReadDeps {
+  coin: (tokenAddress: string, chainSlug: string, atSec?: number) => Promise<CheckedDefiLlamaRead>
+  /** The chain's `decimals()` as it answered, with NO range check: null = the read failed (RPC error, revert, empty answer). */
+  decimals: (tokenAddress: string, chainId: number) => Promise<number | null>
+}
+
+const REAL_READ_DEPS: SecondPriceReadDeps = { coin: fetchDefiLlamaPriceCheckedRead, decimals: readErc20Decimals }
+
+/**
+ * Like `secondSourceUsd`, but a side whose price read or `decimals()` read FAILED is `{ answered: false }` and not null. When
+ * both reads answered, the arithmetic and every refusal (decimals outside 1 to 30, decimals the answer disagrees with, a
+ * non-finite or negative result) are the ones of `secondSourceUsd`, and the answer is `{ answered: true, usd }`. An address or
+ * amount that is not well formed, or a chain the registry does not know, makes no read: answered, no price.
+ * A `decimals()` that reverts cannot be told from an RPC that failed (both are null there), so it counts as a failed read.
+ */
+export async function secondSourceUsdRead(
+  chainId: number,
+  tokenAddress: string,
+  rawAmount: string,
+  atSec?: number,
+  deps: SecondPriceReadDeps = REAL_READ_DEPS,
+): Promise<SecondSourceRead> {
+  const noPrice: SecondSourceRead = { answered: true, usd: null }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(tokenAddress) || !/^\d{1,78}$/.test(rawAmount)) return noPrice
+  let slug: string
+  try {
+    slug = getChainConfig(chainId).slug
+  } catch {
+    return noPrice
+  }
+  try {
+    const [coin, decimals] = await Promise.all([deps.coin(tokenAddress, slug, atSec), deps.decimals(tokenAddress, chainId)])
+    // Any failed read: nothing is known, so it is not "no price" (a failed read is worth trying again, a missing price is not).
+    if (!coin.answered || decimals === null) return { answered: false }
+    if (coin.price === null || !Number.isInteger(decimals) || decimals < 1 || decimals > 30) return noPrice
+    if (coin.price.decimals !== null && coin.price.decimals !== decimals) return noPrice
+    const raw = BigInt(rawAmount)
+    const divisor = 10n ** BigInt(decimals)
+    const tokenAmount = Number(raw / divisor) + Number(raw % divisor) / Number(divisor)
+    const usd = tokenAmount * coin.price.price
+    return { answered: true, usd: Number.isFinite(usd) && usd >= 0 ? usd : null }
+  } catch {
+    return { answered: false }
   }
 }

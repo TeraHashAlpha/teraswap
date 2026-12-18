@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import { DECIMALS, PRICES_USD, SKY, T5086, TWELVE_ROWS, USDC, NATIVE, EURCV, WETH_MAINNET } from '@/lib/__fixtures__/analytics-volume-twelve-rows'
 import { createFakeSwapsDb, type FakeSwapsDb } from '@/test-utils/fake-swaps-db'
-import { APPLY_BATCH, BACKFILL_COLUMNS, decide, run, supabaseBackfillDb, type BackfillDb, type PriceAt, type Totals } from './backfill-usd-lib'
+import { APPLY_BATCH, BACKFILL_COLUMNS, decide, priceFromRead, run, supabaseBackfillDb, type BackfillDb, type PriceAt, type PriceReadAt, type Totals } from './backfill-usd-lib'
 
 const WALLET = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const sec = (iso: string) => Date.parse(iso) / 1000
@@ -371,5 +371,42 @@ describe('the database side', () => {
     const noToken = { ...TWELVE_ROWS.find((r) => r.id === 'r5')!, token_in: null, token_out: 'nope' }
     expect((await decide(noToken, price)).left).toBe('no_price')
     expect(asked).toEqual([])
+  })
+})
+
+describe('[goal 186, commit 1] the script names a failed read: read_failed, never no_price', () => {
+  /** The fixture's prices as a READ: a chain in `failChains` or a token in `noPrice` is told apart. */
+  function readFn(over: { failChains?: number[]; noPrice?: string[] } = {}): PriceReadAt {
+    const { price } = priceFn()
+    return async (chainId, token, rawAmount, atSec) => {
+      if (over.failChains?.includes(chainId)) return { answered: false }
+      if (over.noPrice?.includes(token)) return { answered: true, usd: null }
+      return { answered: true, usd: await price(chainId, token, rawAmount, atSec) }
+    }
+  }
+
+  it('every row of a chain whose reads FAILED is left=read_failed (the owner\'s run of 2026-12-18: no RPC_URL_1), and the totals count it apart from no_price', async () => {
+    const db = freshDb()
+    const { lines, totals } = await go(db, { apply: false, price: priceFromRead(readFn({ failChains: [1] })) })
+    expect(totals.leftByReason).toEqual({ eth_in_router_rule: 0, no_price: 0, bought_unpriced: 0, read_failed: 3 })
+    expect(lines.filter((l) => l.includes('left=read_failed')).length).toBe(3)
+    expect(lines.filter((l) => l.includes('left=no_price')).length).toBe(0)
+    expect(lines.find((l) => l.includes('id=r3'))).toContain('proposed=')
+    expect(lines).toContain('rows left unpriced: 3 (no price: 0, sold priced but bought not: 0, read failed: 3, ETH-in router rule: 0)')
+  })
+
+  it('NEGATIVE CONTROL: a token the source ANSWERED about with no price is still left=no_price, and nothing is counted as read_failed', async () => {
+    const db = freshDb()
+    const { lines, totals } = await go(db, { apply: false, price: priceFromRead(readFn({ noPrice: [SKY] })) })
+    expect(lines.find((l) => l.includes('id=r2'))).toContain('left=no_price')
+    expect(totals.leftByReason.read_failed).toBe(0)
+    expect(totals.leftByReason.no_price).toBe(1)
+  })
+
+  it('priceFromRead: an answer is passed through, a failed read throws fixed words (no error text), an answered "no price" is null', async () => {
+    const answered = priceFromRead(async () => ({ answered: true, usd: 12.5 }))
+    expect(await answered(1, USDC, '1', 1)).toBe(12.5)
+    expect(await priceFromRead(async () => ({ answered: true, usd: null }))(1, USDC, '1', 1)).toBeNull()
+    await expect(priceFromRead(async () => ({ answered: false }))(1, USDC, '1', 1)).rejects.toThrow('read_failed')
   })
 })

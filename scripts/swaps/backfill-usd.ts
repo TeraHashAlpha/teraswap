@@ -16,8 +16,8 @@
  * It ends by setting process.exitCode, never by calling process.exit, so a long report is not cut short when stdout is a pipe.
  */
 import { createClient } from '@supabase/supabase-js'
-import { secondSourceUsd } from '@/lib/swap-log/second-price'
-import { run, supabaseBackfillDb, type PriceAt, type SwapsClient } from './backfill-usd-lib'
+import { secondSourceUsdRead } from '@/lib/swap-log/second-price'
+import { priceFromRead, run, supabaseBackfillDb, type SwapsClient } from './backfill-usd-lib'
 
 /** Writes one line and waits for the stream when it asks to (a pipe that is read slowly). */
 function out(line: string): Promise<void> {
@@ -38,7 +38,8 @@ async function main(): Promise<number> {
   }
   const apply = process.env.APPLY === '1'
   const client = createClient(url, key, { auth: { persistSession: false } }) as unknown as SwapsClient
-  const price: PriceAt = (chainId, token, rawAmount, atSec) => secondSourceUsd(chainId, token, rawAmount, atSec)
+  // A failed read (price source or chain) is `read_failed`, never `no_price` (goal 186, commit 1).
+  const price = priceFromRead((chainId, token, rawAmount, atSec) => secondSourceUsdRead(chainId, token, rawAmount, atSec))
   const result = await run({
     db: supabaseBackfillDb(client),
     price,
