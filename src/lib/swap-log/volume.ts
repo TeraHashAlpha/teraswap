@@ -1,22 +1,25 @@
 /**
- * [goal 183, owner decision of 2026-12-18] The USD a confirmed swap adds to the Analytics volume, in ONE function.
+ * [goal 183 and 183b, owner decision of 2026-12-18] The USD a confirmed swap adds to the Analytics volume, in ONE function.
+ * A swap counts ONLY by what it SOLD; what it bought is never its value, on any row, old or new.
  *
  * In order:
- *   1. the stored `amount_in_usd` (what was sold) when it is above 0;
+ *   1. the stored `amount_in_usd` (what was sold) when it is above 0; the server decided it once, at confirmation
+ *      (usd-rules.ts), by the sold side's price and source;
  *   2. an ETH-in router row whose USD was withheld adds 0 and nothing else is tried (ADR-029 8.2, details O of goal 133c:
  *      its amount-in is the transaction value, which a refund can make almost all of);
- *   3. the stored `amount_out_usd` (what was bought) when it is above 0;
- *   4. ONLY UNTIL THE OWNER HAS RUN scripts/swaps/backfill-usd.ts: the typed estimate below (`APPROX_PRICES`), for a row
- *      that has neither value;
- *   5. else 0 (the trade still counts as a trade; `basis` says it is unpriced).
+ *   3. ONLY UNTIL THE OWNER HAS RUN scripts/swaps/backfill-usd.ts: the typed estimate below (`APPROX_PRICES`) of the amount
+ *      SOLD, for a row whose `amount_in_usd` is empty (null, 0.00, or not a number: all "no value"). `amount_out_usd` is not
+ *      read here at all: a row written before ADR-029 whose only stored value is the bought side's is valued as it was
+ *      before goal 183, by this estimate, not by that column;
+ *   4. else 0 (the trade still counts as a trade; `basis` says it is unpriced).
  *
- * `basis` is what the API reports as `estimatedTradeCount` (4) and `unpricedTradeCount` (2 and 5).
+ * `basis` is what the API reports as `estimatedTradeCount` (3) and `unpricedTradeCount` (2 and 4).
  * The server prices a side only from Chainlink or from DefiLlama under the confidence rule (swap-log/second-price.ts),
  * never from the caller, so the stored values are the ones to trust; the estimate is the one to remove.
  */
 import { NATIVE_ETH } from '@/lib/constants'
 
-export type VolumeBasis = 'in' | 'out' | 'estimate' | 'none'
+export type VolumeBasis = 'in' | 'estimate' | 'none'
 
 export interface SwapVolume {
   usd: number
@@ -84,8 +87,6 @@ export function swapVolume(row: Record<string, unknown>): SwapVolume {
   const usdIn = storedUsd(row.amount_in_usd)
   if (usdIn > 0) return { usd: usdIn, basis: 'in' }
   if (ethInUsdWithheld(row)) return { usd: 0, basis: 'none' }
-  const usdOut = storedUsd(row.amount_out_usd)
-  if (usdOut > 0) return { usd: usdOut, basis: 'out' }
   const estimate = estimateUsdValue((row.amount_in as string) || '0', (row.token_in_symbol as string) || '')
   return estimate > 0 ? { usd: estimate, basis: 'estimate' } : { usd: 0, basis: 'none' }
 }

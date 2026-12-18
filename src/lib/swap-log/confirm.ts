@@ -24,10 +24,12 @@
  * that band its in side counts the smaller of the two values (ADR-029 9.2, A106 R3-2). The oracle-deviation alert alone
  * is computed from the two values as priced, before the smaller is taken (A107 R4-1): from the stored ones it is 0.
  *
- * [goal 183] A side the first source (the Chainlink read) cannot price is priced by the second one (second-price.ts:
- * DefiLlama by chain and address, confidence at least 0.9, at most 1 hour old). For any row with both sides priced, by any
- * source, other than an ETH-in router row (which has the rule above), the stored in side never exceeds 3 times the smaller
- * side (usd-rules.ts). What makes a swap confirmed or verified is not touched.
+ * [goal 183 and 183b] A side the first source (the Chainlink read) cannot price is priced by the second one (second-price.ts:
+ * DefiLlama by chain and address, confidence at least 0.9, at most 1 hour old). The stored value of any row other than an
+ * ETH-in router row (which has the rule above) is the value of what it SOLD, by the rule in usd-rules.ts: the sold side
+ * priced by the first source, else (second source only) the smaller of it and 3 times the bought side's value when that
+ * is priced, at most 10 000 unless the bought side has a first-source price, else no value. The bought side is never the
+ * value. What makes a swap confirmed or verified is not touched.
  */
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -68,7 +70,7 @@ import {
 } from './store'
 import { secondSourceUsd } from './second-price'
 import { catalogSymbolOrNull } from './symbols'
-import { capTradeUsd, cleanUsd } from './usd-rules'
+import { cleanUsd, soldValueUsd, type PricedSide } from './usd-rules'
 
 /** A trade at or above this many USD is recorded as a large trade (monitoring only). */
 export const LARGE_TRADE_USD = 50_000
@@ -113,18 +115,23 @@ export function ethInUsd(usdIn: number | null, usdOut: number | null): { in: num
 }
 
 /**
- * USD of a derived side, by the server's own price reads. null when the side is null or no source has an honest price.
+ * USD of a derived side, by the server's own price reads, and the source that priced it. `usd` is null when the side is null
+ * or no source has an honest price.
  * [goal 183] The first source is the Chainlink read. Only when it has NO price for the side (null) is the second asked; a
  * first-source value that fails the checks below is a price that is refused, not a missing one, and is not "fixed" by the
- * second source.
+ * second source. The source matters: the stored value of the swap depends on it (usd-rules.ts).
  */
-async function usdOfSide(chainId: number, token: string | null, amount: string | null): Promise<number | null> {
-  if (token === null || amount === null) return null
+async function usdOfSide(chainId: number, token: string | null, amount: string | null): Promise<PricedSide> {
+  if (token === null || amount === null) return { usd: null, source: null }
   // Native ETH is priced as the chain's wrapped native (same asset, and it has the feed and the decimals).
   const priceToken = token === NATIVE_PLACEHOLDER ? getWrappedNative(chainId) : token
-  const priced = await computeTokenAmountUsd(priceToken, amount, chainId).catch(() => null)
-  const usd = priced === null ? await secondSourceUsd(chainId, priceToken, amount).catch(() => null) : priced.usd
-  return cleanUsd(usd)
+  const first = await computeTokenAmountUsd(priceToken, amount, chainId).catch(() => null)
+  if (first !== null) {
+    const usd = cleanUsd(first.usd)
+    return { usd, source: usd === null ? null : 'first' }
+  }
+  const second = cleanUsd(await secondSourceUsd(chainId, priceToken, amount).catch(() => null))
+  return { usd: second, source: second === null ? null : 'second' }
 }
 
 function buildUpdate(
@@ -453,15 +460,18 @@ async function recordFound(args: ConfirmArgs, candidates: readonly PendingCandid
     return { result: 'verified' }
   }
 
-  const [usdIn, usdOut] = await Promise.all([usdOfSide(chainId, derived.tokenIn, derived.amountIn), usdOfSide(chainId, derived.tokenOut, derived.amountOut)])
+  const [soldSide, boughtSide] = await Promise.all([usdOfSide(chainId, derived.tokenIn, derived.amountIn), usdOfSide(chainId, derived.tokenOut, derived.amountOut)])
+  const usdIn = soldSide.usd
+  const usdOut = boughtSide.usd
   // O.2: a router row's ETH in side is the transaction value (verify-swap-on-chain.ts: only with a derived out side).
   // Its USD counts only when what came back for it is worth about as much; otherwise neither side carries USD.
   const ethIn = verified.kind === 'router' && derived.tokenIn === NATIVE_PLACEHOLDER
-  // [goal 183] Any other row with both sides priced: the in side never exceeds 3 times the smaller side.
-  const capped = capTradeUsd(usdIn, usdOut)
-  const usd = ethIn ? ethInUsd(usdIn, usdOut) : { in: capped.in, out: capped.out }
+  // [goal 183b] Any other row: the swap's value is the value of what it SOLD, decided here once (usd-rules.ts). The bought
+  // side is stored as priced and is never the value.
+  const sold = soldValueUsd(soldSide, boughtSide)
+  const usd = ethIn ? ethInUsd(usdIn, usdOut) : { in: sold.in, out: sold.out }
   // One line, fixed words and the chain (one of the app's): never a wallet, a hash or an amount.
-  if (!ethIn && capped.capped) console.warn(`[log-swap] usd_capped_to_smaller_side chain=${forLog(chainId)}`)
+  if (!ethIn && sold.capped) console.warn(`[log-swap] usd_capped_to_smaller_side chain=${forLog(chainId)}`)
   const usdWithheld = ethIn && usd.in === null
   const update = buildUpdate(args.txHash, outcome, verified.kind, chainId, derived, usd, now)
 

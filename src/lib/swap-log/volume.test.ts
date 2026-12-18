@@ -18,15 +18,27 @@ const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   ...over,
 })
 
-describe('swapVolume: the stored value of what was sold, else of what was bought, else the table, else 0', () => {
+describe('swapVolume: the stored value of what was SOLD, else the table, else 0; what was bought is never read', () => {
   it('1. the stored value of what was sold wins over the bought side and over the table', () => {
     expect(swapVolume(row({ amount_in_usd: 21.5, amount_out_usd: 99 }))).toEqual({ usd: 21.5, basis: 'in' })
   })
 
-  it('2. no value for what was sold: the stored value of what was bought, not the table\'s guess', () => {
-    // 2 UNI at the table's 12 would be 24; the ETH received was stored as 6.3.
+  it('2. CHANGED (goal 183b): no value for what was sold: the stored value of what was bought is NOT used; the table values the sold amount, as before goal 183', () => {
+    // 2 UNI at the table's 12 is 24; the ETH received was stored as 6.3 and no longer matters.
     expect(estimateUsdValue('2000000000000000000', 'UNI')).toBe(24)
-    expect(swapVolume(row({ amount_out_usd: 6.3 }))).toEqual({ usd: 6.3, basis: 'out' })
+    expect(swapVolume(row({ amount_out_usd: 6.3 }))).toEqual({ usd: 24, basis: 'estimate' })
+  })
+
+  it('2b. A126 S-1: the sold side is null, 0.00 or text and the bought side is 13 680 000: the row adds 0 and is unpriced', () => {
+    for (const sold of [null, 0, 0.0, '0.00', '', 'abc', -1]) {
+      expect(swapVolume(row({ token_in_symbol: null, amount_in_usd: sold, amount_out_usd: 13_680_000 })), String(sold)).toEqual({ usd: 0, basis: 'none' })
+    }
+  })
+
+  it('2c. A126 S-2: a row written before ADR-029 whose only stored value is the bought side\'s adds what main added (the table, or 0), never that value', () => {
+    const old = row({ verified_kind: null, amount_in_usd: null, amount_out_usd: 1_000_000_000 })
+    expect(swapVolume(old)).toEqual({ usd: 24, basis: 'estimate' })
+    expect(swapVolume({ ...old, token_in_symbol: 'SKY' })).toEqual({ usd: 0, basis: 'none' })
   })
 
   it('3. neither side has a value: the typed table, marked as an estimate (until the owner has run the script)', () => {
@@ -56,7 +68,7 @@ describe('swapVolume: the stored value of what was sold, else of what was bought
 
   it('8. a stored value that is not a finite number above 0 is "no value"', () => {
     for (const bad of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, 'abc', '', {}]) {
-      expect(swapVolume(row({ amount_in_usd: bad, amount_out_usd: bad })).basis, String(bad)).toBe('estimate')
+      expect(swapVolume(row({ amount_in_usd: bad, amount_out_usd: bad })), String(bad)).toEqual({ usd: 24, basis: 'estimate' })
     }
     // A numeric string (the database may return numeric as text) is read as the number.
     expect(swapVolume(row({ amount_in_usd: '12.5' }))).toEqual({ usd: 12.5, basis: 'in' })

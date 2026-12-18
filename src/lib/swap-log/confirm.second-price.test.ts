@@ -179,11 +179,69 @@ describe('both sides priced, by any source: the stored in side never exceeds 3 t
     ])
   })
 
-  it('a priced second-source side is held to the same rule as a Chainlink one (10 times the other side: capped)', async () => {
+  it('CHANGED (goal 183b; was 100): a second-source SOLD side 10 times the bought side counts 3 times the bought side (300), not the bought value', async () => {
     const d = await derived(receipt)
     oracles({ [priced(42161, d.tokenOut)]: 100 }, { [d.tokenIn.toLowerCase()]: 1000 })
     const { row } = await confirm(receipt)
-    expect(row).toMatchObject({ amount_in_usd: 100, amount_out_usd: 100 })
+    expect(row).toMatchObject({ amount_in_usd: 300, amount_out_usd: 100 })
+  })
+})
+
+describe('goal 183b: a swap counts ONLY by what it sold, decided once when it is stored (the real confirmation path)', () => {
+  const receipt = R.arbitrumFcTokenToEth
+
+  /** First and second source answers, by role: `sold` and `bought` are the price token's USD (undefined = no price). */
+  async function stored(a: { firstSold?: number; firstBought?: number; secondSold?: number; secondBought?: number }) {
+    const d = await derived(receipt)
+    const sold = d.tokenIn.toLowerCase()
+    const bought = priced(42161, d.tokenOut)
+    const first: Answers = {}
+    const second: Answers = {}
+    if (a.firstSold !== undefined) first[sold] = a.firstSold
+    if (a.firstBought !== undefined) first[bought] = a.firstBought
+    if (a.secondSold !== undefined) second[sold] = a.secondSold
+    if (a.secondBought !== undefined) second[bought] = a.secondBought
+    oracles(first, second)
+    const { row } = await confirm(receipt)
+    return { in: row.amount_in_usd, out: row.amount_out_usd }
+  }
+
+  it('S-1, the Auditor\'s attack: what was sold has no price at all, what was bought is worth 13 680 000: the sold value is null, the bought one is kept beside it', async () => {
+    expect(await stored({ firstBought: 13_680_000 })).toEqual({ in: null, out: 13_680_000 })
+  })
+
+  it('S-1: what was sold is priced 0.004 (stored as 0.00) and what was bought 13 680 000: the stored sold value is 0.00, "no value"', async () => {
+    expect(await stored({ firstSold: 0.004, firstBought: 13_680_000 })).toEqual({ in: 0, out: 13_680_000 })
+  })
+
+  it('S-1: the bought side priced only by the second source changes nothing for a sold side nobody prices', async () => {
+    expect(await stored({ secondBought: 13_680_000 })).toEqual({ in: null, out: 13_680_000 })
+  })
+
+  it('first-source sold side with the bought side unpriced: the sold value', async () => {
+    expect(await stored({ firstSold: 1000 })).toEqual({ in: 1000, out: null })
+  })
+
+  it('second-source sold side with the bought side unpriced: no value', async () => {
+    expect(await stored({ secondSold: 250 })).toEqual({ in: null, out: null })
+  })
+
+  it('second-source sold side, bought side priced by the first source: the smaller of the sold value and 3 times the bought value', async () => {
+    expect(await stored({ secondSold: 250, firstBought: 100 })).toEqual({ in: 250, out: 100 })
+  })
+
+  it('second-source sold side and a first-source bought side above 10 000: no 10 000 limit', async () => {
+    expect(await stored({ secondSold: 100_000, firstBought: 50_000 })).toEqual({ in: 100_000, out: 50_000 })
+  })
+
+  it('nothing priced by the first source: the highest one swap adds is 10 000, however large both second-source values are', async () => {
+    expect(await stored({ secondSold: 1e12, secondBought: 1e12 })).toEqual({ in: 10_000, out: 1e12 })
+    db = createFakeSwapsDb()
+    expect(await stored({ secondSold: 8000, secondBought: 4000 })).toEqual({ in: 8000, out: 4000 })
+  })
+
+  it('both sides priced by the first source keep the cap: a sold side 10 times the bought side counts the bought value', async () => {
+    expect(await stored({ firstSold: 1000, firstBought: 100 })).toEqual({ in: 100, out: 100 })
   })
 })
 
