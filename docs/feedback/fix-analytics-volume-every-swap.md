@@ -223,7 +223,7 @@ Counters on the same rows after commit 2: `unpricedTradeCount` 3 (rows 2, 5, 10)
 
 ### 3. The script's dry run on the fixture
 
-This is the exact output pinned by the first test of `scripts/swaps/backfill-usd.test.ts` (twelve rows, made-up prices; the three pending rows and the four rows that already hold a value are not candidates):
+Produced by RUNNING the script's `run()` (the body of `scripts/swaps/backfill-usd.ts`) in dry-run mode on the twelve-row fixture, through the fake database with the made-up prices, in a throwaway test whose output was captured to a file (the test was deleted, it is not in the branch). The captured output is identical, line for line, to what the first test of `scripts/swaps/backfill-usd.test.ts` pins. The thin CLI wrapper itself was not executed (it needs the Supabase environment, which this goal forbids). The three pending rows and the four rows that already hold a value are not candidates:
 
 ```
 2026-12-18 09:53 UTC | id=r2 | chain=1 | SKY -> 0x5086...0c72 | sold_raw=15618951006835366823986 | bought_raw=437000000000000000000 | verified=yes | table_today=0.00 | proposed=1093.33 side=sold source=defillama
