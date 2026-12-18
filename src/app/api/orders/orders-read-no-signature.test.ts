@@ -55,15 +55,24 @@ const account = privateKeyToAccount('0xac0974bec39a17e36ba4a6b4d238ff944bacb478c
 const WALLET = account.address.toLowerCase()
 const OTHER = '0x' + '5e'.repeat(20)
 
-/** The owner's allow-list (2026-11-17): the browser's OrderRow columns (src/lib/order-engine/supabase.ts) minus `signature`. */
+/**
+ * The owner's allow-list (2026-11-17): the browser's OrderRow columns (src/lib/order-engine/supabase.ts) minus
+ * `signature`, plus [goal 180] why the keeper last could not fill the order, and when.
+ */
 const ORDER_COLUMNS = [
   'id', 'wallet', 'order_hash', 'order_type', 'status', 'chain_id', 'token_in', 'token_out', 'token_in_symbol',
   'token_out_symbol', 'token_in_decimals', 'token_out_decimals', 'floor_tier', 'floor_ack_at', 'amount_in',
   'min_amount_out', 'target_price', 'price_feed', 'expiry', 'nonce', 'router', 'dca_interval', 'dca_total',
   'dca_executed', 'order_data', 'tx_hash', 'amount_out', 'error', 'created_at', 'executed_at',
+  'last_infra_miss_at', 'last_infra_miss_reason',
 ].sort()
-/** The same list when migration 20261011120000 (floor_tier, floor_ack_at) is not applied. */
-const ORDER_COLUMNS_NO_FLOOR = ORDER_COLUMNS.filter((c) => c !== 'floor_tier' && c !== 'floor_ack_at')
+/**
+ * The list a database gets when it lacks any migration column: the one retry drops them all (migrations 20261011120000,
+ * the floor tier, and 20261104120000, the infra miss).
+ */
+const ORDER_COLUMNS_NO_MIGRATION = ORDER_COLUMNS.filter(
+  (c) => !['floor_tier', 'floor_ack_at', 'last_infra_miss_at', 'last_infra_miss_reason'].includes(c),
+)
 const TERMINAL = ['executed', 'cancelled', 'expired', 'failed'] as const
 const LIVE = ['active', 'executing'] as const
 
@@ -160,7 +169,7 @@ describe('GET /api/orders: no signature in any response', () => {
     expect(r.status).toBe(200)
     expect(r.body.error).toBeUndefined()
     expect(r.body.orders).toHaveLength(DB_ORDER_STATUSES.length)
-    expect(keysOf(r.body.orders[0])).toEqual(ORDER_COLUMNS_NO_FLOOR)
+    expect(keysOf(r.body.orders[0])).toEqual(ORDER_COLUMNS_NO_MIGRATION)
     expect(r.leaks).toEqual([])
     const pub = await bodyOf(await LIST(req(`/api/orders?wallet=${WALLET}&status=cancelled`)))
     expect(pub.body.orders).toHaveLength(1)
@@ -205,8 +214,35 @@ describe('GET /api/orders/[id]: no signature in any response', () => {
     const order = mine.find((o) => o.status === 'active')!
     const r = await bodyOf(await BY_ID(req(`/api/orders/${order.id}?wallet=${WALLET}`, await readAuth()), idParams(order.id)))
     expect(r.status).toBe(200)
-    expect(keysOf(r.body.order)).toEqual(ORDER_COLUMNS_NO_FLOOR)
+    expect(keysOf(r.body.order)).toEqual(ORDER_COLUMNS_NO_MIGRATION)
     expect(r.leaks).toEqual([])
+  })
+})
+
+describe('[goal 180] an order\'s read says why the keeper last could not fill it', () => {
+  const AT = '2026-12-16T10:00:00.000Z'
+  const MISS = ['last_infra_miss_at', 'last_infra_miss_reason'] as const
+
+  it('the owner\'s read of a leg short of funds: the stored label and its time, by id and in the list', async () => {
+    const order = mine.find((o) => o.status === 'active')!
+    Object.assign(order, { last_infra_miss_at: AT, last_infra_miss_reason: 'unfunded:balance' })
+    const one = await bodyOf(await BY_ID(req(`/api/orders/${order.id}?wallet=${WALLET}`, await readAuth()), idParams(order.id)))
+    expect([one.body.order.last_infra_miss_reason, one.body.order.last_infra_miss_at]).toEqual(['unfunded:balance', AT])
+    const list = await bodyOf(await LIST(req(`/api/orders?wallet=${WALLET}&status=active`, await readAuth())))
+    expect([list.body.orders[0].last_infra_miss_reason, list.body.orders[0].last_infra_miss_at]).toEqual(['unfunded:balance', AT])
+    expect([...one.leaks, ...list.leaks]).toEqual([])
+  })
+
+  it('a database without the infra-miss columns (migration not applied): every row is still served, by id and in the list', async () => {
+    seed([...MISS])
+    const list = await bodyOf(await LIST(req(`/api/orders?wallet=${WALLET}`, await readAuth())))
+    expect(list.status).toBe(200)
+    expect(list.body.orders).toHaveLength(DB_ORDER_STATUSES.length)
+    expect(keysOf(list.body.orders[0])).toEqual(ORDER_COLUMNS_NO_MIGRATION)
+    const order = mine.find((o) => o.status === 'active')!
+    const one = await bodyOf(await BY_ID(req(`/api/orders/${order.id}?wallet=${WALLET}`, await readAuth()), idParams(order.id)))
+    expect(one.status).toBe(200)
+    expect(keysOf(one.body.order)).toEqual(ORDER_COLUMNS_NO_MIGRATION)
   })
 })
 

@@ -2,6 +2,11 @@
    top hairline only (Surface variant="sheet" supplies the fill + hairline) — no radius, no outline, no shadow. A phone gets a bottom sheet. */
 .ts-sheet-root { position: fixed; inset: 0; z-index: 80; display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; }
 .ts-sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72); }
+/* [fix/ui-v2-sheets-above-floating-buttons] The shell's content layer (`.ts-v2-layer`, `relative z-10`) is a stacking context, so a sheet inside it
+   ranks 10 against the floating buttons' 50 (Fabs.tsx) and was drawn UNDER them: on a phone a tap on the sheet's left edge muted the sound. While a
+   sheet is mounted the layer stops being a stacking context (z-index auto), so the sheet's own 80 competes with the buttons directly and its veil
+   covers them. With no sheet open nothing changes. The toasts (z 200, outside the layer) stay above a sheet, as before. */
+.ts-v2-layer:has(.ts-sheet-root) { z-index: auto; }
 .ts-sheet {
   position: relative; width: 100%; max-height: 80vh; overflow-y: auto; padding: 24px 26px 26px; outline: none;
   border-radius: 0; box-shadow: none; overscroll-behavior: contain;
@@ -22,11 +27,54 @@
   .ts-sheet[data-sheet='review'] .ts-review-actions { margin-top: 12px; }
 }
 
+/* [goal 181, owner's mockup] The review sheet's header and surface: eyebrow, display title, heavier top hairline and, for this sheet
+   only, a darker veil with a 3 px blur. Under 860 px of height the title steps down (one of the goal's two levers for the fit). */
+.ts-sheet-root:has(> [data-sheet='review']) > .ts-sheet-backdrop { background: rgba(5, 6, 7, 0.58); -webkit-backdrop-filter: blur(3px) saturate(0.85); backdrop-filter: blur(3px) saturate(0.85); }
+.ts-sheet[data-sheet='review'] { border-top-color: var(--hairline-rule); }
+.ts-sheet[data-sheet='review'] .ts-review-eyebrow { font-size: 12px; }
+.ts-sheet[data-sheet='review'] .ts-sheet-title { margin-top: 12px; font-family: var(--font-display); font-weight: 700; font-size: 40px; line-height: 0.98; text-transform: uppercase; }
+.ts-sheet[data-sheet='review'] .ts-sheet-subtitle { margin-top: 6px; font-size: 14px; }
+@media (max-width: 600px) {
+  .ts-sheet[data-sheet='review'] .ts-sheet-title { margin-top: 8px; font-size: 36px; }
+  .ts-sheet[data-sheet='review'] .ts-sheet-subtitle { margin-top: 4px; }
+}
+@media (max-height: 859.98px) {
+  .ts-sheet[data-sheet='review'] .ts-sheet-title { font-size: 36px; }
+}
+
+/* [goal 181] The two amounts as the hero. The label, amount and token sit in the test-id box; the chain and the fiat line beside it.
+   Under 860 px of height the amounts step down, like the title above. */
+.ts-review-leg { position: relative; padding: 16px 0 14px; }
+.ts-review-leg-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 16px; }
+.ts-review-leg-main > :first-child { grid-column: 1 / -1; }
+.ts-review-leg-chain { position: absolute; top: 16px; right: 0; }
+.ts-review-amount { font-size: 32px; line-height: 1.15; }
+.ts-review-arrow { display: flex; align-items: center; gap: 12px; margin: -4px 0; }
+.ts-review-arrow::before, .ts-review-arrow::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
+.ts-review-logo-fallback::before { content: attr(data-letter); }
+@media (max-width: 600px) {
+  .ts-review-leg { padding: 12px 0; }
+  .ts-review-leg-chain { top: 12px; }
+  .ts-review-amount { font-size: 28px; }
+}
+@media (max-height: 859.98px) {
+  .ts-review-amount { font-size: 28px; }
+}
+
+/* [goal 181] Controls in the site's own styles: Cancel is the text button, muted, with no underline or box; every control keeps the
+   teal focus ring. Nothing on this sheet is under 12 px (the marks are 10 px elsewhere). */
+.ts-sheet[data-sheet='review'] .ts-review-cancel { color: var(--muted); box-shadow: none; }
+.ts-sheet[data-sheet='review'] .ts-review-cancel:hover { color: var(--text); }
+.ts-sheet[data-sheet='review'] input:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.ts-sheet[data-sheet='review'] .ts-mark { font-size: 12px; }
+
 /* Bottom sheet (mobile, m02/m03): anchored to the foot, full width, a short grab bar, the safe-area inset under the last control. */
 @media (max-width: 600px) {
   .ts-sheet-root { align-items: flex-end; padding: 0; }
   .ts-sheet, .ts-sheet[data-size] { max-width: none; max-height: 88vh; padding: 12px 20px calc(env(safe-area-inset-bottom, 0px) + 20px); }
   .ts-sheet-grab { display: block; width: 40px; height: 2px; margin: 0 auto 18px; background: var(--hairline-ring); }
+  .ts-sheet[data-sheet='review'][data-size] { max-height: 90vh; padding-top: 10px; }
+  .ts-sheet[data-sheet='review'] .ts-sheet-grab { margin-bottom: 10px; }
 }
 
 /* Drawer placement (the Help Center, S-3/A75b): v1's right-edge drawer — flush right, full height, 420 px, a left hairline — from 1024 px up;

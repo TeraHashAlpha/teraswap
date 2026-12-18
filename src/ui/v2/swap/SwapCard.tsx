@@ -380,7 +380,12 @@ export function SwapCard() {
   const showSources = shouldShowSourceToggle(meta?.all.length ?? null, excludedSources.size)
 
   // ── B5: which sheet the hooks' state calls for ──
-  const liveModel = view && meta && tokenIn && tokenOut ? buildReviewModel({ view, meta, tokenIn, tokenOut, amountIn, slippage, tier: priceTier }) : null
+  // The review sheet repeats strings this card already shows: the chain's name, the two fiat lines and the panel's Approval row.
+  const approvalRow = approvalPlan && approvalPlan.extraGas === 0 ? approvalPlan.label : null
+  const liveModel =
+    view && meta && tokenIn && tokenOut
+      ? buildReviewModel({ view, meta, tokenIn, tokenOut, amountIn, slippage, tier: priceTier, chainName, fiatIn: sellFiat, fiatOut: receiveFiat, approval: approvalRow })
+      : null
   const baseModel = confirmedModel ?? liveModel
   const frozenSwap = lc.swap.status === 'confirming' ? lc.swap.pendingSwap : null
   const sheetModel = baseModel && frozenSwap ? withFrozenSwap(baseModel, frozenSwap, AGGREGATOR_META[frozenSwap.source]?.label ?? frozenSwap.source) : baseModel

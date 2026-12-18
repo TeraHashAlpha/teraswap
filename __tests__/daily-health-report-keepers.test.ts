@@ -50,9 +50,9 @@ function infraTokens(body: unknown): string {
 }
 
 /** The compose step on an otherwise healthy production, with the given keeper inputs. */
-function report(keepersStatus: string, keepers: string, keepersInfra = ''): string {
+function report(keepersStatus: string, keepers: string, keepersInfra = '', keepersUnfunded = ''): string {
   const script = join(dir, 'compose-report.mjs')
-  const out = join(dir, `report-${keepersStatus}-${keepers.replace(/[^a-z0-9]/gi, '_')}-${keepersInfra.replace(/[^a-z0-9]/gi, '_')}.md`)
+  const out = join(dir, `report-${keepersStatus}-${keepers.replace(/[^a-z0-9]/gi, '_')}-${keepersInfra.replace(/[^a-z0-9]/gi, '_')}-${keepersUnfunded.replace(/[^a-z0-9]/gi, '_')}.md`)
   writeFileSync(script, composeScript())
   execFileSync(process.execPath, [script], {
     env: {
@@ -71,6 +71,7 @@ function report(keepersStatus: string, keepers: string, keepersInfra = ''): stri
       KEEPERS_STATUS: keepersStatus,
       KEEPERS: keepers,
       KEEPERS_INFRA: keepersInfra,
+      KEEPERS_UNFUNDED: keepersUnfunded,
       GAS_CHAINS: '',
       GIT_COUNT: '0',
     },
@@ -158,5 +159,48 @@ describe('[ADR-026] daily-health-report: orders with infra misses in the last 24
     expect(unknown).toContain('🟢 OK')
     const none = report('OK', '8453=ok 42161=inactive', '')
     expect(none).not.toContain(INFRA_ROW)
+  })
+})
+
+describe('[goal 180] daily-health-report: legs not bought because the wallet was short, on their own line', () => {
+  const ROW = '| Legs not bought (24 h) |'
+  const WORDS = 'legs not bought: the wallet was short of balance or allowance; not our infrastructure'
+  const unfundedTokens = (body: unknown): string => {
+    const m = YML.match(/keepers_unfunded=\$\(node -e '([^']+)' "\$keepers_body"\)/)
+    if (!m) throw new Error('keepers_unfunded= token builder not found in daily-health-report.yml')
+    return execFileSync(process.execPath, ['-e', m[1], JSON.stringify(body)], { encoding: 'utf-8' })
+  }
+
+  it('the token builder keeps only chains read ok with a whole number; every character whitelisted', () => {
+    const chains = [
+      { chainId: 8453, unfundedLegs24h: 2, infraMissStatus: 'ok' },
+      { chainId: 42161, unfundedLegs24h: 0, infraMissStatus: 'ok' },
+      { chainId: 1, unfundedLegs24h: null, infraMissStatus: 'error' },
+      { chainId: 10, unfundedLegs24h: '7\nmalicious', infraMissStatus: 'ok' },
+      { chainId: 56, infraMissStatus: 'ok' },
+    ]
+    expect(unfundedTokens({ status: 'OK', chains })).toBe('8453=2 42161=0')
+    expect(unfundedTokens({ status: 'OK', chains: [{ chainId: 8453 }] })).toBe('') // an older route without the field
+    expect(unfundedTokens('')).toBe('')
+  })
+
+  it('unfunded legs are a line of their own: no warning, no attention bullet, and not in the infrastructure row', () => {
+    const md = report('OK', '8453=ok 42161=inactive', '8453=0 42161=0', '8453=2 42161=0')
+    expect(md).toContain(`${ROW} ℹ️ | Base: 2, Arbitrum One: 0 — ${WORDS} |`)
+    expect(md).toContain('| Orders with infra misses (24 h) | ✅ | Base: 0, Arbitrum One: 0 |')
+    expect(md).toContain('🟢 OK')
+    expect(md).not.toContain('missed a cycle for an infrastructure reason')
+  })
+
+  it('beside an infrastructure miss, each count says its own cause', () => {
+    const md = report('OK', '8453=ok 42161=inactive', '8453=1 42161=0', '8453=2 42161=0')
+    expect(md).toContain('Base: 1, Arbitrum One: 0 — misses caused by our infrastructure, NOT counted against the orders (ADR-026)')
+    expect(md).toContain(`${ROW} ℹ️ | Base: 2, Arbitrum One: 0 — ${WORDS} |`)
+    expect(md).toContain('1 order(s) on Base missed a cycle for an infrastructure reason')
+  })
+
+  it('all zero ⇒ ✅; no tokens ⇒ no line', () => {
+    expect(report('OK', '8453=ok 42161=inactive', '8453=0', '8453=0')).toContain(`${ROW} ✅ | Base: 0 — ${WORDS} |`)
+    expect(report('OK', '8453=ok 42161=inactive', '8453=0', '')).not.toContain(ROW)
   })
 })
