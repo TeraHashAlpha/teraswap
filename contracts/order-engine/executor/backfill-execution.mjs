@@ -46,6 +46,7 @@ import { parseChainIdEnv } from "./boot-config.js"
 // the provider key in its path (redact-a92-s1-cli.test.mjs).
 import { redactError, redactSecretLiterals } from "./redact.js"
 import { CliExit, exitAfterDrain } from "./exit-drained.js"
+import { shownStatus } from "./order-status.js"
 import { format } from "node:util"
 
 // [A93 R2-1] EVERY line this CLI prints passes the configured-secret scrub last: a provider that echoes only the request
@@ -324,12 +325,35 @@ async function main() {
   say("order_executions write:", rec)
 
   if (Object.keys(orderPatch).length > 1) {
-    const pres = await supabaseFetch(`orders?id=eq.${order.id}`, {
+    // [goal 184b §4, audit A127 S-4] The patch lands only on a row still `active` or `executing` (the statuses
+    // computeOrderPatch moves from; the keeper's fill write uses the same condition): a cancel, an expiry or a failure
+    // written since the read is kept. The answer is the rows changed (their ids). None: the status is read again, printed,
+    // and nothing else is written to the row. Before (943e2bac): by id only, over any status written since.
+    const pres = await supabaseFetch(`orders?id=eq.${order.id}&status=in.(active,executing)&select=id`, {
       method: "PATCH",
-      headers: { Prefer: "return=minimal" },
+      headers: { Prefer: "return=representation" },
       body: JSON.stringify(orderPatch),
     })
-    say(`orders patch: ok=${pres.ok} status=${pres.status}`)
+    let changed = null
+    try {
+      const got = await pres.clone().json()
+      changed = Array.isArray(got) ? got.length : null
+    } catch {
+      changed = null
+    }
+    say(`orders patch: ok=${pres.ok} status=${pres.status} rows=${changed ?? "unknown"}`)
+    if (pres.ok && changed !== 1) {
+      let now = null
+      try {
+        const sres = await supabaseFetch(`orders?id=eq.${order.id}&select=status`)
+        const got = sres.ok ? await sres.json() : null
+        now = Array.isArray(got) && got.length === 1 ? got[0]?.status : null
+      } catch {
+        now = null
+      }
+      if (changed === 0) say(`status kept: ${shownStatus(now)} (read again; the patch lands only on an active or executing row, it was read as ${shownStatus(order.status)}; nothing else is written)`)
+      else say(`orders patch: its answer cannot be read; the status now: ${shownStatus(now)} (read again; nothing else is written)`)
+    }
   } else {
     say("orders patch: nothing to change")
   }

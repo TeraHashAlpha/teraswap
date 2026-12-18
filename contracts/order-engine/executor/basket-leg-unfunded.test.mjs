@@ -22,6 +22,7 @@ import { makeBasket } from "./basket.fixture.mjs"
 import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { collectErrorText } from "./retry-policy.js"
 import { SWAP_FAILED_SELECTOR, decodeSwapFailed, extractRevertData } from "./revert-decode.js"
+import { conditionedMoves, statusMoves, undoStatusCondition } from "./status-condition.fixture.mjs"
 // leg-unfunded.js is imported inside the tests that use it: on origin/main it does not exist, and every other test here
 // must run there (and fail on its own assertion, or pass: T5).
 const unfunded = () => import("./leg-unfunded.js")
@@ -285,7 +286,9 @@ describe("[167 B round 2, A122 S-1] the shortfall rule reads the executor's own 
     return { head, main, made, t0 }
   }
   /** Every write a keeper made to the database, in order. */
-  const writesOf = (world) => world.db.requests.filter((r) => r.method !== "GET" && r.method !== "HEAD").map(({ method, table, search, body }) => ({ method, table, search, body }))
+  // [goal 184 C2] CHANGED EXPECTATION: A KEEPER STATUS MOVE CARRIES THE STATUS IT REPLACES (status-condition.fixture.mjs): taken off
+  // here, and counted against main's moves where the writes are compared
+  const writesOf = (world) => world.db.requests.filter((r) => r.method !== "GET" && r.method !== "HEAD").map(undoStatusCondition).map(({ method, table, search, body }) => ({ method, table, search, body }))
 
   test("the controls: SwapFailed's selector is the keeper's, the router's text is only in `swapReason`, the outer texts are on the outer error", async () => {
     const { world } = await legWorld()
@@ -349,6 +352,7 @@ describe("[167 B round 2, A122 S-1] the shortfall rule reads the executor's own 
       assert.deepEqual(journal(head), journal(main), "the basket's journal as on main")
       assert.deepEqual(head.db.tables.order_executions, main.db.tables.order_executions)
       assert.deepEqual(writesOf(head), writesOf(main), "every database write as on main")
+      assert.deepEqual([conditionedMoves(head.db.requests), conditionedMoves(main.db.requests)], [statusMoves(main.db.requests), 0], "every status move here carries the status it replaces")
       // alert.js stamps each alert with the real wall clock (`Time: <ISO>`), not the keeper's: that stamp is not compared
       // (as in leg-send-ordinary-differential.test.mjs)
       const alerts = (w) => w.telegram.map((t) => t.replace(/Time: \d{4}-\d\d-\d\dT[\d:.]+Z/g, "Time: <wall clock>"))

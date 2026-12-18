@@ -346,8 +346,9 @@ const json = (status, body, headers = {}) => new Response(body === null ? null :
 
 /**
  * The fake database. `tables.orders` is the live array (tests read and edit it directly).
- * `fail(req)` may return null (answer normally), `{ status, body? }`, "throw" (a network error) or a
+ * `fail(req)` may return null (answer normally), `{ status, body?, headers? }`, "throw" (a network error) or a
  * number of milliseconds to wait before answering normally (the caller's AbortSignal can fire first).
+ * [goal 184 C1] `headers` (e.g. a Content-Range) go on that answer; a 204 has no body.
  *
  * [goal 158] `baskets` (also `db.baskets`, changeable during a test): the Split DCA tables `baskets` and `basket_ticks`.
  *   "absent"   (default) they are unknown tables, as before: a request on them is unexpected
@@ -394,7 +395,8 @@ export function createFakeDb(rows = [], { baskets = "absent" } = {}) {
         })
       })
     } else if (verdict && typeof verdict === "object") {
-      return new Response(verdict.body ?? '{"message":"fixture failure"}', { status: verdict.status, headers: { "content-type": "application/json" } })
+      const body = verdict.status === 204 ? null : (verdict.body ?? '{"message":"fixture failure"}')
+      return new Response(body, { status: verdict.status, headers: { "content-type": "application/json", ...(verdict.headers ?? {}) } })
     }
     if (init.signal?.aborted) throw init.signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
     if (BASKET_TABLES.has(table) && db.baskets === "missing") {
@@ -431,8 +433,9 @@ export function createFakeDb(rows = [], { baskets = "absent" } = {}) {
         Object.assign(row, structuredClone(req.body))
         rowText.delete(row)
       }
-      // As PostgREST answers without a count preference: "0-N/*" when rows changed, "*/*" when none did.
-      const range = hit.length ? `0-${hit.length - 1}/*` : "*/*"
+      // As PostgREST answers: "0-N/*" when rows changed, "*/*" when none did; [goal 184 C1] with `Prefer: count=exact` the
+      // total is the count, "0-N/(N+1)" and "*/0" (before, this double answered "0-N/*" / "*/*" whatever the Prefer).
+      const range = `${hit.length ? `0-${hit.length - 1}` : "*"}/${req.prefer.includes("count=exact") ? hit.length : "*"}`
       if (req.prefer.includes("return=representation")) return json(200, hit.map((r) => structuredClone(r)), { "content-range": range })
       return new Response(null, { status: 204, headers: { "content-range": range } })
     }
@@ -501,6 +504,10 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     block: 1_000n,
     fail: () => null,
     receiptUnavailable: false,
+    cancelledHashes: new Set(), // [goal 184 C3] order hashes (lowercase) the executor's cancelledOrders answers true for
+    // [goal 184b §3] the block each cancel landed in (hash → block). A cancel with no block here counts as older than any
+    // block (as a dcaExecutions count set without a receipt). A reorg that drops a cancel: delete its hash from both.
+    cancelledAt: new Map(),
   }
   const decoded = new Map() // calldata → { nonce, order }
   const decodeCanExecute = (data) => {
@@ -620,6 +627,14 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
           if (r.logs.some((lg) => lg.topics[1].toLowerCase() === hash)) after++
         }
         return BigInt(Math.max(0, now - after))
+      }
+      // [goal 184 C3] the executor's public mapping cancelledOrders(bytes32) -> bool (v2 :146, v3 :173)
+      // [goal 184b §3] AT a block (eth_call with a block number): true only if the cancel landed at or before it
+      if (functionName === "cancelledOrders") {
+        const hash = String(args[0]).toLowerCase()
+        if (!chain.cancelledHashes.has(hash)) return false
+        const landed = chain.cancelledAt.get(hash)
+        return blockNumber === undefined || landed === undefined || BigInt(landed) <= BigInt(blockNumber)
       }
       throw new Error(`fake chain: readContract ${functionName} is not modelled`)
     },

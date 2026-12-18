@@ -287,7 +287,9 @@ describe("acceptance 3 — gas-price / delay-not-drain defers count as zero fail
 
   test("updateOrderStatus writes status + updated_at ONLY — so no defer can ever persist a count (source anchor)", () => {
     const body = sliceBetween(executorSource(), "async function updateOrderStatus(orderId, status) {", "\n}")
-    assert.ok(body.includes("body: JSON.stringify({ status, updated_at: new Date().toISOString() })"))
+    // [goal 184 C2] CHANGED EXPECTATION: THE SAME TWO COLUMNS, NOW HANDED TO moveOrderStatus (ONLY OUT OF THE STATUS THE KEEPER
+    // PUT THE ROW IN), NOT SENT BY updateOrderStatus ITSELF.
+    assert.ok(body.includes("await moveOrderStatus(orderId, from, { status, updated_at: new Date().toISOString() })"))
     assert.equal(body.includes("consecutive_failures"), false)
     assert.equal(body.includes("last_attempt_at"), false)
   })
@@ -323,7 +325,9 @@ describe("executor.js wiring (source anchors) — the decision reads persisted s
       "the decision must never take an UNGATED count from the in-memory cache",
     )
     assert.ok(body.includes("executorErrorName"), "the floor signal reaches the plan (Task 3)")
-    assert.ok(body.includes("patchOrderRow(dbOrder.id, plan.patch)"), "the patch — with the count — is what lands on the row")
+    // [goal 184 C2] CHANGED EXPECTATION: THE PATCH LANDS THROUGH moveOrderStatus (THE COUNT IS PART OF THE RECORD, WRITTEN EVEN
+    // WHEN THE STATUS IS SOMEONE ELSE'S)
+    assert.ok(body.includes('moveOrderStatus(dbOrder.id, "executing", plan.patch)'), "the patch — with the count — is what lands on the row")
   })
 
   test("patchOrderRow is the sensor: it marks the columns missing on the 400 and PRESENT on an accepted write", () => {

@@ -69,7 +69,9 @@ describe('orders: the code names only columns production has', () => {
       'status', 'error', 'consecutive_failures', 'last_attempt_at', 'last_infra_miss_at', 'last_infra_miss_reason',
       'dca_executed', 'dca_last_exec', 'tx_hash', 'executed_at', 'updated_at',
     ]) expect(patched, c).toContain(c)
-    expect(keeper.filter((s) => s.op === 'update').length).toBeGreaterThanOrEqual(8)
+    // [goal 184 C2] CHANGED EXPECTATION: 7 KEEPER PATCH SITES, NOT 8. updateOrderStatus NO LONGER SENDS ITS OWN PATCH: ITS BODY
+    // REACHES patchOrderRow'S SITE THROUGH moveOrderStatus (executor.js), WHERE THE COLUMNS ABOVE ARE STILL EACH FOUND.
+    expect(keeper.filter((s) => s.op === 'update').length).toBeGreaterThanOrEqual(7)
     // The keeper inserts no order.
     expect(keeper.filter((s) => s.op === 'insert')).toEqual([])
 

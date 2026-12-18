@@ -8,6 +8,7 @@ import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
 import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor, makeRow, transportError } from "./executor-cycle.fixture.mjs"
+import { isBootMarkedRead } from "./boot-marked-read.fixture.mjs"
 
 const nonceOf = (row) => String(row.order_data.nonce)
 async function setup(rows, { env } = {}) {
@@ -244,7 +245,10 @@ describe("what reconcile never does", () => {
     await world.cycle()
     assert.equal(world.db.tables.order_executions.length, 2)
     assert.equal(world.logs.some((l) => l.includes("held") && l.includes("next cycle records")), false)
-    assert.equal(world.db.requests.some((r) => r.search.includes("not.in")), false)
+    // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): BUT THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS
+    // (`status=not.in.(active,executing)`, boot-marked-read.fixture.mjs), ONCE AT THE BOOT, WHICH HOLDS NO ROW
+    assert.equal(world.db.requests.filter(isBootMarkedRead).length, 1)
+    assert.equal(world.db.requests.some((r) => r.search.includes("not.in") && !isBootMarkedRead(r)), false)
     assert.equal(world.chain.calls.some((c) => c.kind === "logs"), false)
   })
 

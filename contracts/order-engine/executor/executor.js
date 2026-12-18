@@ -99,6 +99,7 @@ import {
   zeroAddress,
   encodeFunctionData,
   decodeFunctionResult,
+  decodeFunctionData, // [goal 184 C3] the order a scan record's canExecute call asks about
   hashStruct,
 } from "viem"
 import { createServer } from "http"
@@ -257,6 +258,7 @@ import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publish
 import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
 import { LEG_CHAIN_READ_TIMEOUT_MS, createCountSearch, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
 import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
+import { MOVES_FROM, lockAnswer, recordOf, rowsChanged, saysCancelled, shownRange, shownStatus } from "./order-status.js" // [goal 184 C1] the lock knows whether it took the row; [goal 184 C2] a status someone else wrote is kept
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
@@ -453,6 +455,9 @@ const scanState = {
   now: emptyScanStats(UNTRUSTED_POOL_MAX),
   // [goal 150b R3.5] The rows the previous process left `executing`, reconciled from the chain before any unlock.
   boot: createBootReconcile({ chainId: CHAIN_ID }),
+  // [goal 184b §2] The rows with another party's status after a lost receipt: their own lookup (runBootReconcile), so that a
+  // read of theirs that fails holds nothing and delays nothing (`boot` above is origin/main's, alone in heldIds()).
+  bootMarked: createBootReconcile({ chainId: CHAIN_ID }),
 }
 
 // ── [goal 158] Split DCA ("basket"): the tables' state and their adapter ─────────────────────────
@@ -526,6 +531,18 @@ const DCA_EXECUTIONS_ABI = [
     stateMutability: "view",
     inputs: [{ name: "orderHash", type: "bytes32" }],
     outputs: [{ name: "", type: "uint256" }],
+  },
+]
+
+// [goal 184 C3] The executor's own cancelled state of an order (public mapping `cancelledOrders(bytes32) -> bool`, v2 and v3:
+// TeraSwapOrderExecutor.sol:146, TeraSwapOrderExecutorV3.sol:173; set by cancelOrder, :579 / :639).
+const CANCELLED_ORDERS_ABI = [
+  {
+    name: "cancelledOrders",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "bytes32" }],
+    outputs: [{ name: "", type: "bool" }],
   },
 ]
 
@@ -1053,6 +1070,32 @@ function decodeCanExecute(abi, data) {
   }
 }
 
+/** [goal 184 C3] The executor's hash of an order struct (getOrderHash = EIP-712 hashStruct over canExecute's Order). */
+function orderHashOf(abi, orderStruct) {
+  const fields = abi.find((f) => f.name === "canExecute").inputs[0].components.map(({ name, type }) => ({ name, type }))
+  return hashStruct({ data: orderStruct, primaryType: "Order", types: { Order: fields } })
+}
+
+/** [goal 184 C3] The order a canExecute call asks about, and its executor: the struct is decoded from the call itself. */
+function orderTargetOfCall(call) {
+  try {
+    const { args } = decodeFunctionData({ abi: call.abi, data: call.data })
+    return { orderHash: orderHashOf(call.abi, args[0]), address: call.to }
+  } catch {
+    return null
+  }
+}
+
+/** [goal 184 C3] canExecute's reason from its return data (a string), or null when it does not decode. */
+function decodeCanExecuteReason(abi, data) {
+  try {
+    const [, reason] = decodeFunctionResult({ abi, functionName: "canExecute", data })
+    return typeof reason === "string" ? reason : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * [ADR-028] A row this keeper has no executor for is never asked, so it never reaches the execution path's
  * own skip-and-flag (which stays, for a row that does). Flagged here, once per order per process.
@@ -1531,6 +1574,18 @@ const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTr
 const legAlertPendingFile = () => join(keeperStateDir(), `pending-leg-alerts-${CHAIN_ID}.json`)
 const LEG_ALERT_KIND = /^basket-leg-[a-z-]{1,40}$/
 let legAlertPendingLoaded = false
+/**
+ * [goal 184b §1, audit A127 S-1] `order-cancelled-on-chain` (cancelledOnChain below) goes through this same machinery: its
+ * entry is PENDING ON DISK before the keeper's move, with two more fields, `address` (the executor that holds the order
+ * cancelled) and `settled` (true once the keeper KNOWS its move landed: the database said one row changed). An entry not
+ * settled is settled at its send by a read of the row (settleCancelAlerts): `cancelled` with error `cancelled` is sent;
+ * anything else is dropped with one line; a failed read keeps it. Its mark (legAlertFile) is written only on Telegram's
+ * OK, so one machine never delivers two for one order. Before (943e2bac): one plain send after the move, never retried.
+ */
+const CANCEL_ALERT_KIND = "order-cancelled-on-chain"
+const isPendingAlertKind = (kind) => kind === CANCEL_ALERT_KIND || LEG_ALERT_KIND.test(kind)
+const EXECUTOR_ADDRESS = /^0x[0-9a-fA-F]{40}$/
+const ORDER_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
 /**
  * [goal 168c, CodeQL js/http-to-file-access] The pending file holds text from ONE fixed alphabet: printable ASCII and "§",
@@ -1563,6 +1618,7 @@ function saveLegAlertPending() {
       continue
     }
     out[`${r.kind}:${id}`] = { kind: r.kind, id, detail: storableText(r.detail, 8000) }
+    if (r.kind === CANCEL_ALERT_KIND) Object.assign(out[`${r.kind}:${id}`], { address: storableText(r.address, 42), settled: r.settled === true }) // [goal 184b §1]
   }
   try {
     writeOwnedState(legAlertPendingFile(), JSON.stringify(out))
@@ -1592,15 +1648,20 @@ function loadLegAlertPending() {
     }
   }
   let n = 0
+  let cancels = 0 // [goal 184b §1]
   for (const r of Object.values(stored)) {
-    if (!r || typeof r !== "object" || typeof r.kind !== "string" || !LEG_ALERT_KIND.test(r.kind)) continue
+    if (!r || typeof r !== "object" || typeof r.kind !== "string" || !isPendingAlertKind(r.kind)) continue
     if (typeof r.id !== "string" || r.id.length === 0 || r.id.length > 200 || typeof r.detail !== "string" || r.detail.length > 8000) continue
+    const cancel = r.kind === CANCEL_ALERT_KIND
+    if (cancel && (typeof r.address !== "string" || !EXECUTOR_ADDRESS.test(r.address) || typeof r.settled !== "boolean")) continue
     const key = `${r.kind}:${r.id}`
     if (legAlertRetry.has(key)) continue
-    legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity })
-    n++
+    legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity, ...(cancel ? { address: r.address, settled: r.settled } : {}) })
+    if (cancel) cancels++
+    else n++
   }
   if (n > 0) log(`  Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
+  if (cancels > 0) log(`  ${cancels} ${CANCEL_ALERT_KIND} alert(s) an earlier keeper process could not deliver -- sent now (a move whose outcome it did not know: its row read first), then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
 }
 function legAlertFile(kind, id) {
   const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
@@ -1672,6 +1733,7 @@ async function sendLegAlert(kind, id, detail) {
 async function retryLegAlerts() {
   const nowMs = Date.now()
   const due = []
+  const dueCancels = [] // [goal 184b §1] the order-cancelled-on-chain ones: settled, then sent together (sendCancelAlerts)
   for (const r of [...legAlertRetry.values()]) {
     if (nowMs - r.lastTryMs < legAlertRetryDelayMs(r.timeouts)) continue // [goal 168d R3-2] the timeout ladder
     if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
@@ -1679,9 +1741,161 @@ async function retryLegAlerts() {
       saveLegAlertPending()
       continue
     }
+    if (r.kind === CANCEL_ALERT_KIND) dueCancels[dueCancels.length] = r
+    else due[due.length] = r
+  }
+  const cancels = dueCancels.length > 0 ? sendCancelAlerts(dueCancels) : null // [goal 184b §1] beside the leg alerts, not after them
+  await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+  if (cancels) await cancels
+}
+
+/**
+ * [goal 184b §1, audit A127 S-1 / M-1] The `order-cancelled-on-chain` alerts, through the leg alerts' machinery above.
+ * CANCEL_BATCH_FROM or more due at once go as ONE message per CANCEL_BATCH_LINES orders: the count, then one line per
+ * order (its id, the chain, the executor's address; never a wallet). Owner decision 2026-12-18 ("Name every order"): more
+ * than 30 are split into several such messages, so every order is named in one; the specification's "and N more" is not
+ * used. 30 lines keep a message under alert.js ALERT_TEXT_MAX (cancel-alert-durable.test.mjs measures it). Fewer than
+ * CANCEL_BATCH_FROM: one message each, as before. The messages of one send go together (one Telegram time limit, 10 s, in
+ * all). Never throws.
+ */
+const CANCEL_BATCH_FROM = 4
+const CANCEL_BATCH_LINES = 30
+const cancelAlertKey = (id) => `${CANCEL_ALERT_KIND}:${id}`
+
+/** The single message's text: round 1's (goal 184 C3), unchanged. */
+function cancelAlertDetail(id, from, address) {
+  return `Order ${id} on chain ${CHAIN_ID} is cancelled on the chain (the executor ${address}'s cancelledOrders says so) while its row was ${from}: the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again. The database had missed that cancel. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`
+}
+
+/** One batch message's text (`part` of `parts`). */
+function cancelBatchDetail(chunk, part, parts) {
+  const head = `${chunk.length} orders on chain ${CHAIN_ID} are cancelled on the chain (their executor's cancelledOrders says so) while their rows were not${parts > 1 ? ` (message ${part} of ${parts})` : ""}: each row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again. The database had missed those cancels. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`
+  return [head, ...chunk.map((r) => `${r.id} chain ${CHAIN_ID} executor ${r.address}`)].join("\n")
+}
+
+/**
+ * Before the keeper's move: the order's entry, pending on disk (not settled). null when an earlier process on this
+ * machine delivered this order's alert already (its mark): none is pending, none is sent again.
+ */
+function pendCancelAlert(dbOrder, from, target) {
+  if (!legAlertPendingLoaded) loadLegAlertPending() // never write the file before reading what an earlier process left
+  const key = cancelAlertKey(dbOrder.id)
+  const known = legAlertRetry.get(key)
+  if (known) return known
+  if (legAlertSentBefore(CANCEL_ALERT_KIND, dbOrder.id, { quiet: true })) {
+    log(`  Order ${String(dbOrder.id).slice(0, 8)}... its ${CANCEL_ALERT_KIND} alert was delivered by a keeper process on this machine already -- not sent again`)
+    return null
+  }
+  const r = { kind: CANCEL_ALERT_KIND, id: dbOrder.id, detail: cancelAlertDetail(dbOrder.id, from, target.address), address: target.address, settled: false, lastTryMs: -Infinity, timeouts: 0 }
+  legAlertRetry.set(key, r)
+  saveLegAlertPending()
+  return r
+}
+
+/**
+ * The entries whose move's outcome the keeper does not know, settled by ONE read of their rows (by id, this chain): a row
+ * `cancelled` with error `cancelled` (the keeper's own move) is sent; any other row, or none, is dropped with one line. A
+ * failed read keeps them all (tried again at the next send, LEG_ALERT_RETRY_MS later). Resolves to the ones to send.
+ */
+async function settleCancelAlerts(entries) {
+  const readable = entries.filter((r) => ORDER_ID.test(r.id))
+  for (const r of entries) {
+    if (readable.includes(r)) continue
+    legAlertRetry.delete(cancelAlertKey(r.id))
+    log(`  Order ${String(r.id).slice(0, 8)}... its ${CANCEL_ALERT_KIND} alert is dropped: its id is not an order id, its row cannot be read`)
+  }
+  let rows = []
+  try {
+    if (readable.length > 0) {
+      const res = await supabaseFetch(`orders?id=in.(${readable.map((r) => r.id).join(",")})&chain_id=eq.${CHAIN_ID}&select=id,status,error`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      rows = await jsonOf(res)
+      if (!Array.isArray(rows)) throw new Error("the answer is not a list")
+    }
+  } catch (err) {
+    const kind = errorName(err)
+    const nowMs = Date.now()
+    for (const r of readable) r.lastTryMs = nowMs
+    log(`  ${readable.length} ${CANCEL_ALERT_KIND} alert(s) whose move's outcome is not known: their rows could not be read (${kind}) -- kept, read again in ${LEG_ALERT_RETRY_MS / 60_000} minutes`)
+    if (readable.length < entries.length) saveLegAlertPending()
+    return []
+  }
+  const byId = new Map(rows.filter((row) => row && typeof row.id === "string").map((row) => [row.id, row]))
+  const out = []
+  for (const r of readable) {
+    const row = byId.get(r.id)
+    if (row && row.status === "cancelled" && row.error === FAILURE_REASON.CANCELLED) {
+      r.settled = true
+      out[out.length] = r
+      continue
+    }
+    legAlertRetry.delete(cancelAlertKey(r.id))
+    const now = row ? `${shownStatus(row.status)}${row.status === "cancelled" ? " (not the keeper's cancel)" : ""}` : "not found"
+    log(`  Order ${String(r.id).slice(0, 8)}... no ${CANCEL_ALERT_KIND} alert: the row is ${now}, the keeper's move did not land`)
+  }
+  saveLegAlertPending()
+  return out
+}
+
+/** One batch message; its orders' marks only on Telegram's OK, else each is retried as a leg alert is. */
+async function tryCancelBatch(chunk, part, parts) {
+  let outcome = TELEGRAM_OUTCOMES.failed
+  try {
+    outcome = await deliverOpsAlertOutcome({ kind: CANCEL_ALERT_KIND, detail: cancelBatchDetail(chunk, part, parts), id: `batch of ${chunk.length} from ${chunk[0].id}` }, TIER_WARN_THRESHOLD)
+  } catch {
+    outcome = TELEGRAM_OUTCOMES.failed
+  }
+  const nowMs = Date.now()
+  if (outcome !== TELEGRAM_OUTCOMES.delivered) {
+    for (const r of chunk) {
+      r.lastTryMs = nowMs
+      r.timeouts = outcome === TELEGRAM_OUTCOMES.timeout ? (r.timeouts ?? 0) + 1 : 0 // the leg alerts' ladder
+    }
+    return
+  }
+  for (const r of chunk) {
+    try {
+      writeOwnedState(legAlertFile(r.kind, r.id), JSON.stringify({ lastSentAt: nowMs, suppressed: 0 }))
+    } catch { /* cannot persist: a later process says it again (louder, never quieter) */ }
+    legAlertRetry.delete(cancelAlertKey(r.id))
+  }
+  saveLegAlertPending()
+}
+
+/** The due cancel alerts: the unknown ones settled by a read, then sent (one batch per 30 from 4 up). Never throws. */
+async function sendCancelAlerts(due) {
+  try {
+    const known = due.filter((r) => r.settled === true)
+    const unknown = due.filter((r) => r.settled !== true)
+    const sendable = unknown.length > 0 ? [...known, ...(await settleCancelAlerts(unknown))] : known
+    if (sendable.length === 0) return
+    if (sendable.length < CANCEL_BATCH_FROM) {
+      await Promise.allSettled(sendable.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+      return
+    }
+    const chunks = []
+    for (let i = 0; i < sendable.length; i += CANCEL_BATCH_LINES) chunks[chunks.length] = sendable.slice(i, i + CANCEL_BATCH_LINES)
+    await Promise.allSettled(chunks.map((chunk, i) => tryCancelBatch(chunk, i + 1, chunks.length)))
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  The ${CANCEL_ALERT_KIND} alerts could not be sent (${kind}) -- they stay pending`)
+  }
+}
+
+/** After a cancel step (the scan's, or one at the path): every cancel alert due now. Never throws. */
+async function flushCancelAlerts() {
+  const nowMs = Date.now()
+  const due = []
+  for (const r of [...legAlertRetry.values()]) {
+    if (r.kind !== CANCEL_ALERT_KIND || nowMs - r.lastTryMs < legAlertRetryDelayMs(r.timeouts)) continue
+    if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
+      legAlertRetry.delete(cancelAlertKey(r.id))
+      saveLegAlertPending()
+      continue
+    }
     due[due.length] = r
   }
-  await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+  if (due.length > 0) await sendCancelAlerts(due)
 }
 
 /**
@@ -1700,7 +1914,7 @@ async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, tx
   if (cause === null) return null
   const reason = unfundedReason(cause)
   try {
-    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))
+    await moveOrderStatus(dbOrder.id, "executing", buildInfraMissPatch(new Date().toISOString(), reason)) // [goal 184 C2] only out of the keeper's own lock
   } catch { /* the stale unlock returns the row; nothing is counted either way */ }
   const infra = recordInfraMiss(orderInfraMisses, dbOrder.id, { reason, nowMs: Date.now() })
   if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1
@@ -1846,7 +2060,7 @@ async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, c
   if (lock) {
     let locked = false
     try {
-      locked = await lockOrder(dbOrder.id)
+      locked = (await lockOrder(dbOrder.id)).locked // [goal 184 C1] true only when the database changed this one row
     } catch {
       locked = false
     }
@@ -2473,12 +2687,16 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   })
   const readyTrusted = []
   const notReady = []
+  const saidCancelled = [] // [goal 184 C3] rows whose canExecute answered the contract's "Order cancelled": the mapping is read for them
   for (const it of items) {
     const answer = asked.answers.get(it.id)
     if (!answer) continue // no answer this cycle: unknown, never hostile; asked again next cycle
     scanState.lastExamined.set(it.id, scanState.cycle)
     if (answer.returnData && decodeCanExecute(it.abi, answer.returnData) === true) readyTrusted.push(it.row)
-    else notReady.push(it.id)
+    else {
+      notReady.push(it.id)
+      if (answer.returnData && saysCancelled(decodeCanExecuteReason(it.abi, answer.returnData))) saidCancelled.push({ row: it.row, call: it }) // [goal 184 C3]
+    }
   }
   const trustedAnswered = [...asked.answers.values()].some((a) => typeof a.returnData === "string")
   scan.trusted = trusted.length
@@ -2489,6 +2707,7 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   }
 
   // UNTRUSTED: each one alone, with the gas limit, in rotation.
+  const untrustedSaidCancelled = new Set() // [goal 184 C3]
   const askable = []
   for (const o of untrusted) {
     const c = canExecuteCallFor(o)
@@ -2506,6 +2725,7 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
     decode: (item, data) => {
       const canExec = decodeCanExecute(item.abi, data)
       if (canExec === null) throw new Error("the answer is not a canExecute answer")
+      if (canExec === false && saysCancelled(decodeCanExecuteReason(item.abi, data))) untrustedSaidCancelled.add(item.id) // [goal 184 C3]
       return canExec
     },
   })
@@ -2533,7 +2753,12 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
     if (outcome?.kind === ASK_ANSWERED && outcome.canExec === true) readyUntrusted.push(row)
     else if (outcome?.kind === ASK_ANSWERED || outcome?.kind === ASK_EXECUTION) notReady.push(row.id)
     // a read error says nothing: a row already on the ready list stays there
+    if (outcome?.kind === ASK_ANSWERED && outcome.canExec === false && untrustedSaidCancelled.has(row.id)) saidCancelled.push({ row, call: canExecuteCallFor(row) }) // [goal 184 C3]
   }
+  // [goal 184 C3] A row whose canExecute said "Order cancelled": the executor's own cancelled state is read, and only that
+  // read can make the row `cancelled` (from `active`, as the scan read it). No such answer: nothing is read.
+  // [goal 184b §1, audit A127 M-1] 5 at a time, no new read after 15 s, then the alerts (on 943e2bac: one after the other).
+  if (saidCancelled.length > 0) await readScanCancels(publicClient, saidCancelled)
 
   // The ready list: rows that answered true join it (behind those already waiting), rows that answered
   // "not executable" leave it, and only a COMPLETE read removes a row for being absent.
@@ -2549,6 +2774,13 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   return { batch }
 }
 
+/**
+ * [goal 184 C1] Lock an active row of this chain (`executing`). The database says how many rows the PATCH changed
+ * (`count=exact`: PostgREST's Content-Range, order-status.js rowsChanged): `{ locked: true }` only for exactly one.
+ * No row (a cancel written after the scan read it, another process holding it), an answer that cannot be read, or a
+ * refused request: `{ locked: false, why }`, and nothing is sent. A request that throws throws, as before (the path's catch).
+ * Before, the no-row answer of a PATCH sent without a count (range `*`, total `*`) was taken for a lock.
+ */
 async function lockOrder(orderId) {
   const res = await supabaseFetch(
     // [CHORE-ORDER-API-CHAIN-AWARE] Defense-in-depth: the id is already row-specific, but the chain
@@ -2557,24 +2789,59 @@ async function lockOrder(orderId) {
     `orders?id=eq.${orderId}&status=eq.active&chain_id=eq.${CHAIN_ID}`,
     {
       method: "PATCH",
-      headers: { Prefer: "return=headers-only" },
+      headers: { Prefer: "return=headers-only,count=exact" }, // [goal 184 C1] the answer counts the rows changed
       body: JSON.stringify({
         status: "executing",
         updated_at: new Date().toISOString(),
       }),
     }
   )
-  const contentRange = res.headers.get("content-range")
-  if (contentRange && contentRange.includes("/0")) return false
-  return res.ok
+  return lockAnswer(res) // [goal 184 C1] { locked, why }
 }
 
+/**
+ * [goal 184 C2] The keeper's own status moves through this: an unlock (`active`) lands only on a row still `executing`
+ * (the keeper's lock), the path's expiry before the lock (`expired`) only on a row still `active` (order-status.js
+ * MOVES_FROM). A row someone else moved keeps its status (moveOrderStatus). Before, the PATCH filtered by id only.
+ */
 async function updateOrderStatus(orderId, status) {
-  await supabaseFetch(`orders?id=eq.${orderId}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ status, updated_at: new Date().toISOString() }),
-  })
+  const from = MOVES_FROM[status]
+  if (from === undefined) throw new TypeError(`updateOrderStatus: the keeper never moves a row to ${status} this way`)
+  await moveOrderStatus(orderId, from, { status, updated_at: new Date().toISOString() })
+}
+
+/**
+ * [goal 184 C2] A status move of the keeper's: `patch` (its `status` included) lands only on a row still in `from`, the
+ * status the keeper put the row in. The database says how many rows that changed (`count=exact`, as the lock). None: the
+ * row's status is someone else's (`cancelled`, `expired`, `failed`, `executed`, or `active` again) and is KEPT; the rest of
+ * the attempt's record (order-status.js recordOf: attempt time, miss reason, counters; never `status`, `error`,
+ * `executed_at`) is written by a second request on the row without `status`, which also answers the status; with nothing to
+ * record, the status is only read. One line says "status kept: <status>". A refused request is logged by patchOrderRow and
+ * nothing more is asked; a request that throws throws, as before. Resolves to { moved, res } (res: the last Response).
+ */
+async function moveOrderStatus(orderId, from, patch) {
+  // [goal 184b §5] `now`: the row's status as the move left it (null: not known), for a caller that says whose it is
+  const res = await patchOrderRow(orderId, patch, { where: `&status=eq.${from}`, prefer: "return=minimal,count=exact" })
+  if (!res.ok) return { moved: false, res, now: null }
+  const range = res.headers.get("content-range")
+  const rows = rowsChanged(range)
+  if (rows === 1) return { moved: true, res, now: patch.status }
+  const record = recordOf(patch)
+  const second = record === null
+    ? await supabaseFetch(`orders?id=eq.${orderId}&select=status`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+    : await patchOrderRow(orderId, record, { where: "&select=status", prefer: "return=representation" })
+  let now = null
+  try {
+    const got = await second.clone().json()
+    now = Array.isArray(got) && got.length === 1 ? got[0]?.status : null
+  } catch { /* the status is not readable: "unknown" */ }
+  const id8 = String(orderId).slice(0, 8)
+  if (rows === 0) {
+    log(`  Order ${id8}... status kept: ${shownStatus(now)} (the keeper's ${from} -> ${patch.status} found the row no longer ${from}${record === null ? "" : "; the attempt's record is written without the status"})`)
+  } else {
+    log(`  Order ${id8}... the keeper's ${from} -> ${patch.status} has an answer that cannot be read (${shownRange(range)}); the row is now ${shownStatus(now)}${record === null ? "" : "; the attempt's record is written without the status"}`)
+  }
+  return { moved: rows === null && now === patch.status, res: record === null ? res : second, now }
 }
 
 // [FIX-RETRY-CAP-RESTART] PATCH an orders row, tolerating a database that has not yet received
@@ -2743,22 +3010,34 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
     nowIso: new Date().toISOString(),
   })
 
-  // [#201] One-shot Telegram alert at the cap, BEFORE flagging failed.
-  if (plan.alert) {
+  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).
+  const move = await moveOrderStatus(dbOrder.id, "executing", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept
+
+  // [goal 184b §5, audit A127 L-2] whose status the row has when the move did not land (null: it landed)
+  const notMoved = move.moved
+    ? null
+    : !move.res.ok
+      ? `the move was refused (HTTP ${move.res.status}), the row is not flagged`
+      : move.now === null || move.now === undefined
+        ? "the row's status after the move cannot be read, so it is not known to be the keeper's"
+        : `the row keeps ${shownStatus(move.now)}, a status another party wrote`
+
+  // [#201] One-shot Telegram alert at the cap.
+  // [goal 184b §5, audit A127 L-2] AFTER the move, and only when the row moved to the keeper's FAILED. A row that kept another
+  // party's status (or a move the database refused) gets no alert; the fail's line says whose status the row has. Before
+  // (943e2bac): sent before the move, "flagging FAILED", whatever the move then found.
+  if (plan.alert && move.moved) {
     try {
       await alertOps(
         {
           kind: "failed-exec",
           id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
-          detail: `Order ${dbOrder.id.slice(0, 8)}… (${dbOrder.order_type}) hit ${plan.failures} consecutive transient failures — flagging FAILED (${plan.reason}). Completed chunks (dca_executed=${dbOrder.dca_executed ?? 0}) are kept.`,
+          detail: `Order ${dbOrder.id.slice(0, 8)}… (${dbOrder.order_type}) hit ${plan.failures} consecutive transient failures — flagged FAILED (${plan.reason}). Completed chunks (dca_executed=${dbOrder.dca_executed ?? 0}) are kept.`,
         },
         scoreFromContext(obsCtx || {}),
       )
     } catch { /* alert is best-effort, never blocks the fail */ }
   }
-
-  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).
-  await patchOrderRow(dbOrder.id, plan.patch)
 
   // [A73 S-1] An ORDER miss (retry / fail / expired) ends the run of consecutive infra misses.
   if (plan.kind !== "infra") clearInfraMisses(orderInfraMisses, dbOrder.id)
@@ -2794,11 +3073,146 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
         )
       } catch { /* alert is best-effort, never blocks the cycle */ }
     }
-  } else if (plan.kind === "fail") {
+  } else if (plan.kind === "fail" && notMoved === null) {
     log(`  Order ${dbOrder.id.slice(0, 8)}... FAILED — reason=${plan.reason} cause=${plan.cause}:${plan.causeReason} (after ${plan.failures} attempt(s))`)
+  } else if (plan.kind === "fail") {
+    // [goal 184b §5, audit A127 L-2] FAILED only when the row moved to it
+    log(`  Order ${dbOrder.id.slice(0, 8)}... not moved to failed (reason=${plan.reason} cause=${plan.cause}:${plan.causeReason}, after ${plan.failures} attempt(s))${plan.alert ? ", no failed-exec alert" : ""} -- ${notMoved}`)
   } else {
     log(`  Order ${dbOrder.id.slice(0, 8)}... transient miss ${plan.failures}/${MAX_CYCLE_FAILURES} cause=${plan.cause}:${plan.causeReason}, retry in ~${Math.round(plan.backoffMs / 1000)}s (left active)`)
   }
+}
+
+/**
+ * [goal 184 C3] A cancel made on the chain becomes a cancelled row. Asked when canExecute refused the order: at the path
+ * (any refusal, the row locked: `from` "executing") and in the scan (a refusal that says "Order cancelled", the row
+ * `active`). The executor's OWN cancelled state for the order hash is READ (`cancelledOrders`, the public mapping of the v2
+ * and v3 executors, within LEG_CHAIN_READ_TIMEOUT_MS); only `true` moves the row, from `from` to `cancelled` with `error`
+ * FAILURE_REASON.CANCELLED (moveOrderStatus: a status someone else wrote is kept). A false, failed or timed-out read changes
+ * nothing. One ops alert per order, when the keeper moved it. A basket leg so moved is a stopped leg (the coordinator's).
+ * true when the row is no longer the keeper's to unlock (moved, or found in another status); false otherwise (the caller
+ * goes on as before). Never throws.
+ * [goal 184b §1, audit A127 S-1] The alert is no longer one best-effort send after the move: its entry is pending on disk
+ * BEFORE the move (pendCancelAlert), settled when the database says the move changed one row, and sent by
+ * flushCancelAlerts (at the path: at once; in the scan: once every read of the step is done, readScanCancels), retried
+ * until Telegram answers OK.
+ */
+async function cancelledOnChain(publicClient, dbOrder, from, target) {
+  const moved = await cancelReadAndMove(publicClient, dbOrder, from, target)
+  await flushCancelAlerts() // [goal 184b §1] the path's alert at once (with any other due)
+  return moved
+}
+
+/**
+ * [goal 184b §1, audit A127 M-1] The scan's cancel step: the rows whose canExecute said "Order cancelled", read
+ * CANCEL_READS_AT_ONCE at a time (each within LEG_CHAIN_READ_TIMEOUT_MS), and no new read is started once
+ * CANCEL_READS_BUDGET_MS have passed (owner decision 2026-12-18: 5 at a time alone take 40 s for 38 reads that do not
+ * answer; the ones left are read at their next refusal, next cycle). Then the alerts due. Before (943e2bac): one after
+ * the other, each with its own alert send, 190 s for 38 reads that hang and 380 s for 38 sends that hang. Never throws.
+ */
+const CANCEL_READS_AT_ONCE = 5
+const CANCEL_READS_BUDGET_MS = 15_000
+async function readScanCancels(publicClient, saidCancelled) {
+  let next = 0
+  let over = false
+  const budget = setTimeout(() => {
+    over = true
+  }, CANCEL_READS_BUDGET_MS) // a timer, not the clock: no new read once it fires
+  const reader = async (atBlock) => {
+    while (!over && next < saidCancelled.length) {
+      const { row, call } = saidCancelled[next++]
+      await cancelReadAndMove(publicClient, row, "active", orderTargetOfCall(call), atBlock)
+    }
+  }
+  try {
+    // [goal 184b §3] the block every read of the step is made at, read once (inside the step's 15 s)
+    let atBlock = null
+    try {
+      atBlock = await cancelReadBlock(publicClient)
+    } catch (err) {
+      const kind = errorName(err)
+      scanState.now.readErrors++
+      log(`  Cancel reads: the latest block could not be read (${kind}) -- the ${saidCancelled.length} orders whose canExecute said "Order cancelled" are not read this cycle, nothing changed, read at their next refusal`)
+      next = saidCancelled.length // none is read; none is "left" either (the line above says it)
+    }
+    if (atBlock !== null) await Promise.all(Array.from({ length: Math.min(CANCEL_READS_AT_ONCE, saidCancelled.length) }, () => reader(atBlock)))
+  } finally {
+    clearTimeout(budget)
+  }
+  const left = saidCancelled.length - next
+  if (left > 0) log(`  ${left} of the ${saidCancelled.length} orders whose canExecute said "Order cancelled" were not read this cycle (its reads took ${CANCEL_READS_BUDGET_MS / 1000} s) -- read at their next refusal`)
+  await flushCancelAlerts()
+}
+
+/**
+ * [goal 184b §3, audit A127 S-3] cancelledOrders is read this many blocks behind the latest block the node gives, about two
+ * minutes (Ethereum 12 s blocks, Base 2 s, Arbitrum One 0.25 s; the testnets as their mainnets; any other chain the deepest).
+ * The keeper had no per-chain confirmation depth (its receipts are waited at viem's default of one confirmation). A cancel
+ * newer than that is not seen yet, and one a reorg drops before then is never seen; meanwhile the contract refuses the order,
+ * nothing is sent. Before (943e2bac): read at `latest`, a cancel later reorged out had already cancelled the row for good.
+ */
+const CANCEL_READ_DEPTH_BLOCKS = Object.freeze({ 1: 12, 8453: 60, 42161: 480, 11155111: 12, 84532: 60 })
+const CANCEL_READ_DEPTH = BigInt(CANCEL_READ_DEPTH_BLOCKS[CHAIN_ID] ?? 480)
+let cancelReadBlockOfCycle = null // this cycle's block (a promise: one getBlockNumber a cycle); executeCycle resets it
+function cancelReadBlock(publicClient) {
+  if (cancelReadBlockOfCycle === null) {
+    cancelReadBlockOfCycle = withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () => publicClient.getBlockNumber()).then((latest) => {
+      const head = BigInt(latest)
+      return head > CANCEL_READ_DEPTH ? head - CANCEL_READ_DEPTH : 0n
+    })
+    cancelReadBlockOfCycle.catch(() => {}) // each caller reads the outcome; never an unhandled rejection
+  }
+  return cancelReadBlockOfCycle
+}
+
+/** cancelledOnChain's read and move, without the send. `atBlock`: the block to read at (the scan's); none: this cycle's. */
+async function cancelReadAndMove(publicClient, dbOrder, from, target, atBlock = null) {
+  const id8 = String(dbOrder.id).slice(0, 8)
+  let cancelled = null
+  try {
+    if (!target) throw new Error("no order hash")
+    const blockNumber = atBlock ?? (await cancelReadBlock(publicClient))
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: target.address, abi: CANCELLED_ORDERS_ABI, functionName: "cancelledOrders", args: [target.orderHash], blockNumber }),
+    )
+    cancelled = typeof raw === "boolean" ? raw : null
+  } catch (err) {
+    const kind = errorName(err)
+    scanState.now.readErrors++
+    log(`  Order ${id8}... the executor's cancelled state could not be read (${kind}) -- nothing changed, asked again at its next refusal`)
+    return false
+  }
+  if (cancelled === null) {
+    log(`  Order ${id8}... the executor's cancelled state is not a yes or a no -- nothing changed`)
+    return false
+  }
+  if (cancelled === false) return false
+  const pending = pendCancelAlert(dbOrder, from, target) // [goal 184b §1] on disk BEFORE the move: a lost answer or a restart loses no alert
+  let move
+  try {
+    move = await moveOrderStatus(dbOrder.id, from, { status: "cancelled", error: FAILURE_REASON.CANCELLED, updated_at: new Date().toISOString() })
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Order ${id8}... is cancelled on the chain; the write that records it failed (${kind}) -- tried again at its next refusal`)
+    return false // [goal 184b §1] its alert stays pending, not settled: the row is read before any send
+  }
+  if (!move.res.ok) {
+    log(`  Order ${id8}... is cancelled on the chain; the write that records it was refused (HTTP ${move.res.status}) -- tried again at its next refusal`)
+    return false
+  }
+  scanState.ready.remove(dbOrder.id)
+  orderRetries.delete(dbOrder.id)
+  quorumSkips.delete(dbOrder.id)
+  clearInfraMisses(orderInfraMisses, dbOrder.id)
+  // [goal 184b §1] Settled only when the database said ONE row changed; a move moveOrderStatus took from the status it read
+  // after an answer it could not read stays "not known" (its row is read before the send).
+  if (pending && move.moved && rowsChanged(move.res.headers.get("content-range")) === 1) {
+    pending.settled = true
+    saveLegAlertPending()
+  }
+  if (!move.moved) return true // its status was someone else's: kept (moveOrderStatus said which)
+  log(`  Order ${id8}... is cancelled on the chain (the executor's cancelledOrders says so): the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again`)
+  return true
 }
 
 /**
@@ -2909,14 +3323,33 @@ async function basketRefusal(dbOrder) {
     // pick's row is read again just before the lock: its executed count must still be the pick's. An ordinary row is
     // never a pick, so it costs nothing.
     if (reason === null && basketCycle !== null && basketCycle.picks.has(dbOrder.id)) {
-      const again = await readPickRowAgain(dbOrder.id)
+      // [goal 184 C4] the pick's basket is read again with its row: a basket cancelled (or otherwise no longer active)
+      // after the cycle's decision sends nothing. The decision journal stays as it was.
+      const [again, basket] = await Promise.all([readPickRowAgain(dbOrder.id), readPickBasketAgain(basketCycle.picks.get(dbOrder.id).basketId)])
       reason = again.row === null ? again.reason : legRefusal(again.row, { ...ask, nowSec: basketClock() })
+      if (reason === null && basket.status !== "active") reason = basket.reason
     }
   } catch {
     reason = "the check failed"
   }
   if (reason !== null) log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT run: ${reason}`)
   return reason
+}
+
+/**
+ * [goal 184 C4] A pick's basket, read again just before its leg's lock: { status } when it is active, else
+ * { status, reason } (another status, or a failed read: status null). Never throws.
+ */
+async function readPickBasketAgain(basketId) {
+  let status
+  try {
+    status = await basketDb.readBasketStatus(basketId)
+  } catch (err) {
+    const kind = errorName(err)
+    return { status: null, reason: `its basket cannot be read again (${kind}): the pick is not sent` }
+  }
+  if (status === "active") return { status }
+  return { status, reason: `its basket is ${/^[a-z_]{1,24}$/.test(status) ? status : "no longer active"} since the decision: the pick is not sent` }
 }
 
 /** [goal 158 details B.2] One active row of this chain, whole, by id: { row } or { row: null, reason }. Never throws. */
@@ -3161,35 +3594,81 @@ function legBootCount(row) {
  * once; a row with no fill (and no transaction of ours still pending) is released to the normal flow. Until then those
  * rows are held: no unlock touches them. Never throws.
  */
-async function runBootReconcile(publicClient, walletAddress) {
-  let r
-  try {
-    r = await scanState.boot.step({
-      readExecuting: async () => {
-        const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const rows = await jsonOf(res)
-        if (Array.isArray(rows)) for (const row of rows) if (row && typeof row.id === "string" && basketLegs.isLeg(row, null)) bootLegRows.set(row.id, row) // [goal 168 S-2]
-        return rows
-      },
-      target: (row) => orderTargetOf(row),
-      getBlockNumber: () => publicClient.getBlockNumber(),
-      getLogs: ({ address, orderHashes, fromBlock, toBlock }) =>
-        publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash: orderHashes }, fromBlock, toBlock }),
-      pendingTransactions: async () => {
-        if (!walletAddress) throw new Error("no keeper wallet")
-        const [pending, latest] = await Promise.all([
-          publicClient.getTransactionCount({ address: walletAddress, blockTag: "pending" }),
-          publicClient.getTransactionCount({ address: walletAddress, blockTag: "latest" }),
-        ])
-        return Number(pending) - Number(latest)
-      },
-      nowSec: () => Math.floor(Date.now() / 1000),
-    })
-  } catch {
-    r = { fills: [], released: [], readErrors: 1, outcome: "error" }
+/**
+ * [goal 184b §2, audit A127 S-2] A row whose status is someone else's and whose last transaction's receipt could not be read
+ * AFTER its last recorded fill: the keeper kept that status (moveOrderStatus) and wrote only its miss
+ * (`last_infra_miss_reason` receipt-unavailable, `last_infra_miss_at`), and the fill lived only in that process's reconcile
+ * list. A DCA row: the miss is later than `dca_last_exec` (catchUpLegFills' rule); any other row: no `tx_hash` yet (its one
+ * fill would have written it). Existing fields only: no migration.
+ */
+function fillLostToReceipt(row) {
+  if (row?.last_infra_miss_reason !== "receipt-unavailable") return false
+  const missMs = Date.parse(row.last_infra_miss_at ?? "")
+  if (!Number.isFinite(missMs)) return false
+  if (row.order_type === "dca") {
+    const lastMs = Date.parse(row.dca_last_exec ?? "")
+    return !(Number.isFinite(lastMs) && missMs <= lastMs)
   }
-  scanState.now.readErrors += r.readErrors
+  return !(typeof row.tx_hash === "string" && row.tx_hash.length > 0)
+}
+/**
+ * [goal 184b §2] The bound of that read: ONE request, the rows marked in the last BOOT_MARKED_WINDOW_MS, newest first, at most
+ * BOOT_MARKED_LIMIT. 48 hours: a keeper down for two days still finds them; in the S-2 seeds the new process boots 1 hour
+ * (an ordinary order) or 24 hours (a Split DCA leg, at its basket's next daily tick) after the miss, half the window at most.
+ * The logs are read back as far as the oldest one, as for an executing row (boot-reconcile.js). 100 rows: such a row needs a
+ * lost receipt AND another party's write in the same seconds; a full answer is said in one line.
+ */
+const BOOT_MARKED_WINDOW_MS = 48 * 60 * 60_000
+const BOOT_MARKED_LIMIT = 100
+const bootMarkedRows = new Map() // [goal 184b §2] id -> the rows the boot reconcile read for a fill lost under another party's status
+
+async function runBootReconcile(publicClient, walletAddress) {
+  // [goal 184b §2] what both lookups read the chain with (origin/main's)
+  const chain = {
+    target: (row) => orderTargetOf(row),
+    getBlockNumber: () => publicClient.getBlockNumber(),
+    getLogs: ({ address, orderHashes, fromBlock, toBlock }) =>
+      publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash: orderHashes }, fromBlock, toBlock }),
+    pendingTransactions: async () => {
+      if (!walletAddress) throw new Error("no keeper wallet")
+      const [pending, latest] = await Promise.all([
+        publicClient.getTransactionCount({ address: walletAddress, blockTag: "pending" }),
+        publicClient.getTransactionCount({ address: walletAddress, blockTag: "latest" }),
+      ])
+      return Number(pending) - Number(latest)
+    },
+    nowSec: () => Math.floor(Date.now() / 1000),
+  }
+  let r = { fills: [], released: [], readErrors: 0, outcome: "done" }
+  if (!scanState.boot.done()) {
+    try {
+      r = await scanState.boot.step({
+        readExecuting: async () => {
+          const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const rows = await jsonOf(res)
+          if (Array.isArray(rows)) for (const row of rows) if (row && typeof row.id === "string" && basketLegs.isLeg(row, null)) bootLegRows.set(row.id, row) // [goal 168 S-2]
+          return rows
+        },
+        ...chain,
+      })
+    } catch {
+      r = { fills: [], released: [], readErrors: 1, outcome: "error" }
+    }
+  }
+  // [goal 184b §2, audit A127 S-2] Then the rows with another party's status whose fill a lost receipt left unrecorded, in
+  // their own lookup: read once the executing rows' read has answered (right after it), and looked up exactly as those are.
+  // A read of theirs that fails holds nothing and delays nothing (the executing rows, the unlocks and the baskets go on); it
+  // is made again next cycle, and given up after RECONCILE_MAX_CYCLES as the executing rows' is (the same alert).
+  let m = { fills: [], released: [], readErrors: 0, outcome: "done" }
+  if (!scanState.bootMarked.done() && scanState.boot.heldIds() !== null) {
+    try {
+      m = await scanState.bootMarked.step({ readExecuting: async () => [], readMarked: readBootMarked, ...chain })
+    } catch {
+      m = { fills: [], released: [], readErrors: 1, outcome: "error" }
+    }
+  }
+  scanState.now.readErrors += r.readErrors + m.readErrors
   const atIso = new Date().toISOString()
   for (const f of r.fills) {
     // [goal 168 S-2] a Split DCA leg more than one fill behind the chain: every missing fill through the leg's search
@@ -3204,24 +3683,63 @@ async function runBootReconcile(publicClient, walletAddress) {
   for (const id of r.released) if (bootLegRows.has(id)) legBootCount(bootLegRows.get(id))
   // [goal 168c R2-2] rows handed out: each boot search takes its stored start before its first step
   if (r.fills.length > 0 || r.released.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
+  const told = []
   if (r.outcome === "unresolved") {
     log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
-    try {
-      await alertOps(
-        {
-          kind: "boot-reconcile-unresolved",
-          detail:
-            `On chain ${CHAIN_ID}, ${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. ` +
-            `They are released to the normal flow. If one of them was filled, its record is missing: run list-missing-fills.mjs / backfill-execution.mjs. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
-        },
-        TIER_WARN_THRESHOLD,
-      )
-    } catch { /* alert is best-effort */ }
+    told[told.length] = `${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. They are released to the normal flow.`
   } else if (r.released.length > 0) {
     log(`  Boot reconcile: ${r.released.length} order(s) left executing have no fill on the chain -- released to the normal flow`)
   } else if (r.outcome === "error" || r.outcome === "pending" || r.outcome === "waiting") {
     log(`  Boot reconcile: ${r.outcome} -- the orders left executing stay held (tried again next cycle)`)
   }
+  // [goal 184b §2] the marked rows' fills: recorded by the reconcile, which keeps the row's status (patchFillRow); a Split DCA
+  // leg's numbered from the chain at its own block. Nothing of theirs is released (their status was never the keeper's).
+  for (const f of m.fills) {
+    const row = bootMarkedRows.get(f.orderId)
+    if (!row) continue
+    scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(basketLegs.isLeg(row, null) ? { numberAtBlock: true } : {}) })
+    stats.bootReconciled++
+    log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... is ${shownStatus(row.status)} (not the keeper's status) and the chain holds the fill its lost receipt left unrecorded (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now, the status kept`)
+  }
+  if (m.released.length > 0) {
+    log(`  Boot reconcile: ${m.released.length} order(s) with another party's status after a lost receipt (${m.released.map((id) => id.slice(0, 8)).join(", ")}) ${m.outcome === "unresolved" ? `could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- if one was filled, its record is missing: backfill-execution.mjs` : "have no fill on the chain in their window -- nothing to record"}`)
+  }
+  if (m.outcome === "unresolved") {
+    told[told.length] =
+      m.released.length > 0
+        ? `${m.released.length} order(s) with another party's status after a lost receipt (${m.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles; their status is kept.`
+        : `The orders with another party's status after a lost receipt could not be read in ${RECONCILE_MAX_CYCLES} cycles; a fill of theirs may be unrecorded.`
+    if (m.released.length === 0) log(`  Boot reconcile: the orders with another party's status after a lost receipt could not be read in ${RECONCILE_MAX_CYCLES} cycles -- not looked up; backfill-execution.mjs records a fill by its transaction`)
+  } else if (m.outcome === "error" || m.outcome === "pending" || m.outcome === "waiting") {
+    log(`  Boot reconcile: ${m.outcome} for the orders with another party's status after a lost receipt -- nothing is held for them (tried again next cycle)`)
+  }
+  if (told.length > 0) {
+    try {
+      await alertOps(
+        {
+          kind: "boot-reconcile-unresolved",
+          detail: `On chain ${CHAIN_ID}, ${told.join(" ")} If one of them was filled, its record is missing: run list-missing-fills.mjs / backfill-execution.mjs. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+        },
+        TIER_WARN_THRESHOLD,
+      )
+    } catch { /* alert is best-effort */ }
+  }
+}
+
+/** [goal 184b §2, audit A127 S-2] The rows with another party's status whose fill a lost receipt left unrecorded (the bound above). */
+async function readBootMarked() {
+  const since = new Date(Date.now() - BOOT_MARKED_WINDOW_MS).toISOString()
+  const res = await supabaseFetch(
+    `orders?chain_id=eq.${CHAIN_ID}&status=not.in.(active,executing)&last_infra_miss_reason=eq.receipt-unavailable&last_infra_miss_at=gte.${since}&select=*&order=last_infra_miss_at.desc&limit=${BOOT_MARKED_LIMIT}`,
+    { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) },
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const rows = await jsonOf(res)
+  if (!Array.isArray(rows)) throw new Error("the answer is not a list")
+  if (rows.length >= BOOT_MARKED_LIMIT) log(`  Boot reconcile: ${rows.length} rows (the most read) carry another party's status after a lost receipt in the last ${BOOT_MARKED_WINDOW_MS / 3_600_000} h -- older ones are not looked up; backfill-execution.mjs records a fill by its transaction`)
+  const lost = rows.filter((row) => row && typeof row.id === "string" && fillLostToReceipt(row))
+  for (const row of lost) bootMarkedRows.set(row.id, row)
+  return lost
 }
 
 // [CHORE-KEEPER-RECORD-EXECUTIONS] The per-fill order_executions write now lives in
@@ -3697,6 +4215,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // [ADR-028 §4.8] This cycle's numbers start at zero; the `scan …` line is logged where the cycle ends.
   scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
+  cancelReadBlockOfCycle = null // [goal 184b §3] the cancel reads' block is read again, once, this cycle
   // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
   basketTables.hourly()
   basketStatsNow = null
@@ -3717,7 +4236,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // recorded before anything else (the stale-lock release below included) touches those rows.
   // [goal 150b R3.5 / A114 S-1] Before that, in a new process: the rows the previous process left `executing` are
   // looked up on the chain; a fill found joins the reconcile list just below. Until then no unlock touches them.
-  if (!scanState.boot.done()) await runBootReconcile(publicClient, walletAddress)
+  if (!scanState.boot.done() || !scanState.bootMarked.done()) await runBootReconcile(publicClient, walletAddress) // [goal 184b §2] and the marked rows' lookup
   if (scanState.reconcile.size > 0) await reconcilePending(publicClient)
   // [goal 168b S-1] A Split DCA leg's boot search not finished yet: every cycle, whatever the picks or its status.
   if (legBootSearches.size > 0) await continueLegBootSearches(publicClient)
@@ -3746,7 +4265,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return Math.max(1, scanState.lastActiveCount)
   }
 
-  if ((scanState.reconcile.size > 0 || !scanState.boot.done() || legBootSearches.size > 0) && orders.length === 0 && !scanRead.error) {
+  if ((scanState.reconcile.size > 0 || !scanState.boot.done() || !scanState.bootMarked.done() || legBootSearches.size > 0) && orders.length === 0 && !scanRead.error) { // [goal 184b §2] and the marked rows' lookup
     // [ADR-028 §4.7] No active order, but a fill is still to be reconciled: the keeper stays in its ACTIVE
     // cadence (a full cycle every poll) until it is. [goal 150b R3.5] So while the boot reconcile is not done.
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
@@ -3893,9 +4412,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
       if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason
       // Atomic lock
-      const locked = await lockOrder(dbOrder.id)
-      if (!locked) {
-        log(`  Order ${dbOrder.id.slice(0, 8)}... already locked`)
+      const lock = await lockOrder(dbOrder.id) // [goal 184 C1] { locked, why }: true only when the database changed this one row
+      if (!lock.locked) {
+        log(`  Order ${dbOrder.id.slice(0, 8)}... not locked: ${lock.why}`) // [goal 184 C1] the reason, in the cycle's log
         skipped++
         continue
       }
@@ -4025,6 +4544,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
       if (!canExec) {
         pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list
         log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${reason}`)
+        if (await cancelledOnChain(publicClient, dbOrder, "executing", { orderHash: orderHashOf(execAbi, orderStruct), address: execAddress })) { skipped++; continue } // [ADR-028 / goal 184 C3] canExecute refused: the executor's own cancelled state is read; a cancel made on the chain becomes a cancelled row
         await updateOrderStatus(dbOrder.id, "active") // Unlock
         skipped++
         continue

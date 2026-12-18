@@ -49,12 +49,16 @@ function loopBody(src, header) {
 // [goal 168b S-2] CHANGED EXPECTATION: SIX MORE ADDED LINES, EACH `id: dbOrder.id` IN AN ALERT'S ARGUMENT (ID_LINE): A TELEGRAM
 // SEND THAT FAILS LOGS ONE LINE NAMING THE ALERT'S KIND AND ITS ORDER (alert.js sendFailedLine). THE ALERT'S MESSAGE, AND
 // EVERY DECISION OF THE PATH, ARE UNCHANGED (the message is built from kind and detail only: alert-send-failed.test.mjs).
+// [goal 184 C3] CHANGED EXPECTATION: ONE MORE ADDED LINE, WHERE THE PATH'S canExecute REFUSED: THE EXECUTOR'S cancelledOrders IS
+// READ FOR THE ORDER; TRUE, THE ROW (LOCKED BY THE KEEPER) BECOMES `cancelled` AND THE PATH GOES ON TO THE NEXT ROW; FALSE, OR
+// A FAILED READ, THE UNLOCK BELOW AS BEFORE (cancel-on-chain.test.mjs). ONE READ MORE PER REFUSAL AT THE PATH.
 const ID_LINE = "id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line"
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
   "if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
+  `if (await cancelledOnChain(publicClient, dbOrder, "executing", { orderHash: orderHashOf(execAbi, orderStruct), address: execAddress })) { skipped++; continue } // [ADR-028 / goal 184 C3] canExecute refused: the executor's own cancelled state is read; a cancel made on the chain becomes a cancelled row`,
   ID_LINE,
   ID_LINE,
   ID_LINE,
@@ -104,6 +108,13 @@ const REWRITTEN = [
     "  { kind: \"pinned-route-unusable\", detail: `Order ${dbOrder.id}: ${pinned.reason}` },",
     "{ kind: \"submission-blocked\", detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },",
   ].map((main) => [`            ${main.replace(/^(\s*\{ kind: "[a-z-]+",) /, "$1 id: dbOrder.id, ")}`, `            ${main}`]),
+  // [goal 184 C1] CHANGED EXPECTATION: THREE MORE REWRITTEN LINES, THE LOCK'S. lockOrder NOW ANSWERS { locked, why }: locked ONLY
+  // WHEN THE DATABASE CHANGED EXACTLY THIS ONE ROW (count=exact; before, `*/*`, PostgREST's no-row answer without a count, was
+  // a lock). A LOCK THAT TOOK NO ROW, AN ANSWER THAT CANNOT BE READ, OR A REFUSED REQUEST: SKIPPED AS BEFORE ("already
+  // locked"), ITS LINE NOW SAYS WHY (lock-takes-the-row.test.mjs).
+  ["      const lock = await lockOrder(dbOrder.id) // [goal 184 C1] { locked, why }: true only when the database changed this one row", "      const locked = await lockOrder(dbOrder.id)"],
+  ["      if (!lock.locked) {", "      if (!locked) {"],
+  ["        log(`  Order ${dbOrder.id.slice(0, 8)}... not locked: ${lock.why}`) // [goal 184 C1] the reason, in the cycle's log", "        log(`  Order ${dbOrder.id.slice(0, 8)}... already locked`)"],
 ]
 
 describe("the order loop is origin/main's, plus the listed lines", () => {
@@ -162,8 +173,6 @@ function functionText(src, declaration) {
 describe("the functions the path calls are origin/main's, byte for byte", () => {
   const UNCHANGED = [
     "async function supabaseFetch(path, options = {}) {",
-    "async function lockOrder(orderId) {",
-    "async function updateOrderStatus(orderId, status) {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
     "function classifyOrderUrgency(dbOrder, orderStruct) {",
@@ -199,17 +208,131 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     }
     assert.equal(now, functionText(MAIN, "async function patchOrderRow(orderId, patch) {"))
     // only patchFillRow passes the third argument
+    // [goal 184 C2] CHANGED EXPECTATION: AND moveOrderStatus, TWICE: ITS MOVE (THE STATUS IT REPLACES, AND THE COUNT) AND, WHEN
+    // THE MOVE CHANGED NO ROW, THE ATTEMPT'S RECORD WITHOUT THE STATUS (ANSWERING THE STATUS).
     const calls = [...NOW.matchAll(/patchOrderRow\([^()]*(?:\([^()]*\)[^()]*)*\)/g)].map((m) => m[0]).filter((c) => c.includes("{ where:"))
-    assert.deepEqual(calls, ['patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })', "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })"])
+    assert.deepEqual(calls, [
+      'patchOrderRow(orderId, patch, { where: `&status=eq.${from}`, prefer: "return=minimal,count=exact" })',
+      'patchOrderRow(orderId, record, { where: "&select=status", prefer: "return=representation" })',
+      'patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })',
+      "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })",
+    ])
+  })
+
+  // [goal 184 C1] CHANGED EXPECTATION: lockOrder ASKS THE DATABASE HOW MANY ROWS ITS PATCH CHANGED (`count=exact` IN ITS PREFER
+  // HEADER: THE QUERY AND THE BODY ARE MAIN'S) AND ANSWERS { locked, why } THROUGH order-status.js lockAnswer: locked ONLY FOR
+  // EXACTLY ONE ROW. Undoing exactly these two lines gives main's function, byte for byte.
+  test("async function lockOrder(orderId): origin/main's request plus count=exact; its answer read by lockAnswer", () => {
+    let now = functionText(NOW, "async function lockOrder(orderId) {")
+    const rewritten = [
+      ['      headers: { Prefer: "return=headers-only,count=exact" }, // [goal 184 C1] the answer counts the rows changed', '      headers: { Prefer: "return=headers-only" },'],
+      ["  return lockAnswer(res) // [goal 184 C1] { locked, why }", '  const contentRange = res.headers.get("content-range")\n  if (contentRange && contentRange.includes("/0")) return false\n  return res.ok'],
+    ]
+    for (const [after, before] of rewritten) {
+      assert.equal(now.split(after).length - 1, 1, `expected exactly one rewritten line: ${after}`)
+      now = now.replace(after, before)
+    }
+    assert.equal(now, functionText(MAIN, "async function lockOrder(orderId) {"))
   })
 
   // [goal 168b S-2] CHANGED EXPECTATION: handleExecutionFailure IS origin/main's PLUS TWO ADDED LINES, `id: dbOrder.id` IN ITS
   // TWO ALERTS' ARGUMENTS (ID_LINE): a failed Telegram send names the order. Removing exactly them gives main's function.
-  test("async function handleExecutionFailure(dbOrder, {: origin/main's, plus two id lines in its alerts", () => {
-    const now = functionText(NOW, "async function handleExecutionFailure(dbOrder, {").split("\n")
+  // [goal 184 C2] CHANGED EXPECTATION: AND ONE REWRITTEN LINE: THE PLAN'S PATCH GOES THROUGH moveOrderStatus, ONLY OUT OF THE
+  // KEEPER'S OWN `executing` (THE SAME PATCH; A STATUS SOMEONE ELSE WROTE IS KEPT, THE REST OF THE PATCH STILL WRITTEN).
+  // [goal 184b §5, audit A127 L-2] CHANGED EXPECTATION (ROUND 2): THE CAP'S failed-exec ALERT IS SENT AFTER THE MOVE, ONLY WHEN
+  // THE ROW MOVED, AND SAYS "flagged FAILED" (WAS: BEFORE THE MOVE, "flagging FAILED", WHATEVER THE MOVE FOUND); THE FAIL'S
+  // "FAILED —" LINE IS WRITTEN ONLY WHEN THE ROW MOVED, A ROW NOT MOVED GETS ITS OWN LINE SAYING WHOSE STATUS IT HAS. Undoing
+  // exactly these rewrites (each found once) gives round 1's function, which the steps below turn into main's.
+  const L2_MOVE_NOW = [
+    "  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).",
+    "  const move = await moveOrderStatus(dbOrder.id, \"executing\", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept",
+    "",
+    "  // [goal 184b §5, audit A127 L-2] whose status the row has when the move did not land (null: it landed)",
+    "  const notMoved = move.moved",
+    "    ? null",
+    "    : !move.res.ok",
+    "      ? `the move was refused (HTTP ${move.res.status}), the row is not flagged`",
+    "      : move.now === null || move.now === undefined",
+    "        ? \"the row's status after the move cannot be read, so it is not known to be the keeper's\"",
+    "        : `the row keeps ${shownStatus(move.now)}, a status another party wrote`",
+    "",
+    "  // [#201] One-shot Telegram alert at the cap.",
+    "  // [goal 184b §5, audit A127 L-2] AFTER the move, and only when the row moved to the keeper's FAILED. A row that kept another",
+    "  // party's status (or a move the database refused) gets no alert; the fail's line says whose status the row has. Before",
+    "  // (943e2bac): sent before the move, \"flagging FAILED\", whatever the move then found.",
+    "  if (plan.alert && move.moved) {",
+    "",
+  ].join("\n")
+  const L2_MOVE_ROUND1 = [
+    "  // [#201] One-shot Telegram alert at the cap, BEFORE flagging failed.",
+    "  if (plan.alert) {",
+    "",
+  ].join("\n")
+  const L2_AFTER_ALERT_NOW = "  }\n\n  // [A73 S-1] An ORDER miss"
+  const L2_AFTER_ALERT_ROUND1 = [
+    "  }",
+    "",
+    "  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).",
+    "  await moveOrderStatus(dbOrder.id, \"executing\", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept",
+    "",
+    "  // [A73 S-1] An ORDER miss",
+  ].join("\n")
+  const L2_FAIL_NOW = [
+    "  } else if (plan.kind === \"fail\" && notMoved === null) {",
+    "    log(`  Order ${dbOrder.id.slice(0, 8)}... FAILED — reason=${plan.reason} cause=${plan.cause}:${plan.causeReason} (after ${plan.failures} attempt(s))`)",
+    "  } else if (plan.kind === \"fail\") {",
+    "    // [goal 184b §5, audit A127 L-2] FAILED only when the row moved to it",
+    "    log(`  Order ${dbOrder.id.slice(0, 8)}... not moved to failed (reason=${plan.reason} cause=${plan.cause}:${plan.causeReason}, after ${plan.failures} attempt(s))${plan.alert ? \", no failed-exec alert\" : \"\"} -- ${notMoved}`)",
+    "",
+  ].join("\n")
+  const L2_FAIL_ROUND1 = [
+    "  } else if (plan.kind === \"fail\") {",
+    "    log(`  Order ${dbOrder.id.slice(0, 8)}... FAILED — reason=${plan.reason} cause=${plan.cause}:${plan.causeReason} (after ${plan.failures} attempt(s))`)",
+    "",
+  ].join("\n")
+  const undoL2 = (text) => {
+    let out = text
+    for (const [after, before] of [
+      [L2_MOVE_NOW, L2_MOVE_ROUND1],
+      ["consecutive transient failures — flagged FAILED (", "consecutive transient failures — flagging FAILED ("],
+      [L2_AFTER_ALERT_NOW, L2_AFTER_ALERT_ROUND1],
+      [L2_FAIL_NOW, L2_FAIL_ROUND1],
+    ]) {
+      assert.equal(out.split(after).length - 1, 1, `[184b L-2] expected exactly one rewritten block: ${after.slice(0, 80)}`)
+      out = out.replace(after, before)
+    }
+    return out
+  }
+  test("async function handleExecutionFailure(dbOrder, {: origin/main's, plus two id lines in its alerts and its patch moved only out of executing", () => {
+    let now = undoL2(functionText(NOW, "async function handleExecutionFailure(dbOrder, {")).split("\n")
     const added = now.filter((line) => line.includes("[ADR-028 / goal 168b S-2]")).map((line) => line.trim())
     assert.deepEqual(added, [ID_LINE, ID_LINE])
-    assert.equal(now.filter((line) => !line.includes("[ADR-028 / goal 168b S-2]")).join("\n"), functionText(MAIN, "async function handleExecutionFailure(dbOrder, {"))
+    now = now.filter((line) => !line.includes("[ADR-028 / goal 168b S-2]")).join("\n")
+    const after = '  await moveOrderStatus(dbOrder.id, "executing", plan.patch) // [goal 184 C2] only out of the keeper\'s own lock: a status someone else wrote is kept'
+    assert.equal(now.split(after).length - 1, 1, "the one rewritten line")
+    assert.equal(now.replace(after, "  await patchOrderRow(dbOrder.id, plan.patch)"), functionText(MAIN, "async function handleExecutionFailure(dbOrder, {"))
+  })
+
+  // [goal 184 C2] CHANGED EXPECTATION: updateOrderStatus IS NO LONGER origin/main's. MAIN SENT `{ status, updated_at }` ON
+  // `orders?id=eq.<id>` (THE ID ALONE); IT NOW SENDS THE SAME BODY THROUGH moveOrderStatus, ON THE ROW ONLY WHILE IT IS IN THE
+  // STATUS THE KEEPER PUT IT IN (MOVES_FROM: `active` FROM `executing`, `expired` FROM `active`). Its 15 call sites are main's.
+  test("async function updateOrderStatus(orderId, status): main's body, moved only out of the status the keeper put the row in", () => {
+    assert.ok(functionText(MAIN, "async function updateOrderStatus(orderId, status) {").includes("    body: JSON.stringify({ status, updated_at: new Date().toISOString() }),\n"))
+    assert.ok(functionText(MAIN, "async function updateOrderStatus(orderId, status) {").includes("  await supabaseFetch(`orders?id=eq.${orderId}`, {\n"))
+    assert.equal(
+      functionText(NOW, "async function updateOrderStatus(orderId, status) {"),
+      [
+        "async function updateOrderStatus(orderId, status) {",
+        "  const from = MOVES_FROM[status]",
+        "  if (from === undefined) throw new TypeError(`updateOrderStatus: the keeper never moves a row to ${status} this way`)",
+        "  await moveOrderStatus(orderId, from, { status, updated_at: new Date().toISOString() })",
+        "}",
+      ].join("\n"),
+    )
+    const calls = (src) => [...src.matchAll(/updateOrderStatus\(dbOrder\.id, "([a-z]+)"\)/g)].map((m) => m[1])
+    // the 15 call sites of 20e1d1a5 (FEEDBACK commit 0: U1a-U1e), unchanged; main 03308a89 had only these two statuses too
+    assert.deepEqual(calls(NOW).sort(), [...Array(14).fill("active"), "expired"])
+    assert.deepEqual([...new Set(calls(MAIN))].sort(), ["active", "expired"])
   })
 
   test("the two executor ABIs and the price-feed ABI are origin/main's", () => {

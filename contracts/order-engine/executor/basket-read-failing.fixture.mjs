@@ -18,6 +18,7 @@
 // keeper's own AbortSignal ends it: the shipped withTimeLimit, the shipped reads and the shipped wiring end it.
 
 import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
+import { isBootMarkedRead, withoutBootMarkedReads } from "./boot-marked-read.fixture.mjs"
 import assert from "node:assert/strict"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -119,7 +120,10 @@ export async function runCycles(world, table, { legNonces = new Set(), onCycle =
     const cycle = {
       // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id` (fill-condition.fixture.mjs):
       // taken off here and counted (`fillConditioned`, `fillPatches`); the test compares the count with main's fill patches
-      orders: reqs.filter((r) => r.table === "orders").map(undoFillCondition).map((r) => ({ method: r.method, search: r.search, body: r.body })),
+      // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS PER PROCESS
+      // (boot-marked-read.fixture.mjs) TAKEN OFF HERE TOO, counted in `bootMarkedReads` (main's: none)
+      orders: withoutBootMarkedReads(reqs).filter((r) => r.table === "orders").map(undoFillCondition).map((r) => ({ method: r.method, search: r.search, body: r.body })),
+      bootMarkedReads: reqs.filter(isBootMarkedRead).length,
       fillConditioned: conditionedFillPatches(reqs),
       fillPatches: fillPatches(reqs),
       calls: calls.map((x) => ({ kind: x.kind, ids: x.ids, gas: x.gas === undefined ? undefined : String(x.gas) })),
@@ -268,6 +272,7 @@ export function failingReadSuite(kind, { describe, test, before, beforeEach, aft
           assert.deepEqual(x.fills, m.fills, `cycle ${c}: the fills differ from origin/main's (DCA: ${x.dcaFills} here, ${m.dcaFills} on main)`)
           assert.deepEqual(x.calls, m.calls, `cycle ${c}: the eth_calls differ from origin/main's`)
           assert.deepEqual(x.orders, m.orders, `cycle ${c}: the orders requests differ from origin/main's`)
+          assert.equal(m.bootMarkedReads, 0, `cycle ${c}: main read marked rows`) // [goal 184b §2] the one taken off above is this tree's
           assert.deepEqual([x.fillConditioned, m.fillConditioned], [m.fillPatches, 0], `cycle ${c}: every fill patch here carries the fill condition`)
           // S-3: the line is origin/main's line (the ADR-028 numbers unchanged) with the failure in its tail
           // [goal 162 C] CHANGED EXPECTATION: THE TAIL HAS ONE MORE NUMBER, `stopped=N` (LEGS OF THE ACTIVE BASKETS WHOSE ORDER IS

@@ -442,8 +442,10 @@ export const OPS_ALERT_COOLDOWN_MS_DEFAULT = 600_000
  * or order under ~/.teraswap-keeper. [goal 168b S-2] The mark is written only once Telegram answered OK; a send that
  * failed is tried again by the same process every 10 minutes, and a later process sends it. They go through
  * deliverOpsAlert, not this gate; never held back here either.
+ * [goal 184 C3] `order-cancelled-on-chain` (an order the executor holds cancelled while its row was not: the row is now
+ * cancelled): once per order, as the keeper moves a row once; one held back would be lost.
  */
-export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded"])
+export const OPS_ALERT_NEVER_SUPPRESSED = Object.freeze(["dca-frozen", "pinned-route-revert", "dca-deviation", "reconcile-pending", "reconcile-unresolved", "boot-reconcile-unresolved", "basket-leg-stopped", "long-cycle", "basket-leg-without-pick", "basket-leg-chain-behind", "basket-leg-fill-unrecorded", "basket-leg-unfunded", "order-cancelled-on-chain"])
 
 /**
  * OPS_ALERT_COOLDOWN_MS from the env: a non-negative integer number of milliseconds (0 ⇒ every alert sends, the
