@@ -105,6 +105,7 @@ import {
 import { createServer } from "http"
 import { createHash } from "crypto" // [goal 168 S-5] the name of a leg alert's state file
 import { join } from "path" // [goal 168 S-5]
+import { lstatSync } from "fs" // [goal 187 §1] the stamp of a held-fills file that cannot be used (its alert's id)
 import { createExecutorAccount } from "./kms-signer.js"  // [C-02/B-01] HSM/KMS support
 import { startEventWatcher } from "./event-watcher.js"
 // [PERF-KEEPER-IDLE-BACKOFF] Orders-driven idle backoff for RPC work (pure, unit-tested in
@@ -250,7 +251,7 @@ import {
   resolveFailOpenMaxUsd,
   DCA_NO_PRICE_FILL_CAP_MAX_USD,
 } from "./order-floor.js"
-import { createCycleQuoteContext } from "./price-sources.js"
+import { createCycleQuoteContext, FUTURE_SKEW_SEC } from "./price-sources.js" // [goal 187 §1] FUTURE_SKEW_SEC: a hold's time
 // [ADR-024 scope addition 2026-10-11] Boot-time publish of the effective (ceiling-clamped) no-price
 // fill cap to keeper_runtime_config — logged, never fatal, tolerates the table not existing yet.
 import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publishPausedState } from "./runtime-config.js"
@@ -1247,12 +1248,257 @@ function holdForReconcile(dbOrder, { txHash, kind, execAddress = null, nextBestO
       }).execAddress
     } catch { /* the reconcile step then finds no fill of ours and gives up after RECONCILE_MAX_CYCLES */ }
   }
-  scanState.reconcile.add({ orderId: dbOrder.id, txHash, kind, execAddress: address, atIso: new Date().toISOString(), nextBestOut, nextBestSource })
+  const entry = { orderId: dbOrder.id, txHash, kind, execAddress: address, atIso: new Date().toISOString(), nextBestOut, nextBestSource }
+  scanState.reconcile.add(entry)
+  storeHold(dbOrder, entry) // [goal 187 §1] on disk before anything relies on it: before the line below, before the mark's write
   scanState.ready.remove(dbOrder.id)
   log(
     `  Order ${dbOrder.id.slice(0, 8)}... tx ${String(txHash).slice(0, 10)}... -- ` +
       `${kind === RECONCILE_FILL ? "a write that records this fill did not land" : "the transaction's outcome could not be read"}: ` +
       `the order is held and the next cycle records what the chain says`,
+  )
+}
+
+/**
+ * [goal 187 §1, audit A127 P-1 and A127b R2-3] A held fill (holdForReconcile: a transaction this keeper sent whose receipt
+ * it could not read, or whose fill write did not land) is PERSISTED: one owned state file per chain,
+ * ~/.teraswap-keeper/held-fills-<chain>.json (rpc-auth.js readOwnedState / writeOwnedState: 0700 / 0600, never via a link,
+ * written to a temporary file that is renamed over it), written inside holdForReconcile, so before its line, before the
+ * failed path writes its mark (the write R2-3 loses) and before any later cycle. Before (465e46c8) the hold lived only in
+ * the process's reconcile list, and a restart before the next cycle lost the fill (P-1: 8 of 400 seeds; R2-3: 5 of 100
+ * with 20% database faults, the mark's write failed too).
+ * A new process loads the file at its first cycle, before the boot reconcile, the reconcile, any unlock and any send, and
+ * puts each hold back on the reconcile list: its fill is recorded through the fill write (patchFillRow: someone else's
+ * status kept), once; nothing is sent or signed for it. While a boot lookup still looks at its row (the executing rows' or
+ * the marked rows'), a loaded hold waits: a fill that lookup finds is recorded by origin/main's path (its entry takes the
+ * hold's place), and one recorded from the file is never handed to the lookup's path again (settledFromFile).
+ * The file holds exactly the holds on the reconcile list: a hold leaves it when its entry leaves the list (recorded;
+ * reverted; the row gone; given up after RECONCILE_MAX_CYCLES, as before, with its alert; handed to a leg's boot search,
+ * which records it from the logs), or when the boot reconcile's own path takes its order.
+ * Fields of a hold (nothing else; no wallet, no signature, no secret): orderId (the row's id), chainId, txHash, orderNonce
+ * (the order's signed nonce, order_data.nonce: the transaction's own nonce is chosen inside viem and never known),
+ * atIso (the hold's time: the fill write's updated_at and dca_last_exec, as in the process that held it), kind
+ * ("fill": a write that records it did not land; "receipt": its outcome could not be read), execAddress (the executor
+ * the transaction called), nextBestOut and nextBestSource (the DCA quote the execution row records). The file's name is
+ * fixed: no path comes from a row.
+ * Bound: one hold per order (the list is keyed by order, and a held order is never sent again until it leaves it), so at
+ * most one per live order of the chain: 2,400 at the creation ceilings (2,000 trusted + 400 untrusted), HELD_FILLS_MAX. A
+ * hold past it is not stored (one line; it lives in memory, as before). A file over HELD_FILLS_MAX_BYTES (2,400 holds take
+ * about 1.1 MB) is not read. At load, a hold older than HELD_FILL_MAX_AGE_MS is reported once (alert held-fill-dropped,
+ * through the durable path) and dropped. A file that cannot be used (too large, not JSON, not a hold file, not the
+ * keeper's own: a link, another owner, another name): one line, one alert (held-fills-unreadable, durable path, once per
+ * such file), nothing loaded from it, the keeper starts; nothing is ever sent because of it.
+ */
+const HELD_FILLS_MAX = 2_400
+const HELD_FILLS_MAX_BYTES = 2 * 1024 * 1024
+const HELD_FILL_MAX_AGE_MS = 7 * 24 * 3_600_000
+const HELD_FILL_DROPPED = "held-fill-dropped"
+const HELD_FILLS_UNREADABLE = "held-fills-unreadable"
+const heldFillsFile = () => join(keeperStateDir(), `held-fills-${CHAIN_ID}.json`)
+const storedHolds = new Map() // orderId -> the stored hold, as the file holds it
+const settledFromFile = new Set() // `${orderId}:${txHash}` (lower case): a stored hold recorded in this process
+let heldFillsLoaded = false
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/
+const DECIMAL_TEXT = /^[0-9]{1,78}$/
+// (sameTx, below with the leg searches: the same transaction, whatever the case of its hex)
+const settledKey = (orderId, txHash) => `${orderId}:${String(txHash).toLowerCase()}`
+
+/** The stored form of a hold (the fields above), or null when the hold has none the file can hold. */
+function storedHoldOf(dbOrder, entry) {
+  if (typeof entry.orderId !== "string" || !ORDER_ID.test(entry.orderId) || typeof entry.txHash !== "string" || !TX_HASH.test(entry.txHash)) return null
+  const nonce = dbOrder?.order_data?.nonce
+  const out = entry.nextBestOut === null || entry.nextBestOut === undefined ? null : String(entry.nextBestOut)
+  const source = entry.nextBestSource === null || entry.nextBestSource === undefined ? null : storableText(entry.nextBestSource, 64)
+  return {
+    orderId: entry.orderId,
+    chainId: CHAIN_ID,
+    txHash: entry.txHash,
+    orderNonce: nonce !== null && nonce !== undefined && DECIMAL_TEXT.test(String(nonce)) ? String(nonce) : null,
+    atIso: entry.atIso,
+    kind: entry.kind === RECONCILE_FILL ? RECONCILE_FILL : RECONCILE_RECEIPT,
+    execAddress: typeof entry.execAddress === "string" && EXECUTOR_ADDRESS.test(entry.execAddress) ? entry.execAddress : null,
+    nextBestOut: out !== null && DECIMAL_TEXT.test(out) ? out : null,
+    nextBestSource: out !== null && DECIMAL_TEXT.test(out) ? source : null,
+  }
+}
+
+/** The file, from storedHolds; false (and one line) when it cannot be written. */
+function saveHeldFills(what) {
+  try {
+    writeOwnedState(heldFillsFile(), JSON.stringify({ v: 1, chainId: CHAIN_ID, holds: [...storedHolds.values()] }))
+    return true
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Held fills: the state file could not be written (${kind}) after ${what} -- a restart before the next write would act on the file as it was`)
+    return false
+  }
+}
+
+/** [goal 187 §1] holdForReconcile's hold, to the file. Never throws. */
+function storeHold(dbOrder, entry) {
+  const stored = storedHoldOf(dbOrder, entry)
+  if (stored === null) {
+    log(`  Held fills: the hold of order ${String(entry.orderId).slice(0, 8)}... has no id or transaction the file can hold -- not stored (it lives in this process only)`)
+    return
+  }
+  if (!storedHolds.has(stored.orderId) && storedHolds.size >= HELD_FILLS_MAX) {
+    log(`  Held fills: ${storedHolds.size} holds are stored already (the most) -- order ${stored.orderId.slice(0, 8)}...'s is not stored (it lives in this process only)`)
+    return
+  }
+  storedHolds.set(stored.orderId, stored)
+  saveHeldFills(`holding order ${stored.orderId.slice(0, 8)}...`)
+}
+
+/**
+ * [goal 187 §1] An entry left the reconcile list: its stored hold (the same order and transaction) leaves the file. A
+ * stored hold of the same order with ANOTHER transaction (the boot reconcile's path took the order with a fill a second
+ * sender made) goes back on the list: it is settled in its turn. Never throws.
+ */
+function releaseStoredHold(orderId, txHash, { recorded = false } = {}) {
+  const h = storedHolds.get(orderId)
+  if (!h) return
+  if (sameTx(h.txHash, txHash)) {
+    if (recorded) settledFromFile.add(settledKey(orderId, txHash))
+    storedHolds.delete(orderId)
+    saveHeldFills(`order ${orderId.slice(0, 8)}...'s hold ended`)
+    return
+  }
+  if (!scanState.reconcile.has(orderId)) {
+    scanState.reconcile.add(loadedEntryOf(h))
+    log(`  Held fills: order ${orderId.slice(0, 8)}... also has a stored hold of tx ${h.txHash.slice(0, 10)}... -- it is settled next`)
+  }
+}
+
+/** A stored hold as a reconcile entry (`loaded`: it waits while a boot lookup looks at its row). */
+const loadedEntryOf = (h) => ({ orderId: h.orderId, txHash: h.txHash, kind: h.kind, execAddress: h.execAddress, atIso: h.atIso, nextBestOut: h.nextBestOut, nextBestSource: h.nextBestSource, loaded: true })
+
+/** Does a boot lookup still look at this row? (Its first read not answered yet counts: it may.) */
+function bootStillLooksAt(orderId) {
+  for (const b of [scanState.boot, scanState.bootMarked]) {
+    if (b.done()) continue
+    const ids = b.heldIds()
+    if (ids === null || ids.has(orderId)) return true
+  }
+  return false
+}
+
+/** A stored hold as the file gives it, checked; null when it is not one. */
+function checkedHold(h, nowMs) {
+  if (!h || typeof h !== "object" || Array.isArray(h)) return null
+  if (typeof h.orderId !== "string" || !ORDER_ID.test(h.orderId)) return null
+  if (h.chainId !== CHAIN_ID || typeof h.txHash !== "string" || !TX_HASH.test(h.txHash)) return null
+  if (h.kind !== RECONCILE_FILL && h.kind !== RECONCILE_RECEIPT) return null
+  if (!(h.orderNonce === null || (typeof h.orderNonce === "string" && DECIMAL_TEXT.test(h.orderNonce)))) return null
+  if (!(h.execAddress === null || (typeof h.execAddress === "string" && EXECUTOR_ADDRESS.test(h.execAddress)))) return null
+  if (!(h.nextBestOut === null || (typeof h.nextBestOut === "string" && DECIMAL_TEXT.test(h.nextBestOut)))) return null
+  if (!(h.nextBestSource === null || (typeof h.nextBestSource === "string" && h.nextBestSource.length <= 64 && storableText(h.nextBestSource, 64) === h.nextBestSource))) return null
+  if (typeof h.atIso !== "string" || h.atIso.length > 40) return null
+  const atMs = Date.parse(h.atIso)
+  if (!Number.isFinite(atMs) || atMs > nowMs + FUTURE_SKEW_SEC * 1000 || new Date(atMs).toISOString() !== h.atIso) return null
+  return { orderId: h.orderId, chainId: h.chainId, txHash: h.txHash, orderNonce: h.orderNonce, atIso: h.atIso, kind: h.kind, execAddress: h.execAddress, nextBestOut: h.nextBestOut, nextBestSource: h.nextBestSource }
+}
+
+/** Why the file cannot be used, as one fixed word (never the error's text). */
+function unusableHeldFillsReason(err) {
+  if (err?.code === "EFBIG") return "too-large"
+  if (err?.name === "SyntaxError") return "not-json"
+  if (err?.code === "ELOOP" || /link|owner|regular file|untrusted|changed while/.test(String(err?.message ?? ""))) return "not-the-keepers-own"
+  return "unreadable"
+}
+
+/** [goal 187 §1] A held-fill alert, once per machine (its mark), through the durable path. Never throws. */
+async function sendHeldFillAlert(kind, id, detail) {
+  try {
+    if (!legAlertPendingLoaded) loadLegAlertPending()
+    if (legAlertSentBefore(kind, id, { quiet: true })) return
+    if (legAlertRetry.has(`${kind}:${id}`)) return // pending already: its retry sends it
+    await tryLegAlert(kind, id, detail)
+  } catch { /* the durable path keeps it */ }
+}
+
+/**
+ * [goal 187 §1] Once per process, at its first cycle, before the boot reconcile: the holds an earlier process left, back on
+ * the reconcile list. Never throws; never sends a transaction.
+ */
+async function loadHeldFills() {
+  heldFillsLoaded = true
+  const nowMs = Date.now()
+  let text = null
+  let reason = null
+  try {
+    text = readOwnedState(heldFillsFile(), {}, { maxBytes: HELD_FILLS_MAX_BYTES })
+  } catch (err) {
+    if (err?.code === "ENOENT") return
+    reason = unusableHeldFillsReason(err)
+  }
+  let holds = []
+  if (reason === null) {
+    try {
+      const parsed = JSON.parse(text)
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.v !== 1 || parsed.chainId !== CHAIN_ID || !Array.isArray(parsed.holds) || parsed.holds.length > HELD_FILLS_MAX) reason = "not-a-hold-file"
+      else holds = parsed.holds
+    } catch (err) {
+      reason = unusableHeldFillsReason(err)
+    }
+  }
+  if (reason !== null) {
+    let stamp = "none"
+    try {
+      const st = lstatSync(heldFillsFile())
+      stamp = `${st.ino}:${st.size}:${st.mtimeMs}`
+    } catch { /* no stamp: the alert's id is the reason's */ }
+    const id = createHash("sha256").update(`${reason}:${stamp}`).digest("hex").slice(0, 32)
+    log(`  Held fills: the state file of chain ${CHAIN_ID} cannot be used (${reason}) -- no hold is loaded from it; a fill an earlier process held may be unrecorded (alert ${HELD_FILLS_UNREADABLE})`)
+    await sendHeldFillAlert(
+      HELD_FILLS_UNREADABLE,
+      id,
+      `On chain ${CHAIN_ID}, the keeper's held-fills file (~/.teraswap-keeper/held-fills-${CHAIN_ID}.json) cannot be used (${reason}): no hold is loaded from it and nothing is sent because of it. ` +
+        `A fill an earlier keeper process held when it stopped may be unrecorded: run list-missing-fills.mjs from the time of the restart and backfill-execution.mjs for any fill it lists. ` +
+        (reason === "not-the-keepers-own"
+          ? `The file is not the keeper's own (a link, another owner or a second name): find who made it, then move it out of that folder; until then no hold is stored. `
+          : `The keeper writes a new file at its next hold. `) +
+        `Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+    )
+    return
+  }
+  let loaded = 0
+  let notHolds = 0
+  const dropped = []
+  for (const raw of holds) {
+    const h = checkedHold(raw, nowMs)
+    if (h === null || storedHolds.has(h.orderId)) {
+      notHolds++
+      continue
+    }
+    if (nowMs - Date.parse(h.atIso) > HELD_FILL_MAX_AGE_MS) {
+      dropped[dropped.length] = h
+      continue
+    }
+    storedHolds.set(h.orderId, h)
+    scanState.reconcile.add(loadedEntryOf(h))
+    loaded++
+  }
+  if (dropped.length > 0 || notHolds > 0) saveHeldFills("loading the held fills")
+  if (loaded > 0) log(`  Held fills: ${loaded} fill(s) an earlier keeper process held when it stopped -- each is settled from the chain before anything else touches its order`)
+  if (notHolds > 0) {
+    log(`  Held fills: ${notHolds} entr(y/ies) of the state file of chain ${CHAIN_ID} are not holds -- not loaded (alert ${HELD_FILLS_UNREADABLE})`)
+    await sendHeldFillAlert(
+      HELD_FILLS_UNREADABLE,
+      createHash("sha256").update(`entries:${text}`).digest("hex").slice(0, 32),
+      `On chain ${CHAIN_ID}, ${notHolds} entr(y/ies) of the keeper's held-fills file (~/.teraswap-keeper/held-fills-${CHAIN_ID}.json) are not holds: they are not loaded, nothing is sent because of them, and the file is rewritten without them. ` +
+        `A fill an earlier keeper process held may be unrecorded: run list-missing-fills.mjs from the time of the restart and backfill-execution.mjs for any fill it lists. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+    )
+  }
+  for (const h of dropped) log(`  Held fills: order ${h.orderId.slice(0, 8)}... tx ${h.txHash.slice(0, 10)}... was held since ${h.atIso}, more than ${HELD_FILL_MAX_AGE_MS / 86_400_000} days -- dropped, not looked up (alert ${HELD_FILL_DROPPED})`)
+  await Promise.allSettled(
+    dropped.map((h) =>
+      sendHeldFillAlert(
+        HELD_FILL_DROPPED,
+        `${h.orderId}:${h.txHash.toLowerCase()}`,
+        `Order ${h.orderId} on chain ${CHAIN_ID}: transaction ${h.txHash}, held by an earlier keeper process since ${h.atIso}, is more than ${HELD_FILL_MAX_AGE_MS / 86_400_000} days old and is dropped from the held-fills file: the keeper no longer looks it up. ` +
+          `If it filled the order, record it with backfill-execution.mjs. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+      ),
+    ),
   )
 }
 
@@ -1291,6 +1537,9 @@ function reconcileDeps(publicClient) {
  */
 async function reconcilePending(publicClient) {
   for (const entry of scanState.reconcile.entries()) {
+    // [goal 187 §1] a hold loaded from the file waits while a boot lookup looks at its row: a fill found there is recorded
+    // by that lookup's path (origin/main's), whose entry then takes this one's place
+    if (entry.loaded === true && bootStillLooksAt(entry.orderId)) continue
     entry.tries = (entry.tries ?? 0) + 1
     const tag = `${entry.orderId.slice(0, 8)}... tx ${String(entry.txHash).slice(0, 10)}...`
     let res
@@ -1301,6 +1550,7 @@ async function reconcilePending(publicClient) {
     }
     if (res.outcome === "recorded") {
       scanState.reconcile.remove(entry.orderId)
+      releaseStoredHold(entry.orderId, entry.txHash, { recorded: true }) // [goal 187 §1]
       // What a fill clears on the live path (it could not, or the miss was recorded after it).
       orderRetries.delete(entry.orderId)
       clearInfraMisses(orderInfraMisses, entry.orderId)
@@ -1315,8 +1565,10 @@ async function reconcilePending(publicClient) {
       // [goal 168e R4-4] its block's state not served and the chain two or more fills beyond the row: a leg boot search
       // records every missing fill from the logs (the row held meanwhile); its give-up records this one under the count now
       scanState.reconcile.remove(entry.orderId)
+      releaseStoredHold(entry.orderId, entry.txHash) // [goal 187 §1] the search records it (its state is stored: goal 168c)
     } else if (res.done) {
       scanState.reconcile.remove(entry.orderId)
+      releaseStoredHold(entry.orderId, entry.txHash) // [goal 187 §1] reverted, the row gone, or given up (as before)
       if (res.outcome === "unresolved") {
         stats.reconcileUnresolved++
         log(`  Reconcile ${tag}: no receipt (or no fill of this order in it) after ${RECONCILE_MAX_CYCLES} cycles -- the order is released`)
@@ -1583,7 +1835,9 @@ let legAlertPendingLoaded = false
  * OK, so one machine never delivers two for one order. Before (943e2bac): one plain send after the move, never retried.
  */
 const CANCEL_ALERT_KIND = "order-cancelled-on-chain"
-const isPendingAlertKind = (kind) => kind === CANCEL_ALERT_KIND || LEG_ALERT_KIND.test(kind)
+// [goal 187 §1] and the held fills' two (loadHeldFills): pending on disk, delivered once per machine, as these
+const isHeldFillAlertKind = (kind) => kind === HELD_FILL_DROPPED || kind === HELD_FILLS_UNREADABLE
+const isPendingAlertKind = (kind) => kind === CANCEL_ALERT_KIND || LEG_ALERT_KIND.test(kind) || isHeldFillAlertKind(kind)
 const EXECUTOR_ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const ORDER_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
@@ -1649,6 +1903,7 @@ function loadLegAlertPending() {
   }
   let n = 0
   let cancels = 0 // [goal 184b §1]
+  let held = 0 // [goal 187 §1]
   for (const r of Object.values(stored)) {
     if (!r || typeof r !== "object" || typeof r.kind !== "string" || !isPendingAlertKind(r.kind)) continue
     if (typeof r.id !== "string" || r.id.length === 0 || r.id.length > 200 || typeof r.detail !== "string" || r.detail.length > 8000) continue
@@ -1658,9 +1913,11 @@ function loadLegAlertPending() {
     if (legAlertRetry.has(key)) continue
     legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity, ...(cancel ? { address: r.address, settled: r.settled } : {}) })
     if (cancel) cancels++
+    else if (isHeldFillAlertKind(r.kind)) held++ // [goal 187 §1]
     else n++
   }
   if (n > 0) log(`  Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
+  if (held > 0) log(`  Held fills: ${held} alert(s) an earlier keeper process could not deliver -- sent now, then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
   if (cancels > 0) log(`  ${cancels} ${CANCEL_ALERT_KIND} alert(s) an earlier keeper process could not deliver -- sent now (a move whose outcome it did not know: its row read first), then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
 }
 function legAlertFile(kind, id) {
@@ -3671,9 +3928,19 @@ async function runBootReconcile(publicClient, walletAddress) {
   scanState.now.readErrors += r.readErrors + m.readErrors
   const atIso = new Date().toISOString()
   for (const f of r.fills) {
+    if (settledFromHeldFile(f)) continue // [goal 187 §1]
     // [goal 168 S-2] a Split DCA leg more than one fill behind the chain: every missing fill through the leg's search
     const leg = bootLegRows.has(f.orderId) ? await legBootFill(publicClient, bootLegRows.get(f.orderId), f) : false
-    if (leg === true) continue
+    if (leg === true) {
+      // [goal 187 §1] the search records every missing fill of the leg from the logs: a hold of the order loaded from the
+      // file is its to record (its state is stored, goal 168c), never this entry's too
+      const h = storedHolds.get(f.orderId)
+      if (h && scanState.reconcile.entries().some((e) => e.orderId === f.orderId && e.loaded === true)) {
+        scanState.reconcile.remove(f.orderId)
+        releaseStoredHold(f.orderId, h.txHash)
+      }
+      continue
+    }
     // [goal 168d R3-1] a leg's fill (one behind, or its count not ahead or not read): numbered from the chain at its own block
     scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(bootLegRows.has(f.orderId) ? { numberAtBlock: true, recount: true } : {}) })
     stats.bootReconciled++
@@ -3697,6 +3964,7 @@ async function runBootReconcile(publicClient, walletAddress) {
   for (const f of m.fills) {
     const row = bootMarkedRows.get(f.orderId)
     if (!row) continue
+    if (settledFromHeldFile(f)) continue // [goal 187 §1]
     scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(basketLegs.isLeg(row, null) ? { numberAtBlock: true } : {}) })
     stats.bootReconciled++
     log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... is ${shownStatus(row.status)} (not the keeper's status) and the chain holds the fill its lost receipt left unrecorded (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now, the status kept`)
@@ -3724,6 +3992,17 @@ async function runBootReconcile(publicClient, walletAddress) {
       )
     } catch { /* alert is best-effort */ }
   }
+}
+
+/**
+ * [goal 187 §1] A fill a boot lookup found that this process recorded already from the held-fills file (a hold loaded at
+ * boot, settled before the lookup reached it): not handed to the reconcile again, so it is never recorded twice and its
+ * row's dca_last_exec is never written again. One line.
+ */
+function settledFromHeldFile(f) {
+  if (!settledFromFile.has(settledKey(f.orderId, f.txHash))) return false
+  log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}...'s fill (tx ${String(f.txHash).slice(0, 10)}...) was recorded already from the held fills an earlier keeper process left -- not again`)
+  return true
 }
 
 /** [goal 184b §2, audit A127 S-2] The rows with another party's status whose fill a lost receipt left unrecorded (the bound above). */
@@ -4230,6 +4509,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // [goal 168c R2-3] In a new process, first: the ones an earlier process left pending on disk (sent now).
   if (!legAlertPendingLoaded) loadLegAlertPending()
   if (legAlertRetry.size > 0) await retryLegAlerts()
+  // [goal 187 §1] In a new process, before the boot reconcile, the reconcile, any unlock and any send: the fills an earlier
+  // process held when it stopped (its held-fills file), back on the reconcile list below.
+  if (!heldFillsLoaded) await loadHeldFills()
 
   // [ADR-028 §4.7 / details B.6] FIRST: the fills whose record is still owed (a write failed after a
   // transaction was sent, or its receipt could not be read). The chain is asked what happened, and that is

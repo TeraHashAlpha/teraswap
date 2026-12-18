@@ -42,6 +42,8 @@
 // status read or record write after a move that changed nothing) and the restarts stay.
 
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
 import { BASKET_EXPORTS, basketWorld } from "./basket-cycle.fixture.mjs"
 import { RACE_TEXTS, T, chainHashOf, contractGate, cycleAt, fillElsewhere, simulationRevert } from "./basket-leg-send.fixture.mjs"
@@ -315,6 +317,32 @@ export function forceS2(seed) {
   return { ...drawSeed(seed), point: "receipt-wait", variant: true, event: ["db-cancelled", "db-expired", "db-failed"][seed % 3], restart: false, died: true, early: true, dbRate: 0, rpcRate: 0 }
 }
 
+/**
+ * [goal 187 §1] What a run had observed when a keeper process stopped (a restart): the lengths of its request, RPC, log,
+ * alert and transaction lists, its tables, and the transactions the held-fills file of the machine held then (none on
+ * main, which keeps no such file). The differential compares two runs up to the restart at which this tree's new process
+ * loaded a hold, when after it the trees part ways (compareRuns).
+ */
+function cutAt(world, st) {
+  let held = []
+  try {
+    const file = JSON.parse(readFileSync(join(world.machine.home, ".teraswap-keeper", "held-fills-8453.json"), "utf8"))
+    held = Array.isArray(file?.holds) ? file.holds.map((h) => String(h.txHash).toLowerCase()) : []
+  } catch { /* no file: nothing held on disk */ }
+  return {
+    requests: world.db.requests.length,
+    rpc: st.rpc.length,
+    logs: st.logs.length,
+    alerts: world.telegram.length,
+    fills: world.chain.fills.length,
+    orders: structuredClone(world.db.tables.orders),
+    executions: structuredClone(world.db.tables.order_executions),
+    baskets: structuredClone(world.db.tables.baskets),
+    journal: world.db.tables.basket_ticks.map(({ created_at, ...rest }) => structuredClone(rest)),
+    held,
+  }
+}
+
 export async function runSeed(d, tree, { outside = true } = {}) {
   const loaded = await load(tree, START)
   const nowSec = Math.floor(START / 1000)
@@ -334,6 +362,7 @@ export async function runSeed(d, tree, { outside = true } = {}) {
     rpc: [],
     asks: [],
     restarts: [],
+    cuts: [], // [goal 187 §1] what the run had observed at each restart (cutAt)
     pathNonce: null,
     logs: [],
     faultsOn: false,
@@ -378,6 +407,7 @@ export async function runSeed(d, tree, { outside = true } = {}) {
   const restartNow = async () => {
     st.restarts.push(++st.seq)
     keepLogs()
+    st.cuts.push(cutAt(world, st)) // [goal 187 §1]
     const next = await basketWorld({ loaded: await load(tree, world.clock.now), from: world })
     contractGate(next)
     world = next
@@ -539,6 +569,7 @@ function measure(st, world) {
     chainCancelOpen,
     chainCancelNeverAsked,
     subjectStatus: world.db.row(st.subject.id).status,
+    cuts: st.cuts, // [goal 187 §1]
     observables: {
       requests: world.db.requests,
       rpc: st.rpc,
@@ -568,8 +599,42 @@ function requestText(r) {
  * lines reworded. Throws (assert) on any other difference.
  */
 export function compareRuns(head, main, what) {
-  const h = head.observables
-  const m = main.observables
+  // [goal 187 §1] CHANGED EXPECTATION: A HOLD THIS TREE LOADS FROM ITS HELD-FILLS FILE AT A RESTART (main keeps no such file
+  // and loses that fill, or records it later by another path: a Split DCA leg's catch-up). Such a seed is compared WHOLE
+  // with the load's line taken off when the boot reconcile's own path took the fill as on main (`heldSame`); else UP TO THAT
+  // RESTART, every observable as both runs had it then (`heldCut`), and every fill the file held then must be recorded here
+  // at the end (`heldRecorded`; `heldMainLost`: those main never records). Counted.
+  const k = heldLoadRestart(head)
+  const none = { heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0 }
+  if (k === null) return { ...compareObservables(head.observables, main.observables, what), ...none }
+  const loadLines = { ...head.observables, logs: head.observables.logs.filter((l) => !HELD_LOAD.test(l)) }
+  try {
+    return { ...compareObservables(loadLines, main.observables, what), ...none, heldSame: 1 }
+  } catch { /* the trees part ways after that restart: compared up to it */ }
+  const ch = head.cuts[k]
+  const cm = main.cuts[k]
+  assert.ok(cm, `${what}: main did not restart where this tree did`)
+  assert.deepEqual(cm.held, [], `${what}: main's machine has a held-fills file`)
+  const view = (o, c) => ({ requests: o.requests.slice(0, c.requests), rpc: o.rpc.slice(0, c.rpc), fills: o.fills.slice(0, c.fills), orders: c.orders, executions: c.executions, baskets: c.baskets, journal: c.journal, alerts: o.alerts.slice(0, c.alerts), logs: o.logs.slice(0, c.logs) })
+  const c = compareObservables(view(head.observables, ch), view(main.observables, cm), `${what} (up to restart ${k + 1}, where this tree loaded ${ch.held.length} held fill(s))`)
+  for (const tx of ch.held) assert.ok(!head.lostHashes.includes(tx), `${what}: a fill loaded from the held-fills file is not recorded (${tx.slice(0, 10)})`)
+  return { ...c, ...none, heldCut: 1, heldRecorded: ch.held.length, heldMainLost: ch.held.filter((tx) => main.lostHashes.includes(tx)).length }
+}
+
+/** [goal 187 §1] The line of a new process that loaded holds from its held-fills file (executor.js loadHeldFills). */
+const HELD_LOAD = / Held fills: \d+ fill\(s\) an earlier keeper process held when it stopped/
+/** The restart (index into `cuts`) whose new process loaded holds; null: none did. */
+function heldLoadRestart(run) {
+  const logs = run.observables.logs
+  for (let k = 0; k < run.cuts.length; k++) {
+    const end = k + 1 < run.cuts.length ? run.cuts[k + 1].logs : logs.length
+    if (logs.slice(run.cuts[k].logs, end).some((l) => HELD_LOAD.test(l))) return k
+  }
+  return null
+}
+
+/** Two runs' observables (whole, or as they were at a restart), compared: compareRuns' rules, round 1's and round 2's. */
+function compareObservables(h, m, what) {
   // database: goal 184 C4's basket read after each pick row read, taken off and counted
   const kept = []
   let basketReads = 0
