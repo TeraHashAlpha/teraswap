@@ -257,6 +257,7 @@ import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publish
 import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
 import { LEG_CHAIN_READ_TIMEOUT_MS, createCountSearch, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
 import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
+import { lockAnswer } from "./order-status.js" // [goal 184 C1] the lock knows whether it took the row
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
@@ -1846,7 +1847,7 @@ async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, c
   if (lock) {
     let locked = false
     try {
-      locked = await lockOrder(dbOrder.id)
+      locked = (await lockOrder(dbOrder.id)).locked // [goal 184 C1] true only when the database changed this one row
     } catch {
       locked = false
     }
@@ -2549,6 +2550,13 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   return { batch }
 }
 
+/**
+ * [goal 184 C1] Lock an active row of this chain (`executing`). The database says how many rows the PATCH changed
+ * (`count=exact`: PostgREST's Content-Range, order-status.js rowsChanged): `{ locked: true }` only for exactly one.
+ * No row (a cancel written after the scan read it, another process holding it), an answer that cannot be read, or a
+ * refused request: `{ locked: false, why }`, and nothing is sent. A request that throws throws, as before (the path's catch).
+ * Before, the no-row answer of a PATCH sent without a count (range `*`, total `*`) was taken for a lock.
+ */
 async function lockOrder(orderId) {
   const res = await supabaseFetch(
     // [CHORE-ORDER-API-CHAIN-AWARE] Defense-in-depth: the id is already row-specific, but the chain
@@ -2557,16 +2565,14 @@ async function lockOrder(orderId) {
     `orders?id=eq.${orderId}&status=eq.active&chain_id=eq.${CHAIN_ID}`,
     {
       method: "PATCH",
-      headers: { Prefer: "return=headers-only" },
+      headers: { Prefer: "return=headers-only,count=exact" }, // [goal 184 C1] the answer counts the rows changed
       body: JSON.stringify({
         status: "executing",
         updated_at: new Date().toISOString(),
       }),
     }
   )
-  const contentRange = res.headers.get("content-range")
-  if (contentRange && contentRange.includes("/0")) return false
-  return res.ok
+  return lockAnswer(res) // [goal 184 C1] { locked, why }
 }
 
 async function updateOrderStatus(orderId, status) {
@@ -3893,9 +3899,9 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
       if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason
       // Atomic lock
-      const locked = await lockOrder(dbOrder.id)
-      if (!locked) {
-        log(`  Order ${dbOrder.id.slice(0, 8)}... already locked`)
+      const lock = await lockOrder(dbOrder.id) // [goal 184 C1] { locked, why }: true only when the database changed this one row
+      if (!lock.locked) {
+        log(`  Order ${dbOrder.id.slice(0, 8)}... not locked: ${lock.why}`) // [goal 184 C1] the reason, in the cycle's log
         skipped++
         continue
       }

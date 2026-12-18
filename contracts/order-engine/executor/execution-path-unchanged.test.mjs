@@ -104,6 +104,13 @@ const REWRITTEN = [
     "  { kind: \"pinned-route-unusable\", detail: `Order ${dbOrder.id}: ${pinned.reason}` },",
     "{ kind: \"submission-blocked\", detail: `Order ${dbOrder.id} not submitted: ${submission.reason}` },",
   ].map((main) => [`            ${main.replace(/^(\s*\{ kind: "[a-z-]+",) /, "$1 id: dbOrder.id, ")}`, `            ${main}`]),
+  // [goal 184 C1] CHANGED EXPECTATION: THREE MORE REWRITTEN LINES, THE LOCK'S. lockOrder NOW ANSWERS { locked, why }: locked ONLY
+  // WHEN THE DATABASE CHANGED EXACTLY THIS ONE ROW (count=exact; before, `*/*`, PostgREST's no-row answer without a count, was
+  // a lock). A LOCK THAT TOOK NO ROW, AN ANSWER THAT CANNOT BE READ, OR A REFUSED REQUEST: SKIPPED AS BEFORE ("already
+  // locked"), ITS LINE NOW SAYS WHY (lock-takes-the-row.test.mjs).
+  ["      const lock = await lockOrder(dbOrder.id) // [goal 184 C1] { locked, why }: true only when the database changed this one row", "      const locked = await lockOrder(dbOrder.id)"],
+  ["      if (!lock.locked) {", "      if (!locked) {"],
+  ["        log(`  Order ${dbOrder.id.slice(0, 8)}... not locked: ${lock.why}`) // [goal 184 C1] the reason, in the cycle's log", "        log(`  Order ${dbOrder.id.slice(0, 8)}... already locked`)"],
 ]
 
 describe("the order loop is origin/main's, plus the listed lines", () => {
@@ -162,7 +169,6 @@ function functionText(src, declaration) {
 describe("the functions the path calls are origin/main's, byte for byte", () => {
   const UNCHANGED = [
     "async function supabaseFetch(path, options = {}) {",
-    "async function lockOrder(orderId) {",
     "async function updateOrderStatus(orderId, status) {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
@@ -201,6 +207,22 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     // only patchFillRow passes the third argument
     const calls = [...NOW.matchAll(/patchOrderRow\([^()]*(?:\([^()]*\)[^()]*)*\)/g)].map((m) => m[0]).filter((c) => c.includes("{ where:"))
     assert.deepEqual(calls, ['patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })', "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })"])
+  })
+
+  // [goal 184 C1] CHANGED EXPECTATION: lockOrder ASKS THE DATABASE HOW MANY ROWS ITS PATCH CHANGED (`count=exact` IN ITS PREFER
+  // HEADER: THE QUERY AND THE BODY ARE MAIN'S) AND ANSWERS { locked, why } THROUGH order-status.js lockAnswer: locked ONLY FOR
+  // EXACTLY ONE ROW. Undoing exactly these two lines gives main's function, byte for byte.
+  test("async function lockOrder(orderId): origin/main's request plus count=exact; its answer read by lockAnswer", () => {
+    let now = functionText(NOW, "async function lockOrder(orderId) {")
+    const rewritten = [
+      ['      headers: { Prefer: "return=headers-only,count=exact" }, // [goal 184 C1] the answer counts the rows changed', '      headers: { Prefer: "return=headers-only" },'],
+      ["  return lockAnswer(res) // [goal 184 C1] { locked, why }", '  const contentRange = res.headers.get("content-range")\n  if (contentRange && contentRange.includes("/0")) return false\n  return res.ok'],
+    ]
+    for (const [after, before] of rewritten) {
+      assert.equal(now.split(after).length - 1, 1, `expected exactly one rewritten line: ${after}`)
+      now = now.replace(after, before)
+    }
+    assert.equal(now, functionText(MAIN, "async function lockOrder(orderId) {"))
   })
 
   // [goal 168b S-2] CHANGED EXPECTATION: handleExecutionFailure IS origin/main's PLUS TWO ADDED LINES, `id: dbOrder.id` IN ITS

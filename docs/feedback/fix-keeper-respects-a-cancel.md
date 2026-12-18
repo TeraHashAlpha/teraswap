@@ -16,8 +16,8 @@ nothing. No extra RPC when nothing is cancelled.
 
 ## Checklist
 
-- [ ] 0. The list of every keeper write that sets or changes `orders.status`, with its filter (this file, below)
-- [ ] 1. The lock knows whether it took the row
+- [x] 0. The list of every keeper write that sets or changes `orders.status`, with its filter (this file, below)
+- [x] 1. The lock knows whether it took the row
 - [ ] 2. The keeper moves a row only out of the state it put it in
 - [ ] 3. A cancel made on the chain becomes a cancelled row
 - [ ] 4. A pick is not sent when its basket was cancelled after the decision
@@ -55,3 +55,28 @@ inserts `order_executions` (its `nextOrderStatus` only computes the fill patch's
 
 The work list of commits 1 and 2: L1 (commit 1); U1 with U1a-U1e, P1a, P1b (commit 2). F1, S1-S4 already carry the status they
 move out of.
+
+## Commit 1. The lock knows whether it took the row
+
+- `order-status.js` (new): `rowsChanged(contentRange)`, `lockAnswer(res)` and `shownRange`. `executor.js` `lockOrder` now sends
+  `Prefer: return=headers-only,count=exact` and returns `{ locked, why }`. The order loop logs `not locked: <why>` (it used to log
+  "already locked"); `legFillsFromChain` uses `.locked`.
+- Choice: `count=exact` in the Prefer header, not a returned row. The query string stays the same, and PostgREST counts the rows
+  it changed in a header, not in a body that can arrive cut short (A122 S-6 C1b). The range and the total must agree:
+  - `0-0/1` is the only lock;
+  - `0-0/*` (the shape if the count were ignored) is still one row;
+  - `*/0`, `*/*`, a missing header, an unreadable header, any non-2xx answer and more than one row all mean no send.
+  A thrown fetch still goes to the path's catch, as on main.
+- Test double (`executor-cycle.fixture.mjs`): before, every PATCH was answered `0-N/*` or `*/*` whatever the Prefer (`*/*` with no
+  row was the shape main read as "locked"). Now the total is the count when `count=exact` is asked, as PostgREST does. A `db.fail`
+  verdict can carry headers, and a 204 has no body.
+- Tests: `lock-takes-the-row.test.mjs` has 11 tests: unit tests of the three functions, plus tests through the shipped keeper. In
+  those, a cancel is written between the scan's read and the lock, for a DCA and for a limit order; and the lock is answered with
+  each shape PostgREST gives (`0-0/1`, `*/0`, `*/*`, a missing content-range, 503).
+- Failing first: the test file, the fixture and `order-status.js` were run against HEAD's `executor.js`: **6 fail, 5 pass**. The 6
+  are the shipped-keeper tests: the count not asked, the cancel sent, and `*/0`, `*/*`, missing and 503 each sent or logged
+  "already locked". With the change: 11/11.
+- `execution-path-unchanged.test.mjs`: CHANGED EXPECTATION in capitals. `lockOrder` left the unchanged list, and its two rewritten
+  lines are named; undoing them gives main's text, byte for byte. The loop's three lock lines are rewritten. 20/20.
+- Whole keeper suite (`node --test`, Node 22): 3605 tests, 3603 pass, 0 fail, 2 skipped (`BASKET_DOUBLES_DSN` and
+  `BASE_FORK_RPC_URL` unset).
