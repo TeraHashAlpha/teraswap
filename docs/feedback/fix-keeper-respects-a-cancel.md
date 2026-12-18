@@ -939,3 +939,81 @@ reconcile-cycle, main-copy and source-guard files 73/73.
 Suite run on this commit's tree: run 1 (18:54, tree df5aaa37, Node v22.23.5, load 1.79): **3,738 tests, 3,736 pass, 0 fail,
 2 skipped**, 365 s. Round 1's property, 340 seeds: this tree overwritten 0, sends after a cancel 0, fills lost 4 (all held
 then restarted), main 70 / 87 / 6.
+
+## Round 2 evidence (184b § 6)
+
+Commits (all SSH-signed):
+
+| Commit | What |
+|---|---|
+| merge `1f9f886f` | origin/main 91e9005b |
+| R2-1 `e1bb980b` | S-1 / M-1 |
+| R2-2 `39641321` | S-2 |
+| R2-3 `e6e73599` | S-3 |
+| R2-4 `858c3921` | S-4 |
+| R2-5 `e29bcbf3` | the lows, runbook § 9 |
+| R2-2b `df337e42` | S-2 corrected, found by the property below |
+| R2-6 | the 200 new seeds and this section |
+
+Round 1's head was 943e2bac.
+
+1. **S-1** (`cancel-alert-durable.test.mjs`, 23 tests: on 943e2bac 21 fail, here 23/23).
+   - The four faults at the first send (429, 502, network, hang), cycles 30 s and 11 min apart: delivered 0 → **1** each,
+     and 1 after one more restart.
+   - A127's shape, 38 cancels with Telegram taking 20 then answering 429 for an hour: 20 alerted, 18 lost → **38 alerted
+     once, 0 lost, 0 twice** (2 messages).
+   - Sample batch text: commit 1's section (the count, then one line per order: `<id> chain 8453 executor <address>`).
+   - The two worst cycle times with 38 cancels, both under 30 s: Telegram hanging **10,000 ms** (943e2bac: 380,000), the
+     `cancelledOrders` reads hanging **15,000 ms** (943e2bac: 190,000).
+2. **S-2** (seeds 5278, 5310, 5437, 5473, 5545, S-2's shape forced; fills lost that main records): **1 each on 943e2bac
+   → 0 each** on the final code (head / main lost: 0/0, 0/0, 1/1, 1/1, 1/1; the shared one is P-1's).
+   - The bound: 48 hours, 100 rows, newest first. The seeds' marks are 3,640 s (DCA, limit) and 86,400 s (legs) old at
+     the boot, one marked row each.
+   - Round 2's property found commit 2 losing a fill main records (seed 394); df337e42 corrects it, and the seed is pinned.
+   - P-1: not closed (its rows are `active`). Round 1's 340 seeds, fills lost held then restarted: head 5 (R2-1) → 4,
+     main 6.
+3. **S-3**: `CANCEL_READ_DEPTH_BLOCKS` = Ethereum 12, Base 60, Arbitrum One 480 blocks (testnets as their mainnets, an
+   unknown chain 480): the specification's numbers, since the keeper had no confirmation depth to reuse. Tests:
+   - a cancel newer than the depth: 943e2bac cancels at once; here it is cancelled 60 blocks deep;
+   - a cancel a reorg drops (P2b): 943e2bac cancels for good; here never.
+4. **S-4** and the lows, one line each:
+   - S-4: the backfill PATCH carries `status=in.(active,executing)`; a cancel between the read and the PATCH stays
+     cancelled (943e2bac: active again).
+   - L-1: 4 tests on non-boolean answers kill C1m (6.).
+   - L-2: the failed-exec alert comes after the move, only when the row moved (943e2bac fails 3 of 4).
+   - L-3: Known, below.
+   - L-4: NOT verified, below.
+   - Runbook § 9: the cancel alert's depth, pending file, retries and batch; the boot's lookup of marked rows.
+5. **Property and differential** (final code). Round 1's rules, unchanged.
+   - Round 1's 340 seeds (tree df5aaa37). Head: overwritten 0, sends after a cancel 0 / 0 / 0, rows left executing 0,
+     chain cancels left open 0, fills lost 4, all held then restarted and none that main records. Main: overwritten 70,
+     sends after a cancel 87 / 0 / 2, open 38, fills lost 6.
+   - The 200 new seeds, 341-540 (tree 194940b0). Head: overwritten 0, sends after 0 / 0 / 0, executing 0, open 0, fills
+     lost 1, held then restarted, and main loses it too. Main: overwritten 43, sends after 64 / 0 / 2, open 22, fills lost 1.
+   - Violations: **0** in 540 seeds.
+   - Differential, no outside write, 340 + 200 seeds: identical to origin/main but the counted differences, which are:
+     - 832 basket re-reads, 773 marked-row reads;
+     - 18 cancel reads and 18 block reads;
+     - 391 conditioned moves, 51 lock lines, 5 unlock-fail lines;
+     - 36 failed-exec wordings, 0 refused cap moves.
+6. **Mutants**, each in its own `git archive` copy of tree 194940b0 with one site changed and the named file run there.
+   All are killed:
+
+   | Mutant | Change | Killed by |
+   |---|---|---|
+   | M1 § 1 | `pendCancelAlert` does not write the pending file before the move | `cancel-alert-durable`: "the answer lost, then the process dies before any send: the next process reads the row and sends one" |
+   | M2 § 2 | the marked read finds no row (`lost = []`) | `boot-reconcile-marked`: the 5 S-2 seeds, the 3 "recorded by the next process", "the read fails at the boot, answers next cycle", "a transaction that never landed" (10 of 16) |
+   | M3 § 3 | `cancelledOrders` read with no `blockNumber` | `cancel-read-depth`: "a cancel newer than the depth", "a cancel a reorg drops", "the latest block cannot be read" (3 of 11) |
+   | M4 § 4 | the backfill PATCH without its status condition | `backfill-chain-rpc`: "a cancel written between the read and the PATCH stays cancelled", "a row read already cancelled", the RB recovery test (3 of 47) |
+   | C1m L-1 | `cancelled = Boolean(raw)` | `cancel-on-chain`: the 4 "not a boolean" tests (4 of 15) |
+   | M5 L-2 | the alert whatever the move found | `failed-exec-after-move`: "another party cancels the row", "the database refuses the move" (2 of 4) |
+7. **Verify**: section "Round 2 verify" below.
+
+### Known (round 2)
+
+- **L-3:** an answer to the conditioned move whose row count cannot be read leaves the row `executing` until the
+  60-second stale unlock releases it (main unlocks at once). Unchanged, as the specification says.
+- **Owner decision 4:** when the write that puts the receipt-unavailable mark on the row itself fails, AND the keeper
+  restarts before its next cycle, nothing on the row identifies it, and the boot does not record its fill. This is P-1's
+  family; it would need a new file or column, which this goal does not add.
+- **P-1, P-2, P-3:** unchanged (round 1's "Known").
