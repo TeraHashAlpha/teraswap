@@ -348,6 +348,9 @@ const json = (status, body, headers = {}) => new Response(body === null ? null :
  * The fake database. `tables.orders` is the live array (tests read and edit it directly).
  * `fail(req)` may return null (answer normally), `{ status, body?, headers? }`, "throw" (a network error) or a
  * number of milliseconds to wait before answering normally (the caller's AbortSignal can fire first).
+ * [goal 187 §5] Or "timeout": the request's time limit ran out before it landed (nothing written), or "landed-timeout":
+ * it landed (written, as with null) and its time limit ran out before the answer came. Both throw what fetch throws then,
+ * a DOMException named TimeoutError (AbortSignal.timeout's reason), without waiting for the real limit.
  * [goal 184 C1] `headers` (e.g. a Content-Range) go on that answer; a 204 has no body.
  *
  * [goal 158] `baskets` (also `db.baskets`, changeable during a test): the Split DCA tables `baskets` and `basket_ticks`.
@@ -386,6 +389,19 @@ export function createFakeDb(rows = [], { baskets = "absent" } = {}) {
     if (db.keepRequests) db.requests.push(req)
     const verdict = db.fail(req)
     if (verdict === "throw") throw new TypeError("fetch failed")
+    const timedOut = () => new DOMException("The operation was aborted due to timeout", "TimeoutError")
+    if (verdict === "timeout") throw timedOut()
+    if (verdict === "landed-timeout") {
+      // the request is answered normally (it lands), with no fault and not logged twice; its answer is never read
+      const { fail, keepRequests } = db
+      db.fail = () => null
+      db.keepRequests = false
+      const landed = db.handle(url, { ...init, signal: undefined }) // synchronous up to its answer: no fault, no wait
+      db.fail = fail
+      db.keepRequests = keepRequests
+      await landed
+      throw timedOut()
+    }
     if (typeof verdict === "number") {
       await new Promise((resolve, reject) => {
         const t = setTimeout(resolve, verdict)

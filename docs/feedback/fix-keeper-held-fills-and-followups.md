@@ -312,3 +312,70 @@ other than `in.(…)` as none and always hit.
   `runbook-scan-section`, `runbook-rpc-inventory`, `basket-leg-alert-storable`, `basket-stopped-leg`, `redact`,
   `redact-s6-schemeless`): 100/100.
 - Keeper suite on the §4 tree, Node 22.23.5: 3772 tests, 3770 pass, 0 fail, 2 skipped, 346 s.
+
+## Feedback — commit 5, §5: every keeper database request has a time limit
+
+`supabaseFetch` (executor.js) sends `signal: options.signal ?? AbortSignal.timeout(DB_REQUEST_TIMEOUT_MS)`, 15 s. A caller's
+own signal is kept: the scan's page reads (10 s, `SCAN_READ_TIMEOUT_MS`), the freeze read, the basket adapter's calls (the
+coordinator's `CALL_TIME_LIMITS_MS` through `basket-wiring.js:564-565`, 10 s; `publishBasketCapable` its own). Every other
+request, every write and the reads made while a fill is recorded included, now has 15 s; before, none had a limit. A
+request that runs out of it throws a `TimeoutError` (`outcomeUnknown(err)`: `TimeoutError` or `AbortError`).
+
+Each status-moving caller already caught a thrown write. Where its log line said the write was NOT made ("NOT marked", "NOT
+released"), a timed-out write now says "timed out, its outcome unknown … read again next cycle" instead: route_not_committed,
+the expiry, unexecutable_token, the stale-lock release, and the leg search's lock (`was not locked …` → `its lock … timed
+out, its outcome unknown`). Their other behaviour is unchanged: nothing is forgotten, and the next cycle reads the row as
+the database holds it. A refused or failed (non-timeout) write keeps its old line.
+
+Fake database: two new faults, `"timeout"` (the limit ran out before the write landed: nothing written) and
+`"landed-timeout"` (written, then the limit ran out before the answer). Both throw the DOMException `AbortSignal.timeout`
+gives, without waiting 15 s.
+
+Tests, `db-write-timeout.test.mjs` (23). First: one cycle that locks, sends and records has no request without a limit;
+`AbortSignal.timeout` is spied: the writes get 15 s, the scan's reads 10 s, nothing above 15 s. Then each status-moving
+write, timed out before and after it lands (2 × 11):
+
+| caller | what the test holds after it |
+|---|---|
+| `lockOrder` (the path) | nothing sent that cycle; later sent once, executed, one execution row, no miss counted |
+| `patchFillRow` (the fill write, a DCA) | one execution row, `dca_executed` 1, never sent again, no miss counted |
+| `updateOrderStatus` (the freeze's unlock) | nothing sent while frozen, no miss, not failed; sent once after |
+| `moveOrderStatus` with the record (a mined revert's miss) | misses counted ≤ sends; the row active, not left executing |
+| the on-chain cancel's move | cancelled, one alert, never sent |
+| `unlockStaleOrders` | released, sent once, executed |
+| `expireOverdueOrders` | expired, never sent |
+| `failRouteNotCommitted` | failed / route_not_committed, never locked or sent |
+| `failUnexecutable` | failed / unexecutable_token, never sent; the trusted row untouched |
+| `lockOrder` (the leg search, chain ahead by 2) | nothing sent, both fills recorded once in chain order, the row active, the line says "outcome unknown" |
+| `setBasketStatus` (every leg complete) | completed; written again only when it had not landed (1 PATCH after a landed one, 2 otherwise); no leg sent |
+
+Every test of the eleven also asserts no line says a timed-out write was not made.
+
+### Changed expectations (named in capitals in each test)
+- `scan-visibility-cycle.test.mjs` "only the scan's reads carry the 10 s limit": IT ASSERTED THAT WRITES AND THE READS MADE
+  WHILE A FILL IS RECORDED CARRY NO TIME LIMIT. NOW IT ASSERTS THAT THEY CARRY ONE.
+- `execution-path-unchanged.test.mjs`: `supabaseFetch` WAS PINNED TO origin/main's TEXT BYTE FOR BYTE. NOW IT IS main's PLUS
+  EXACTLY ONE LINE, THE DEFAULT SIGNAL: the test removes that line and compares the rest with main's, byte for byte, as the
+  file already does for `patchOrderRow`. The suite run below found this pin (its only failure).
+
+### Edge case
+- `failUnexecutable` landed-then-timed-out: the row is failed in the database but `stats.failedUnexecutable` (the scan
+  line's `failed_unexecutable=`) is not counted for it, because the keeper did not see the write land. It is a counter
+  only: the row is never asked again (it is no longer active).
+- Not changed: `backfill-execution.mjs` and `list-missing-fills.mjs` each have their own `supabaseFetch`, with no limit.
+  They are operator scripts run by hand, outside the keeper process, and §5 names the keeper's `supabaseFetch`. A hang
+  there happens in front of the operator, who can stop it. A limit there would make a write's outcome unknown for the
+  operator to handle, and those scripts' messages do not yet say so. This is for the owner to decide.
+
+### Test gap (closed)
+- No test had made the leg search's lock (`executor.js` `legFillsFromChain`, `lock: true`) fail at all. Now 2.
+
+### Runs (commit 5)
+- `db-write-timeout.test.mjs`: 23/23 (its first two runs: 0/15 with `setTimeout` mocked, since the cycle waits on a real one;
+  then 9/15. The 6 failures were the four "NOT marked / NOT released" lines a timed-out write printed (now "outcome
+  unknown") and the test's own cancel setup (now the fixture's `cancelOnChain`)).
+- Neighbouring files (`scan-visibility-cycle`, `own-refusals-cycle`, `scan-untrusted-cycle`, `restart-reconcile-cycle`,
+  `basket-db`, `boot-reconcile-marked`, `basket-step-slow`): 129/129.
+- Keeper suite on the §5 tree, Node 22.23.5: 3795 tests, 3792 pass, 1 fail, 2 skipped, 341 s. The failure was
+  `execution-path-unchanged.test.mjs` "the functions the path calls are origin/main's, byte for byte" › `supabaseFetch`
+  (the pin above). After its change, that file: 20/20. The rest of the suite is unchanged since that run.

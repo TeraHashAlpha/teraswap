@@ -837,10 +837,24 @@ function orderTypeToEnum(type) {
 
 // ---- Supabase helpers --------------------------------------------------
 
+/**
+ * [goal 187 §5] Every keeper database request has a time limit. A caller's own signal is kept (the scan's reads:
+ * SCAN_READ_TIMEOUT_MS; the basket reads: their own); any other request, every write included, gets this one. Before, a
+ * write had none, and a database that never answered held the cycle (and the order's lock) for as long as it hung.
+ * A request that runs out of it throws a TimeoutError: for a WRITE that is an unknown outcome (it may have landed), never
+ * "not written" (outcomeUnknown below). Every caller of a write already handles a thrown request; each status-moving one
+ * is shown to treat a timed-out write as unknown in db-write-timeout.test.mjs.
+ */
+const DB_REQUEST_TIMEOUT_MS = 15_000
+
+/** [goal 187 §5] A thrown database request whose outcome is unknown: its time limit ran out, or it was aborted. */
+const outcomeUnknown = (err) => err?.name === "TimeoutError" || err?.name === "AbortError"
+
 async function supabaseFetch(path, options = {}) {
   const url = `${SUPABASE_URL}/rest/v1/${path}`
   const res = await fetch(url, {
     ...options,
+    signal: options.signal ?? AbortSignal.timeout(DB_REQUEST_TIMEOUT_MS), // [goal 187 §5]
     headers: {
       apikey: SUPABASE_KEY,
       Authorization: `Bearer ${SUPABASE_KEY}`,
@@ -873,8 +887,9 @@ async function fetchActiveOrders() {
 // never become executable hid every newer one (SEC-4). A page error ends the reading for this cycle and
 // keeps the rows read so far (`complete: false`); nothing is reset by it. Never throws.
 // [CHORE-ORDER-API-CHAIN-AWARE] chain_id=eq.CHAIN_ID is part of every page (order-scan.js activeOrdersPath).
-// [details B.7] Each page has SCAN_READ_TIMEOUT_MS (10 s) to answer. Only the scan's reads carry a limit:
-// no write does, and no read made while a fill is being recorded.
+// [details B.7] Each page has SCAN_READ_TIMEOUT_MS (10 s) to answer. [goal 187 §5] Every other database request has
+// supabaseFetch's DB_REQUEST_TIMEOUT_MS (15 s), the writes and the reads made while a fill is recorded included (before:
+// only the scan's reads had a limit).
 // [goal 150b R3.1 / audit A114 S-1] Each row is kept as a SCAN RECORD (scanRecordOf): the few fields the scan reads, and
 // its canExecute call built once; the page's full rows are dropped as soon as the next page is asked for. The rows the
 // execution path takes are read again, whole, by id (readRowsForPath): at most MAX_BATCH * 3 per cycle.
@@ -949,7 +964,9 @@ async function failRouteNotCommitted(records) {
         continue
       }
     } catch (err) {
-      log(`  WARNING: ${what} NOT marked ${FAILURE_REASON.ROUTE_NOT_COMMITTED} (${redactError(err, { max: 80 })}) -- tried again next cycle`)
+      // [goal 187 §5] a write that timed out may have landed: its outcome is unknown, never "not marked"
+      if (outcomeUnknown(err)) log(`  WARNING: ${what}: the write marking them ${FAILURE_REASON.ROUTE_NOT_COMMITTED} timed out, its outcome unknown (${redactError(err, { max: 80 })}) -- read again next cycle`)
+      else log(`  WARNING: ${what} NOT marked ${FAILURE_REASON.ROUTE_NOT_COMMITTED} (${redactError(err, { max: 80 })}) -- tried again next cycle`)
       continue
     }
     for (const r of chunk) {
@@ -1132,7 +1149,9 @@ async function expireOverdueOrders(nowSec, overdue, held) {
       return false
     }
   } catch (err) {
-    log(`  WARNING: ${overdue.length} order(s) past their expiry NOT marked expired (${redactError(err, { max: 80 })}) -- tried again next cycle`)
+    // [goal 187 §5] a write that timed out may have landed: its outcome is unknown, never "not marked"
+    if (outcomeUnknown(err)) log(`  WARNING: ${overdue.length} order(s) past their expiry: the write marking them expired timed out, its outcome unknown (${redactError(err, { max: 80 })}) -- read again next cycle`)
+    else log(`  WARNING: ${overdue.length} order(s) past their expiry NOT marked expired (${redactError(err, { max: 80 })}) -- tried again next cycle`)
     return false
   }
   for (const o of overdue) {
@@ -2316,12 +2335,16 @@ async function legFillsFromChain(publicClient, dbOrder, { target, execAddress, c
   if (r.outcome === "incomplete") return { outcome: "incomplete", found: r.found, need: r.need }
   if (lock) {
     let locked = false
+    let lockErr = null
     try {
       locked = (await lockOrder(dbOrder.id)).locked // [goal 184 C1] true only when the database changed this one row
-    } catch {
+    } catch (err) {
       locked = false
+      lockErr = err
     }
-    if (!locked) log(`  Order ${id8}... was not locked before its missing fill(s) are recorded (no longer active, or the write failed) -- they are recorded all the same`)
+    // [goal 187 §5] a lock that timed out may have landed (the row may be executing): its outcome is unknown, said so
+    if (!locked && outcomeUnknown(lockErr)) log(`  Order ${id8}...: its lock before its missing fill(s) are recorded timed out, its outcome unknown -- they are recorded all the same`)
+    else if (!locked) log(`  Order ${id8}... was not locked before its missing fill(s) are recorded (no longer active, or the write failed) -- they are recorded all the same`)
   }
   const done = await recordFoundFills(publicClient, dbOrder.id, r.fills, { execAddress, atIso: new Date().toISOString(), recount }) // [goal 168d R3-1] the boot search's
   if (done !== "recorded") return { outcome: done === null ? "lost" : done }
@@ -2846,7 +2869,9 @@ async function failUnexecutable(dbOrder) {
       return false
     }
   } catch (err) {
-    log(`  WARNING: order ${dbOrder.id.slice(0, 8)}... NOT marked ${FAILURE_REASON.UNEXECUTABLE_TOKEN} (${redactError(err, { max: 80 })}) -- tried again at its next turn`)
+    // [goal 187 §5] a write that timed out may have landed: its outcome is unknown, never "not marked"
+    if (outcomeUnknown(err)) log(`  WARNING: order ${dbOrder.id.slice(0, 8)}...: the write marking it ${FAILURE_REASON.UNEXECUTABLE_TOKEN} timed out, its outcome unknown (${redactError(err, { max: 80 })}) -- read again at its next turn`)
+    else log(`  WARNING: order ${dbOrder.id.slice(0, 8)}... NOT marked ${FAILURE_REASON.UNEXECUTABLE_TOKEN} (${redactError(err, { max: 80 })}) -- tried again at its next turn`)
     return false
   }
   scanState.rotation.forget(dbOrder.id)
@@ -3753,7 +3778,9 @@ async function unlockStaleOrders() {
     }
     return true
   } catch (err) {
-    log(`  WARNING: stale locks NOT released (${redactError(err, { max: 80 })}) -- tried again next cycle`)
+    // [goal 187 §5] a write that timed out may have landed: its outcome is unknown, never "not released"
+    if (outcomeUnknown(err)) log(`  WARNING: stale locks: the write releasing them timed out, its outcome unknown (${redactError(err, { max: 80 })}) -- read again next cycle`)
+    else log(`  WARNING: stale locks NOT released (${redactError(err, { max: 80 })}) -- tried again next cycle`)
     return false
   }
 }
