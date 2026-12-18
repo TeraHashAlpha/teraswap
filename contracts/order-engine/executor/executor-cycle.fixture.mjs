@@ -505,6 +505,9 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     fail: () => null,
     receiptUnavailable: false,
     cancelledHashes: new Set(), // [goal 184 C3] order hashes (lowercase) the executor's cancelledOrders answers true for
+    // [goal 184b §3] the block each cancel landed in (hash → block). A cancel with no block here counts as older than any
+    // block (as a dcaExecutions count set without a receipt). A reorg that drops a cancel: delete its hash from both.
+    cancelledAt: new Map(),
   }
   const decoded = new Map() // calldata → { nonce, order }
   const decodeCanExecute = (data) => {
@@ -626,7 +629,13 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
         return BigInt(Math.max(0, now - after))
       }
       // [goal 184 C3] the executor's public mapping cancelledOrders(bytes32) -> bool (v2 :146, v3 :173)
-      if (functionName === "cancelledOrders") return chain.cancelledHashes.has(String(args[0]).toLowerCase())
+      // [goal 184b §3] AT a block (eth_call with a block number): true only if the cancel landed at or before it
+      if (functionName === "cancelledOrders") {
+        const hash = String(args[0]).toLowerCase()
+        if (!chain.cancelledHashes.has(hash)) return false
+        const landed = chain.cancelledAt.get(hash)
+        return blockNumber === undefined || landed === undefined || BigInt(landed) <= BigInt(blockNumber)
+      }
       throw new Error(`fake chain: readContract ${functionName} is not modelled`)
     },
     async waitForTransactionReceipt({ hash }) {

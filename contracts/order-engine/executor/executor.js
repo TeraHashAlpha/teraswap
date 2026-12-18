@@ -3099,14 +3099,24 @@ async function readScanCancels(publicClient, saidCancelled) {
   const budget = setTimeout(() => {
     over = true
   }, CANCEL_READS_BUDGET_MS) // a timer, not the clock: no new read once it fires
-  const reader = async () => {
+  const reader = async (atBlock) => {
     while (!over && next < saidCancelled.length) {
       const { row, call } = saidCancelled[next++]
-      await cancelReadAndMove(publicClient, row, "active", orderTargetOfCall(call))
+      await cancelReadAndMove(publicClient, row, "active", orderTargetOfCall(call), atBlock)
     }
   }
   try {
-    await Promise.all(Array.from({ length: Math.min(CANCEL_READS_AT_ONCE, saidCancelled.length) }, reader))
+    // [goal 184b §3] the block every read of the step is made at, read once (inside the step's 15 s)
+    let atBlock = null
+    try {
+      atBlock = await cancelReadBlock(publicClient)
+    } catch (err) {
+      const kind = errorName(err)
+      scanState.now.readErrors++
+      log(`  Cancel reads: the latest block could not be read (${kind}) -- the ${saidCancelled.length} orders whose canExecute said "Order cancelled" are not read this cycle, nothing changed, read at their next refusal`)
+      next = saidCancelled.length // none is read; none is "left" either (the line above says it)
+    }
+    if (atBlock !== null) await Promise.all(Array.from({ length: Math.min(CANCEL_READS_AT_ONCE, saidCancelled.length) }, () => reader(atBlock)))
   } finally {
     clearTimeout(budget)
   }
@@ -3115,14 +3125,36 @@ async function readScanCancels(publicClient, saidCancelled) {
   await flushCancelAlerts()
 }
 
-/** cancelledOnChain's read and move, without the send. */
-async function cancelReadAndMove(publicClient, dbOrder, from, target) {
+/**
+ * [goal 184b §3, audit A127 S-3] cancelledOrders is read this many blocks behind the latest block the node gives, about two
+ * minutes (Ethereum 12 s blocks, Base 2 s, Arbitrum One 0.25 s; the testnets as their mainnets; any other chain the deepest).
+ * The keeper had no per-chain confirmation depth (its receipts are waited at viem's default of one confirmation). A cancel
+ * newer than that is not seen yet, and one a reorg drops before then is never seen; meanwhile the contract refuses the order,
+ * nothing is sent. Before (943e2bac): read at `latest`, a cancel later reorged out had already cancelled the row for good.
+ */
+const CANCEL_READ_DEPTH_BLOCKS = Object.freeze({ 1: 12, 8453: 60, 42161: 480, 11155111: 12, 84532: 60 })
+const CANCEL_READ_DEPTH = BigInt(CANCEL_READ_DEPTH_BLOCKS[CHAIN_ID] ?? 480)
+let cancelReadBlockOfCycle = null // this cycle's block (a promise: one getBlockNumber a cycle); executeCycle resets it
+function cancelReadBlock(publicClient) {
+  if (cancelReadBlockOfCycle === null) {
+    cancelReadBlockOfCycle = withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () => publicClient.getBlockNumber()).then((latest) => {
+      const head = BigInt(latest)
+      return head > CANCEL_READ_DEPTH ? head - CANCEL_READ_DEPTH : 0n
+    })
+    cancelReadBlockOfCycle.catch(() => {}) // each caller reads the outcome; never an unhandled rejection
+  }
+  return cancelReadBlockOfCycle
+}
+
+/** cancelledOnChain's read and move, without the send. `atBlock`: the block to read at (the scan's); none: this cycle's. */
+async function cancelReadAndMove(publicClient, dbOrder, from, target, atBlock = null) {
   const id8 = String(dbOrder.id).slice(0, 8)
   let cancelled = null
   try {
     if (!target) throw new Error("no order hash")
+    const blockNumber = atBlock ?? (await cancelReadBlock(publicClient))
     const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
-      publicClient.readContract({ address: target.address, abi: CANCELLED_ORDERS_ABI, functionName: "cancelledOrders", args: [target.orderHash] }),
+      publicClient.readContract({ address: target.address, abi: CANCELLED_ORDERS_ABI, functionName: "cancelledOrders", args: [target.orderHash], blockNumber }),
     )
     cancelled = typeof raw === "boolean" ? raw : null
   } catch (err) {
@@ -4139,6 +4171,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
 
   // [ADR-028 §4.8] This cycle's numbers start at zero; the `scan …` line is logged where the cycle ends.
   scanState.now = emptyScanStats(UNTRUSTED_POOL_MAX)
+  cancelReadBlockOfCycle = null // [goal 184b §3] the cancel reads' block is read again, once, this cycle
   // [goal 158 details C.3] While the basket tables are missing: their one line, once an hour.
   basketTables.hourly()
   basketStatsNow = null

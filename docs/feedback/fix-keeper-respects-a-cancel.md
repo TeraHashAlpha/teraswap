@@ -575,7 +575,7 @@ One question, four points; the owner chose **"Name every order"**:
 
 - [x] 1. S-1 and M-1: `order-cancelled-on-chain` through the durable leg-alert machinery; batch; 5 reads at a time
 - [x] 2. S-2: the boot reconcile records a landed fill on a row that carries someone else's status
-- [ ] 3. S-3: `cancelledOrders` read at a confirmed depth, one constant per chain
+- [x] 3. S-3: `cancelledOrders` read at a confirmed depth, one constant per chain
 - [ ] 4. S-4: backfill-execution.mjs conditions its PATCH on the status it read
 - [ ] 5. Lows L-1, L-2, L-4 and runbook § 9
 - [ ] 6. Property, differential, mutants; evidence 1-7
@@ -756,3 +756,51 @@ Keeper suite runs for this commit (Node v22.23.5, archive of the staged tree):
   read is added to it, and is still faulted in the property. Then the three files importing that fixture, on the commit's tree:
   **17/17** (`cancel-respected.differential`, `cancel-respected.property`, `boot-reconcile-marked`). Differential: 340 seeds,
   `markedReads` 478 (restarts add processes), identical otherwise.
+
+## R2 commit 3. S-3: the cancel is read at a confirmed depth
+
+`CANCEL_READ_DEPTH_BLOCKS` (executor.js): Ethereum 1: **12**, Base 8453: **60**, Arbitrum One 42161: **480** blocks, about two
+minutes each (12 s, 2 s and 0.25 s blocks, the figures of `boot-reconcile.js` `MIN_BLOCK_TIME_S`); the testnets as their
+mainnets (Sepolia 12, Base Sepolia 60); a chain with no entry takes the deepest, 480. Where they came from: the specification's
+numbers. The keeper had no per-chain confirmation depth to reuse: its code has no `confirmations`, depth, finality, `safe` or
+`finalized` setting, and its receipts are waited at viem's default of one confirmation.
+
+- `cancelledOrders` is read with `blockNumber` = latest − depth (0 if the chain is shorter). The latest block is read ONCE a
+  cycle (`cancelReadBlock`, a promise kept for the cycle, reset by `executeCycle`, within `LEG_CHAIN_READ_TIMEOUT_MS`); the
+  scan's step reads it before its reads and inside its 15 s.
+- A read the node refuses at that block (pruned, unknown block): the existing "could not be read ... nothing changed" line.
+  The latest block not readable: no cancel read at all this cycle (never at `latest` instead), one line, read next cycle.
+- The fake chain models a cancel's block and a reorg (`executor-cycle.fixture.mjs` `cancelledAt`: the mapping at a block is
+  true only from the cancel's block; `basket-leg-send.fixture.mjs` `cancelOnChain(world, row, { block })`, `dropCancel`). A
+  cancel given no block counts as older than any block, so every existing test reads it as before.
+
+`cancel-read-depth.test.mjs` (new, 11 tests; on 943e2bac with the two fixtures above, 9 fail, the CONTROL and the refused-read
+test pass):
+
+| Test | 943e2bac | this commit |
+|---|---|---|
+| a cancel in block 2,000, chain at 2,000, 2,059, 2,060 (Base) | **cancelled at 2,000** (read at latest) | active, active, **cancelled at 2,060**; reads at 1,940, 1,999, 2,000 |
+| a cancel in block 2,000 that a reorg drops at 2,010, the node still saying "Order cancelled" (the Auditor's P2b) | **cancelled for good** | **never cancelled**, no alert, read at each refusal |
+| CONTROL: a cancel 60 blocks deep at the first refusal | cancelled | cancelled |
+| the node refuses the read at that block | unchanged, line | unchanged, line, moved next cycle |
+| the latest block unreadable | (reads at latest) | no read, one line, moved next cycle |
+| one getBlockNumber per cycle for 3 cancels, none with no "Order cancelled" | — | 1, 0 |
+| the depth per chain (1, 8453, 42161, an unknown chain) | — | 12, 60, 480, 480 |
+
+**CHANGED EXPECTATION** (capitals in the files): `cancel-respected.property.fixture.mjs` `compareRuns` takes off the
+`getBlockNumber` that gives a path refusal's cancel read its block (right after a path canExecute, once a cycle), counted as
+`cancelBlockReads`; `cancel-respected.differential.test.mjs`: the RPC calls in addition are `cancelReads + cancelBlockReads`.
+
+Suite runs on this commit's tree (Node v22.23.5, in a `git archive` of the staged tree):
+- run 1 (18:07, tree b41f5768, load 4.89): **3,725 tests, 3,721 pass, 2 fail, 2 skipped**.
+  - `redact.test.mjs` source guard: `errorName(err)` written inside the new log line (the guard wants it read into a name
+    first, as round 1's lines do). Fixed: `const kind = errorName(err)`.
+  - Round 1's differential, seed 312 (`limit`, `after-lock`, RPC faults at 0.2): the fault draw hit the new block read, so
+    head counted a read error main did not have. As for commit 2's marked read, the differential never faults a call only
+    this tree makes: the block read right after a path canExecute joins `cancelledOrders` in that rule (still faulted in the
+    property).
+- An intermediate restage put the guard fix's inserted line in the wrong place (a `-N,0` hunk applied with
+  `--unidiff-zero`; 39 failures in 7 files). It was replaced by staging the whole file, made from b41f5768's copy plus the
+  fix, before any commit. The 7 affected files on tree d2c20c07: **85/85**.
+- run 2 (18:16, tree d2c20c07, load 3.57): **3,725 tests, 3,723 pass, 0 fail, 2 skipped**, 359 s. Round 1's property, 340
+  seeds: this tree overwritten 0, sends after a cancel 0, fills lost 4 (all held then restarted), main 70 / 87 / 6.

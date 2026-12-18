@@ -90,10 +90,19 @@ export function contractGate(world) {
 /**
  * [goal 184 C3] The owner cancels an order ON THE CHAIN (the executor's cancelOrder): its hash joins the executor's
  * cancelledOrders, and its canExecute answers "Order cancelled" from now on (contractGate keeps that for a DCA row).
+ * [goal 184b §3] `block`: the block the cancel lands in (cancelledOrders at an older block answers false); none: older than
+ * any block. `dropCancel` is the reorg that takes it out of the chain again.
  */
-export function cancelOnChain(world, row) {
-  world.chain.cancelledHashes.add(chainHashOf(world, row))
+export function cancelOnChain(world, row, { block } = {}) {
+  const hash = chainHashOf(world, row)
+  world.chain.cancelledHashes.add(hash)
+  if (block !== undefined) world.chain.cancelledAt.set(hash, BigInt(block))
   world.chain.set(row, { ready: false, reason: "Order cancelled" })
+}
+export function dropCancel(world, row) {
+  const hash = chainHashOf(world, row)
+  world.chain.cancelledHashes.delete(hash)
+  world.chain.cancelledAt.delete(hash)
 }
 
 /** `count` baskets of 3 + 2 + 1 chunks over 6 daily cycles, `now` mode, t0 100 s ago (tick 0 current). */

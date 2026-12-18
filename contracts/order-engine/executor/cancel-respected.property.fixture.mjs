@@ -143,7 +143,10 @@ function instrument(world, st) {
     if (info.method === "writeContract" && st.cancelledNonces.has(info.ids[0])) return st.cancelError
     if (hooked) return hooked
     if (!st.faultsOn || st.d.rpcRate === 0 || info.method === "writeContract") return null
-    if (!st.outside && info.kind === "cancelledOrders") return null
+    // [goal 184b §3] and the getBlockNumber right after a path canExecute (the cancel read's block, this tree only): never
+    // faulted in the differential either (faulted in the property all the same)
+    const blockForCancel = info.method === "getBlockNumber" && st.rpc.length >= 2 && st.rpc.at(-2).startsWith("readContract:path:")
+    if (!st.outside && (info.kind === "cancelledOrders" || blockForCancel)) return null
     const n = (st.seen.get(text) ?? 0) + 1
     st.seen.set(text, n)
     return fateOf(st.d.seed, `rpc ${text}#${n}`) < st.d.rpcRate ? new Error("fixture: the node failed the call") : null
@@ -596,15 +599,26 @@ export function compareRuns(head, main, what) {
   assert.equal(conditioned, m.requests.filter(isStatusMove).length, `${what}: every status move carries its condition`)
   assert.deepEqual(kept.map(requestText), m.requests.map(requestText), `${what}: the database requests differ`)
   // RPC: goal 184 C3's cancelledOrders read after a path canExecute refusal, taken off and counted
+  // [goal 184b §3] CHANGED EXPECTATION (ROUND 2): AND THE getBlockNumber THAT GIVES THAT READ ITS BLOCK (THE CHAIN'S DEPTH
+  // BELOW THE LATEST), ONCE A CYCLE: RIGHT AFTER A PATH canExecute, TAKEN OFF AND COUNTED (`cancelBlockReads`); THE
+  // cancelledOrders READ MAY THEN FOLLOW IT (NONE WHEN THE BLOCK READ FAILED)
   const rpc = []
   let cancelReads = 0
+  let cancelBlockReads = 0
+  let afterPath = false // the last call kept was a path canExecute, or a block read taken off right after one
   for (const c of h.rpc) {
-    if (!c.startsWith("readContract:cancelledOrders:")) {
-      rpc.push(c)
+    if (c === "getBlockNumber:block:" && afterPath) {
+      cancelBlockReads++
       continue
     }
-    assert.ok(rpc.length > 0 && rpc.at(-1).startsWith("readContract:path:"), `${what}: a cancelledOrders read not right after a path canExecute`)
+    if (!c.startsWith("readContract:cancelledOrders:")) {
+      rpc.push(c)
+      afterPath = c.startsWith("readContract:path:")
+      continue
+    }
+    assert.ok(afterPath, `${what}: a cancelledOrders read not right after a path canExecute`)
     cancelReads++
+    afterPath = false
   }
   assert.deepEqual(rpc, m.rpc, `${what}: the RPC calls differ`)
   assert.deepEqual(h.fills, m.fills, `${what}: the transactions differ`)
@@ -630,7 +644,7 @@ export function compareRuns(head, main, what) {
     logs.push(out)
   }
   assert.deepEqual(logs, m.logs, `${what}: the log lines differ`)
-  return { basketReads, markedReads, cancelReads, conditioned, lockLines, unlockFailLines, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
+  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
 }
 
 /** [goal 184b §2] The boot reconcile's read of the executing rows, and its read of the rows marked after a lost receipt. */
