@@ -1,0 +1,57 @@
+# fix/keeper-respects-a-cancel — goal 184: the keeper respects a cancel
+
+Specification (BINDING): `~/Desktop/teraswap-architect-pack/goals/184-details.md`; ground: `audits/177-split-dca-api-ground.md` §7
+(measured on main 8057f21c). Branch cut from origin/main `20e1d1a5` (PR #792), worktree `~/ts-worktrees/keeper-respects-a-cancel`.
+Node 22 first on PATH (`v22.23.5`), `npm ci` at the root and in `contracts/order-engine/executor`.
+
+## Owner decision (2026-12-18, asked once before building)
+
+Commit 3's read: the details file says the read is made "when canExecute refuses" and that an on-chain-only cancel "is seen at
+the next attempt". On this tree the SCAN asks canExecute first (every trusted order and every picked basket leg, every cycle) and a
+refused row never reaches the path's own canExecute, so a read at the path only would never see an on-chain cancel of a trusted
+order or a leg. Asked; the owner chose **"Path + scan, cancel text"**: the keeper reads `cancelledOrders(orderHash)` at every
+refusal of the path's canExecute, and in the scan for each refused row whose canExecute answer is the contract's own
+"Order cancelled". That text only chooses which rows get the read; the mapping read alone decides; a false or failed read changes
+nothing. No extra RPC when nothing is cancelled.
+
+## Checklist
+
+- [ ] 0. The list of every keeper write that sets or changes `orders.status`, with its filter (this file, below)
+- [ ] 1. The lock knows whether it took the row
+- [ ] 2. The keeper moves a row only out of the state it put it in
+- [ ] 3. A cancel made on the chain becomes a cancelled row
+- [ ] 4. A pick is not sent when its basket was cancelled after the decision
+- [ ] 5. Tests, the property and the differential
+- [ ] Verify: `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
+- [ ] Evidence 1-5 below, push, compare link, STOP (no PR action: the owner opens it as DRAFT, Auditor required)
+
+## Commit 0. Every keeper write of `orders.status` (origin/main 20e1d1a5, before)
+
+Found by searching the whole keeper folder (`contracts/order-engine/executor`, every `.js` / `.mjs` that is not a test or a
+fixture) for `PATCH`, `supabaseFetch(` and `status:`. `E` = `executor.js`, `RP` = `retry-policy.js`.
+
+| # | Where (20e1d1a5) | Writer | From → to | Filter today | Keeps a status someone else wrote? |
+|---|---|---|---|---|---|
+| L1 | `E:2552-2570` (request `:2557`) | `lockOrder` (order loop `E:3896`; a picked leg's found fills `E:1849`) | active → executing | `id=eq&status=eq.active&chain_id=eq`, `Prefer: return=headers-only` | filter yes; but returns true on `*/*` (no row): **commit 1** |
+| U1 | `E:2572-2578` (request `:2573`) | `updateOrderStatus(id, status)` | any → `status` | `id=eq` ONLY | **no** (commit 2) |
+| U1a | `E:3869` | path, expiry pre-filter (before the lock) | active → expired | via U1: id only | **no** |
+| U1b | `E:3907, 3921, 3950, 3966, 4028, 4207, 4242, 4275, 4334, 4381, 4410` | path unlocks: no order_data, DCA freeze, v3 unset, v2 unset, canExecute false, no quorum, floor breach, single-source cap, deviation defer, gas tier, submission refused | executing → active | via U1: id only | **no** |
+| U1c | `E:4613` | path catch: pinned-route revert | executing → active | via U1: id only | **no** |
+| U1d | `E:1473` | `legSendRefusal`: a leg not on V3 | executing → active | via U1: id only | **no** |
+| U1e | `E:1718` | `legNotSent` (count unread / chain behind / ahead not recorded) | executing → active | via U1: id only | **no** |
+| P1 | `E:2601-2671` (request `:2604`) | `patchOrderRow(id, patch, { where = "" })` | patch's status | `id=eq` + `where` (default `""`) | default: **no** |
+| P1a | `E:2761` | `handleExecutionFailure` → `planFailureHandling` (`RP:781-875`): `RP:84` infra (active), `RP:739` retry (active), `RP:728` fail (failed), `RP:802` expired | executing → active / failed / expired | via P1: id only | **no** |
+| P1b | `E:1703` | `legUnfundedMiss` → `buildInfraMissPatch` (`RP:84`) | executing → active | via P1: id only | **no** |
+| F1 | `E:2686-2699` | `patchFillRow` (order loop DCA `E:4481`, Limit `E:4484`; reconcile `E:1240` → `reconcile.js:221`) | active/executing → active/executing/executed | `status=in.(active,executing)&select=id`, then the rest without `status`/`executed_at` on `status=not.in.(active,executing)` | yes (PR #773): unchanged |
+| S1 | `E:1078-1101` (request `:1081`) | `expireOverdueOrders` (scan) | active → expired | `status=eq.active&chain_id=eq&expiry=lt&id=not.in.(held)` | yes: unchanged |
+| S2 | `E:919-946` (request `:924`) | `failRouteNotCommitted` (scan) | active → failed | `id=in.(…)&status=eq.active&chain_id=eq` | yes: unchanged |
+| S3 | `E:2366-2392` (request `:2368`) | `failUnexecutable` (scan) | active → failed | `id=eq&status=eq.active&chain_id=eq` | yes: unchanged |
+| S4 | `E:3040-3069` (request `:3050`) | `unlockStaleOrders` (cycle start) | executing → active | `status=eq.executing&chain_id=eq&updated_at=lt&id=not.in.(held)` | yes: unchanged |
+| X1 | `backfill-execution.mjs:327` | operator CLI (`BACKFILL_APPLY=1`, run by hand), not the keeper process | sets `status` only when the row it read was active/executing/null (`computeOrderPatch`) | `id=eq` | not the keeper: unchanged, listed for completeness |
+
+Not `orders.status`: `basket-db.js:367` `setBasketStatus` writes `baskets.status` (active → completed/expired, `status=eq.active`);
+`basket-selfcheck.js:36,52` are in-memory fixture rows; `runtime-config.js` writes `keeper_runtime_config`; `record-execution.js`
+inserts `order_executions` (its `nextOrderStatus` only computes the fill patch's status, written by F1).
+
+The work list of commits 1 and 2: L1 (commit 1); U1 with U1a-U1e, P1a, P1b (commit 2). F1, S1-S4 already carry the status they
+move out of.
