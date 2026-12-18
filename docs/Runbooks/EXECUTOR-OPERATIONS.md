@@ -403,7 +403,12 @@ back by the cooldown, and kept on disk until Telegram takes it, goal 184b: see i
   is recorded (`Boot reconcile: order … the chain holds its fill`), exactly once; a row with no fill is released to
   the normal flow (unlocked by the 60 s stale-lock rule); while a transaction of this keeper is still pending, or the
   chain cannot be read, the rows stay held and no stale lock is released. After 20 cycles: alert
-  `boot-reconcile-unresolved`.
+  `boot-reconcile-unresolved`. In a lookup of their own (goal 184b), it also looks up the rows of its chain that carry
+  another party's status (`cancelled`, `expired`, `failed`) after a receipt the keeper could not read in the last 48 hours
+  (`last_infra_miss_reason` = `receipt-unavailable`, at most 100): a fill found is recorded with that status kept
+  (`Boot reconcile: order … is cancelled (not the keeper's status) and the chain holds the fill …`). That lookup holds
+  nothing: when its read fails, it is made again next cycle while everything else goes on; after 20 cycles, the same
+  alert names it.
 - A stale-lock release that fails is a read error of the cycle (`WARNING: stale locks NOT released`); the cycle goes on.
 
 ### What changed for the freeze flag

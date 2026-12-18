@@ -194,19 +194,49 @@ describe("[184b §2] what the read leaves alone", () => {
     assert.equal(executionsOf(world, row).length, 0, "the stated bound: not recorded by the keeper (backfill-execution.mjs records it)")
   })
 
-  test("the read fails: the executing rows stay held (no unlock), read again next cycle", async () => {
+  // [goal 184b §2, round 2 commit 2b] CHANGED EXPECTATION: A FAILED READ OF THE MARKED ROWS HOLDS NOTHING (WAS: IT HELD THE
+  // EXECUTING ROWS, AND SO THE BASKETS, ONE MORE CYCLE). The executing rows' lookup is origin/main's and goes on; the marked
+  // rows have their own, read again next cycle. Round 2's property found the old behaviour losing a fill main records (seed
+  // 394, below): the cycle it cost put a held fill's next cycle after the process's death.
+  test("the read fails: the executing rows are not held by it (released as on main), the marked rows read again next cycle", async () => {
     const executing = makeRow(9, { type: "limit", status: "executing" })
     executing.updated_at = new Date(START - 3_600_000).toISOString()
     const world = await ordinaryWorld([executing])
     let fail = true
     world.db.fail = (req) => (fail && req.method === "GET" && req.search.includes("last_infra_miss_reason=eq.receipt-unavailable") ? { status: 503 } : null)
     await cycleAtSec(world, 60)
-    assert.equal(world.db.row(executing.id).status, "executing", "held: not unlocked")
-    assert.ok(world.logs.some((l) => l.includes("Boot reconcile: error -- the orders left executing stay held")))
+    assert.equal(world.db.row(executing.id).status, "active", "released in the boot's cycle (no fill on the chain), as on main")
+    assert.ok(!world.logs.some((l) => l.includes("Boot reconcile: error -- the orders left executing stay held")), "the executing rows' lookup did not fail")
+    assert.ok(world.logs.some((l) => l.includes("Boot reconcile: error for the orders with another party's status after a lost receipt -- nothing is held for them (tried again next cycle)")), world.logs.join("\n"))
+    assert.equal(markedReads(world).length, 1)
     fail = false
     await cycleAtSec(world, 90)
     assert.equal(markedReads(world).length, 2, "read again")
     await cycleAtSec(world, 200)
-    assert.equal(world.db.row(executing.id).status, "active", "released once the boot read succeeded (no fill on the chain)")
+    assert.equal(markedReads(world).length, 2, "not after it answered")
+  })
+
+  test("the read fails at the boot, answers next cycle: the fill is still recorded, the status kept", async () => {
+    const row = makeRow(10, { type: "dca", dcaTotal: 4 })
+    let world = await lostUnderStatus(row, "cancelled")
+    world = await restartAt(world, 90)
+    let fails = 1
+    world.db.fail = (req) => (fails > 0 && req.method === "GET" && req.search.includes("last_infra_miss_reason=eq.receipt-unavailable") ? (fails--, { status: 503 }) : null)
+    await cycleAtSec(world, 90)
+    assert.equal(executionsOf(world, row).length, 0, "control: not found while the read failed")
+    for (const sec of [120, 150, 3_700]) await cycleAtSec(world, sec)
+    assert.equal(executionsOf(world, row).length, 1, "recorded once")
+    assert.equal(world.db.row(row.id).status, "cancelled", "the other party's status kept")
+    assert.equal(sendsOf(world, row).length, 1, "never sent again")
+  })
+
+  test("round 2's property seed 394 (a leg; a failed marked read at the boot, then a failed fill write and the process's death): no fill lost that origin/main records", { timeout: 300_000 }, async () => {
+    const { drawSeed } = await import("./cancel-respected.property.fixture.mjs")
+    const d = drawSeed(394)
+    const main = await runSeed(d, "main")
+    const head = await runSeed(d, "head")
+    assert.deepEqual([d.subject, d.event, d.point, d.died], ["leg", "db-then-chain", "gas-read", true], "control: the seed's draw")
+    assert.deepEqual(head.lostHashes.filter((h) => !main.lostHashes.includes(h)), [], "no fill lost that origin/main records (39641321 to e29bcbf3: 1)")
+    assert.equal(head.overwritten, 0)
   })
 })

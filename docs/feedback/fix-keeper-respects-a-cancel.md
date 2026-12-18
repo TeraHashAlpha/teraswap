@@ -716,7 +716,8 @@ Direct tests (same file, 14 in all; on 943e2bac 13 fail, the CONTROL passes): a 
 DCA order failed by someone else while the receipt was lost, then a restart: recorded once by the next process, the status kept,
 never sent again (943e2bac: never recorded); CONTROL: the same process records it at its next cycle (both trees); a row whose fill
 was already recorded is read but not looked up and not written; a transaction that never landed: nothing recorded, one line; the
-request's exact bound; a row marked 25 hours before the boot is not read; a failed read keeps the executing rows held and is read
+request's exact bound; a row marked 49 hours before the boot is not read (corrected after commit 5: this line said 25 hours,
+the test of the 24-hour first draft); a failed read keeps the executing rows held and is read
 again next cycle.
 
 **P-1 does not close.** Its rows are `active` (the keeper's own miss move landed, no other status), which this read leaves out on
@@ -884,3 +885,57 @@ Suite runs on this commit's tree:
   Then, on the worktree: `execution-path-unchanged` **20/20**; round 1's differential **1/1**. Its 340 seeds:
   `failedExecWording` 25, `failsNotMoved` 0 (no seed's fault fell on a cap's move), identical otherwise.
 - run 2 (18:40, tree 9a8a1fcb, load 2.77): **3,736 tests, 3,734 pass, 0 fail, 2 skipped**, 356 s.
+
+## R2 commit 2b. S-2, corrected: the marked rows' lookup holds nothing
+
+**Found by round 2's new property seeds** (commit 6's files, run on tree d83982ff = e29bcbf3 + those files, 18:46):
+- Seeds 441-540: 0 violations.
+- Seeds 341-440: 1 violation, `seed 394 ["leg","db-then-chain","gas-read",false]: a fill lost that main recorded`.
+
+The differential was identical on both blocks. Seed 394 alone, on each tree (fills lost head / main):
+
+| Tree | Head / main |
+|---|---|
+| 943e2bac | 0 / 0 |
+| e1bb980b (commit 1) | 0 / 0 |
+| 39641321 (commit 2) | **1** / 0 |
+| e6e73599, 858c3921, e29bcbf3 | **1** / 0 |
+
+**Root cause** (seed 394: DB faults at 0.05; the process dies once):
+1. Commit 2 made the marked rows' read part of the boot reconcile's first read, so its failure counted as a failure of the
+   executing rows' read.
+2. The fault fell on it at the boot: `Boot reconcile: error -- the orders left executing stay held`. The basket's
+   `inFlight` was unreadable (`BLOCKED in_flight_unreadable`).
+3. So the leg was decided and sent one cycle later (00:01:00, not 00:00:00). Its fill's record write failed (the fault drawn
+   for that request), and the fill was held for the next cycle.
+4. That cycle now came after the process's death. On e1bb980b it came before it, at 00:01:00, and recorded the fill.
+
+The loss itself is P-1's (a held fill lost to a restart). What commit 2 added was the delay that a failed read of rows the
+keeper never holds put on everything else.
+
+**Fix** (executor.js `runBootReconcile`): the marked rows have their own lookup, `scanState.bootMarked`, a second
+`createBootReconcile` (boot-reconcile.js unchanged). Its read is made right after the executing rows' read has answered. A
+failure of that read holds nothing:
+- the executing rows' lookup is origin/main's again (its deps, its lines, its alert text), and it alone feeds `heldIds()`,
+  the unlocks and the baskets' `inFlight`;
+- the read is made again next cycle;
+- after `RECONCILE_MAX_CYCLES` it is given up with the same `boot-reconcile-unresolved` alert, which names it.
+
+The keeper stays in its active cadence until the lookup is done, as for the executing rows. Runbook § 9 "Boot" says so in
+one sentence.
+
+**CHANGED EXPECTATION** (in capitals in the file): `boot-reconcile-marked.test.mjs`, commit 2's "the read fails: the
+executing rows stay held". It is now "the executing rows are not held by it (released in the boot's cycle, as on main), the
+marked rows read again next cycle".
+
+Added tests:
+- the read fails at the boot and answers next cycle: the fill is still recorded once, the status kept (passes on e29bcbf3
+  too: the old design recorded it a cycle later);
+- seed 394 pinned: head loses no fill main records.
+
+On e29bcbf3, 2 of the 16 tests in the file fail (the changed one and seed 394); here 16/16. On the worktree: runbook,
+reconcile-cycle, main-copy and source-guard files 73/73.
+
+Suite run on this commit's tree: run 1 (18:54, tree df5aaa37, Node v22.23.5, load 1.79): **3,738 tests, 3,736 pass, 0 fail,
+2 skipped**, 365 s. Round 1's property, 340 seeds: this tree overwritten 0, sends after a cancel 0, fills lost 4 (all held
+then restarted), main 70 / 87 / 6.

@@ -455,6 +455,9 @@ const scanState = {
   now: emptyScanStats(UNTRUSTED_POOL_MAX),
   // [goal 150b R3.5] The rows the previous process left `executing`, reconciled from the chain before any unlock.
   boot: createBootReconcile({ chainId: CHAIN_ID }),
+  // [goal 184b §2] The rows with another party's status after a lost receipt: their own lookup (runBootReconcile), so that a
+  // read of theirs that fails holds nothing and delays nothing (`boot` above is origin/main's, alone in heldIds()).
+  bootMarked: createBootReconcile({ chainId: CHAIN_ID }),
 }
 
 // ── [goal 158] Split DCA ("basket"): the tables' state and their adapter ─────────────────────────
@@ -3620,60 +3623,54 @@ const BOOT_MARKED_LIMIT = 100
 const bootMarkedRows = new Map() // [goal 184b §2] id -> the rows the boot reconcile read for a fill lost under another party's status
 
 async function runBootReconcile(publicClient, walletAddress) {
-  let r
-  try {
-    r = await scanState.boot.step({
-      readExecuting: async () => {
-        const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const rows = await jsonOf(res)
-        if (Array.isArray(rows)) for (const row of rows) if (row && typeof row.id === "string" && basketLegs.isLeg(row, null)) bootLegRows.set(row.id, row) // [goal 168 S-2]
-        return rows
-      },
-      // [goal 184b §2, audit A127 S-2] the rows with another party's status whose fill a lost receipt left unrecorded
-      readMarked: async () => {
-        const since = new Date(Date.now() - BOOT_MARKED_WINDOW_MS).toISOString()
-        const res = await supabaseFetch(
-          `orders?chain_id=eq.${CHAIN_ID}&status=not.in.(active,executing)&last_infra_miss_reason=eq.receipt-unavailable&last_infra_miss_at=gte.${since}&select=*&order=last_infra_miss_at.desc&limit=${BOOT_MARKED_LIMIT}`,
-          { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) },
-        )
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const rows = await jsonOf(res)
-        if (!Array.isArray(rows)) throw new Error("the answer is not a list")
-        if (rows.length >= BOOT_MARKED_LIMIT) log(`  Boot reconcile: ${rows.length} rows (the most read) carry another party's status after a lost receipt in the last ${BOOT_MARKED_WINDOW_MS / 3_600_000} h -- older ones are not looked up; backfill-execution.mjs records a fill by its transaction`)
-        const lost = rows.filter((row) => row && typeof row.id === "string" && fillLostToReceipt(row))
-        for (const row of lost) bootMarkedRows.set(row.id, row)
-        return lost
-      },
-      target: (row) => orderTargetOf(row),
-      getBlockNumber: () => publicClient.getBlockNumber(),
-      getLogs: ({ address, orderHashes, fromBlock, toBlock }) =>
-        publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash: orderHashes }, fromBlock, toBlock }),
-      pendingTransactions: async () => {
-        if (!walletAddress) throw new Error("no keeper wallet")
-        const [pending, latest] = await Promise.all([
-          publicClient.getTransactionCount({ address: walletAddress, blockTag: "pending" }),
-          publicClient.getTransactionCount({ address: walletAddress, blockTag: "latest" }),
-        ])
-        return Number(pending) - Number(latest)
-      },
-      nowSec: () => Math.floor(Date.now() / 1000),
-    })
-  } catch {
-    r = { fills: [], released: [], readErrors: 1, outcome: "error" }
+  // [goal 184b §2] what both lookups read the chain with (origin/main's)
+  const chain = {
+    target: (row) => orderTargetOf(row),
+    getBlockNumber: () => publicClient.getBlockNumber(),
+    getLogs: ({ address, orderHashes, fromBlock, toBlock }) =>
+      publicClient.getLogs({ address, event: ORDER_EXECUTED_EVENT, args: { orderHash: orderHashes }, fromBlock, toBlock }),
+    pendingTransactions: async () => {
+      if (!walletAddress) throw new Error("no keeper wallet")
+      const [pending, latest] = await Promise.all([
+        publicClient.getTransactionCount({ address: walletAddress, blockTag: "pending" }),
+        publicClient.getTransactionCount({ address: walletAddress, blockTag: "latest" }),
+      ])
+      return Number(pending) - Number(latest)
+    },
+    nowSec: () => Math.floor(Date.now() / 1000),
   }
-  scanState.now.readErrors += r.readErrors
+  let r = { fills: [], released: [], readErrors: 0, outcome: "done" }
+  if (!scanState.boot.done()) {
+    try {
+      r = await scanState.boot.step({
+        readExecuting: async () => {
+          const res = await supabaseFetch(`orders?status=eq.executing&chain_id=eq.${CHAIN_ID}&select=*`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const rows = await jsonOf(res)
+          if (Array.isArray(rows)) for (const row of rows) if (row && typeof row.id === "string" && basketLegs.isLeg(row, null)) bootLegRows.set(row.id, row) // [goal 168 S-2]
+          return rows
+        },
+        ...chain,
+      })
+    } catch {
+      r = { fills: [], released: [], readErrors: 1, outcome: "error" }
+    }
+  }
+  // [goal 184b §2, audit A127 S-2] Then the rows with another party's status whose fill a lost receipt left unrecorded, in
+  // their own lookup: read once the executing rows' read has answered (right after it), and looked up exactly as those are.
+  // A read of theirs that fails holds nothing and delays nothing (the executing rows, the unlocks and the baskets go on); it
+  // is made again next cycle, and given up after RECONCILE_MAX_CYCLES as the executing rows' is (the same alert).
+  let m = { fills: [], released: [], readErrors: 0, outcome: "done" }
+  if (!scanState.bootMarked.done() && scanState.boot.heldIds() !== null) {
+    try {
+      m = await scanState.bootMarked.step({ readExecuting: async () => [], readMarked: readBootMarked, ...chain })
+    } catch {
+      m = { fills: [], released: [], readErrors: 1, outcome: "error" }
+    }
+  }
+  scanState.now.readErrors += r.readErrors + m.readErrors
   const atIso = new Date().toISOString()
   for (const f of r.fills) {
-    // [goal 184b §2, audit A127 S-2] a fill a lost receipt left unrecorded on a row with another party's status: recorded
-    // by the reconcile, which keeps that status (patchFillRow); a Split DCA leg's numbered from the chain at its own block
-    if (bootMarkedRows.has(f.orderId)) {
-      const row = bootMarkedRows.get(f.orderId)
-      scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(basketLegs.isLeg(row, null) ? { numberAtBlock: true } : {}) })
-      stats.bootReconciled++
-      log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... is ${shownStatus(row.status)} (not the keeper's status) and the chain holds the fill its lost receipt left unrecorded (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now, the status kept`)
-      continue
-    }
     // [goal 168 S-2] a Split DCA leg more than one fill behind the chain: every missing fill through the leg's search
     const leg = bootLegRows.has(f.orderId) ? await legBootFill(publicClient, bootLegRows.get(f.orderId), f) : false
     if (leg === true) continue
@@ -3684,20 +3681,39 @@ async function runBootReconcile(publicClient, walletAddress) {
   }
   // [goal 168c R2-1] a Split DCA leg released with no fill in the window: its count is read before it is released
   for (const id of r.released) if (bootLegRows.has(id)) legBootCount(bootLegRows.get(id))
-  // [goal 184b §2] the rows with another party's status: nothing is released (their status was never the keeper's)
-  const markedOut = r.released.filter((id) => bootMarkedRows.has(id))
-  if (markedOut.length > 0) {
-    log(`  Boot reconcile: ${markedOut.length} order(s) with another party's status after a lost receipt (${markedOut.map((id) => id.slice(0, 8)).join(", ")}) ${r.outcome === "unresolved" ? `could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- if one was filled, its record is missing: backfill-execution.mjs` : "have no fill on the chain in their window -- nothing to record"}`)
-    r = { ...r, released: r.released.filter((id) => !bootMarkedRows.has(id)) }
-  }
   // [goal 168c R2-2] rows handed out: each boot search takes its stored start before its first step
-  if (r.fills.length > 0 || r.released.length > 0 || markedOut.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
+  if (r.fills.length > 0 || r.released.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
+  const told = []
   if (r.outcome === "unresolved") {
-    if (r.released.length > 0) log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
-    const told = []
-    if (r.released.length > 0) told[told.length] = `${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. They are released to the normal flow.`
-    // [goal 184b §2] and the rows with another party's status: their status is kept, a fill of theirs may be unrecorded
-    if (markedOut.length > 0) told[told.length] = `${markedOut.length} order(s) with another party's status after a lost receipt (${markedOut.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles; their status is kept.`
+    log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
+    told[told.length] = `${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. They are released to the normal flow.`
+  } else if (r.released.length > 0) {
+    log(`  Boot reconcile: ${r.released.length} order(s) left executing have no fill on the chain -- released to the normal flow`)
+  } else if (r.outcome === "error" || r.outcome === "pending" || r.outcome === "waiting") {
+    log(`  Boot reconcile: ${r.outcome} -- the orders left executing stay held (tried again next cycle)`)
+  }
+  // [goal 184b §2] the marked rows' fills: recorded by the reconcile, which keeps the row's status (patchFillRow); a Split DCA
+  // leg's numbered from the chain at its own block. Nothing of theirs is released (their status was never the keeper's).
+  for (const f of m.fills) {
+    const row = bootMarkedRows.get(f.orderId)
+    if (!row) continue
+    scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(basketLegs.isLeg(row, null) ? { numberAtBlock: true } : {}) })
+    stats.bootReconciled++
+    log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... is ${shownStatus(row.status)} (not the keeper's status) and the chain holds the fill its lost receipt left unrecorded (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now, the status kept`)
+  }
+  if (m.released.length > 0) {
+    log(`  Boot reconcile: ${m.released.length} order(s) with another party's status after a lost receipt (${m.released.map((id) => id.slice(0, 8)).join(", ")}) ${m.outcome === "unresolved" ? `could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- if one was filled, its record is missing: backfill-execution.mjs` : "have no fill on the chain in their window -- nothing to record"}`)
+  }
+  if (m.outcome === "unresolved") {
+    told[told.length] =
+      m.released.length > 0
+        ? `${m.released.length} order(s) with another party's status after a lost receipt (${m.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles; their status is kept.`
+        : `The orders with another party's status after a lost receipt could not be read in ${RECONCILE_MAX_CYCLES} cycles; a fill of theirs may be unrecorded.`
+    if (m.released.length === 0) log(`  Boot reconcile: the orders with another party's status after a lost receipt could not be read in ${RECONCILE_MAX_CYCLES} cycles -- not looked up; backfill-execution.mjs records a fill by its transaction`)
+  } else if (m.outcome === "error" || m.outcome === "pending" || m.outcome === "waiting") {
+    log(`  Boot reconcile: ${m.outcome} for the orders with another party's status after a lost receipt -- nothing is held for them (tried again next cycle)`)
+  }
+  if (told.length > 0) {
     try {
       await alertOps(
         {
@@ -3707,11 +3723,23 @@ async function runBootReconcile(publicClient, walletAddress) {
         TIER_WARN_THRESHOLD,
       )
     } catch { /* alert is best-effort */ }
-  } else if (r.released.length > 0) {
-    log(`  Boot reconcile: ${r.released.length} order(s) left executing have no fill on the chain -- released to the normal flow`)
-  } else if (r.outcome === "error" || r.outcome === "pending" || r.outcome === "waiting") {
-    log(`  Boot reconcile: ${r.outcome} -- the orders left executing stay held (tried again next cycle)`)
   }
+}
+
+/** [goal 184b §2, audit A127 S-2] The rows with another party's status whose fill a lost receipt left unrecorded (the bound above). */
+async function readBootMarked() {
+  const since = new Date(Date.now() - BOOT_MARKED_WINDOW_MS).toISOString()
+  const res = await supabaseFetch(
+    `orders?chain_id=eq.${CHAIN_ID}&status=not.in.(active,executing)&last_infra_miss_reason=eq.receipt-unavailable&last_infra_miss_at=gte.${since}&select=*&order=last_infra_miss_at.desc&limit=${BOOT_MARKED_LIMIT}`,
+    { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) },
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const rows = await jsonOf(res)
+  if (!Array.isArray(rows)) throw new Error("the answer is not a list")
+  if (rows.length >= BOOT_MARKED_LIMIT) log(`  Boot reconcile: ${rows.length} rows (the most read) carry another party's status after a lost receipt in the last ${BOOT_MARKED_WINDOW_MS / 3_600_000} h -- older ones are not looked up; backfill-execution.mjs records a fill by its transaction`)
+  const lost = rows.filter((row) => row && typeof row.id === "string" && fillLostToReceipt(row))
+  for (const row of lost) bootMarkedRows.set(row.id, row)
+  return lost
 }
 
 // [CHORE-KEEPER-RECORD-EXECUTIONS] The per-fill order_executions write now lives in
@@ -4208,7 +4236,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
   // recorded before anything else (the stale-lock release below included) touches those rows.
   // [goal 150b R3.5 / A114 S-1] Before that, in a new process: the rows the previous process left `executing` are
   // looked up on the chain; a fill found joins the reconcile list just below. Until then no unlock touches them.
-  if (!scanState.boot.done()) await runBootReconcile(publicClient, walletAddress)
+  if (!scanState.boot.done() || !scanState.bootMarked.done()) await runBootReconcile(publicClient, walletAddress) // [goal 184b §2] and the marked rows' lookup
   if (scanState.reconcile.size > 0) await reconcilePending(publicClient)
   // [goal 168b S-1] A Split DCA leg's boot search not finished yet: every cycle, whatever the picks or its status.
   if (legBootSearches.size > 0) await continueLegBootSearches(publicClient)
@@ -4237,7 +4265,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
     return Math.max(1, scanState.lastActiveCount)
   }
 
-  if ((scanState.reconcile.size > 0 || !scanState.boot.done() || legBootSearches.size > 0) && orders.length === 0 && !scanRead.error) {
+  if ((scanState.reconcile.size > 0 || !scanState.boot.done() || !scanState.bootMarked.done() || legBootSearches.size > 0) && orders.length === 0 && !scanRead.error) { // [goal 184b §2] and the marked rows' lookup
     // [ADR-028 §4.7] No active order, but a fill is still to be reconciled: the keeper stays in its ACTIVE
     // cadence (a full cycle every poll) until it is. [goal 150b R3.5] So while the boot reconcile is not done.
     await endCycleObservability(obsCtx, publicClient, ownGasSpentWei, { idle: true })
