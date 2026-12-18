@@ -279,3 +279,87 @@ What is not stopped, said plainly: a trade with ONE side priced and that side pr
 - `src/test-utils/setup.ts` mocks the second-price module for every test; tests that want the real one use `vi.importActual`.
 - The one-sided second-source price has no ceiling (evidence 4); an absolute ceiling is the owner's call.
 - No ADR-029 file exists on origin/main; its rules were taken from the comments in `confirm.ts` and `route.ts`.
+
+---
+
+## Round 2 (goal 183b, after audit A126: blocked 0C/1H)
+
+Owner decision of 2026-12-18, binding: a swap counts ONLY by what it sold; a swap whose sold token no source prices is a trade that adds 0.
+Specification: `~/Desktop/teraswap-architect-pack/goals/183b-details.md`. Round 1 head `8123cbf7` (code `10ebb6c4`). Round 2 adds new commits only (no amend, no rebase, no force-push).
+
+### Round 2 task checklist
+
+- [x] S-1 and S-2 (commit `828ad1bc`): the page reads `amount_in_usd` only; the stored value follows the rule at confirmation
+- [x] S-3 (commit `9faa3164`): the trackers read the sold side as priced, before any cap
+- [x] The script follows the rule; S-4, S-5, S-6 (commit `73081d99`)
+- [x] This section (evidence 1 to 3, Known); evidence 4 is added after the verify run
+- [ ] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate; evidence 4; push; stop
+
+### Evidence 1. The rule, as a table of cases, and the test that pins each
+
+The value of a swap is the value of what it SOLD, decided once, when it is stored (`src/lib/swap-log/usd-rules.ts:48` `soldValueUsd`, applied at `confirm.ts:478`; the page counts the stored `amount_in_usd`, `volume.ts:87-88`). What it bought is stored as priced in `amount_out_usd` and is never read by the page, old rows included. "First" is the server's Chainlink read, "second" is DefiLlama under `second-price.ts`.
+
+| Sold side | Bought side | Stored `amount_in_usd` | Page adds | Pinned by |
+|---|---|---|---|---|
+| first | unpriced | the sold value | the sold value | `usd-rules.test.ts` row 1; `confirm.second-price.test.ts` "first-source sold side with the bought side unpriced" |
+| first | priced, sold at most 3 times it | the sold value | the sold value | `usd-rules.test.ts` rows 2, 6 |
+| first | priced, sold more than 3 times it | the bought value (the smaller side; round 1's cap, kept, see Known 1) | that value | `usd-rules.test.ts` rows 3, 4; `confirm.second-price.test.ts` "both sides priced by the first source keep the cap" |
+| none (the Auditor's attack) | priced 13 680 000, either source | null | 0, counted in `unpricedTradeCount`, fee 0 | `confirm.second-price.test.ts` "S-1, the Auditor's attack" and "bought side priced only by the second source"; `route.volume.test.ts` "the Auditor's attack" (null, 0 and "0.00" sold) |
+| priced but stored as 0.00 | priced 13 680 000 | 0 | 0 ("no value", like null) | `confirm.second-price.test.ts` "S-1: ... priced 0.004"; `volume.test.ts` 2b; `usd-rules.test.ts` row 7 |
+| second | unpriced | null | 0, unpriced | `usd-rules.test.ts` "sold by the second source only, bought unpriced"; `confirm.second-price.test.ts` "second-source sold side with the bought side unpriced" |
+| second | first, any size | the smaller of the sold value and 3 times the bought value (no 10 000 limit) | that value | `usd-rules.test.ts` rows 12, 13, 14; `confirm.second-price.test.ts` the "CHANGED (was 100)" case (1000 against 100 gives 300), "above 10 000" |
+| second | second | the smaller of the sold value and 3 times the bought value, and at most 10 000 (`HIGH_VALUE_THRESHOLD_USD`) | that value | `usd-rules.test.ts` rows 15 to 19 and the boundary cases; `confirm.second-price.test.ts` "the highest one swap adds is 10 000" |
+| ETH sold through a router | any | ADR-029 8.2 / 9.2, unchanged (`ethInUsd`) | the stored value, or 0 when withheld | `confirm.second-price.test.ts` "an ETH-in router row keeps its own rule" (3 cases); `volume.test.ts` 5 and 7 |
+| a row from before ADR-029 holding only `amount_out_usd` (1 000 000 000) | | not rewritten | what main added: the table's estimate of what it sold, else 0; never that value | `volume.test.ts` 2c; `route.volume.test.ts` "a row written before ADR-029 with only amount_out_usd" |
+| no stored sold value (null, 0.00, text), symbol in the typed table | | | the table's estimate of the sold amount, counted in `estimatedTradeCount`, until the owner's backfill | `volume.test.ts` 3, 6, 8; `route.volume.test.ts` the counters |
+
+All of the new cases fail on `8123cbf7` (32 tests: 13 in `volume.test.ts`, `confirm.second-price.test.ts` and `route.volume.test.ts`, 4 for S-3, 15 in `backfill-usd.test.ts`; the S-6 test was proven by a mutant that removes the `.catch` on the first source: killed).
+
+CHANGED EXPECTATIONS (named, none loosened; each follows from the rule, none was weakened to pass):
+- `volume.test.ts` 2: CHANGED from "the stored bought value (6.3), basis out" to "the table's estimate of the sold amount (24), basis estimate".
+- `volume.test.ts` 8: CHANGED from basis `estimate` on `amount_out_usd` equal to the bad value to the table estimate, with `amount_out_usd` ignored.
+- `route.volume.test.ts` "AFTER": CHANGED from 515.56 (row 3 = 6.30, the ETH it bought) to 530.93 (row 3 = 21.67, the table's estimate of the UNI it sold). The counters: `estimatedTradeCount` CHANGED from 0 to 1 (row 3). "the two counters": row b CHANGED from the stored bought value 5 to the table's 12, so `estimatedTradeCount` CHANGED from 1 to 2 and the total from 27 to 34. The fee test: the base CHANGED from the bought 6.30 to the sold side's 21.67.
+- `confirm.second-price.test.ts` "a priced second-source side is held to the same rule as a Chainlink one": CHANGED from 100 to 300 (the rule for a second-source sold side is 3 times the bought value, 183b). The tracker test: CHANGED from "no large trade; deviation amount 100" to "large trade at 60 000; deviation amount 60 000" (S-3).
+- `backfill-usd.test.ts`: every count CHANGED with the rule: four candidates not three (row 3, which holds only a bought-side value, is now one), only `amount_in_usd` written (never `amount_out_usd`), the totals 530.93 / 1 867.95 / +1 337.02 instead of 515.56 / 1 862.51 / +1 346.95, the write filters name `amount_in_usd` only, a row left with a sold price but no bought price (`bought_unpriced`).
+
+### Evidence 2. The Auditor's attack, and the most one swap can add
+
+The attack (a token nobody prices sold, 1000 wei of it, into the caller's own pool that pays out 13 680 000 USD of WETH): on `8123cbf7` the page added 13 680 000 and a 13 680 fee figure. Now the sold side has no value (null, or 0.00 when it is worth under half a cent): the page adds 0, the fee figure adds 0, and the trade is counted once in `unpricedTradeCount` (pinned through the real confirmation, then through the real route). Even a row that is hand-written with a 13 680 000 `amount_out_usd` adds 0 (`route.volume.test.ts`).
+
+The highest value ONE swap can add with no first-source price on either side: **10 000 USD** (`HIGH_VALUE_THRESHOLD_USD`), and only when DefiLlama prices BOTH the sold and the bought token under its own confidence (at least 0.9), timestamp (at most 1 hour old) and decimals checks (`second-price.ts`). With a first-source price on the bought side, the limit is 3 times that bought value, and the sold token must still hold a DefiLlama price that passes the same checks; with a first-source price on the sold side, the value is that Chainlink-priced amount, at most 3 times what was bought. The 0.1% fee figure is 0.1% of whatever the swap adds.
+
+Row 5 (EURCV sold for USDC on mainnet) corrected: round 1's evidence 2 gave it 0 "unpriced"; the Auditor noted its out value may be stored. Under the new rule it adds **0** whether or not `amount_out_usd` holds 116.00: EURCV has no first-source price and is not in the typed table, and the bought side is never a value (`route.volume.test.ts` "row 5 (EURCV sold for USDC on mainnet) adds 0 even when its bought side holds 116.00"). Row 3 (UNI sold for ETH on Base) is also corrected: round 1's 6.30 was the ETH it BOUGHT; it adds the table's 21.67 until the owner's backfill, then 11.74 on the fixture's made-up prices.
+
+| Rows (7 confirmed of the 12) | main | round 1 head | round 2 | after the script (made-up prices) |
+|---|---|---|---|---|
+| 2, 5, 10 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 (unpriced) | 1 093.33, 110.00, 143.62 |
+| 3 | 21.67 | 6.30 | 21.67 (estimate) | 11.74 |
+| 4, 9, 12 | 6.87, 99.98, 402.41 | same | same | same |
+| Sum | 530.93 | 515.56 | 530.93 | 1 867.95 |
+
+### Evidence 3. S-3 to S-6: file:line and test
+
+| Finding | Where | Test |
+|---|---|---|
+| S-3 | `src/lib/swap-log/confirm.ts:189-235` `runTrackers`: `soldUsd` (192) is the sold side as priced (`priced.in`), before any cap; `trackLargeTrade` (217) and `trackOracleDeviation` (232) get it. An ETH-in router row keeps its stored value (ADR-029 9.2). The "oracle unavailable" test (221) reads the priced sides, so a second-source sold side with no bought price (stored null) is not reported as unpriced. Thresholds untouched | `confirm.second-price.test.ts` "A126 S-3" (5 tests: 60 000 sold for 15 000 fires `large_trade` at 60 000 and the deviation event reports 60 000; 49 999.99 does not fire and 50 000 does; second-source 80 000 stored as 300 still fires at 80 000; second-source sold with the bought side unpriced; a sold side nobody prices) and the CHANGED tracker test |
+| S-4 | `scripts/swaps/backfill-usd-lib.ts:134-135`: raw amounts print `validRaw(...) ?? '-'` | `backfill-usd.test.ts:329` "A126 S-4" |
+| S-5 | `docs/Runbooks/BACKFILL-SWAP-USD.md:45`: the second run is not always empty; a later run writes the rows a failed price read left behind | `backfill-usd.test.ts:212` "A126 S-5" (first run: a read fails, row left; second run: written; third run: nothing) |
+| S-6 | `confirm.ts:128` (`.catch(() => null)` on the first source, then the second) | `confirm.second-price.test.ts:122` "A126 S-6"; mutant: dropping the `.catch` fails exactly that test |
+| (script rule) | `backfill-usd-lib.ts:168` `soldValueUsd`; candidate = `amount_in_usd` empty (226); one conditional update of `amount_in_usd` alone (318); `amount_out_usd` never written | `backfill-usd.test.ts` the twelve rows, the filters, "ONLY amount_in_usd", the 3-times and the 10 000 cases |
+
+### Known (the Auditor's pre-existing items, and what this round decided)
+
+Pre-existing, not fixed here (the goal's list):
+- The withheld rule (ADR-029 8.2) has no test that it applies to router rows only (mutant A8 survives on main).
+- main turned a stored "Infinity" into a null total; this branch's `storedUsd` already reads it as "no value" (pinned in `volume.test.ts` 8).
+- main's `large_trade` already fires on the BOUGHT side when the sold side is null. Kept on purpose, monitoring only (`confirm.ts:193-195`): an unpriced sale that received 13 680 000 still raises an alert. The page never does this.
+- With the verified-only flag off, main already counts caller-written `amount_in_usd` of rows from before ADR-029.
+
+Decisions of this round the Auditor should check (none changes what confirms a swap, an ADR-029 check, the fee, a threshold, or the page):
+1. A first-source sold side with a priced bought side still counts the bought value when it is more than 3 times larger (round 1's cap, which the Auditor's "What held" accepted). 183b's line "sold side priced by the first source: that value" is read together with S-3's "before any cap", which only makes sense if a cap remains for that case. If the Architect meant "no cap for a first-source sold side", it is one line in `soldValueUsd`.
+2. The one-sided second-source ceiling that round 1 left to the owner is now answered by the rule itself (no value without a priced bought side; at most 10 000 with no first-source side).
+3. The wallet-activity line's `amountUsd` follows the same trackers (the sold side as priced); its bought-side fallback is the same monitoring one.
+4. The script's candidate is `amount_in_usd` empty (a row holding only a bought-side value is a candidate; a stored 0.00 is never overwritten). Its output texts changed with the rule: `capped=yes`, "rows with no sold-side USD value", a reason `bought_unpriced`.
+5. `usd-rules.ts` imports `HIGH_VALUE_THRESHOLD_USD` from `defillama.ts` (a constant; one definition of the repo's single-source limit).
+
+Unverified: the attack on-chain; DefiLlama's confidence for an attacker's token; production's flag, the stored out values of the 100 rows; the script's CLI wrapper (`backfill-usd.ts`); nothing was run against production, Supabase, an RPC or a price API.
