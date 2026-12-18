@@ -388,6 +388,8 @@ export async function runSeed(d, tree, { outside = true } = {}) {
   // from the future with no skew (basket-prices.js readRoundPrice): a second boundary between the two turned the stable
   // leg's own feed into the quorum price on one tree and not the other (seen: the differential differed on a seed that
   // was identical when run alone). A round 60 s old is inside the own feed's 300 s and the path's 600 s.
+  // [goal 187 §3] The own feed's read now takes a round up to FUTURE_SKEW_SEC (300 s) ahead, as the ordinary path does,
+  // which removes that boundary at its root (P-3, P-2); the 60 s age is kept (the fixture's clock is not changed).
   world.chain.priceAgeSec = ROUND_AGE_SEC
   contractGate(world)
   st.world = world
