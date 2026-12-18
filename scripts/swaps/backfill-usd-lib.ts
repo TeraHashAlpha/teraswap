@@ -98,7 +98,7 @@ function sideToken(chainId: number, token: unknown): string | null {
   const lower = token.toLowerCase()
   if (lower === NATIVE) {
     try {
-      return getWrappedNative(chainId)
+      return getWrappedNative(chainId).toLowerCase()
     } catch {
       return null
     }
