@@ -92,7 +92,7 @@ export function AppShell({ tab, children, onLogoClick }: { tab?: V2TabId; childr
       <V2ToastProvider>
         <div data-ts-ui="v2" className={`ts-v2 relative min-h-screen ${v2FontClassNames}`}>
           <PhotoBackground tab={active} appScrim />
-          <div className="relative z-10 flex min-h-screen flex-col">
+          <div className="ts-v2-layer relative z-10 flex min-h-screen flex-col">
             {/* one wrapper so shell.css can seat the notice inside the header's row on a wide screen */}
             <div className="ts-v2-top">
               <Header onLogoClick={onLogoClick} />
