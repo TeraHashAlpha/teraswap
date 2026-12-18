@@ -11,6 +11,9 @@
  * an ordinary swap ready to sign shows the button and the sheet scrolls inside itself.
  *
  * The DCA page is also measured with the notification banner showing: the shell's prompt must not cost the page its fit.
+ *
+ * [fix/ui-v2-sheets-above-floating-buttons] The four ordinary cases (priced pair with the FeeCollector calldata, plain, approve step, Deadline row)
+ * also keep CONFIRM & SIGN at least 8 px inside the visible sheet on the desktop sizes. The phone case below only reports its margin.
  */
 import { expect, test, type Page } from '@playwright/test'
 import { encodeFunctionData, parseAbi } from 'viem'
@@ -50,6 +53,10 @@ const sheetFit = (page: Page) =>
     const top = sheet.getBoundingClientRect().top + sheet.clientTop
     return { scrolled: sheet.scrollTop, buttonBottom: button.bottom, visibleBottom: Math.min(top + sheet.clientHeight, window.innerHeight) }
   })
+
+/** Pixels between the button's bottom edge and the bottom of the sheet's visible area. */
+const MARGIN = 8
+const marginOf = (m: { buttonBottom: number; visibleBottom: number }) => m.visibleBottom - m.buttonBottom
 
 /** The repo's captured Velora calldata (FeeCollector-routed), its stand-in recipient swapped for the rig's wallet. */
 async function stubVeloraSwap(page: Page) {
@@ -216,6 +223,7 @@ for (const size of SIZES) {
       expect(end.buttonBottom).toBeLessThanOrEqual(end.visibleBottom)
     } else {
       expect(closed.buttonBottom).toBeLessThanOrEqual(closed.visibleBottom)
+      expect(marginOf(closed), 'priced pair: px between CONFIRM & SIGN and the sheet bottom').toBeGreaterThanOrEqual(MARGIN)
     }
 
     // Open, the sheet stays inside the window and scrolls to everything, the button included.
@@ -241,6 +249,7 @@ for (const size of SIZES) {
       const closed = await sheetFit(page)
       expect(closed.scrolled).toBe(0)
       expect(closed.buttonBottom).toBeLessThanOrEqual(closed.visibleBottom)
+      expect(marginOf(closed), `${state}: px between CONFIRM & SIGN and the sheet bottom`).toBeGreaterThanOrEqual(MARGIN)
       if (state !== 'approve step') return
       // The "1. Approve → 2. Swap" line is up only while the approval is in flight, on top of the note: the taller of the two.
       await page.getByTestId('review-confirm').click()
@@ -248,6 +257,7 @@ for (const size of SIZES) {
       const approving = await sheetFit(page)
       expect(approving.scrolled).toBe(0)
       expect(approving.buttonBottom).toBeLessThanOrEqual(approving.visibleBottom)
+      expect(marginOf(approving), 'approve step in flight: px between CONFIRM & SIGN and the sheet bottom').toBeGreaterThanOrEqual(MARGIN)
     })
   }
 }

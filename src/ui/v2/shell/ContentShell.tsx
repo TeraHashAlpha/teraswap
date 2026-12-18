@@ -34,7 +34,7 @@ export function ContentShell({ page, children }: { page: V2DocsLegalPage; childr
       <V2ToastProvider>
         <div data-ts-ui="v2" className={`ts-v2 relative min-h-screen ${v2FontClassNames}`}>
           <PhotoBackground baked={photo.id} />
-          <div className="relative z-10 flex min-h-screen flex-col">
+          <div className="ts-v2-layer relative z-10 flex min-h-screen flex-col">
             <Header />
             <div data-ts-column="" className="flex flex-1 flex-col">
               <main className="flex-1 px-4 py-8 sm:px-8">{children}</main>
