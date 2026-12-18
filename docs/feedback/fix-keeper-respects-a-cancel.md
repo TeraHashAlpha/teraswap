@@ -22,8 +22,8 @@ nothing. No extra RPC when nothing is cancelled.
 - [x] 3. A cancel made on the chain becomes a cancelled row
 - [x] 4. A pick is not sent when its basket was cancelled after the decision
 - [x] 5. Tests, the property and the differential
-- [ ] Verify: `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
-- [ ] Evidence 1-5 below, push, compare link, STOP (no PR action: the owner opens it as DRAFT, Auditor required)
+- [x] Verify: `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first): PASS on `f3573624`
+- [x] Evidence 1-5 below, push, compare link, STOP (no PR action: the owner opens it as DRAFT, Auditor required)
 
 ## Evidence 1-5 (one screen; the details are in each commit's section)
 
@@ -54,7 +54,9 @@ nothing. No extra RPC when nothing is cancelled.
    `cancelledOrders` reads (one per refusal of the path's canExecute: 23372 vs 23361 RPC). An ordinary order's attempt sends
    **0 more database requests**, and 1 more RPC read only when the path's canExecute refuses.
 4. **Ordinary orders: what the keeper now does differently** (table "Ordinary orders" below, 8 rows).
-5. **Verify:** section "Verify" below.
+5. **Verify:** PASS, one run on `f3573624` (origin/main `09ee531e` merged), `node -v` v22.23.5, CodeQL 0 new, keeper
+   3675/0 on Node 20 and 22. Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-respects-a-cancel.
+   What is NOT verified: section "Verify" below.
 
 ## Commit 0. Every keeper write of `orders.status` (origin/main 20e1d1a5, before)
 
@@ -492,9 +494,53 @@ only remove sends).
 | failing first and mutants | `baa75212` archive | the table above (9 runs) |
 | clock probe (stepping clock, seeds 200-260) | `0af7c821` / `baa75212` fixtures | 16/61 differ / 0/61 |
 | C1 mutant, twice | `0af7c821` archive | property pass both times (the numbering fix above); differential FAIL at seed 238, then pass (the race above) |
+| `agent-verify.sh --codeql --keeper`, the one verify | `f3573624` | **PASS** (section "Verify") |
 
 Probes ran only in the scratch directory; each mutant ran in its own `git archive` copy, never in the worktree.
 
-## Verify
+## Verify (evidence 5)
 
-(below, after the run)
+- Before it: origin/main fetched (`09ee531e`, PR #794, UI v2 files only, no file in common with this branch; `contracts/`
+  identical to 20e1d1a5) and merged as `f3573624`, the last code commit.
+- The load gate: `LC_ALL=C sysctl -n vm.loadavg | LC_ALL=C awk '{ exit !($2+0 < 10) }'` (field 2 is the 1-minute load,
+  after `{`). Tested first: `{ 15.66 3.00 3.00 }` → wait, `{ 9.5 3.00 3.00 }` → go. A first self-test used field 3 by
+  mistake; it was redone on field 2 before the gate was used. Load at the start: `{ 9.66 17.82 14.22 }`. Nothing else of
+  mine ran beside it (no probe, mutant or test from the start to the end).
+- `caffeinate -i scripts/agent-verify.sh --codeql --keeper`, ONE run, 2026-12-18 14:14:40Z to 14:42:56Z, `node -v` =
+  `v22.23.5` (`/opt/homebrew/opt/node@22/bin/node`), exit 0:
+
+  ```
+  branch: fix/keeper-respects-a-cancel @ f3573624 (base origin/main @ 09ee531e)
+  suite:       PASS 13660 tests passed, 0 failed, 652 files
+  lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1369 files; head 0 err/87 warn, base 0 err/87 warn)
+  tsc:         PASS 0 errors
+  build:       PASS next build ok
+  v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+  v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+  rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+  codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+  keeper:      PASS node20:3675-pass/0-fail/0-cancelled node22:3675-pass/0-fail/0-cancelled
+  RESULT: PASS
+  ```
+- SHAs: verified `f357362402ed795fa9c40c27d6be469abe4d3df6`, base origin/main `09ee531e4d450554760f67f9446b9069b72efe95`.
+  The pushed head is this file's commit (docs only, on top of `f3573624`).
+- Compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-respects-a-cancel
+
+### NOT verified
+
+- No production, no RPC, no key:
+  - how many rows the database still shows `active` though they were cancelled on the chain (each sends one
+    `order-cancelled-on-chain` after the deploy);
+  - a real PostgREST's Content-Range under `count=exact`: the shapes are taken from PostgREST's documented behaviour and
+    pinned in the fake;
+  - a real chain's `cancelledOrders` answer.
+- `BASKET_DOUBLES_DSN` and `BASE_FORK_RPC_URL` unset: the two skipped keeper tests (the doubles' database half, the Base
+  fork) did not run.
+- CI: not run, not read (no polling). The Auditor's pass: not done (draft PR, Auditor required).
+- Not traced: the 90th of main's extra fills in the property. Not fixed: P-1, P-2, P-3 above.
+- CHANGED EXPECTATIONS, all named in capitals in their files:
+  - `execution-path-unchanged`, `retry-cap-restart`, `execution-path-differential`, `leg-send-ordinary-differential`,
+    `basket-leg-unfunded` (commit 2);
+  - `ops-alert-cooldown` (commit 3);
+  - `scripts/orders/production-columns.test.ts` (`1f4b82c2`);
+  - `leg-followups-differential` and `basket-scale` (commit 4).
