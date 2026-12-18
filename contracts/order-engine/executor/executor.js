@@ -212,6 +212,7 @@ import {
   MISS_CAUSE,
   buildInfraMissPatch, // [goal 167 B] a leg's unfunded miss records the ADR-026 trail
   backoffMs, // [goal 168e R4-6] the wait a leg search's line names
+  collectErrorText, // [A123e R5-2] a node's words for a pruned block
 } from "./retry-policy.js"
 // [chore/dca-deviation-guard] Execution-QUALITY defer gate for DCA fills (pure,
 // unit-tested in deviation-guard.test.mjs). Compares the committed order.router's
@@ -1784,6 +1785,7 @@ async function legFillsByCount(publicClient, s) {
             )
           } catch (err) {
             s.pastStateRefused = true // [goal 168e R4-4] the search goes on in the logs (continueLegBootSearches)
+            s.pastReadKind = pastReadKind(err) // [A123e R5-2] read by that step's line only
             throw err
           }
         },
@@ -1877,6 +1879,35 @@ const legSearchWaits = (orderId, nowMs) => {
 function legSearchNextTry(orderId) {
   const ms = backoffMs((legSearchErrors.get(orderId)?.errors ?? 0) + 1)
   return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`
+}
+
+/** A node's words for a block whose state it no longer has. */
+const PAST_STATE_MISSING = /missing trie node|historical state|state (?:is )?not available|state at block [^\n]{0,80}pruned/
+
+/** viem's wrappers round every failed readContract: their names say nothing of the cause. */
+const READ_WRAPPERS = /^(?:ContractFunctionExecutionError|CallExecutionError)$/
+
+/**
+ * [A123e R5-2] The kind of a failed count read at a past block, for its line only. null: the node says it has no state
+ * there (the line keeps "the node did not serve ..."). Else the name of the first cause inside viem's wrappers (a 429, a
+ * timeout and a refusal all arrive as ContractFunctionExecutionError), with the HTTP status when there is one: names and
+ * a number, never the message. With an HTTP status the text is a provider's page, not the node's words (as
+ * classifyFailure). Not the innermost cause: under a JSON-RPC error that is the raw body, which has no name.
+ */
+function pastReadKind(err) {
+  let cause = null
+  let status = null
+  try {
+    for (let e = err, depth = 0; depth < 10 && e !== null && typeof e === "object"; depth++, e = e.cause) {
+      if (cause === null && typeof e.name === "string" && !READ_WRAPPERS.test(e.name)) cause = e
+      if (Number.isInteger(e.status)) status = e.status
+    }
+  } catch {
+    /* a hostile link ends the walk */
+  }
+  const kind = errorName(cause ?? err)
+  if (status !== null) return `${kind}, HTTP ${status}`
+  return PAST_STATE_MISSING.test(collectErrorText(err)) ? null : kind
 }
 
 function legSearchNoted(orderId, outcome, nowMs) {
@@ -2072,7 +2103,9 @@ async function continueLegBootSearches(publicClient) {
       if (s.recount === true && s.pastStateRefused === true && s.inLogs !== true) {
         s.inLogs = true
         legCountSearch.forget(id)
-        log(`  Order ${String(id).slice(0, 8)}... the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`)
+        log(s.pastReadKind
+          ? `  Order ${String(id).slice(0, 8)}... the executor's count at a past block could not be read (${s.pastReadKind}) -- the search for the fill(s) after its last recorded one goes on in the logs`
+          : `  Order ${String(id).slice(0, 8)}... the node did not serve the executor's count at a past block -- the search for the fill(s) after its last recorded one goes on in the logs`)
       }
       r = s.recount === true && s.inLogs !== true ? await legFillsByCount(publicClient, s) : await legFillsFromChain(publicClient, s.row, { target: s.target, execAddress: s.execAddress, chainCount: s.chainCount }, { recount: true, wait: "held" })
     } catch {

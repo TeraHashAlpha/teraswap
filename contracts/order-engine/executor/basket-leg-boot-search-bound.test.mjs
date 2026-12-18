@@ -15,7 +15,12 @@
 //   B8  another row left executing released before the leg's row is handed out: the leg's stored start is kept;
 //   B3  the stored file: written when the search begins, kept across a restart, gone when the search ends; an entry of an
 //       older lock (another episode of the row) is never used; a file that cannot be parsed: every search starts now.
-//   G1  [goal 168d R3-5, audit A123c] a leg left executing with no fill in its boot window, its executor count refused for
+//   B9  [A123e R5-1, mutant N6] a fill made elsewhere during the search, then a process whose boot reconcile cannot read the
+//       window (the search adopts the stored fill, the count is read later and is higher) and a node without the past
+//       block's state: the latest found fill keeps its own number, never the count at the give-up;
+//   B10 [A123e R5-1, mutant N7] a fill made elsewhere during the search, then a process that reconciles the newer fill and
+//       hands the row back to a boot search (legSearchFromReconcile): the first boot's fill is still recorded at the give-up.
+//   G1 [goal 168d R3-5, audit A123c] a leg left executing with no fill in its boot window, its executor count refused for
 //       2 hours: given up, nothing recorded, released, and NO alert (the count that would name the missing fills was
 //       never read; nothing pinned it on f12409b8: the Auditor's P12 survived); G2, the control: the count answering,
 //       every range refused: ONE alert naming the counts.
@@ -83,6 +88,21 @@ function failLegSearch(s) {
       throw new Error("fixture: the node refused the range")
     }
     return getLogs(args)
+  }
+  return calls
+}
+
+/** Every read of the executor's count AT a block throws (a node without that block's state). */
+function stateAtBlockRefused(s) {
+  const pc = s.world.chain.publicClient
+  const read = pc.readContract
+  const calls = { refused: 0 }
+  pc.readContract = async (args) => {
+    if (args?.functionName === "dcaExecutions" && args.blockNumber !== undefined) {
+      calls.refused++
+      throw new Error("fixture: missing trie node (the node has no state at that block)")
+    }
+    return read(args)
   }
   return calls
 }
@@ -302,6 +322,91 @@ describe("[168c R2-2] the boot search gives up by the wall clock, from its store
     assert.ok(lines.length > 60, "control: restarts happened before the give-up")
     assert.ok(restarts >= 1, "control: restarts happened")
     assert.ok(released >= 0 && released < handedOut, `control: after a restart, the other row was released (cycle ${released}) before the leg's row was handed out (cycle ${handedOut})`)
+  })
+
+  test("B9: a fill elsewhere during the search, then a boot that cannot read its window, no past state: the latest found fill keeps its OWN number", async () => {
+    const s = await leftExecuting()
+    const chain = s.world.chain
+    const getLogs = chain.publicClient.getLogs
+    let searchFails = true
+    let bootReadFails = false
+    let bootReadsRefused = 0
+    chain.publicClient.getLogs = async (args) => {
+      // the boot reconcile asks a LIST of order hashes; the leg's search asks one, over a range
+      if (bootReadFails && Array.isArray(args?.args?.orderHash)) {
+        bootReadsRefused++
+        throw new Error("fixture: the node refused the boot window")
+      }
+      if (searchFails && typeof args?.args?.orderHash === "string" && args.fromBlock !== args.toBlock) throw new Error("fixture: the node refused the range")
+      return getLogs(args)
+    }
+    const calls = stateAtBlockRefused(s)
+    let fourth = null
+    await cyclesFrom(s, s.t0 + 15 * T + 100, {
+      max: 4 * 60,
+      each: async (i) => {
+        // the give-up has happened: the searches answer again, so the fill after the latest found one can be recorded
+        if (s.world.logs.some((l) => /gave up \(not finished 2 hours after it began\)/.test(l))) searchFails = false
+        if (i === 5) {
+          s.world.chain.gate.world = s.world
+          fourth = await fillElsewhere(s.world, s.leg)
+        }
+        if (i !== 10) return null
+        bootReadFails = true
+        return { restart: true }
+      },
+      until: () => s.world.db.row(s.leg.id).status !== "executing",
+    })
+    const logs = s.world.logs
+    assert.notEqual(fourth, null, "control: a fill elsewhere while the row was held by the search")
+    assert.ok(bootReadsRefused >= 1, "control: the second process could not read its boot window")
+    assert.ok(logs.some((l) => /no fill in the boot window and the chain counts 4 fill\(s\), the database 1 -- every missing fill is recorded/.test(l)), "control: a count-only search, the chain at 4")
+    assert.ok(logs.some((l) => l.includes(`gave up (not finished 2 hours after it began) -- its latest fill (tx ${s.third.slice(0, 10)}...)`)), "control: the give-up of the stored fill")
+    assert.ok(calls.refused >= 1, "control: the node refused the read at a past block")
+    assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.first], [3, s.third], [4, String(fourth).toLowerCase()]], "the found fill as #3, its place on the chain, never the count 4; the fourth after it")
+    assert.equal(s.world.db.row(s.leg.id).dca_executed, 4)
+    assert.equal(s.world.db.row(s.leg.id).status, "active")
+  })
+
+  test("B10: a fill elsewhere during the search, then a process that hands the newer fill back to a boot search: the first boot's fill is still recorded", async () => {
+    const s = await leftExecuting()
+    failLegSearch(s)
+    const calls = stateAtBlockRefused(s)
+    const pc = s.world.chain.publicClient
+    const read = pc.readContract
+    let failNextCount = false
+    let countsRefused = 0
+    pc.readContract = async (args) => {
+      if (failNextCount && args?.functionName === "dcaExecutions" && args.blockNumber === undefined) {
+        failNextCount = false
+        countsRefused++
+        throw new Error("fixture: the count read failed once")
+      }
+      return read(args)
+    }
+    let fourth = null
+    await cyclesFrom(s, s.t0 + 15 * T + 100, {
+      max: 4 * 60,
+      each: async (i) => {
+        if (i === 5) {
+          s.world.chain.gate.world = s.world
+          fourth = await fillElsewhere(s.world, s.leg)
+        }
+        if (i !== 10) return null
+        failNextCount = true // the new process's first count read: its boot's, so the fill goes to the plain reconcile
+        return { restart: true }
+      },
+      until: () => s.world.db.row(s.leg.id).status !== "executing",
+    })
+    const logs = s.world.logs
+    assert.notEqual(fourth, null, "control: a fill elsewhere while the row was held by the search")
+    assert.equal(countsRefused, 1, "control: the second process's boot count read failed")
+    assert.ok(calls.refused >= 1, "control: the node refused the read at a past block")
+    assert.ok(logs.some((l) => l.includes(`the database 1 -- every missing fill is recorded from the chain (tx ${String(fourth).slice(0, 10)}... is the latest; the row stays held)`) && /cannot serve the state at its fill's block and the chain counts 4 fill\(s\)/.test(l)), "control: handed back by legSearchFromReconcile")
+    assert.ok(logs.some((l) => /gave up \(not finished 2 hours after it began\)/.test(l)), "control: given up")
+    assert.deepEqual(rowsOf(s.world, s.leg), [[1, s.first], [3, s.third], [4, fourth]], "the first boot's fill (#3) recorded before the newer one (#4)")
+    assert.equal(s.world.db.row(s.leg.id).dca_executed, 4)
+    assert.equal(s.world.db.row(s.leg.id).status, "active")
   })
 
   test("B3: the stored file: written when the search begins, kept across a restart, gone when it ends; another lock's entry and a broken file are never used", async () => {

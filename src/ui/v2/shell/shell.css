@@ -31,6 +31,19 @@ body:has([data-ts-ui="v2"]) button[data-v1-sound-toggle] { display: none; }
   font-family: var(--font-mono); font-size: 18px; line-height: 1; color: var(--text); pointer-events: none;
 }
 
+/* ── Notice banner on a wide screen (owner 2026-12-16): from 1280 px it sits in the header's empty middle and adds no height, so a window
+   holds what it holds without it (DCA whole, footer included). The header's two ends keep their own width and the banner takes what is
+   between them (subgrid), its words wrapping if that is narrow. Below 1280 px, without subgrid, or once dismissed: as before. e2e: fit.pw.ts. */
+.ts-v2-top { display: flex; flex-direction: column; }
+@media (min-width: 1280px) {
+  @supports (grid-template-columns: subgrid) {
+    .ts-v2 .ts-v2-top:has(> .ts-v2-notice) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 32px; }
+    .ts-v2 .ts-v2-top:has(> .ts-v2-notice) > header { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; column-gap: 32px; }
+    .ts-v2 .ts-v2-top:has(> .ts-v2-notice) > header > :last-child { grid-column: 3; }
+    .ts-v2 .ts-v2-top > .ts-v2-notice { grid-area: 1 / 2; align-self: center; margin: 0; padding-block: 4px; }
+  }
+}
+
 /* ── Mobile tap targets (feat/ui-v2-mobile-parity): every control is at least 44 × 44 CSS px on a phone. The header logo and the footer
    links are anchors that would otherwise be one text line tall; in-sentence links keep their line (WCAG 2.5.8 inline exception). ───────── */
 @media (max-width: 639px) {
