@@ -1,0 +1,74 @@
+# Feedback: fix/analytics-volume-every-swap (goal 183)
+
+Owner decision of 2026-12-18: every confirmed swap counts in the Analytics volume, whatever the token, at a real price.
+Specification (binding): `~/Desktop/teraswap-architect-pack/goals/183-details.md`. This branch gets an Auditor: the owner opens the PR as Draft.
+
+## Task checklist
+
+- [x] Commit 1: measure, change nothing (this file, the table below)
+- [ ] Commit 2: the page's rule in one function (`in` USD, else `out` USD, else the table until the script has run), `unpricedTradeCount` and `estimatedTradeCount`
+- [ ] Commit 3: a second price at confirmation (DefiLlama, by chain and address, confidence at least 0.9, at most 1 hour old, 3 times cap)
+- [ ] Commit 4: `scripts/swaps/backfill-usd.ts` for the owner (dry run by default, `APPLY=1` fills only empty values) and its runbook section
+- [ ] Commit 5: tests (each proven to fail without its change)
+- [ ] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate
+- [ ] This file final (evidence 1 to 5), commit, push, compare link, stop
+
+## Premises of the goal text that did not match the repository
+
+1. `docs/ADR/ADR-029-*` does not exist on origin/main (`1a2fd63f`): `docs/ADR/` ends at `ADR-027-basket-dca-three-orders.md`. ADR-029 is cited by number in code and comments (`src/lib/swap-log/confirm.ts`, `src/app/api/analytics/route.ts`) and in `docs/feedback/fix-swap-log-verified-on-chain.md`, but its text is not in this tree. The rules this goal must keep (8.2 and 9.2: an ETH-in router row, USD only when the out side is worth between half and twice, the in side stored as the smaller; 9.1: a row main stored for a transaction is read-only) were taken from the comments of `confirm.ts` and `route.ts`, which quote them. Nothing in this branch edits or relies on the ADR text itself. Owner: if the ADR file lives on an unmerged branch, the Auditor should read it there.
+2. The command guard refused one command of this session: a scratch vitest file, written by a shell heredoc, that would have run the page's real code over the twelve rows. Reason given: raw-text scan, "push :" appears in the command text (the file held an array `push` call). As the goal says, that step was stopped and not reworded. The twelve rows below are worked out by hand from the code instead (commit 1 is "from the code only"); the "after" figures come from the commit 5 tests, which run through vitest.
+
+## Feedback: commit 1, measurement (no code changed)
+
+Sources read: `src/app/api/analytics/route.ts`, `src/lib/swap-log/confirm.ts`, `src/lib/swap-log/public-filter.ts`, `src/lib/swap-log/symbols.ts`, `src/lib/chainlink.ts` (`computeTokenAmountUsd`, `fetchHistoricalPrice`), `src/lib/defillama.ts`, `scripts/swaps/verify-stored-swaps.ts`, and, only to answer "why no feed on Base", `src/lib/chains/chainlink-feeds.ts` with `src/config/dca-feed-registrations.json`.
+
+### How the server fills the two columns today (`confirm.ts` `recordFound`)
+
+`usdOfSide` prices a derived side with `computeTokenAmountUsd` only (Chainlink price times the ERC-20 `decimals()` read; native ETH is priced as the chain's wrapped native). It returns `null` when the token has no feed, a feed leg is stale or misidentified, the sequencer is down, or `decimals()` cannot be read. Both columns are written, each on its own: `amount_in_usd` from the sold side, `amount_out_usd` from the bought side. Only an ETH-in `router` row is treated differently (ADR-029 8.2 and 9.2, `ethInUsd`).
+
+The page (`swapToEvent`) reads `amount_in_usd` only. If that is not above 0 it takes 0 for an ETH-in router row whose USD was withheld, else `estimateUsdValue(amount_in, token_in_symbol)` from the typed `APPROX_PRICES` table (symbol keyed, 0 for a symbol not in the table, 18 decimals for a symbol not in `TOKEN_DECIMALS`). `amount_out_usd` is never read by the page.
+
+### Table: each kind of row, what the server stores, what the page adds today
+
+| Kind of row | `amount_in_usd` | `amount_out_usd` | Page adds today |
+|---|---|---|---|
+| ERC-20 with a Chainlink feed sold (any kind) | stored, from the feed | stored if the bought side has a feed, else null | the stored `amount_in_usd` |
+| ERC-20 without a feed sold, for a token with one | null: the sold side has no price | stored | the table's guess for the sold symbol, or 0 if the symbol is not in the table. The bought side's stored value is ignored |
+| Neither side has a feed | null | null | the table's guess for the sold symbol, or 0 |
+| Native ETH sold through the FeeCollector (`verified_kind` `fee_collector`) | stored (ETH priced as the wrapped native, which has a feed) | stored if the bought side has a feed | the stored `amount_in_usd`; if the bought side was not pricable the in side is still stored |
+| Native ETH sold through a router direct (`verified_kind` `router`, `token_in` native) | `min(in, out)` when both sides are priced and the smaller is at least half the larger, else null | the out value in the same case, else null | stored value, or 0 when withheld (`ethInUsdWithheld`): the table is deliberately not used |
+| Rows written before ADR-029 (no `verified_kind`) | not derivable from the files this goal allows reading (the old writer is `/api/log-swap`, not read here); the page treats them "as before" | same | the stored in value if above 0, else the table's guess |
+| Order execution (`order_executions`, DCA, limit, stop-loss) | no column: the route selects `id, created_at, tx_hash, amount_in, amount_out, status, order_id` and the parent order, no USD column; `amount_out` is `'0'` because the keeper does not parse logs | no column | the table's guess for the sold symbol over the per-chunk raw amount (`orders.amount_in / dca_total`), else 0. Always an estimate today |
+| Pending, failed, abandoned | not read: the page filters `status = confirmed` | not read | 0, and not a trade |
+
+The second source (DefiLlama) is not read anywhere on this path today: `defillama.ts` is used for the swap-time price guard (`validateSwapPrice`) and `swap-checks.ts`, never by confirmation.
+
+### Why "UNI sold for ETH" (2026-12-16 12:16, on Base) stored no `amount_in_usd`
+
+`computeTokenAmountUsd(UNI, amount, 8453)` calls `fetchChainlinkPriceRaw`, which starts with `resolveFeed`; for chain 8453 that reads the Base token-to-feed map, which is the hand-written Base entries plus the enabled rows of `src/config/dca-feed-registrations.json`. The enabled Base rows are USDC, WETH, AERO, COMP, EURC, MORPHO, USDT, VIRTUAL, YFI, ZRO, cbBTC, cbETH, AAVE, LINK, USDS, VVV: no UNI. (UNI has an enabled feed row on Arbitrum.) `resolveFeed` therefore answers null, `fetchChainlinkPriceRaw` returns null, `computeTokenAmountUsd` returns null, and `usdOfSide` stores null for the sold side. The bought side, ETH, is priced as the Base wrapped native, which has a feed, so `amount_out_usd` is very likely stored for that row; the owner's read does not include that column, so it is not measured. The page ignores it and adds the table's guess for UNI.
+
+### The twelve rows of the details file: what the page adds today
+
+UNI on the table: 12 USD. Raw amounts divided by 10^18 unless stated. Stored values are the owner's.
+
+| # | Row (UTC) | Status | Stored `amount_in_usd` | Page adds today | Why |
+|---|---|---|---|---|---|
+| 1 | 2026-12-18 10:02 USDC to SKY | pending | null | 0, not a trade | filtered out |
+| 2 | 2026-12-18 09:53 SKY to 0x5086...0c72 | confirmed | null | 0 (a trade) | SKY not in the table: price 0 |
+| 3 | 2026-12-16 12:16 UNI to ETH | confirmed | null | 21.67 | 1.806217274955688211 UNI times 12 (the table); the ETH received is ignored |
+| 4 | 2026-12-16 12:15 ETH to UNI | confirmed | 6.87 | 6.87 | stored |
+| 5 | 2026-12-12 20:42 EURCV to USDC | confirmed | null | 0 (a trade) | EURCV not in the table (and read as 18 decimals) |
+| 6 | 2026-12-12 15:09 ETH to USDC | pending | null | 0, not a trade | filtered out |
+| 7 | 2026-12-11 21:15 ETH to USDC | pending | null | 0, not a trade | filtered out |
+| 8 | 2026-12-11 21:09 ETH to USDC | pending | null | 0, not a trade | filtered out |
+| 9 | 2026-12-11 07:53 USDC to USDT | confirmed | 99.98 | 99.98 | stored |
+| 10 | 2026-12-10 09:04 0x5086...0c72 to SKY | confirmed | null | 0 (a trade) | the symbol is the short address label: not in the table |
+| 11 | 2026-12-08 10:16 SKY to USDC | pending | null | 0, not a trade | filtered out |
+| 12 | 2026-12-07 17:59 ETH to SKY | confirmed | 402.41 | 402.41 | stored |
+
+Sum for the twelve rows: 530.93 USD, of which 509.26 is stored and 21.67 is the typed table. Confirmed rows: 7 (rows 2, 3, 4, 5, 9, 10, 12); three of them add 0 (2, 5, 10), one adds only the table's guess (3). The owner's production read (16 rows of 116 confirmed rows have a stored value, 3 567.11 USD, against a page total of 23.6K) means about 20.0K of the page's volume is the typed table, order executions included (not separable from the owner's read).
+
+### Findings recorded at commit 1
+
+- Order executions never carry a stored USD value. After the script of commit 4 has run for swaps, the typed table is still the only valuation of DCA, limit and stop-loss fills. Removing it later (named out of scope by the goal) would take every execution to 0. Not changed by this goal.
+- `fetchHistoricalPrice` (the first source's historical helper) is present but accepts a round "within 50% of the target age" and reads at most 16 rounds: for a row weeks old it can return a price days away. It cannot meet the 1 hour rule of commit 4 as it is; see commit 4.
