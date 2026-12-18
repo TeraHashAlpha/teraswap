@@ -279,6 +279,19 @@ describe('the seeded data is not trivial', () => {
 const compare = WRITE_GOLDEN ? () => {} : describe
 const record = WRITE_GOLDEN ? describe : () => {}
 
+// CHANGED EXPECTATION (GOAL 183): /api/analytics' ANSWER GAINS TWO COUNTERS, `unpricedTradeCount` AND `estimatedTradeCount`
+// (INSIDE `dashboard`, AFTER `last30d`). THE SEED PRICES EVERY SWAP, SO THE COUNTERS ARE EXACTLY THE 12 ORDER EXECUTIONS
+// (VALUED ONLY BY THE ESTIMATE TABLE) AND 0; WITHOUT THOSE TWO KEYS THE BODY IS STILL MAIN'S BYTES. EVERY OTHER READER IS UNCHANGED.
+function withoutGoal183Counters(name: string, body: string): string {
+  if (name !== 'GET /api/analytics') return body
+  const parsed = JSON.parse(body) as { dashboard: Record<string, unknown> }
+  expect(parsed.dashboard.estimatedTradeCount).toBe(12)
+  expect(parsed.dashboard.unpricedTradeCount).toBe(0)
+  delete parsed.dashboard.estimatedTradeCount
+  delete parsed.dashboard.unpricedTradeCount
+  return JSON.stringify(parsed)
+}
+
 compare('flag OFF: every reader is byte-identical to main', () => {
   it('the reference recorded on main exists and names every reader', () => {
     expect(existsSync(GOLDEN)).toBe(true)
@@ -294,7 +307,7 @@ compare('flag OFF: every reader is byte-identical to main', () => {
     expect(now.body.length).toBeGreaterThan(20)
     expect(now.status).toBe(golden.status)
     expect(now.headers).toEqual(golden.headers)
-    expect(now.body).toBe(golden.body)
+    expect(withoutGoal183Counters(name, now.body)).toBe(golden.body)
     // CHANGED EXPECTATION (GOAL 133D, A106 R3-3, ADR-029 9.3): HISTORY'S SWAPS QUERY LEAVES CLAIM ROWS OUT IN THE
     // DATABASE (ONE FILTER AFTER THE WALLET'S), SO THEY ARE OUT OF THE PAGE AND OF `total`; ITS BODY STAYS MAIN'S BYTES
     // (ABOVE). EVERY OTHER READER SENDS MAIN'S QUERIES, UNCHANGED.
@@ -310,7 +323,7 @@ compare('flag OFF: every reader is byte-identical to main', () => {
     process.env.SWAPS_PUBLIC_VERIFIED_ONLY = value
     const golden = (JSON.parse(readFileSync(GOLDEN, 'utf8')) as { readers: Record<string, Captured> }).readers
     const now = await capture(ALL)
-    for (const name of Object.keys(READERS)) expect(now[name].body, name).toBe(golden[name].body)
+    for (const name of Object.keys(READERS)) expect(withoutGoal183Counters(name, now[name].body), name).toBe(golden[name].body)
   })
 })
 

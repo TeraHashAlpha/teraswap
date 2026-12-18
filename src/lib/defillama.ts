@@ -366,3 +366,90 @@ export async function validateSwapPrice(params: {
     return null // Don't block small swaps on calculation errors
   }
 }
+
+// ══════════════════════════════════════════════════════════
+//  [goal 183] A STRICT READ, for the second price of a confirmed swap's side (src/lib/swap-log/second-price.ts)
+//
+//  fetchDefiLlamaPrice above fills a missing `timestamp` with now and a missing `confidence` with 1, and accepts 0.5.
+//  Those defaults suit a guard that fails open; they do not suit a price that is stored as the volume of a trade. This read
+//  accepts a coin only when ALL of these hold, and answers null otherwise:
+//    - the answer is for that exact chain and address (the key is compared whole, case ignored, and there is exactly one);
+//    - `price` is a finite number above 0;
+//    - `confidence` is a number from 0.9 to 1, present in the answer (never defaulted);
+//    - `timestamp` is a number, present in the answer (never defaulted), no more than 1 hour older than the reference
+//      time, and no more than `maxAheadSec` after it.
+//  The reference time is now for a current read, the row's own time for a historical one (scripts/swaps/backfill-usd.ts).
+// ══════════════════════════════════════════════════════════
+
+const DEFILLAMA_HISTORICAL_BASE = 'https://coins.llama.fi/prices/historical'
+/** Lowest `confidence` accepted as the second price of a swap's side. */
+export const SECOND_SOURCE_MIN_CONFIDENCE = 0.9
+/** How much older than the reference time the answer's `timestamp` may be, in seconds. */
+export const SECOND_SOURCE_MAX_AGE_SEC = 3_600
+/** A current read may carry a timestamp this far ahead of our clock (skew); a historical one, the same hour either side. */
+const CURRENT_MAX_AHEAD_SEC = 300
+
+export interface CheckedDefiLlamaPrice {
+  price: number
+  /** Unix seconds, as the answer carries it. */
+  timestamp: number
+  confidence: number
+  /** The answer's own `decimals`, when it has one: the caller compares it with the chain's. */
+  decimals: number | null
+}
+
+/** Pure: the whole acceptance rule above, on a parsed answer. Exported so the rule is tested without a network. */
+export function acceptDefiLlamaCoin(
+  json: unknown,
+  chainSlug: string,
+  tokenAddress: string,
+  referenceSec: number,
+  maxAheadSec: number = CURRENT_MAX_AHEAD_SEC,
+): CheckedDefiLlamaPrice | null {
+  if (typeof json !== 'object' || json === null) return null
+  const coins = (json as { coins?: unknown }).coins
+  if (typeof coins !== 'object' || coins === null || Array.isArray(coins)) return null
+  const wanted = `${chainSlug}:${tokenAddress}`.toLowerCase()
+  const matches = Object.entries(coins as Record<string, unknown>).filter(([key]) => key.toLowerCase() === wanted)
+  if (matches.length !== 1) return null
+  const coin = matches[0][1]
+  if (typeof coin !== 'object' || coin === null) return null
+  const { price, confidence, timestamp, decimals } = coin as Record<string, unknown>
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return null
+  if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < SECOND_SOURCE_MIN_CONFIDENCE || confidence > 1) return null
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return null
+  if (timestamp < referenceSec - SECOND_SOURCE_MAX_AGE_SEC || timestamp > referenceSec + maxAheadSec) return null
+  return { price, timestamp, confidence, decimals: typeof decimals === 'number' && Number.isInteger(decimals) ? decimals : null }
+}
+
+/**
+ * The strict read: the price of `tokenAddress` on `chainSlug` now (`atSec` omitted) or at `atSec`, or null on any miss,
+ * failure, timeout or answer the rule above refuses. Never throws, never caches (a stored value must not be a cached one).
+ * The address is checked here too: the URL is built only from a 40-hex address and the registry's chain slug.
+ */
+export async function fetchDefiLlamaPriceChecked(
+  tokenAddress: string,
+  chainSlug: string,
+  atSec?: number,
+): Promise<CheckedDefiLlamaPrice | null> {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(tokenAddress) || !/^[a-z0-9-]+$/.test(chainSlug)) return null
+  if (atSec !== undefined && (!Number.isInteger(atSec) || atSec <= 0)) return null
+  const key = `${chainSlug}:${tokenAddress.toLowerCase()}`
+  const url = atSec === undefined ? `${DEFILLAMA_BASE}/${key}` : `${DEFILLAMA_HISTORICAL_BASE}/${atSec}/${key}?searchWidth=1h`
+  const referenceSec = atSec ?? Math.floor(Date.now() / 1000)
+  try {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+    let json: unknown
+    try {
+      const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
+      if (!res.ok) return null
+      json = await res.json()
+    } finally {
+      clearTimeout(timeout)
+    }
+    return acceptDefiLlamaCoin(json, chainSlug, tokenAddress, referenceSec, atSec === undefined ? CURRENT_MAX_AHEAD_SEC : SECOND_SOURCE_MAX_AGE_SEC)
+  } catch {
+    return null
+  }
+}

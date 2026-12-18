@@ -17,8 +17,14 @@
  * cost is opt-in rather than paid by every node-env test.
  */
 import '@testing-library/jest-dom/vitest'
-import { afterEach } from 'vitest'
+import { afterEach, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
+
+// [goal 183] The second price of a swap's side (src/lib/swap-log/second-price.ts) asks DefiLlama over the network. No test
+// may reach it by accident: every test file sees it answer "no price" (what a confirmation did before the second source
+// existed), and a test that wants it says so itself, with its own vi.mock of the module or `vi.importActual` of the real
+// one with its dependencies handed in.
+vi.mock('@/lib/swap-log/second-price', () => ({ secondSourceUsd: vi.fn(async () => null) }))
 
 // `cleanup` is a no-op when there's nothing rendered (node-env tests).
 afterEach(() => cleanup())
