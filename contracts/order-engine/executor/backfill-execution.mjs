@@ -123,6 +123,9 @@ export function resolveRepairTarget(existingRows) {
   return { ok: true, row: existingRows[0] }
 }
 
+/** [goal 187 §4] The statuses a backfilled fill never moves a row out of, its count advanced all the same. */
+export const STATUS_KEPT_ON_FILL = ["cancelled", "expired", "failed"]
+
 // ── Entrypoint (never runs on import — only when invoked as `node backfill-execution.mjs`) ──────
 
 async function main() {
@@ -315,6 +318,8 @@ async function main() {
 
   const orderPatch = computeOrderPatch({ order, executionNumber, blockIso })
   say("orders patch to apply:", orderPatch)
+  // [goal 187 §4] what such a row gets, said before anything is written
+  if (STATUS_KEPT_ON_FILL.includes(order.status)) say(`(the row is ${shownStatus(order.status)}: the patch is written without a status, only on a row still ${shownStatus(order.status)})`)
 
   if (!APPLY) {
     say("\nDRY RUN — nothing written. Re-run with BACKFILL_APPLY=1 to apply.\n")
@@ -324,7 +329,42 @@ async function main() {
   const rec = await recordExecutionRow(supabaseFetch, execRow)
   say("order_executions write:", rec)
 
-  if (Object.keys(orderPatch).length > 1) {
+  if (Object.keys(orderPatch).length > 1 && STATUS_KEPT_ON_FILL.includes(order.status)) {
+    // [goal 187 §4, audit A127b S-4 note] A row read `cancelled`, `expired` or `failed`: its count (and dca_last_exec, by
+    // computeOrderPatch's rule: only when the row has none) is advanced in a write that carries NO status, conditioned on
+    // the status read (`&status=eq.<it>`), as the keeper's own fill write keeps another party's status (executor.js
+    // patchFillRow). The status never moves. One row changed: "status kept: <status>". None (the status changed since the
+    // read): it is read again and printed, and nothing else is written. Before (465e46c8): the write was conditioned on
+    // `active`/`executing`, so such a row kept its old count (the execution row was recorded, dca_executed left behind).
+    const { status: _never, executed_at: _neither, ...kept } = orderPatch
+    const pres = await supabaseFetch(`orders?id=eq.${order.id}&status=eq.${order.status}&select=id`, {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify(kept),
+    })
+    let changed = null
+    try {
+      const got = await pres.clone().json()
+      changed = Array.isArray(got) ? got.length : null
+    } catch {
+      changed = null
+    }
+    say(`orders patch: ok=${pres.ok} status=${pres.status} rows=${changed ?? "unknown"}`)
+    if (pres.ok && changed === 1) {
+      say(`status kept: ${shownStatus(order.status)} (the count is written without the status, on the status read)`)
+    } else if (pres.ok) {
+      let now = null
+      try {
+        const sres = await supabaseFetch(`orders?id=eq.${order.id}&select=status`)
+        const got = sres.ok ? await sres.json() : null
+        now = Array.isArray(got) && got.length === 1 ? got[0]?.status : null
+      } catch {
+        now = null
+      }
+      if (changed === 0) say(`status kept: ${shownStatus(now)} (read again; the count is written only on a row still ${shownStatus(order.status)}, as it was read; nothing else is written)`)
+      else say(`orders patch: its answer cannot be read; the status now: ${shownStatus(now)} (read again; nothing else is written)`)
+    }
+  } else if (Object.keys(orderPatch).length > 1) {
     // [goal 184b §4, audit A127 S-4] The patch lands only on a row still `active` or `executing` (the statuses
     // computeOrderPatch moves from; the keeper's fill write uses the same condition): a cancel, an expiry or a failure
     // written since the read is kept. The answer is the rows changed (their ids). None: the status is read again, printed,

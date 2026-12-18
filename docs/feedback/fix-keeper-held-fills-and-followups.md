@@ -205,3 +205,110 @@ unchanged: its two importers, `boot-reconcile.js` and `executor.js`, are already
   still on the row after the reconcile recorded the fill: the behaviour §2 changes. CHANGED EXPECTATION, in capitals in
   the file: the mark is written during the attempt (checked in the request log), and at the end both columns are null.
   Then `status-kept.test.mjs` 44/44. The rest of the suite was green on the same tree. The final verify runs it whole.
+
+## Feedback — commit 3, §3: the basket's own-feed read allows FUTURE_SKEW_SEC
+
+`basket-prices.js` imports `FUTURE_SKEW_SEC` from `price-sources.js` (300 s, the constant `isFresh` uses: imported, not
+copied). `readRoundPrice` takes a `futureSkewSec` (default 0), and `readOwnFeed` passes `FUTURE_SKEW_SEC`. A round up to
+300 s ahead of the keeper's clock is now read; 301 s is still refused. A new test checks that the own feed takes
+exactly the rounds the ordinary path's `isFresh` takes on the future side (0, 1, 299, 300, 301, 302 and 3,600 s ahead).
+
+**The peg read is unchanged.** It shares `readRoundPrice`, and the file's header said the peg feed "gets the own feed's
+round checks". The spec says "nothing else in the basket decision changes". Giving the peg read the skew too would price
+a pegged leg (EURC) whose peg round is 1 to 300 s ahead, where it now gets no price for that tick: a different decision
+change from the one the spec names. So the peg read still passes 0, and the header now says so. **For the owner:** if
+the peg read should get the skew as well, that is one argument (`futureSkewSec: FUTURE_SKEW_SEC` in `readPegFeed`) and the
+`basket-prices.test.mjs` line "from the future" (now commented "unchanged").
+
+**Which decisions change, with numbers.** A stable leg whose own round is 1 to 300 s ahead of the keeper's clock is now
+priced by its own feed, with bandAdd = its deviation threshold. Before, it fell to the quorum price with bandAdd 0.
+Measured with the basket plans of `leg-followups-differential`'s basket half (round age 0, the market moving each tick),
+each tree run alone, entirely from its own folder, the stable leg's every decision paired before (commit 2) and after
+(commit 3):
+
+| clock | seeds | stable-leg decisions | quorum → own feed | own → own | no price → priced | own → quorum | picks changed | legs bought before / after |
+|---|---|---|---|---|---|---|---|---|
+| real | 1-100 | 1,469 | 0 | 1,469 | 0 | 0 | 0 | 1,325 / 1,325 |
+| real | 200-260 | 918 | 0 | 918 | 0 | 0 | 0 | 822 / 822 |
+| real `Date.now()` steps 700 ms per read | 1-100 | 1,469 | 618 | 851 | 0 | 0 | 0 | 1,325 / 1,325 |
+| same | 200-260 | 918 | 412 | 506 | 0 | 0 | 0 | 822 / 822 |
+
+Every decision that changed was priced by the quorum before, so none was "no price" before. In these plans no pick
+changed and the same legs were bought: the band test came out the same with bandAdd 0.003 as with 0. Not exhaustive: a
+leg whose quorum and own prices sit on either side of the band edge would be picked differently. **A corner the spec's
+sentence does not cover, stated with a test** (`basket-prices.test.mjs` "[187 §3] the stable, its own round ahead"): with
+NO quorum (DefiLlama and CoinGecko absent or apart), a stable leg whose own round is 1 to 300 s ahead is now priced by its
+own feed, where it had no price. That is what the own feed already did for a round of age 0: it never needed the quorum.
+The round it reads is one the ordinary path's Chainlink source also accepts (the same feed, the table's, and the same
+constant), but the quorum as a whole would not have priced that leg. No leg in the measured plans was in that corner (the
+fake API always answers).
+
+**P-2: the stepping-clock table.** A preload (`--import`, scratch, outside the repo) makes the real `Date.now()` step 700
+ms per read. The keeper's own clock (`executor.js`'s FakeDate) is untouched, and the shared fixture's clock is not
+changed. Only `executor.js` gets the fake clock; `basket-prices.js`'s `nowSec` and the fake feed's round stamp both read
+the real `Date.now()`. That is P-2's root: main runs first, head second, and a second boundary falls between `nowSec()`
+and the feed's stamp on one run and not the other. "Before" is commit 2, whose `basket-prices.js` is 465e46c8's.
+
+| differential (head vs its main) | seeds | before | after |
+|---|---|---|---|
+| `leg-followups-differential` (unmodified, vs 08c697db), basket half | 1-100 | fails at seed 1: leg 2's source `chainlink-own-feed` (bandAdd 0.003) on head, `quorum` (bandAdd 0) on main, ticks -1 and 0 of baskets b, c, d | 0 differ: passes, 300 baskets, 1,325 fills, everything identical (ordinary half identical too) |
+| same | 200-260 | not measured | not measured |
+| cancel differential (`compareRuns` per seed, a scratch probe, vs 20e1d1a5) | 1-100 | 0 | 0 |
+| same | 200-260 | 0 | 0 |
+
+- `leg-followups-differential`, seeds past the first and 200-260: the probe that would count them was refused by the
+  command guard (above). The unmodified test stops at its first differing seed and runs 1-100 only. Indirect evidence for
+  200-260, not the asked measurement: in the after tree's own run under the same clock, none of the 918 stable-leg
+  decisions of seeds 200-260 fell to the quorum (table above), and both sides of that differential use this tree's
+  `basket-prices.js`.
+- The cancel differential shows 0 before as well. Its fixture stamps every round 60 s old (`ROUND_AGE_SEC`, goal 184b's
+  workaround for this very flake), and a 700 ms step would need about 86 reads between `nowSec()` and the stamp to beat
+  it. The probe's runs do real work: 25 to 120 ms each, sends, fills and journal rows as under the real clock (checked on
+  seeds 1-6 under both clocks).
+- A first version of the decisions probe was wrong and is not used: `loadExecutor({ source })` resolves the executor's
+  `./` imports from the fixture's own folder, so its "before" ran the after tree's `basket-prices.js` (0 changes under
+  any clock). The table above comes from one process per tree, each from its own folder.
+
+### Changed expectations
+- `basket-prices.test.mjs` "accepted up to maxStaleness…": A ROUND UP TO FUTURE_SKEW_SEC AHEAD IS READ; 301 S IS REFUSED (was:
+  one second ahead refused).
+- `cancel-respected.property.fixture.mjs`: its comment on the 60 s round age now says the root is fixed. The age itself is
+  unchanged.
+
+### Runs (commit 3)
+- basket tests (`basket-prices`, `basket-peg`, `basket-step`, `basket-cycle`, `basket-decision-age`, `main-copy`): 73/73.
+- Keeper suite on the §3 tree, Node 22.23.5: 3768 tests, 3766 pass, 0 fail, 2 skipped, 340 s.
+- The stepping-clock runs and the decision dumps above (scratch archives of commits 2 and 3, `git archive`).
+
+## Feedback — commit 4, §4: backfill-execution.mjs and a row that is no longer active
+
+For a row read `cancelled`, `expired` or `failed` (`STATUS_KEPT_ON_FILL`), the order patch (`computeOrderPatch`'s, which
+never carries a status for such a row; `status` and `executed_at` are also taken off explicitly) is sent as
+`PATCH orders?id=eq.<id>&status=eq.<the status read>&select=id`. One row changed: `status kept: <status> (the count is
+written without the status, on the status read)`. None (the status changed since the read): the status is read again
+and printed (`status kept: <now> (read again; …)`), and nothing else is written. A row read `active`/`executing` is
+handled as in round 2. The dry run says, before anything is written, `(the row is <status>: the patch is written without
+a status, only on a row still <status>)`. The runbook: § 11's `basket-leg-fill-unrecorded` row (the recovery commands) says
+what the operator sees, and § 9's `reconcile-unresolved` row points to it.
+
+Tests, `backfill-chain-rpc.test.mjs` "[187 §4]" (5, against the stub server, the CLI as the operator runs it):
+cancelled / expired / failed, `dca_executed` 1 → 2 in a PATCH without status on `status=eq.<it>`, the status kept, both
+lines printed, the execution row once. Read cancelled then made active before the PATCH: the row not written, `status kept:
+active (read again; …)`. CONTROL: read active, as round 2. The stub parses `status=eq.` now; before, it read any condition
+other than `in.(…)` as none and always hit.
+
+### Changed expectation
+- `backfill-chain-rpc.test.mjs` [184b §4]'s third case, "a row read already cancelled: nothing written to it", is MOVED to
+  [187 §4] AND CHANGED: THE COUNT IS WRITTEN (1 → 2), WITHOUT A STATUS, ON `status=eq.cancelled`.
+
+### Edge case
+- `dca_last_exec` follows `computeOrderPatch`'s existing rule: written only when the row has none, for every status. A
+  cancelled row with fills recorded keeps its older `dca_last_exec` after a backfilled later fill. The keeper's own fill
+  write sets it to the fill's time. Not changed (the rule is round 1's, against regressing it on an out-of-order backfill).
+- `executed` (a row the keeper completed) is not in the list: such a row is handled as before (no write, "status kept").
+
+### Runs (commit 4)
+- `backfill-chain-rpc.test.mjs` + `backfill-execution.test.mjs`: 65/65. Runbook tests (`runbook-basket-section`,
+  `runbook-scan-section`, `runbook-rpc-inventory`, `basket-leg-alert-storable`, `basket-stopped-leg`, `redact`,
+  `redact-s6-schemeless`): 100/100.
+- Keeper suite on the §4 tree, Node 22.23.5: 3772 tests, 3770 pass, 0 fail, 2 skipped, 346 s.
