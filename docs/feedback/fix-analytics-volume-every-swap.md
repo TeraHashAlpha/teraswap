@@ -10,8 +10,8 @@ Specification (binding): `~/Desktop/teraswap-architect-pack/goals/183-details.md
 - [x] Commit 3: a second price at confirmation (DefiLlama, by chain and address, confidence at least 0.9, at most 1 hour old, 3 times cap)
 - [x] Commit 4: `scripts/swaps/backfill-usd.ts` for the owner (dry run by default, `APPLY=1` fills only empty values) and its runbook section
 - [x] Commit 5: tests (each proven to fail without its change)
-- [ ] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate
-- [ ] This file final (evidence 1 to 5), commit, push, compare link, stop
+- [x] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate (run 2 PASS; run 1 found one defect of mine, fixed)
+- [x] This file final (evidence 1 to 5), commit, push, compare link, stop
 
 ## Premises of the goal text that did not match the repository
 
@@ -194,3 +194,88 @@ Not covered by a mutation (stated, not hidden): the `src/test-utils/setup.ts` mo
 CHANGED EXPECTATION (commit 2, named again here): `src/app/api/swaps-readers.differential.test.ts`, the `/api/analytics` reader, now removes the two new counters before the byte comparison against main's recorded answer and pins their values (12 and 0). Nothing else in an existing test was changed: the existing swap-log, log-swap, analytics and script tests pass as they were.
 
 One more commit on the branch that is not one of the five: `1b49165d` (commit 4 follow-up): the script asks the wrapped native by its lowercase address (the registry returns it checksummed). It was found by the commit 5 tests and is its own commit because commit 4 could not be amended.
+
+## Evidence (goal 183)
+
+### 1. Commit 1's table
+
+The full table, the twelve rows and the reason for "UNI sold for ETH on Base" are in "Feedback: commit 1" above. In one screen: the server stores `amount_in_usd` and `amount_out_usd` each from its own side's Chainlink read (null when that side has no price); an ETH-in router row stores both or neither (ADR-029 8.2, 9.2); an order execution stores no USD at all. The page read only `amount_in_usd`, then the typed table: so a sold token without a feed (UNI on Base, SKY, EURCV, an unlisted token) added the table's guess or 0 even when the bought side was priced and stored. UNI sold for ETH on Base stored no `amount_in_usd` because the Base token-to-feed map (the hand-written entries plus the enabled rows of `src/config/dca-feed-registrations.json`) has no UNI.
+
+### 2. The twelve rows: what the page adds, before and after
+
+Stored values of rows 4, 9 and 12 are the owner's. Everything else is made up (row 3's ETH received 6.30; the prices of the script run), and says so in `src/lib/__fixtures__/analytics-volume-twelve-rows.ts`. "After commit 2" is the page's new rule on the stored data; commit 3 changes only swaps confirmed from now on (a priced side at confirmation); the old rows change only when the owner runs the script (last column, the made-up prices of the fixture).
+
+| # | Row | Before | After commit 2 | After the script (made-up prices) |
+|---|---|---|---|---|
+| 1 | USDC to SKY, pending | not read | not read | not read |
+| 2 | SKY to 0x5086...0c72 | 0 | 0 (counted, unpriced) | 1 093.33 |
+| 3 | UNI to ETH (Base) | 21.67 (the table) | 6.30 (the stored ETH received) | 6.30 (has a value: the script never touches it) |
+| 4 | ETH to UNI (Base) | 6.87 | 6.87 | 6.87 |
+| 5 | EURCV to USDC | 0 | 0 (counted, unpriced) | 110.00 |
+| 6, 7, 8 | ETH to USDC, pending | not read | not read | not read |
+| 9 | USDC to USDT | 99.98 | 99.98 | 99.98 |
+| 10 | 0x5086...0c72 to SKY | 0 | 0 (counted, unpriced) | 143.62 |
+| 11 | SKY to USDC, pending | not read | not read | not read |
+| 12 | ETH to SKY | 402.41 | 402.41 | 402.41 |
+| | Sum | 530.93 | 515.56 | 1 862.51 |
+
+Counters on the same rows after commit 2: `unpricedTradeCount` 3 (rows 2, 5, 10), `estimatedTradeCount` 0; after the script both are 0. Pinned by `route.volume.test.ts` and `backfill-usd.test.ts`.
+
+### 3. The script's dry run on the fixture
+
+This is the exact output pinned by the first test of `scripts/swaps/backfill-usd.test.ts` (twelve rows, made-up prices; the three pending rows and the four rows that already hold a value are not candidates):
+
+```
+2026-12-18 09:53 UTC | id=r2 | chain=1 | SKY -> 0x5086...0c72 | sold_raw=15618951006835366823986 | bought_raw=437000000000000000000 | verified=yes | table_today=0.00 | proposed=1093.33 side=sold source=defillama
+2026-12-12 20:42 UTC | id=r5 | chain=1 | EURCV -> USDC | sold_raw=100000000000000000000 | bought_raw=116000000 | verified=yes | table_today=0.00 | proposed=110.00 side=sold source=defillama
+2026-12-10 09:04 UTC | id=r10 | chain=1 | 0x5086...0c72 -> SKY | sold_raw=57449825963825288394 | bought_raw=2000000000000000000000 | verified=yes | table_today=0.00 | proposed=143.62 side=sold source=defillama
+
+mode: DRY RUN (nothing written)
+confirmed swaps read: 7
+rows with both USD values empty: 3
+rows priced: 3
+rows left unpriced: 0 (no price: 0, read failed: 0, ETH-in router rule: 0)
+page total today (swaps only, order executions not read): 515.56
+proposed total: 1862.51
+difference: +1346.95
+```
+
+No wallet and no transaction hash is read (the select is `BACKFILL_COLUMNS`, asserted), so none can be printed; with `APPLY=1` the same lines and totals are followed by `written: 3, changed meanwhile (left): 0, write failed: 0`, and a second run finds 0 candidates.
+
+### 4. What an attacker could gain by making the page count a made-up value, and what stops it
+
+What there is to gain: a bigger public volume number (all-time, per source, per pair, the daily chart, recent trades and the fee figure, 0.1% of the volume of a swap that collected a fee), and monitoring noise (a "large trade" or "oracle deviation" alert). No funds, no keys, no contract state and no user's balance are involved: the page is a display.
+
+What stops it, in the order a value has to get past:
+- The caller supplies nothing that is priced: only a wallet and a transaction hash. The server reads that transaction on the chain, from that wallet, to the FeeCollector, a known router or CoW, and derives the tokens and the amounts from the receipt (ADR-029 7.2; `confirm.ts`). A swap that did not happen, or is not that wallet's, is rejected and counts nothing.
+- A price is accepted only from Chainlink (the server's own read, staleness and identity checked) or, when Chainlink has none for that side, from DefiLlama for that exact chain and address, with `confidence` from 0.9 to 1 present in the answer, a timestamp within the last hour present in the answer (never defaulted), a finite price above 0, and decimals that agree with the chain's. A made-up token without such a price adds 0 and is counted as an unpriced trade.
+- When both sides are priced, by any source, the stored in side is at most 3 times the smaller side: pricing one side high does not raise the trade's value beyond 3 times the other side. An ETH-in router row keeps its stricter rule (both sides within a factor of 2, the smaller stored), so ETH refunded without a log cannot become volume. No stored value can reach 1e15, be negative or be non-finite.
+- Nothing is overwritten: the script writes only empty columns, in a conditional update, on a confirmed row; the page's rule reads stored values only; the typed table, which does use the caller's symbol and amount for a row with no value, is the old path and is removed in a later change.
+- Self-trading real tokens stays possible, and costs gas plus the 0.1% fee; it always could be counted.
+
+What is not stopped, said plainly: a trade with ONE side priced and that side priced only by DefiLlama has no second price to cross-check and no 3 times rule. An attacker would need a token that DefiLlama prices at confidence 0.9 or more above what it is worth (a thin pool the aggregator trusts) and a real swap of it; the value is then bounded only by 1e15. The automated security review of the commit flagged exactly this. It is what the goal asks for (a real price for a token the first source cannot price), and an absolute ceiling for a value priced only by the second source would be a one-line addition if the owner wants one: owner decision, not taken here. The backfill script prints `verified=yes|no` per row so the owner can see which old rows the server never verified on-chain before applying.
+
+### 5. The verify runs, node, SHAs, compare link
+
+`node -v` printed `v22.23.5` at the start of both runs (`/opt/homebrew/opt/node@22/bin` first on PATH). Both runs: `caffeinate -i scripts/agent-verify.sh --codeql`, started only after the load gate (second field of `LC_ALL=C sysctl -n vm.loadavg` under 10 as a number, awk `$2+0 < 10`; self-test first: 15.66 gave WAIT, 9.5 gave GO). Load at the starts: 1.94 and 3.12. Nothing else of mine ran beside either (the mutation harness had finished and was not running).
+
+| Run | Tip | Result |
+|---|---|---|
+| 1 | `f350f58d` (code of `9ed0f14c` merged with origin/main `3b26e46f`, no file overlap) | suite FAIL: 13616 passed, 1 failed. lint-delta, tsc, build, v1-css, v1v2-parity, rpc-budget, codeql PASS (CodeQL: head 4, base 4, new 0). The failing test was `src/lib/order-engine/usd-scope-guard.test.ts` ("NO module outside the display/analytics allowlist imports the approximate price table"): my `volume.test.ts` imported `APPROX_PRICES` for one assertion. A defect in my own diff, not flaky and not on main. |
+| fix | `10ebb6c4` | New commit (no amend): the redundant assertion and the import are removed (the UNI price is already pinned through `estimateUsdValue`); the guard and its allowlist are NOT changed. The guard and the file pass alone; lint and tsc clean. |
+| 2 | `10ebb6c4` | suite PASS 13617 tests passed, 0 failed, 651 files; lint-delta PASS (+0 errors, +0 warnings; head 0 err / 87 warn, base 0 err / 87 warn); tsc PASS 0 errors; build PASS; v1-css PASS; v1v2-parity PASS 126 tests; rpc-budget PASS 36 tests; codeql PASS security-extended (head 4, base 4, new by rule+file+message 0; pack 2.5.0, CLI 2.27.5); keeper SKIP (not requested; no keeper code touched). RESULT: PASS. |
+
+- Last code commit: `10ebb6c4` (verified, run 2). The final feedback commit is the branch tip after it and changes only this file (its SHA is in the report, a file cannot contain its own).
+- Base: origin/main `3b26e46f` (merged in once, `f350f58d`, a signed merge commit; main had moved by 5 keeper files, no overlap).
+- Compare link: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/analytics-volume-every-swap
+- **NOT verified:** nothing was run against production, Supabase or any RPC, and no public price API was called (every price in tests and in the dry run is a recorded or made-up fixture). The script was never run for real, in dry-run or apply mode, against a database: its behaviour on the owner's data is verified only on the fixture and the fake database. The real DefiLlama answer shape is verified only through the fixture (`defillama.checked.test.ts`), not live. The twelve-row "after the script" figures use made-up prices. No Auditor pass yet (the owner opens the PR as Draft, "Auditor required").
+
+### Left for the Auditor and the owner
+
+- Counters include order executions (`estimatedTradeCount` counts an execution valued by the table). Decision flagged, not asked.
+- Executions store no USD, so removing the table later (a later goal) would zero them; the script reads swaps only.
+- A stored 0 on both sides falls through to the table under the page's "above 0" rule.
+- The script prices at `created_at` seconds, not block time; the 1 hour rule makes the difference harmless for a confirmed row.
+- `src/test-utils/setup.ts` mocks the second-price module for every test; tests that want the real one use `vi.importActual`.
+- The one-sided second-source price has no ceiling (evidence 4); an absolute ceiling is the owner's call.
+- No ADR-029 file exists on origin/main; its rules were taken from the comments in `confirm.ts` and `route.ts`.
