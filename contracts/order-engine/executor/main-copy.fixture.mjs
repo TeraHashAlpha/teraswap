@@ -9,6 +9,9 @@
 // main-copy.test.mjs checks that every changed module has its copy.
 // [goal 168] The same for origin/main 08c697db (PR #773, when goal 168's branch was cut): fixtures/main-08c697db/ holds its
 // text of every keeper module goal 168 changes; `mainExecutorSource(MAIN_SHA_168)` loads that keeper.
+// [goal 184] The same for origin/main 20e1d1a5 (PR #792, when goal 184's branch was cut): fixtures/main-20e1d1a5/ holds its
+// text of every keeper module goal 184 changes (alert.js, basket-db.js, executor.js; order-status.js is new);
+// `mainExecutorSource(MAIN_SHA_184)` loads that keeper.
 
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { builtinModules } from "node:module"
@@ -18,6 +21,7 @@ import { pathToFileURL } from "node:url"
 
 export const MAIN_SHA = "8ebeac6e"
 export const MAIN_SHA_168 = "08c697db"
+export const MAIN_SHA_184 = "20e1d1a5"
 const frozenDir = (sha) => new URL(`./fixtures/main-${sha}/`, import.meta.url)
 const HERE = new URL("./", import.meta.url)
 
