@@ -2817,11 +2817,12 @@ async function updateOrderStatus(orderId, status) {
  * nothing more is asked; a request that throws throws, as before. Resolves to { moved, res } (res: the last Response).
  */
 async function moveOrderStatus(orderId, from, patch) {
+  // [goal 184b §5] `now`: the row's status as the move left it (null: not known), for a caller that says whose it is
   const res = await patchOrderRow(orderId, patch, { where: `&status=eq.${from}`, prefer: "return=minimal,count=exact" })
-  if (!res.ok) return { moved: false, res }
+  if (!res.ok) return { moved: false, res, now: null }
   const range = res.headers.get("content-range")
   const rows = rowsChanged(range)
-  if (rows === 1) return { moved: true, res }
+  if (rows === 1) return { moved: true, res, now: patch.status }
   const record = recordOf(patch)
   const second = record === null
     ? await supabaseFetch(`orders?id=eq.${orderId}&select=status`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
@@ -2837,7 +2838,7 @@ async function moveOrderStatus(orderId, from, patch) {
   } else {
     log(`  Order ${id8}... the keeper's ${from} -> ${patch.status} has an answer that cannot be read (${shownRange(range)}); the row is now ${shownStatus(now)}${record === null ? "" : "; the attempt's record is written without the status"}`)
   }
-  return { moved: rows === null && now === patch.status, res: record === null ? res : second }
+  return { moved: rows === null && now === patch.status, res: record === null ? res : second, now }
 }
 
 // [FIX-RETRY-CAP-RESTART] PATCH an orders row, tolerating a database that has not yet received
@@ -3006,22 +3007,34 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
     nowIso: new Date().toISOString(),
   })
 
-  // [#201] One-shot Telegram alert at the cap, BEFORE flagging failed.
-  if (plan.alert) {
+  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).
+  const move = await moveOrderStatus(dbOrder.id, "executing", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept
+
+  // [goal 184b §5, audit A127 L-2] whose status the row has when the move did not land (null: it landed)
+  const notMoved = move.moved
+    ? null
+    : !move.res.ok
+      ? `the move was refused (HTTP ${move.res.status}), the row is not flagged`
+      : move.now === null || move.now === undefined
+        ? "the row's status after the move cannot be read, so it is not known to be the keeper's"
+        : `the row keeps ${shownStatus(move.now)}, a status another party wrote`
+
+  // [#201] One-shot Telegram alert at the cap.
+  // [goal 184b §5, audit A127 L-2] AFTER the move, and only when the row moved to the keeper's FAILED. A row that kept another
+  // party's status (or a move the database refused) gets no alert; the fail's line says whose status the row has. Before
+  // (943e2bac): sent before the move, "flagging FAILED", whatever the move then found.
+  if (plan.alert && move.moved) {
     try {
       await alertOps(
         {
           kind: "failed-exec",
           id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line
-          detail: `Order ${dbOrder.id.slice(0, 8)}… (${dbOrder.order_type}) hit ${plan.failures} consecutive transient failures — flagging FAILED (${plan.reason}). Completed chunks (dca_executed=${dbOrder.dca_executed ?? 0}) are kept.`,
+          detail: `Order ${dbOrder.id.slice(0, 8)}… (${dbOrder.order_type}) hit ${plan.failures} consecutive transient failures — flagged FAILED (${plan.reason}). Completed chunks (dca_executed=${dbOrder.dca_executed ?? 0}) are kept.`,
         },
         scoreFromContext(obsCtx || {}),
       )
     } catch { /* alert is best-effort, never blocks the fail */ }
   }
-
-  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).
-  await moveOrderStatus(dbOrder.id, "executing", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept
 
   // [A73 S-1] An ORDER miss (retry / fail / expired) ends the run of consecutive infra misses.
   if (plan.kind !== "infra") clearInfraMisses(orderInfraMisses, dbOrder.id)
@@ -3057,8 +3070,11 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
         )
       } catch { /* alert is best-effort, never blocks the cycle */ }
     }
-  } else if (plan.kind === "fail") {
+  } else if (plan.kind === "fail" && notMoved === null) {
     log(`  Order ${dbOrder.id.slice(0, 8)}... FAILED — reason=${plan.reason} cause=${plan.cause}:${plan.causeReason} (after ${plan.failures} attempt(s))`)
+  } else if (plan.kind === "fail") {
+    // [goal 184b §5, audit A127 L-2] FAILED only when the row moved to it
+    log(`  Order ${dbOrder.id.slice(0, 8)}... not moved to failed (reason=${plan.reason} cause=${plan.cause}:${plan.causeReason}, after ${plan.failures} attempt(s))${plan.alert ? ", no failed-exec alert" : ""} -- ${notMoved}`)
   } else {
     log(`  Order ${dbOrder.id.slice(0, 8)}... transient miss ${plan.failures}/${MAX_CYCLE_FAILURES} cause=${plan.cause}:${plan.causeReason}, retry in ~${Math.round(plan.backoffMs / 1000)}s (left active)`)
   }

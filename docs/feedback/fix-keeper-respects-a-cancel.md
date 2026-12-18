@@ -577,7 +577,7 @@ One question, four points; the owner chose **"Name every order"**:
 - [x] 2. S-2: the boot reconcile records a landed fill on a row that carries someone else's status
 - [x] 3. S-3: `cancelledOrders` read at a confirmed depth, one constant per chain
 - [x] 4. S-4: backfill-execution.mjs conditions its PATCH on the status it read
-- [ ] 5. Lows L-1, L-2, L-4 and runbook § 9
+- [x] 5. Lows L-1, L-2, L-4 and runbook § 9
 - [ ] 6. Property, differential, mutants; evidence 1-7
 - [ ] Verify: ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
 - [ ] Push, compare link, STOP (no PR action)
@@ -832,3 +832,55 @@ used (one character, this file only).
 
 Suite run on this commit's tree: run 1 (18:23, tree d8e0fb7a, Node v22.23.5, load 3.48): **3,728 tests, 3,726 pass, 0 fail,
 2 skipped**, 381 s.
+
+## R2 commit 5. The lows and runbook § 9
+
+- **L-1** (`cancel-on-chain.test.mjs`): 4 tests added, none changed. The mapping answers `1n`, `"true"`, `"0x01"` or
+  `0n` instead of a boolean: nothing changes, one "is not a yes or a no" line, no alert. They also pass on 943e2bac (its
+  guard is there); what they add is that they kill the loosened guard (mutant C1m, commit 6).
+- **L-2** (executor.js, the retry cap):
+  - The status move comes first. The one-shot `failed-exec` alert is sent only when the row moved to the keeper's
+    `failed`; it now says "flagged FAILED". The `FAILED — reason=` line is likewise written only then.
+  - A row that kept another party's status, or a move the database refused, gets no alert. Instead it gets one line:
+    `not moved to failed (reason=… cause=…, after N attempt(s)), no failed-exec alert -- the row keeps cancelled, a status
+    another party wrote` (or `-- the move was refused (HTTP 500), the row is not flagged`).
+  - `moveOrderStatus` also returns `now`, the status it found. This is an addition only: its requests, its condition and
+    its lines are unchanged.
+  - `failed-exec-after-move.test.mjs` (new, 4 tests). On 943e2bac, 3 fail: the alert went while the row was still
+    `executing`; it went for a row someone else cancelled; it went for a refused move. The CONTROL (one alert when the move
+    lands) passes.
+- **L-3**: unchanged, as the specification says; it is listed under "Known" below.
+- **L-4**: the four items are in "NOT verified" (evidence 7).
+- **Runbook § 9** (EXECUTOR-OPERATIONS.md). The never-held-back list now says the cancel alert is kept on disk until
+  Telegram takes it. Its row says:
+  - the read is about two minutes deep (12 / 60 / 480 blocks), and a reorged cancel is never applied;
+  - the pending file, and the 10-minute and 10-20-40-60 retries;
+  - a machine never sends two alerts for one order;
+  - a row someone else changed gets none;
+  - 4 or more due at once are batched, 30 orders a message.
+
+  "One alert per order, never held back", which A127 showed false under a Telegram fault, now reads "never held back by the
+  cooldown, and never lost", followed by how.
+
+**CHANGED EXPECTATIONS** (L-2; in capitals in each file):
+- `execution-path-unchanged.test.mjs`, the handleExecutionFailure test (origin/main's function, byte for byte, but the
+  named rewrites). It first undoes exactly L-2's four rewrites, each found once: the move before the alert plus `notMoved`;
+  "flagged" → "flagging"; the move back after the alert; the fail's two lines back to one. Then it applies round 1's steps
+  as before.
+- `cancel-respected.property.fixture.mjs` `compareRuns`, round 1's differential:
+  - Head's cap alert says "flagged FAILED" where main's says "flagging FAILED". This is taken off and counted
+    (`failedExecWording`).
+  - A fail whose move the database refused gets head's "not moved to failed" line where main wrote "FAILED —". Main also
+    sent a failed-exec alert there, which head does not. Both are taken off and counted (`failsNotMoved`,
+    `failedExecNotSent`).
+  - `cancel-respected.differential.test.mjs` adds the control `failedExecWording > 0`.
+
+Suite runs on this commit's tree:
+- run 1 (18:31, tree b210baa2, load 4.71): **3,736 tests, 3,732 pass, 2 fail, 2 skipped**. The 2 failures are the 2
+  expectations above, before they were changed:
+  - round 1's differential, seed 7: "flagged" against "flagging";
+  - `execution-path-unchanged`: handleExecutionFailure is not round 1's.
+
+  Then, on the worktree: `execution-path-unchanged` **20/20**; round 1's differential **1/1**. Its 340 seeds:
+  `failedExecWording` 25, `failsNotMoved` 0 (no seed's fault fell on a cap's move), identical otherwise.
+- run 2 (18:40, tree 9a8a1fcb, load 2.77): **3,736 tests, 3,734 pass, 0 fail, 2 skipped**, 356 s.

@@ -162,6 +162,26 @@ describe("[184 C3] what changes nothing", () => {
     assert.equal(opsAlertsOf(world, KIND).length, 0)
   })
 
+  // [goal 184b §5, audit A127 L-1] the read's answer must be a boolean (`typeof raw === "boolean"`): no test failed when that
+  // guard was loosened (the Auditor's mutant C1m, e.g. `cancelled = raw` or `Boolean(raw)`). A node that answers something
+  // else for the mapping (a number, a string) moves nothing.
+  for (const answer of [1n, "true", "0x01", 0n]) {
+    test(`the mapping's answer is not a boolean (${typeof answer} ${String(answer)}): nothing changes, one line, no alert`, async () => {
+      const row = makeRow(12, { type: "limit" })
+      const world = await ordinaryWorld([row])
+      world.chain.set(row, { ready: false, reason: "Order cancelled" })
+      const inner = world.chain.publicClient.readContract.bind(world.chain.publicClient)
+      world.chain.publicClient.readContract = async (args) => {
+        const real = await inner(args) // the fixture's own read (its guard)
+        return args.functionName === "cancelledOrders" ? answer : real
+      }
+      await cycleAtSec(world, 60)
+      assert.equal(world.db.row(row.id).status, "active")
+      assert.equal(opsAlertsOf(world, KIND).length, 0)
+      assert.equal(world.logs.filter((l) => l.includes(`Order ${row.id.slice(0, 8)}... the executor's cancelled state is not a yes or a no -- nothing changed`)).length, 1)
+    })
+  }
+
   test("any other refusal in the scan: the mapping is not read (no extra RPC when nothing is cancelled)", async () => {
     const row = makeRow(11, { type: "limit" })
     const world = await ordinaryWorld([row])

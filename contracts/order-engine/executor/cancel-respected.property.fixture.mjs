@@ -626,7 +626,36 @@ export function compareRuns(head, main, what) {
   assert.deepEqual(h.executions, m.executions, `${what}: the execution rows differ`)
   assert.deepEqual(h.baskets, m.baskets, `${what}: the baskets differ`)
   assert.deepEqual(h.journal, m.journal, `${what}: the journals differ`)
-  assert.deepEqual(h.alerts, m.alerts, `${what}: the alerts differ`)
+  // [goal 184b §5, audit A127 L-2] CHANGED EXPECTATION (ROUND 2): THE CAP'S failed-exec ALERT SAYS "flagged FAILED" WHERE
+  // MAIN'S SAYS "flagging FAILED" (counted, `failedExecWording`). A FAIL WHOSE MOVE THE DATABASE REFUSED (A FAULT HERE) IS NOT
+  // MOVED: NO failed-exec ALERT WHERE MAIN SENT ONE BEFORE ITS MOVE, AND ITS OWN LINE WHERE MAIN WROTE "FAILED —" (counted,
+  // `failsNotMoved`; each such alert of main's taken off, `failedExecNotSent`).
+  let failedExecWording = 0
+  let failsNotMoved = 0
+  let failedExecNotSent = 0
+  const NOT_MOVED = /^(.* Order ([0-9a-f]{8})\.\.\.) not moved to failed \(reason=(\S+) cause=(\S+), after (\d+) attempt\(s\)\)(, no failed-exec alert)? -- the move was refused \(HTTP \d+\), the row is not flagged$/
+  const notSent = []
+  const hLogs = h.logs.map((l) => {
+    const x = NOT_MOVED.exec(l)
+    if (!x) return l
+    failsNotMoved++
+    if (x[6]) notSent.push(x[2])
+    return `${x[1]} FAILED — reason=${x[3]} cause=${x[4]} (after ${x[5]} attempt(s))`
+  })
+  const isFailedExec = (a) => a.includes("Ops issue: failed-exec")
+  const hAlerts = h.alerts.map((a) => {
+    if (!isFailedExec(a) || !a.includes("consecutive transient failures — flagged FAILED (")) return a
+    failedExecWording++
+    return a.replace("consecutive transient failures — flagged FAILED (", "consecutive transient failures — flagging FAILED (")
+  })
+  const mAlerts = [...m.alerts]
+  for (const id8 of notSent) {
+    const i = mAlerts.findIndex((a) => isFailedExec(a) && a.includes(`Order ${id8}…`))
+    assert.ok(i >= 0, `${what}: a failed-exec alert not sent here that main did not send either`)
+    mAlerts.splice(i, 1)
+    failedExecNotSent++
+  }
+  assert.deepEqual(hAlerts, mAlerts, `${what}: the alerts differ`)
   // logs: goal 184 C1's lock line says why ("not locked: <why>" where main says "already locked"); goal 184 C2's unlock
   // (updateOrderStatus, now through patchOrderRow) says when its PATCH failed, where main's never read the answer
   let lockLines = 0
@@ -634,7 +663,7 @@ export function compareRuns(head, main, what) {
   const UNLOCK_FAILED = /orders PATCH FAILED \(\d+: .*\) — patch keys: status,updated_at$/
   assert.equal(m.logs.filter((l) => UNLOCK_FAILED.test(l)).length, 0, `${what}: main logged a failed unlock`)
   const logs = []
-  for (const l of h.logs) {
+  for (const l of hLogs) {
     if (UNLOCK_FAILED.test(l)) {
       unlockFailLines++
       continue
@@ -644,7 +673,7 @@ export function compareRuns(head, main, what) {
     logs.push(out)
   }
   assert.deepEqual(logs, m.logs, `${what}: the log lines differ`)
-  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
+  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, failedExecWording, failsNotMoved, failedExecNotSent, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
 }
 
 /** [goal 184b §2] The boot reconcile's read of the executing rows, and its read of the rows marked after a lost receipt. */

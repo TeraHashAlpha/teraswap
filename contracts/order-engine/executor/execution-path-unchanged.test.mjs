@@ -239,8 +239,72 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
   // TWO ALERTS' ARGUMENTS (ID_LINE): a failed Telegram send names the order. Removing exactly them gives main's function.
   // [goal 184 C2] CHANGED EXPECTATION: AND ONE REWRITTEN LINE: THE PLAN'S PATCH GOES THROUGH moveOrderStatus, ONLY OUT OF THE
   // KEEPER'S OWN `executing` (THE SAME PATCH; A STATUS SOMEONE ELSE WROTE IS KEPT, THE REST OF THE PATCH STILL WRITTEN).
+  // [goal 184b §5, audit A127 L-2] CHANGED EXPECTATION (ROUND 2): THE CAP'S failed-exec ALERT IS SENT AFTER THE MOVE, ONLY WHEN
+  // THE ROW MOVED, AND SAYS "flagged FAILED" (WAS: BEFORE THE MOVE, "flagging FAILED", WHATEVER THE MOVE FOUND); THE FAIL'S
+  // "FAILED —" LINE IS WRITTEN ONLY WHEN THE ROW MOVED, A ROW NOT MOVED GETS ITS OWN LINE SAYING WHOSE STATUS IT HAS. Undoing
+  // exactly these rewrites (each found once) gives round 1's function, which the steps below turn into main's.
+  const L2_MOVE_NOW = [
+    "  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).",
+    "  const move = await moveOrderStatus(dbOrder.id, \"executing\", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept",
+    "",
+    "  // [goal 184b §5, audit A127 L-2] whose status the row has when the move did not land (null: it landed)",
+    "  const notMoved = move.moved",
+    "    ? null",
+    "    : !move.res.ok",
+    "      ? `the move was refused (HTTP ${move.res.status}), the row is not flagged`",
+    "      : move.now === null || move.now === undefined",
+    "        ? \"the row's status after the move cannot be read, so it is not known to be the keeper's\"",
+    "        : `the row keeps ${shownStatus(move.now)}, a status another party wrote`",
+    "",
+    "  // [#201] One-shot Telegram alert at the cap.",
+    "  // [goal 184b §5, audit A127 L-2] AFTER the move, and only when the row moved to the keeper's FAILED. A row that kept another",
+    "  // party's status (or a move the database refused) gets no alert; the fail's line says whose status the row has. Before",
+    "  // (943e2bac): sent before the move, \"flagging FAILED\", whatever the move then found.",
+    "  if (plan.alert && move.moved) {",
+    "",
+  ].join("\n")
+  const L2_MOVE_ROUND1 = [
+    "  // [#201] One-shot Telegram alert at the cap, BEFORE flagging failed.",
+    "  if (plan.alert) {",
+    "",
+  ].join("\n")
+  const L2_AFTER_ALERT_NOW = "  }\n\n  // [A73 S-1] An ORDER miss"
+  const L2_AFTER_ALERT_ROUND1 = [
+    "  }",
+    "",
+    "  // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).",
+    "  await moveOrderStatus(dbOrder.id, \"executing\", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept",
+    "",
+    "  // [A73 S-1] An ORDER miss",
+  ].join("\n")
+  const L2_FAIL_NOW = [
+    "  } else if (plan.kind === \"fail\" && notMoved === null) {",
+    "    log(`  Order ${dbOrder.id.slice(0, 8)}... FAILED — reason=${plan.reason} cause=${plan.cause}:${plan.causeReason} (after ${plan.failures} attempt(s))`)",
+    "  } else if (plan.kind === \"fail\") {",
+    "    // [goal 184b §5, audit A127 L-2] FAILED only when the row moved to it",
+    "    log(`  Order ${dbOrder.id.slice(0, 8)}... not moved to failed (reason=${plan.reason} cause=${plan.cause}:${plan.causeReason}, after ${plan.failures} attempt(s))${plan.alert ? \", no failed-exec alert\" : \"\"} -- ${notMoved}`)",
+    "",
+  ].join("\n")
+  const L2_FAIL_ROUND1 = [
+    "  } else if (plan.kind === \"fail\") {",
+    "    log(`  Order ${dbOrder.id.slice(0, 8)}... FAILED — reason=${plan.reason} cause=${plan.cause}:${plan.causeReason} (after ${plan.failures} attempt(s))`)",
+    "",
+  ].join("\n")
+  const undoL2 = (text) => {
+    let out = text
+    for (const [after, before] of [
+      [L2_MOVE_NOW, L2_MOVE_ROUND1],
+      ["consecutive transient failures — flagged FAILED (", "consecutive transient failures — flagging FAILED ("],
+      [L2_AFTER_ALERT_NOW, L2_AFTER_ALERT_ROUND1],
+      [L2_FAIL_NOW, L2_FAIL_ROUND1],
+    ]) {
+      assert.equal(out.split(after).length - 1, 1, `[184b L-2] expected exactly one rewritten block: ${after.slice(0, 80)}`)
+      out = out.replace(after, before)
+    }
+    return out
+  }
   test("async function handleExecutionFailure(dbOrder, {: origin/main's, plus two id lines in its alerts and its patch moved only out of executing", () => {
-    let now = functionText(NOW, "async function handleExecutionFailure(dbOrder, {").split("\n")
+    let now = undoL2(functionText(NOW, "async function handleExecutionFailure(dbOrder, {")).split("\n")
     const added = now.filter((line) => line.includes("[ADR-028 / goal 168b S-2]")).map((line) => line.trim())
     assert.deepEqual(added, [ID_LINE, ID_LINE])
     now = now.filter((line) => !line.includes("[ADR-028 / goal 168b S-2]")).join("\n")

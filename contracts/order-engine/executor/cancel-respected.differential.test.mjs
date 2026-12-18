@@ -30,7 +30,7 @@ afterEach(() => {
 })
 
 test(`${SEEDS} seeds with no outside write: this tree = origin/main 20e1d1a5 but the lock's request and the added filters`, { timeout: 1_800_000 }, async () => {
-  const totals = { basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0, legSeeds: 0, ordinarySeeds: 0 }
+  const totals = { basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0, legSeeds: 0, ordinarySeeds: 0 }
   for (let seed = 1; seed <= SEEDS; seed++) {
     const d = drawSeed(seed)
     const main = await runSeed(d, "main", { outside: false })
@@ -53,5 +53,6 @@ test(`${SEEDS} seeds with no outside write: this tree = origin/main 20e1d1a5 but
   assert.ok(totals.cancelBlockReads > 0, "control: no block read before a cancel read")
   assert.ok(totals.conditioned > 0, "control: no status move")
   assert.ok(totals.lockLines > 0, "control: no refused lock")
+  assert.ok(totals.failedExecWording > 0, "control: no failed-exec alert at the cap") // [goal 184b §5]
   assert.ok(totals.legSeeds >= 100 && totals.ordinarySeeds >= 100, JSON.stringify(totals))
 })
