@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { NATIVE_ETH } from '@/lib/constants'
-import { APPROX_PRICES, estimateUsdValue, executionVolume, swapVolume } from './volume'
+import { estimateUsdValue, executionVolume, swapVolume } from './volume'
 
 const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   status: 'confirmed',
@@ -30,7 +30,6 @@ describe('swapVolume: the stored value of what was sold, else of what was bought
   })
 
   it('3. neither side has a value: the typed table, marked as an estimate (until the owner has run the script)', () => {
-    expect(APPROX_PRICES.UNI).toBe(12)
     expect(swapVolume(row())).toEqual({ usd: 24, basis: 'estimate' })
   })
 
