@@ -578,7 +578,7 @@ One question, four points; the owner chose **"Name every order"**:
 - [x] 3. S-3: `cancelledOrders` read at a confirmed depth, one constant per chain
 - [x] 4. S-4: backfill-execution.mjs conditions its PATCH on the status it read
 - [x] 5. Lows L-1, L-2, L-4 and runbook § 9
-- [ ] 6. Property, differential, mutants; evidence 1-7
+- [x] 6. Property, differential, mutants; evidence 1-7
 - [ ] Verify: ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
 - [ ] Push, compare link, STOP (no PR action)
 
@@ -1017,3 +1017,61 @@ Round 1's head was 943e2bac.
   restarts before its next cycle, nothing on the row identifies it, and the boot does not record its fill. This is P-1's
   family; it would need a new file or column, which this goal does not add.
 - **P-1, P-2, P-3:** unchanged (round 1's "Known").
+
+### Round 2 verify (evidence 7)
+
+ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper`, on the last code commit **01888d3e** (base origin/main
+91e9005b, fetched just before: it had not moved, so there was no merge).
+- `node -v` **v22.23.5**, `/opt/homebrew/opt/node@22/bin` first on PATH.
+- Started 19:03:38, when the load gate's second field was 3.31; ended 19:27:01, exit 0.
+- The gate was `LC_ALL=C awk '$2+0 < 10'` on `sysctl -n vm.loadavg`. Its self-test: a first attempt put 15.66 and 9.5 in the
+  third field (both said GO, because `{` is the first field). Redone with them in the second field: 15.66 → WAIT,
+  9.5 → GO.
+- Nothing else of mine ran beside it.
+
+```
+suite:       PASS 13814 tests passed, 0 failed, 659 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1382 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3740-pass/0-fail/0-cancelled node22:3740-pass/0-fail/0-cancelled
+RESULT: PASS
+```
+
+**Every run of round 2**, besides the verify (all on Node v22.23.5):
+- Keeper suites, each in a `git archive` of the staged tree:
+  - R2-1: runs A (does not count), B, C;
+  - R2-2: runs 1, 2;
+  - R2-3: runs 1, 2;
+  - R2-4: run 1;
+  - R2-5: runs 1, 2;
+  - R2-2b: run 1.
+
+  Each run's result is in its commit's section; the last run of each commit was green.
+- The 200 new seeds: first on tree d83982ff (18:46, seed 394 found), then on the final tree 194940b0 (19:01, 0 violations).
+- The mutants (19:01-19:02, 6 copies of 194940b0).
+- The seed-394 probes on 8 trees (943e2bac, R2-1 to R2-5, d83982ff, then the fixed worktree).
+- 943e2bac copies of the new test files, for the "fails on 943e2bac" counts.
+- Single test files run in the worktree while writing. These are not evidence; each was followed by its commit's suite.
+
+### NOT verified (round 2)
+
+- **Telegram's real limits.** Its rate limits, how a group throttles a burst, and how a 30-line HTML message renders. Only
+  the fake Telegram answered: 200, 429, 502, a network error or a hang, as each test chose.
+- **A real reorg.** The fake chain's `dropCancel` drops a cancel's block; no real node's reorg was seen, nor a real node
+  refusing a read at a block it pruned. The depths (12 / 60 / 480) come from the specification and
+  `boot-reconcile.js`'s block times, not from measurements on the chains.
+- **The production RLS policy against schema.sql.** Three requests are checked only against the fake database and
+  schema.sql, which is not production:
+  - the conditioned PATCH (`status=in.(active,executing)`, `return=representation`);
+  - the boot's marked read (`last_infra_miss_reason` / `last_infra_miss_at` filters, `order`, `limit`);
+  - the cancel settle read.
+
+  Not checked: the service role's policy, those columns' presence in production, or the read's plan there.
+- **PostgREST's real `Content-Range`.** The move's and the backfill's row counts are read from the fake database's header
+  (`*/N`, `0-0/1`). A real PostgREST answer with `count=exact` was not seen.
+- **Other runs.** Node 25 (the owner's) was not run. No production, Supabase, Telegram or RPC was called.
