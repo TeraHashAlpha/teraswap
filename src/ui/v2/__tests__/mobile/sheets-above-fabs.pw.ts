@@ -161,14 +161,20 @@ test('review sheet 390x844: a tap on the left edge of "Details" opens Details', 
     const b = (await details.boundingBox())!
     await page.mouse.click(b.x + 4, b.y + b.height / 2)
     await expect(details).toHaveAttribute('aria-expanded', 'true')
+    const at = { music: await centre(page, 'music'), help: await centre(page, 'help') }
+    // Both centres are hit-tested while the sheet is open, before any tap: a tap on the sheet's veil closes the sheet.
     for (const fab of ['music', 'help'] as const) {
-      const at = await centre(page, fab)
-      expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ts-sheet-root'), at)).toBe(true)
-      await page.mouse.click(at.x, at.y)
+      expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ts-sheet-root'), at[fab])).toBe(true)
+    }
+    for (const fab of ['music', 'help'] as const) {
+      if ((await page.locator('[data-sheet="review"]').count()) === 0) {
+        console.log(`sheets-above-fabs: the previous tap landed on the sheet's veil and closed the sheet; the ${fab} centre was hit-tested above, not tapped`)
+        continue
+      }
+      await page.mouse.click(at[fab].x, at[fab].y)
       await expect(music(page)).toHaveAttribute('aria-pressed', 'true')
       await expect(page.locator('[data-sheet="help"]')).toHaveCount(0)
     }
-    await expect(music(page)).toHaveAttribute('aria-pressed', 'true')
   }
 })
 
