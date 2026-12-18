@@ -293,7 +293,7 @@ Specification: `~/Desktop/teraswap-architect-pack/goals/183b-details.md`. Round 
 - [x] S-3 (commit `9faa3164`): the trackers read the sold side as priced, before any cap
 - [x] The script follows the rule; S-4, S-5, S-6 (commit `73081d99`)
 - [x] This section (evidence 1 to 3, Known); evidence 4 is added after the verify run
-- [ ] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate; evidence 4; push; stop
+- [x] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate; evidence 4; push; stop
 
 ### Evidence 1. The rule, as a table of cases, and the test that pins each
 
@@ -363,3 +363,16 @@ Decisions of this round the Auditor should check (none changes what confirms a s
 5. `usd-rules.ts` imports `HIGH_VALUE_THRESHOLD_USD` from `defillama.ts` (a constant; one definition of the repo's single-source limit).
 
 Unverified: the attack on-chain; DefiLlama's confidence for an attacker's token; production's flag, the stored out values of the 100 rows; the script's CLI wrapper (`backfill-usd.ts`); nothing was run against production, Supabase, an RPC or a price API.
+
+### Evidence 4. The verify run, node, SHAs
+
+`node -v` printed `v22.23.5` (`/opt/homebrew/opt/node@22/bin` first on PATH). One run only: `caffeinate -i scripts/agent-verify.sh --codeql`, started when the second field of `LC_ALL=C sysctl -n vm.loadavg` was 9.96, under 10 as a number (awk `$2+0 < 10`; self-test first on the real `{ a b c }` format: 15.66 gave WAIT, 9.5 gave GO). The machine was busy with other sessions' work (another worktree's vitest, browsers) for about 20 minutes first; the gate waited, nothing of theirs was touched, and nothing else of mine ran beside the verify.
+
+| Run | Verified tip | Result |
+|---|---|---|
+| 1 (the only one) | `8eaccaf6` (base origin/main `20e1d1a5`) | suite PASS 13 669 passed, 0 failed, 652 files; lint-delta PASS (+0 errors, +0 warnings; head 0 err / 87 warn, base 0 err / 87 warn); tsc PASS 0 errors; build PASS; v1-css PASS; v1v2-parity PASS 126 tests; rpc-budget PASS 36 tests; codeql PASS security-extended (head 4, base 4, new by rule+file+message 0; pack 2.5.0, CLI 2.27.5); keeper SKIP (not requested; no keeper code touched). RESULT: PASS (exit 0) |
+
+- Last code commit: `73081d99` (round 2: `828ad1bc` S-1/S-2, `9faa3164` S-3, `73081d99` script, S-4, S-5, S-6). The verified tip `8eaccaf6` adds only this file after it (`13a92206`, `8eaccaf6`). The final feedback commit, the branch tip after it, changes only this file; its SHA is in the report (a file cannot contain its own).
+- Targeted tests before the commits: `src/lib/swap-log`, `scripts/swaps`, `src/app/api/analytics`, `src/app/api/log-swap`: 22 files, 428 tests passed.
+- Compare link: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/analytics-volume-every-swap
+- **NOT verified:** nothing was run against production, Supabase or any RPC, and no public price API was called (every price in tests is a recorded or made-up fixture). The attack was not run on-chain; the script (`backfill-usd.ts` CLI wrapper) was not run, in dry run or apply mode, against a database; DefiLlama's confidence for an attacker's token is not measured; production's `SWAPS_PUBLIC_VERIFIED_ONLY` and the stored out values of the 100 rows are not read. No Auditor pass yet on round 2 (the owner opens the PR as Draft, "Auditor required").
