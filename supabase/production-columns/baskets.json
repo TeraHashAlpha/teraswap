@@ -1,10 +1,9 @@
 {
   "table": "baskets",
-  "inProduction": false,
-  "status": "NOT in production yet (migration 20261116120000 not applied)",
-  "readOn": null,
-  "readBy": null,
-  "columnsFrom": "supabase/migrations/20261116120000_baskets_split_dca.sql (CREATE TABLE baskets), the migration that creates the table; production-columns.test.ts holds them equal. Once the migration is applied, replace this file with a read of production (docs/Runbooks/EXECUTOR-OPERATIONS.md § 10).",
+  "inProduction": true,
+  "status": "in production (migration 20261116120000 applied)",
+  "readOn": "2026-12-16",
+  "readBy": "owner (Supabase SQL editor), relayed by the Architect",
   "sql": "select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'baskets';",
   "columns": [
     "id",

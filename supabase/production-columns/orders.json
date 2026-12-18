@@ -1,7 +1,7 @@
 {
   "table": "orders",
-  "readOn": "2026-12-04",
-  "readBy": "the owner, from the live Supabase project, after adding `error` by hand the same day",
+  "readOn": "2026-12-16",
+  "readBy": "owner (Supabase SQL editor), relayed by the Architect",
   "sql": "select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'orders';",
   "columns": [
     "id",
@@ -45,6 +45,7 @@
     "floor_ack_at",
     "last_infra_miss_at",
     "last_infra_miss_reason",
-    "error"
+    "error",
+    "basket_id"
   ]
 }

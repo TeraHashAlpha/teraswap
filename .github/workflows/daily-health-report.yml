@@ -149,6 +149,7 @@ jobs:
             echo "keepers_status=UNKNOWN" >> "$GITHUB_OUTPUT"
             echo "keepers=" >> "$GITHUB_OUTPUT"
             echo "keepers_infra=" >> "$GITHUB_OUTPUT"
+            echo "keepers_unfunded=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
@@ -182,6 +183,10 @@ jobs:
           # field), error when the read failed (the report warns — an outage's orders would go unreported).
           keepers_infra=$(node -e 'const s=(v)=>String(v??"").replace(/[^A-Za-z0-9:._-]/g,"");try{const r=JSON.parse(process.argv[1]);process.stdout.write((r.chains||[]).map((c)=>{const st=c.infraMissStatus;const n=c.infraMissOrders24h;const v=st==="ok"&&Number.isInteger(n)&&n>=0?String(n):st==null||st==="missing"?"unknown":"error";return `${s(c.chainId)}=${v}`}).join(" "))}catch{process.stdout.write("")}' "$keepers_body")
           echo "keepers_infra=$keepers_infra" >> "$GITHUB_OUTPUT"
+          # [goal 180] Split DCA legs not bought because the owner's wallet was short of balance or allowance (counted
+          # apart from the misses above). "chainId=<n>" tokens, only for a chain read ok; an older route gives none.
+          keepers_unfunded=$(node -e 'const s=(v)=>String(v??"").replace(/[^A-Za-z0-9:._-]/g,"");try{const r=JSON.parse(process.argv[1]);process.stdout.write((r.chains||[]).filter((c)=>c.infraMissStatus==="ok"&&Number.isInteger(c.unfundedLegs24h)&&c.unfundedLegs24h>=0).map((c)=>`${s(c.chainId)}=${c.unfundedLegs24h}`).join(" "))}catch{process.stdout.write("")}' "$keepers_body")
+          echo "keepers_unfunded=$keepers_unfunded" >> "$GITHUB_OUTPUT"
 
       - name: Check keeper gas balance (per chain)
         id: gas
@@ -284,6 +289,7 @@ jobs:
           KEEPERS_STATUS: ${{ steps.monitor.outputs.keepers_status }}
           KEEPERS: ${{ steps.monitor.outputs.keepers }}
           KEEPERS_INFRA: ${{ steps.monitor.outputs.keepers_infra }}
+          KEEPERS_UNFUNDED: ${{ steps.monitor.outputs.keepers_unfunded }}
           RATE_LIMITED: ${{ steps.monitor.outputs.rate_limited }}
           GAS_CHAINS: ${{ steps.gas.outputs.chains }}
           GIT_COUNT: ${{ steps.git.outputs.count }}
@@ -444,6 +450,16 @@ jobs:
             }
           }
 
+          // [goal 180] Split DCA legs not bought because the owner's wallet was short. A line of their own: not our
+          // infrastructure, so no warning and not in the row above. KEEPERS_UNFUNDED = "chainId=<n>"; none ⇒ no line.
+          const unfundedLines = []
+          const unfundedTokens = (e.KEEPERS_UNFUNDED || '').split(' ').filter(Boolean).map((t) => t.split('=')).filter(([, n]) => /^\d+$/.test(n || ''))
+          if (unfundedTokens.length) {
+            const detail = unfundedTokens.map(([c, n]) => `${CHAIN_NAMES[c] || `chain ${c}`}: ${n}`).join(', ')
+            const icon = unfundedTokens.some(([, n]) => Number(n) > 0) ? 'ℹ️' : '✅'
+            unfundedLines.push(`| Legs not bought (24 h) | ${icon} | ${detail} — legs not bought: the wallet was short of balance or allowance; not our infrastructure |`)
+          }
+
           // [feat/retire-force-mev C3] Sources answering HTTP 429 — degraded, never green (CoW's free quote API has 429'd our
           // servers since 2026-10-29 while the monitor read it as healthy). RATE_LIMITED = "id=ISO-since" tokens.
           const rateLimitLines = []
@@ -494,6 +510,7 @@ jobs:
           lines.push(...gasLines) // [Auditor M2 / PR #497] one row per monitored/not-monitored chain
           lines.push(...keeperStateLines) // [fix/executor-alert-masking-rpc-auth] INC-2026-10-30-001
           lines.push(...infraMissLines) // [ADR-026] infra misses are visible, never counted
+          lines.push(...unfundedLines) // [goal 180] a short wallet is not our infrastructure
           lines.push(...rateLimitLines) // [feat/retire-force-mev C3] HTTP 429 sources
           lines.push(`| Git Activity (origin/main) | ℹ️ | ${e.GIT_COUNT} commits in the last 24h |`, '')
           lines.push('## Actions Taken')
