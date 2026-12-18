@@ -15,7 +15,9 @@
  *      DefiLlama by chain and address, confidence at least 0.9, a data point within 1 hour of that time), so every side here
  *      is a second-source side: the stored value is the smaller of the sold side and 3 times the bought side, only when the
  *      bought side is priced too, and never more than 10 000 (soldValueUsd); a sold side nobody prices, or a priced one whose
- *      bought side is not, is left (`no_price`, `bought_unpriced`);
+ *      bought side is not, is left (`no_price`, `bought_unpriced`). So this script can never write more than 10 000 USD for
+ *      one row, even where a confirmation stored more (a sold side the first source priced); the dry run counts the rows the
+ *      ceiling held down (goal 183c, A126b R2-2);
  *   5. dry run (default): prints one line per candidate and the totals, writes nothing. With apply: writes only
  *      `amount_in_usd`, only on a row that is still confirmed with it still empty (one conditional update per row), in
  *      batches. A value already stored is never overwritten. A second run finds nothing to fill EXCEPT the rows a failed or
@@ -28,7 +30,7 @@
 import { NATIVE_ETH } from '@/lib/constants'
 import { getWrappedNative } from '@/lib/chains/registry'
 import { forLog } from '@/lib/log-sanitize'
-import { cleanUsd, soldValueUsd, type PricedSide } from '@/lib/swap-log/usd-rules'
+import { SECOND_SOURCE_ONLY_MAX_USD, cleanUsd, soldValueUsd, type PricedSide } from '@/lib/swap-log/usd-rules'
 import { ethInUsdWithheld, swapVolume } from '@/lib/swap-log/volume'
 
 /** The columns read. No wallet, no transaction hash, no claim column. */
@@ -75,6 +77,8 @@ export interface Decision {
   proposedUsd: number
   basis: 'in' | 'estimate' | 'none'
   capped: boolean
+  /** True when the 10 000 USD ceiling of a second-source sold side is what lowered the value (goal 183c, A126b R2-2). */
+  atCeiling: boolean
   patch: Patch | null
   left: LeftReason | null
 }
@@ -83,6 +87,8 @@ export interface Totals {
   confirmedRows: number
   candidates: number
   priced: number
+  /** Of `priced`, the rows the 10 000 USD ceiling held down. */
+  atCeiling: number
   left: number
   leftByReason: Record<LeftReason, number>
   /** The page's total today over the confirmed swaps read (order executions are not read here). */
@@ -136,7 +142,7 @@ export async function decide(row: Row, price: PriceAt): Promise<Decision> {
     verified: row.verified_at !== null && row.verified_at !== undefined,
     tableUsd: today.usd,
   }
-  const left = (reason: LeftReason): Decision => ({ ...base, proposedUsd: today.usd, basis: today.basis, capped: false, patch: null, left: reason })
+  const left = (reason: LeftReason): Decision => ({ ...base, proposedUsd: today.usd, basis: today.basis, capped: false, atCeiling: false, patch: null, left: reason })
 
   // ADR-029 8.2: an ETH-in router row whose USD was withheld stays at 0 on the page; it is never filled here.
   if (ethInUsdWithheld(row)) return left('eth_in_router_rule')
@@ -169,7 +175,8 @@ export async function decide(row: Row, price: PriceAt): Promise<Decision> {
   if (value.in === null) return left(sold.usd === null ? 'no_price' : 'bought_unpriced')
   const patch: Patch = { amount_in_usd: value.in }
   const after = swapVolume({ ...row, amount_in_usd: value.in })
-  return { ...base, proposedUsd: after.usd, basis: after.basis, capped: value.capped, patch, left: null }
+  const atCeiling = value.in === SECOND_SOURCE_ONLY_MAX_USD && sold.usd !== null && sold.usd > SECOND_SOURCE_ONLY_MAX_USD
+  return { ...base, proposedUsd: after.usd, basis: after.basis, capped: value.capped, atCeiling, patch, left: null }
 }
 
 export interface RunOptions {
@@ -210,6 +217,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
     confirmedRows: rows.length,
     candidates: 0,
     priced: 0,
+    atCeiling: 0,
     left: 0,
     leftByReason: { eth_in_router_rule: 0, no_price: 0, bought_unpriced: 0, read_failed: 0 },
     pageTotalToday: 0,
@@ -233,7 +241,10 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
     decisions.push(d)
     await options.out(describe(d))
     totals.proposedTotal += d.proposedUsd
-    if (d.left === null) totals.priced++
+    if (d.left === null) {
+      totals.priced++
+      if (d.atCeiling) totals.atCeiling++
+    }
     else {
       totals.left++
       totals.leftByReason[d.left]++
@@ -258,7 +269,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
   await options.out(`mode: ${options.apply ? 'APPLY (wrote only empty values)' : 'DRY RUN (nothing written)'}`)
   await options.out(`confirmed swaps read: ${totals.confirmedRows}`)
   await options.out(`rows with no sold-side USD value: ${totals.candidates}`)
-  await options.out(`rows priced: ${totals.priced}`)
+  await options.out(`rows priced: ${totals.priced} (held to the ${SECOND_SOURCE_ONLY_MAX_USD} USD ceiling: ${totals.atCeiling})`)
   await options.out(`rows left unpriced: ${totals.left} (no price: ${totals.leftByReason.no_price}, sold priced but bought not: ${totals.leftByReason.bought_unpriced}, read failed: ${totals.leftByReason.read_failed}, ETH-in router rule: ${totals.leftByReason.eth_in_router_rule})`)
   await options.out(`page total today (swaps only, order executions not read): ${usd(totals.pageTotalToday)}`)
   await options.out(`proposed total: ${usd(totals.proposedTotal)}`)

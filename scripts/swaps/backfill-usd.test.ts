@@ -54,7 +54,8 @@ describe('the dry run on the twelve rows (the default: nothing is written)', () 
       'mode: DRY RUN (nothing written)',
       'confirmed swaps read: 7',
       'rows with no sold-side USD value: 4',
-      'rows priced: 4',
+      // CHANGED (goal 183c, R2-2; was 'rows priced: 4'): the line also counts the rows the 10 000 USD ceiling held down.
+      'rows priced: 4 (held to the 10000 USD ceiling: 0)',
       'rows left unpriced: 0 (no price: 0, sold priced but bought not: 0, read failed: 0, ETH-in router rule: 0)',
       'page total today (swaps only, order executions not read): 530.93',
       'proposed total: 1867.95',
@@ -282,8 +283,19 @@ describe('the rules of a confirmation apply to the old rows too', () => {
   it('both sides priced by the second source, above 10 000: 10 000 is the most one swap is given', async () => {
     // 1 000 000 SKY at 0.07 = 70 000; 20 000 of 0x5086... at 2.5 = 50 000 (3 times that is 150 000).
     const db = freshDb([sold({ id: 'big', token_in: SKY, token_in_symbol: 'SKY', token_out: T5086, token_out_symbol: '0x5086...0c72', amount_in: '1000000000000000000000000', amount_out: '20000000000000000000000' })])
-    await go(db, { apply: true })
+    const { lines, totals } = await go(db, { apply: true })
     expect(rowById(db, 'big')).toMatchObject({ amount_in_usd: 10_000, amount_out_usd: null })
+    // Goal 183c, R2-2: the dry run's and the apply run's totals count the rows the ceiling held down (the 4 other rows: none).
+    expect(totals).toMatchObject({ priced: 5, atCeiling: 1 })
+    expect(lines).toContain('rows priced: 5 (held to the 10000 USD ceiling: 1)')
+  })
+
+  it('goal 183c, R2-2: a row at or under 10 000 is not counted as held by the ceiling (negative control)', async () => {
+    // 100 000 SKY at 0.07 = 7 000; 2 800 of 0x5086... at 2.5 = 7 000.
+    const db = freshDb([sold({ id: 'under', token_in: SKY, token_in_symbol: 'SKY', token_out: T5086, token_out_symbol: '0x5086...0c72', amount_in: '100000000000000000000000', amount_out: '2800000000000000000000' })])
+    const { totals } = await go(db, { apply: false })
+    expect(rowById(db, 'under')).toMatchObject({ amount_in_usd: null })
+    expect(totals).toMatchObject({ priced: 5, atCeiling: 0 })
   })
 
   it('an ETH-in router row is left as it is (ADR-029 8.2): never priced, never written, listed with its reason', async () => {

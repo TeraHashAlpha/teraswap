@@ -204,8 +204,8 @@ function swapToEvent(row: Record<string, unknown>): { event: TradeEvent; basis: 
   const rawAmountIn = (row.amount_in as string) || '0'
   const rawAmountOut = (row.amount_out as string) || '0'
 
-  // [goal 183] The stored value of what was sold, else the stored value of what was bought, else (until the owner has run
-  // the backfill script) the typed estimate; see swap-log/volume.ts.
+  // [goal 183 and 183b] The stored value of what was SOLD, else (until the owner has run the backfill script) the typed
+  // estimate of it, else 0; the value of what was bought is never read here; see swap-log/volume.ts.
   const { usd: volumeUsd, basis } = swapVolume(row)
 
   // Fee: 0.1% of volume

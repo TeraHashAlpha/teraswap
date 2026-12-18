@@ -14,6 +14,7 @@ Run it yourself, in your own terminal. An agent never runs it (it reads, and wit
 - A row is a candidate only when `amount_in_usd` is empty (null). A row that already has one is never touched, a `0.00` included. A row whose only value is `amount_out_usd` (the bought side) is a candidate: the page does not count that column, and the script leaves it as it is.
 - Each side is priced at the row's `created_at` by DefiLlama, by chain and token address. An answer counts only when it is for that exact chain and address, its `confidence` is at least 0.9, its data point is within 1 hour of the row's time, and the price is finite. Native ETH is priced as the chain's wrapped native. The token's decimals come from the chain (`decimals()`), and an answer that states other decimals is refused.
 - Then the same rule as a confirmation for a side priced by the second source (`src/lib/swap-log/usd-rules.ts`): a value is finite, not negative, under 1e15, rounded to cents; the stored value is the smaller of what was sold and 3 times what was bought, only when what was bought is priced too, and never more than 10 000 USD. The line says `capped=yes` when the stored value is below what was sold. What was bought is never the value.
+- Because every side here is priced by the second source, this script never writes more than 10 000 USD for one row, whatever a confirmation would have stored for the same swap (a sold side Chainlink priced can count above 10 000 there); the dry run's `rows priced` line says how many rows that ceiling held down.
 - An ETH-in router row (`verified_kind` `router`, native ETH sold) is left as it is: ADR-029 8.2 gives it no USD when it was withheld. It is listed as `left=eth_in_router_rule`.
 - A price that cannot be read, or that no source has, leaves the row and the run goes on: `left=read_failed` (the read failed), `left=no_price` (what was sold has no price), `left=bought_unpriced` (what was sold has a price but what was bought has none: the second source alone is not trusted for a sale it cannot cross-check). Order executions (DCA, limit, stop-loss) are not swaps rows and are not touched.
 - The first source's historical helper (`fetchHistoricalPrice`) is not used: it accepts a round within 50% of the target age and reads at most 16 rounds, so for an old row it can answer with a price days away.
@@ -61,7 +62,7 @@ One line per candidate row (an illustration with made-up numbers, not a real row
 - `proposed` is what the page would add after the fill (the page's own rule on the proposed value); `side=sold` says the value is that of what was sold, the only side that ever counts. A raw amount that is not plain digits is printed as `-`.
 - `left=...` instead of `proposed` means nothing would be written for that row, and why.
 
-Then the totals: rows read, rows with no sold-side value, rows priced, rows left (by reason), the page's total today over the
+Then the totals: rows read, rows with no sold-side value, rows priced (and how many of them the 10 000 USD ceiling held down), rows left (by reason), the page's total today over the
 swaps read, the proposed total, and the difference. The page's own figure also includes order executions, which this script does
 not read, so the "page total today" here is lower than the page's.
 
