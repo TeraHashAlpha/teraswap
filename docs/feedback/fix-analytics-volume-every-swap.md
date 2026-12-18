@@ -6,7 +6,7 @@ Specification (binding): `~/Desktop/teraswap-architect-pack/goals/183-details.md
 ## Task checklist
 
 - [x] Commit 1: measure, change nothing (this file, the table below)
-- [ ] Commit 2: the page's rule in one function (`in` USD, else `out` USD, else the table until the script has run), `unpricedTradeCount` and `estimatedTradeCount`
+- [x] Commit 2: the page's rule in one function (`in` USD, else `out` USD, else the table until the script has run), `unpricedTradeCount` and `estimatedTradeCount`
 - [ ] Commit 3: a second price at confirmation (DefiLlama, by chain and address, confidence at least 0.9, at most 1 hour old, 3 times cap)
 - [ ] Commit 4: `scripts/swaps/backfill-usd.ts` for the owner (dry run by default, `APPLY=1` fills only empty values) and its runbook section
 - [ ] Commit 5: tests (each proven to fail without its change)
@@ -72,3 +72,13 @@ Sum for the twelve rows: 530.93 USD, of which 509.26 is stored and 21.67 is the 
 
 - Order executions never carry a stored USD value. After the script of commit 4 has run for swaps, the typed table is still the only valuation of DCA, limit and stop-loss fills. Removing it later (named out of scope by the goal) would take every execution to 0. Not changed by this goal.
 - `fetchHistoricalPrice` (the first source's historical helper) is present but accepts a round "within 50% of the target age" and reads at most 16 rounds: for a row weeks old it can return a price days away. It cannot meet the 1 hour rule of commit 4 as it is; see commit 4.
+
+## Feedback: commit 2, the page's rule in one function
+
+- `swapVolume(row)` in `src/lib/swap-log/volume.ts` is the rule; the route calls it for swaps and `executionVolume` for order executions. Order: stored `amount_in_usd` above 0; else an ETH-in router row whose USD was withheld adds 0 and nothing else is tried (ADR-029 8.2 kept exactly); else stored `amount_out_usd` above 0; else the typed table (until the script has run); else 0. A stored value that is not finite (NaN, Infinity, text) is "no value" now; before, an `Infinity` would have been added to the totals.
+- The typed table (`APPROX_PRICES`) moved with its helpers from the route to `volume.ts` and is marked there TO REMOVE. It is not deleted (the goal says it goes in a later change).
+- The fee keeps its rule (`fee_collected` times 0.1% of the volume), now on the new value.
+- `dashboard.unpricedTradeCount` (counted trades that add 0) and `dashboard.estimatedTradeCount` (counted trades valued by the table) are all-time counters over the events the totals count, after the de-duplication by transaction hash. Decision to confirm with the Auditor: they include order executions, not only `swaps` rows, because executions are valued only by the table and the owner needs that number before deleting it (see the finding in commit 1).
+- Order executions store no USD value (the route selects none), so they keep the table's estimate; nothing in this goal can fill them.
+- CHANGED EXPECTATION: `src/app/api/swaps-readers.differential.test.ts`, reader `GET /api/analytics`, flag OFF and the flag-value loop. The golden (main's answer, `5465ceb0`) is unchanged; the test now removes exactly the two new keys before the byte comparison and asserts their values (12 and 0: the seed prices every swap, the 12 executions are estimate-only). Every other reader and every other byte stay pinned.
+- Other tests: `src/app/api`, `src/lib/swap-log`, `src/ui/v2/analytics` run green (113 files, 2048 tests, 1 skipped as before).

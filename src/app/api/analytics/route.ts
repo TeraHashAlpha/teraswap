@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
 import { getSupabase } from '@/lib/supabase'
-import { NATIVE_ETH } from '@/lib/constants'
 import { PUBLIC_ORDER_STATUSES } from '@/lib/order-engine/read-auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 import { limitClient } from '@/lib/route-limits'
+import { executionVolume, rawToHuman, swapVolume, type VolumeBasis } from '@/lib/swap-log/volume'
 
 /**
  * GET /api/analytics
@@ -159,6 +159,10 @@ interface DashboardResponse {
   last24h: PeriodMetrics
   last7d: PeriodMetrics
   last30d: PeriodMetrics
+  /** [goal 183] Counted trades that add 0 USD: no honest price on either side. Not shown on the page yet. */
+  unpricedTradeCount: number
+  /** [goal 183] Counted trades still valued by the typed estimate table. Not shown on the page yet. */
+  estimatedTradeCount: number
   bySource: SourceMetrics[]
   byHour: Array<{ hour: number; volumeUsd: number; tradeCount: number }>
   topPairs: PairMetrics[]
@@ -179,6 +183,8 @@ function emptyDashboard(): DashboardResponse {
     last24h: emptyPeriod(),
     last7d: emptyPeriod(),
     last30d: emptyPeriod(),
+    unpricedTradeCount: 0,
+    estimatedTradeCount: 0,
     bySource: [],
     byHour: Array.from({ length: 24 }, (_, i) => ({ hour: i, volumeUsd: 0, tradeCount: 0 })),
     topPairs: [],
@@ -188,54 +194,8 @@ function emptyDashboard(): DashboardResponse {
   }
 }
 
-// Token decimals for converting raw wei to human-readable amounts
-const TOKEN_DECIMALS: Record<string, number> = {
-  ETH: 18, WETH: 18, stETH: 18, wstETH: 18, cbETH: 18, rETH: 18,
-  USDC: 6, USDT: 6,
-  DAI: 18, FRAX: 18, LUSD: 18, sUSD: 18, crvUSD: 18, GHO: 18, PYUSD: 6,
-  WBTC: 8, renBTC: 8, tBTC: 18,
-  UNI: 18, LINK: 18, AAVE: 18, MKR: 18, SNX: 18, CRV: 18, LDO: 18,
-  COMP: 18, BAL: 18, SUSHI: 18, '1INCH': 18, MATIC: 18, ARB: 18, OP: 18,
-}
-
-// Approximate USD prices for volume estimation when amount_in_usd is null
-// [CHORE-DCA-POSITIONS-DASHBOARD] Keys UPPERCASE to match the toUpperCase() lookup in
-// estimateUsdValue — mixed-case literals (stETH, cbETH, …) were dead keys that never resolved.
-const APPROX_PRICES: Record<string, number> = {
-  ETH: 3500, WETH: 3500, STETH: 3500, WSTETH: 4000, CBETH: 3600, RETH: 3800,
-  USDC: 1, USDT: 1, DAI: 1, FRAX: 1, LUSD: 1, SUSD: 1, CRVUSD: 1, GHO: 1, PYUSD: 1,
-  WBTC: 95000, RENBTC: 95000, TBTC: 95000,
-  UNI: 12, LINK: 18, AAVE: 200, MKR: 1500, CRV: 0.5, LDO: 2,
-}
-
-function rawToHuman(rawVal: string, symbol: string): number {
-  try {
-    const decimals = TOKEN_DECIMALS[symbol?.toUpperCase()] ?? 18
-    const intPart = rawVal.split('.')[0]
-    return Number(BigInt(intPart)) / Math.pow(10, decimals)
-  } catch {
-    return Number(rawVal) || 0
-  }
-}
-
-/**
- * [ADR-029 8.2, details O of goal 133c] A row the server verified as a router swap that paid ETH in carries USD only when
- * what came back was worth about as much (src/lib/swap-log/confirm.ts); with no USD it enters no total. Its amount-in
- * is the transaction value, which a refund (no log) can make almost all of: the estimate below must not turn it back
- * into volume. Rows written before ADR-029 have no `verified_kind` and are estimated as before.
- */
-function ethInUsdWithheld(row: Record<string, unknown>): boolean {
-  return row.verified_kind === 'router' && String(row.token_in ?? '').toLowerCase() === NATIVE_ETH.toLowerCase() && (row.amount_in_usd === null || row.amount_in_usd === undefined)
-}
-
-function estimateUsdValue(rawAmount: string, symbol: string): number {
-  const human = rawToHuman(rawAmount, symbol)
-  const price = APPROX_PRICES[symbol?.toUpperCase()] ?? 0
-  return human * price
-}
-
-/** Convert a Supabase swap row into a TradeEvent for the dashboard */
-function swapToEvent(row: Record<string, unknown>): TradeEvent {
+/** Convert a Supabase swap row into a TradeEvent for the dashboard, with the basis its USD came from. */
+function swapToEvent(row: Record<string, unknown>): { event: TradeEvent; basis: VolumeBasis } {
   const createdAt = row.created_at ? new Date(row.created_at as string) : new Date()
   const ts = createdAt.getTime()
 
@@ -244,11 +204,9 @@ function swapToEvent(row: Record<string, unknown>): TradeEvent {
   const rawAmountIn = (row.amount_in as string) || '0'
   const rawAmountOut = (row.amount_out as string) || '0'
 
-  // Use stored USD if available, otherwise estimate from raw wei + approximate prices
-  const storedUsd = Number(row.amount_in_usd) || 0
-  const volumeUsd = storedUsd > 0
-    ? storedUsd
-    : ethInUsdWithheld(row) ? 0 : estimateUsdValue(rawAmountIn, tokenInSymbol)
+  // [goal 183] The stored value of what was sold, else the stored value of what was bought, else (until the owner has run
+  // the backfill script) the typed estimate; see swap-log/volume.ts.
+  const { usd: volumeUsd, basis } = swapVolume(row)
 
   // Fee: 0.1% of volume
   const feeCollected = row.fee_collected as boolean
@@ -258,7 +216,7 @@ function swapToEvent(row: Record<string, unknown>): TradeEvent {
   const humanIn = rawToHuman(rawAmountIn, tokenInSymbol)
   const humanOut = rawToHuman(rawAmountOut, tokenOutSymbol)
 
-  return {
+  const event: TradeEvent = {
     id: row.id as string,
     type: 'swap',
     wallet: row.wallet as string,
@@ -276,6 +234,7 @@ function swapToEvent(row: Record<string, unknown>): TradeEvent {
     txHash: (row.tx_hash as string) || '',
     chainId: Number(row.chain_id) || 1,
   }
+  return { event, basis }
 }
 
 // ── [CHORE-ANALYTICS-DCA-EXECUTIONS] Conditional-order executions ──
@@ -334,7 +293,7 @@ function perChunkAmount(amountInRaw: unknown, dcaTotal: number): string {
 /**
  * Convert an order_executions row (with its `orders` parent embedded) into a
  * TradeEvent. Returns null when the parent order didn't embed (can't value or
- * attribute it). USD volume uses the SAME estimateUsdValue path swaps fall back
+ * attribute it). USD volume uses the SAME estimate path swaps fall back (swap-log/volume.ts)
  * to — no fabrication, no stored USD invented.
  */
 function embeddedOrder(row: Record<string, unknown>): Record<string, unknown> | null | undefined {
@@ -354,6 +313,10 @@ function isFinishedOrderFill(row: Record<string, unknown>): boolean {
 }
 
 export function executionToEvent(row: Record<string, unknown>): TradeEvent | null {
+  return executionToEventWithBasis(row)?.event ?? null
+}
+
+function executionToEventWithBasis(row: Record<string, unknown>): { event: TradeEvent; basis: VolumeBasis } | null {
   const order = embeddedOrder(row)
   if (!order) return null
 
@@ -365,13 +328,14 @@ export function executionToEvent(row: Record<string, unknown>): TradeEvent | nul
   const dcaTotal = Math.max(Number(order.dca_total) || 1, 1)
   const chunkRaw = perChunkAmount(order.amount_in, dcaTotal)
 
-  const volumeUsd = estimateUsdValue(chunkRaw, tokenInSymbol)
+  // An execution stores no USD value (the route selects none): the typed estimate is its only valuation. [goal 183]
+  const { usd: volumeUsd, basis } = executionVolume(chunkRaw, tokenInSymbol)
   const humanIn = rawToHuman(chunkRaw, tokenInSymbol)
 
   const router = ((order.router as string) || '').toLowerCase()
   const orderType = (order.order_type as string) || ''
 
-  return {
+  const event: TradeEvent = {
     id: (row.id as string) || (row.tx_hash as string) || '',
     type: ORDER_TYPE_EVENT[orderType] || 'order',
     wallet: (order.wallet as string) || '',
@@ -393,6 +357,7 @@ export function executionToEvent(row: Record<string, unknown>): TradeEvent | nul
     txHash: (row.tx_hash as string) || '',
     chainId: Number(order.chain_id) || 1,
   }
+  return { event, basis }
 }
 
 function filterByPeriod(events: TradeEvent[], ms: number): TradeEvent[] {
@@ -414,7 +379,7 @@ function computePeriodMetrics(events: TradeEvent[]): PeriodMetrics {
  * [CHORE-ANALYTICS-DCA-EXECUTIONS] Merge instant swaps with conditional-order
  * executions into a single, de-duplicated, newest-first event stream, then
  * aggregate. Executions are valued by the SAME functions as swaps (see
- * executionToEvent → estimateUsdValue), never fabricated. A tx that somehow
+ * executionToEvent → executionVolume), never fabricated. A tx that somehow
  * appears in both tables is counted exactly once (the swaps row wins), so
  * volume / trade counts can never double-count.
  */
@@ -422,13 +387,18 @@ export function computeDashboard(
   swaps: Record<string, unknown>[],
   executions: Record<string, unknown>[],
 ): DashboardResponse {
-  const swapEvents = swaps.map(swapToEvent)
+  const swapRows = swaps.map(swapToEvent)
+  const swapEvents = swapRows.map((r) => r.event)
+  // [goal 183] Where each event's USD came from, for estimatedTradeCount and unpricedTradeCount.
+  const basisOf = new Map<TradeEvent, VolumeBasis>(swapRows.map((r) => [r.event, r.basis]))
   // [A97 S-2] Fills of orders that are not finished: counted below like every other event, never listed in recentTrades.
   const liveOrderFills = new Set<TradeEvent>()
   const execEvents: TradeEvent[] = []
   for (const row of executions) {
-    const e = executionToEvent(row)
-    if (!e) continue
+    const converted = executionToEventWithBasis(row)
+    if (!converted) continue
+    const e = converted.event
+    basisOf.set(e, converted.basis)
     if (!isFinishedOrderFill(row)) liveOrderFills.add(e)
     execEvents.push(e)
   }
@@ -445,10 +415,10 @@ export function computeDashboard(
   }
   events.sort((a, b) => b.timestamp - a.timestamp)
 
-  return buildDashboard(events, liveOrderFills)
+  return buildDashboard(events, liveOrderFills, basisOf)
 }
 
-function buildDashboard(events: TradeEvent[], liveOrderFills: ReadonlySet<TradeEvent>): DashboardResponse {
+function buildDashboard(events: TradeEvent[], liveOrderFills: ReadonlySet<TradeEvent>, basisOf: ReadonlyMap<TradeEvent, VolumeBasis>): DashboardResponse {
   // Period metrics
   const allTime = computePeriodMetrics(events)
   const last24h = computePeriodMetrics(filterByPeriod(events, 24 * 60 * 60 * 1000))
@@ -534,11 +504,23 @@ function buildDashboard(events: TradeEvent[], liveOrderFills: ReadonlySet<TradeE
     .sort(([, a], [, b]) => a.firstTs - b.firstTs)
     .map(([date, data]) => ({ date, volumeUsd: data.volume, tradeCount: data.count }))
 
+  // [goal 183] Events that add 0 (a trade nobody could price, or an ETH-in router row whose USD was withheld) and events still
+  // valued by the typed table. The page does not show them yet.
+  let unpricedTradeCount = 0
+  let estimatedTradeCount = 0
+  for (const e of events) {
+    const basis = basisOf.get(e)
+    if (basis === 'none') unpricedTradeCount++
+    else if (basis === 'estimate') estimatedTradeCount++
+  }
+
   return {
     allTime,
     last24h,
     last7d,
     last30d,
+    unpricedTradeCount,
+    estimatedTradeCount,
     bySource,
     byHour,
     topPairs,
