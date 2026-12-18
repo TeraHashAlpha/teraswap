@@ -147,6 +147,11 @@ function isEmpty(value: unknown): boolean {
   return value === null || value === undefined
 }
 
+/** A confirmed row whose sold-side USD is empty: the only rows this script prices. */
+function isCandidate(row: Row): boolean {
+  return isEmpty(row.amount_in_usd) && row.status === 'confirmed'
+}
+
 /** One candidate row: priced (or left, with the reason). Never throws. */
 export async function decide(row: Row, price: PriceAt): Promise<Decision> {
   const chainId = Number(row.chain_id) || 1
@@ -207,6 +212,16 @@ export interface RunOptions {
   out: (line: string) => Promise<void> | void
   /** Pause between rows (a public endpoint is not flooded). */
   pause?: () => Promise<void>
+  /**
+   * [goal 186, commit 2] Does this chain's endpoint answer? Called once for each chain that has a candidate row, BEFORE any row
+   * is priced or written; false (or a throw) ends the run with `{ chainUnreadable: <chain id> }`: no line, no write.
+   */
+  checkChain?: (chainId: number) => Promise<boolean>
+}
+
+/** The line the script prints when a chain does not answer. Fixed words and a chain id (an integer): no URL, no error text. */
+export function chainUnreadableLine(chainId: number): string {
+  return `backfill-usd: chain ${chainId} could not be read (set RPC_URL_${chainId})`
 }
 
 function usd(value: number): string {
@@ -229,9 +244,24 @@ function describe(d: Decision): string {
 }
 
 /** The whole run. Returns the totals; every line it prints goes through `options.out`. */
-export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
+export async function run(options: RunOptions): Promise<Totals | 'read_error' | { chainUnreadable: number }> {
   const rows = await options.db.readConfirmed(READ_LIMIT)
   if (rows === 'error') return 'read_error'
+
+  // [goal 186, commit 2] Every chain that has a candidate row must answer before the first row is priced: a chain that does not
+  // would otherwise leave all its rows behind, one slow read at a time (the owner's run of 2026-12-18, chain 1).
+  if (options.checkChain) {
+    const chains = [...new Set(rows.filter(isCandidate).map((row) => Number(row.chain_id) || 1))].sort((a, b) => a - b)
+    for (const chainId of chains) {
+      let answers = false
+      try {
+        answers = await options.checkChain(chainId)
+      } catch {
+        answers = false
+      }
+      if (!answers) return { chainUnreadable: chainId }
+    }
+  }
 
   const totals: Totals = {
     confirmedRows: rows.length,
@@ -251,7 +281,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
   for (const row of rows) {
     const today = swapVolume(row).usd
     totals.pageTotalToday += today
-    if (!isEmpty(row.amount_in_usd) || row.status !== 'confirmed') {
+    if (!isCandidate(row)) {
       totals.proposedTotal += today
       continue
     }

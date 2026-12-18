@@ -8,7 +8,9 @@
  *
  * Environment, by NAME (no value is ever printed): SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the database);
  * RPC_URL_1, RPC_URL_8453, RPC_URL_42161 (the token's decimals() read, as in verify-stored-swaps.ts; a public endpoint
- * when unset); APPLY=1 (write).
+ * when unset, which may not answer: set RPC_URL_<chain id> for every chain you have rows on); APPLY=1 (write).
+ * Before it prices a row it reads one decimals() per chain that has a candidate row; a chain that does not answer ends the run
+ * with `chain <id> could not be read (set RPC_URL_<id>)` and exit 1, with nothing priced or written.
  *
  * stdout: one line per row that has no USD value (date, ids shortened, symbols, raw amounts, what the page adds today, the
  * proposed value, which side counts and which source), then the totals. A wallet or a transaction hash is never read, so
@@ -17,7 +19,9 @@
  */
 import { createClient } from '@supabase/supabase-js'
 import { secondSourceUsdRead } from '@/lib/swap-log/second-price'
-import { priceFromRead, run, supabaseBackfillDb, type SwapsClient } from './backfill-usd-lib'
+import { getWrappedNative } from '@/lib/chains/registry'
+import { readErc20Decimals } from '@/lib/chainlink'
+import { chainUnreadableLine, priceFromRead, run, supabaseBackfillDb, type SwapsClient } from './backfill-usd-lib'
 
 /** Writes one line and waits for the stream when it asks to (a pipe that is read slowly). */
 function out(line: string): Promise<void> {
@@ -28,6 +32,21 @@ function out(line: string): Promise<void> {
 }
 
 const PAUSE_MS = 250
+
+/**
+ * [goal 186, commit 2] One `decimals()` read of the chain's wrapped native token (a contract that has one on every chain here):
+ * the chain's endpoint answers, or it does not. A chain the registry does not know has no endpoint to check; its rows are left
+ * as `no_price` without a read, as before.
+ */
+async function checkChain(chainId: number): Promise<boolean> {
+  let wrapped: string
+  try {
+    wrapped = getWrappedNative(chainId)
+  } catch {
+    return true
+  }
+  return (await readErc20Decimals(wrapped, chainId)) !== null
+}
 
 async function main(): Promise<number> {
   const url = process.env.SUPABASE_URL
@@ -46,9 +65,14 @@ async function main(): Promise<number> {
     apply,
     out,
     pause: () => new Promise((resolve) => setTimeout(resolve, PAUSE_MS)),
+    checkChain,
   })
   if (result === 'read_error') {
     console.error('backfill-usd: the database could not be read')
+    return 1
+  }
+  if ('chainUnreadable' in result) {
+    console.error(chainUnreadableLine(result.chainUnreadable))
     return 1
   }
   return apply && result.writeFailed > 0 ? 1 : 0

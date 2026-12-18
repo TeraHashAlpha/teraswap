@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import { DECIMALS, PRICES_USD, SKY, T5086, TWELVE_ROWS, USDC, NATIVE, EURCV, WETH_MAINNET } from '@/lib/__fixtures__/analytics-volume-twelve-rows'
 import { createFakeSwapsDb, type FakeSwapsDb } from '@/test-utils/fake-swaps-db'
-import { APPLY_BATCH, BACKFILL_COLUMNS, decide, priceFromRead, run, supabaseBackfillDb, type BackfillDb, type PriceAt, type PriceReadAt, type Totals } from './backfill-usd-lib'
+import { APPLY_BATCH, BACKFILL_COLUMNS, chainUnreadableLine, decide, priceFromRead, run, supabaseBackfillDb, type BackfillDb, type PriceAt, type PriceReadAt, type Totals } from './backfill-usd-lib'
 
 const WALLET = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const sec = (iso: string) => Date.parse(iso) / 1000
@@ -408,5 +408,70 @@ describe('[goal 186, commit 1] the script names a failed read: read_failed, neve
     expect(await answered(1, USDC, '1', 1)).toBe(12.5)
     expect(await priceFromRead(async () => ({ answered: true, usd: null }))(1, USDC, '1', 1)).toBeNull()
     await expect(priceFromRead(async () => ({ answered: false }))(1, USDC, '1', 1)).rejects.toThrow('read_failed')
+  })
+})
+
+describe('[goal 186, commit 2] the script checks each chain\'s endpoint before it reads a row', () => {
+  /** A chain check that records its asks. `down` chains do not answer. */
+  function checker(down: number[] = [], mode: 'false' | 'throw' = 'false') {
+    const asked: number[] = []
+    const checkChain = async (chainId: number) => {
+      asked.push(chainId)
+      if (down.includes(chainId)) {
+        if (mode === 'throw') throw new Error('SECRET-ERROR-TEXT')
+        return false
+      }
+      return true
+    }
+    return { asked, checkChain }
+  }
+  async function runWith(db: FakeSwapsDb, apply: boolean, checkChain?: (c: number) => Promise<boolean>) {
+    const lines: string[] = []
+    const { price, asked } = priceFn()
+    const result = await run({ db: supabaseBackfillDb(db.service as never), price, apply, out: (l) => { lines.push(l) }, checkChain })
+    return { lines, result, priced: asked }
+  }
+
+  it('a chain that does not answer ends the run before any row is priced: no line, no write (APPLY too), the chain named', async () => {
+    const db = freshDb()
+    const { checkChain, asked } = checker([1])
+    const { lines, result, priced } = await runWith(db, true, checkChain)
+    expect(result).toEqual({ chainUnreadable: 1 })
+    expect(lines).toEqual([])
+    expect(priced).toEqual([])
+    expect(db.writes()).toEqual([])
+    expect(asked).toEqual([1])
+  })
+
+  it('NEGATIVE CONTROL: every chain answers: the run is the one without a check, line for line (chains asked: 1 and 8453, once each)', async () => {
+    const { checkChain, asked } = checker([])
+    const withCheck = await runWith(freshDb(), false, checkChain)
+    const without = await runWith(freshDb(), false)
+    expect(withCheck.lines).toEqual(without.lines)
+    expect(withCheck.result).toEqual(without.result)
+    expect(asked).toEqual([1, 8453])
+  })
+
+  it('a chain with no candidate row is not asked (its rows hold a stored value), and the check stops at the first chain down', async () => {
+    const base = TWELVE_ROWS.find((r) => r.id === 'r3')!
+    const stored = { ...base, id: 'x42161', chain_id: 42161, amount_in_usd: 5 }
+    const { checkChain, asked } = checker([])
+    await runWith(freshDb([stored]), false, checkChain)
+    expect(asked).toEqual([1, 8453])
+    const both = checker([1, 8453])
+    expect((await runWith(freshDb(), false, both.checkChain)).result).toEqual({ chainUnreadable: 1 })
+    expect(both.asked).toEqual([1])
+  })
+
+  it('a check that throws is a chain that does not answer, and the error text is nowhere in the result', async () => {
+    const { checkChain } = checker([8453], 'throw')
+    const { result, lines } = await runWith(freshDb(), false, checkChain)
+    expect(result).toEqual({ chainUnreadable: 8453 })
+    expect(JSON.stringify([result, lines])).not.toContain('SECRET-ERROR-TEXT')
+  })
+
+  it('the line says which chain and which variable, in fixed words', () => {
+    expect(chainUnreadableLine(1)).toBe('backfill-usd: chain 1 could not be read (set RPC_URL_1)')
+    expect(chainUnreadableLine(42161)).toBe('backfill-usd: chain 42161 could not be read (set RPC_URL_42161)')
   })
 })
