@@ -1,19 +1,26 @@
 /**
- * [goal 183, commit 4] The logic of scripts/swaps/backfill-usd.ts: what an OLD confirmed swap would be worth, priced at the
- * row's own time. The price read and the database are handed in, so the tests run on a recorded fixture and nothing here
- * reaches a network by itself.
+ * [goal 183, commit 4; round 2 = 183b] The logic of scripts/swaps/backfill-usd.ts: what an OLD confirmed swap would be worth,
+ * priced at the row's own time. The price read and the database are handed in, so the tests run on a recorded fixture and
+ * nothing here reaches a network by itself.
  *
- * What it does, in order:
+ * A swap counts ONLY by what it SOLD (the rule in src/lib/swap-log/usd-rules.ts, the same one a confirmation applies). What
+ * it does, in order:
  *   1. reads the confirmed `swaps` rows (the page reads the same ones) with the columns it needs: NEVER a wallet or a
  *      transaction hash, so neither can reach the output;
- *   2. a row is a candidate only when BOTH `amount_in_usd` and `amount_out_usd` are empty (null);
+ *   2. a row is a candidate only when its `amount_in_usd` is empty (null). It is the only column the page counts and the only
+ *      one this script ever writes: `amount_out_usd` is never written and never read as a value, so a row that holds only
+ *      that column is a candidate too, and a stored `amount_in_usd` (0.00 included) is never overwritten;
  *   3. an ETH-in router row is left as it is: ADR-029 8.2 gives it no USD when it was withheld, and the page adds 0 for it;
  *   4. each side of a candidate is priced AT THE ROW'S created_at by the second source (secondSourceUsd with a time:
- *      DefiLlama by chain and address, confidence at least 0.9, a data point within 1 hour of that time), then the same rules
- *      as a confirmation apply: cleanUsd, and capTradeUsd (the in side never exceeds 3 times the smaller side);
- *   5. dry run (default): prints one line per candidate and the totals, writes nothing. With apply: writes only the columns
- *      it priced, only on a row that is still confirmed with both columns still empty (one conditional update per row), in
- *      batches. A value already stored is never overwritten; a second run finds nothing to fill.
+ *      DefiLlama by chain and address, confidence at least 0.9, a data point within 1 hour of that time), so every side here
+ *      is a second-source side: the stored value is the smaller of the sold side and 3 times the bought side, only when the
+ *      bought side is priced too, and never more than 10 000 (soldValueUsd); a sold side nobody prices, or a priced one whose
+ *      bought side is not, is left (`no_price`, `bought_unpriced`);
+ *   5. dry run (default): prints one line per candidate and the totals, writes nothing. With apply: writes only
+ *      `amount_in_usd`, only on a row that is still confirmed with it still empty (one conditional update per row), in
+ *      batches. A value already stored is never overwritten. A second run finds nothing to fill EXCEPT the rows a failed or
+ *      missing price read left behind in the first (`read_failed`, `no_price`): those are candidates again, and are written
+ *      when the second run prices them.
  *
  * The first source's historical helper (fetchHistoricalPrice) is not used: it accepts a round within 50% of the target age
  * and reads at most 16 rounds, so for a row weeks old it can answer with a price days away, which the 1 hour rule refuses.
@@ -21,7 +28,7 @@
 import { NATIVE_ETH } from '@/lib/constants'
 import { getWrappedNative } from '@/lib/chains/registry'
 import { forLog } from '@/lib/log-sanitize'
-import { capTradeUsd, cleanUsd } from '@/lib/swap-log/usd-rules'
+import { cleanUsd, soldValueUsd, type PricedSide } from '@/lib/swap-log/usd-rules'
 import { ethInUsdWithheld, swapVolume } from '@/lib/swap-log/volume'
 
 /** The columns read. No wallet, no transaction hash, no claim column. */
@@ -39,19 +46,19 @@ export type Row = Record<string, unknown>
 /** The price of `rawAmount` of `token` on `chainId` at `atSec`: USD, or null when no source has an honest price. May throw. */
 export type PriceAt = (chainId: number, token: string, rawAmount: string, atSec: number) => Promise<number | null>
 
+/** The one column this script writes: what the page counts. `amount_out_usd` is never written. */
 export interface Patch {
-  amount_in_usd?: number
-  amount_out_usd?: number
+  amount_in_usd: number
 }
 
 export interface BackfillDb {
   /** The confirmed swaps, newest first, at most `limit`; 'error' when the database refused. */
   readConfirmed(limit: number): Promise<Row[] | 'error'>
-  /** One conditional write: only while the row is confirmed and both USD columns are still empty. */
+  /** One conditional write: only while the row is confirmed and `amount_in_usd` is still empty. */
   fill(id: string, patch: Patch): Promise<'written' | 'unchanged' | 'error'>
 }
 
-export type LeftReason = 'eth_in_router_rule' | 'no_price' | 'read_failed'
+export type LeftReason = 'eth_in_router_rule' | 'no_price' | 'bought_unpriced' | 'read_failed'
 
 export interface Decision {
   id: string
@@ -66,7 +73,7 @@ export interface Decision {
   tableUsd: number
   /** What it would add after the fill (the page's own rule on the proposed values); equals tableUsd when the row is left. */
   proposedUsd: number
-  basis: 'in' | 'out' | 'estimate' | 'none'
+  basis: 'in' | 'estimate' | 'none'
   capped: boolean
   patch: Patch | null
   left: LeftReason | null
@@ -124,8 +131,8 @@ export async function decide(row: Row, price: PriceAt): Promise<Decision> {
     chainId,
     sold: text(row.token_in_symbol),
     bought: text(row.token_out_symbol),
-    rawIn: text(row.amount_in),
-    rawOut: text(row.amount_out),
+    rawIn: validRaw(row.amount_in) ?? '-',
+    rawOut: validRaw(row.amount_out) ?? '-',
     verified: row.verified_at !== null && row.verified_at !== undefined,
     tableUsd: today.usd,
   }
@@ -145,23 +152,24 @@ export async function decide(row: Row, price: PriceAt): Promise<Decision> {
     return cleanUsd(await price(chainId, address, raw, atSec))
   }
 
-  let usdIn: number | null
-  let usdOut: number | null
+  // Every side here is priced by the second source (the only one with a historical read by address).
+  const secondSide = (usd: number | null): PricedSide => ({ usd, source: usd === null ? null : 'second' })
+  let sold: PricedSide
+  let bought: PricedSide
   try {
-    ;[usdIn, usdOut] = await Promise.all([side(row.token_in, row.amount_in), side(row.token_out, row.amount_out)])
+    const [usdIn, usdOut] = await Promise.all([side(row.token_in, row.amount_in), side(row.token_out, row.amount_out)])
+    sold = secondSide(usdIn)
+    bought = secondSide(usdOut)
   } catch {
     // A failed read leaves the row and the run goes on. Fixed words only: the error text is never printed.
     return left('read_failed')
   }
 
-  const capped = capTradeUsd(usdIn, usdOut)
-  const patch: Patch = {}
-  if (capped.in !== null) patch.amount_in_usd = capped.in
-  if (capped.out !== null) patch.amount_out_usd = capped.out
-  if (Object.keys(patch).length === 0) return left('no_price')
-
-  const after = swapVolume({ ...row, amount_in_usd: capped.in, amount_out_usd: capped.out })
-  return { ...base, proposedUsd: after.usd, basis: after.basis, capped: capped.capped, patch, left: null }
+  const value = soldValueUsd(sold, bought)
+  if (value.in === null) return left(sold.usd === null ? 'no_price' : 'bought_unpriced')
+  const patch: Patch = { amount_in_usd: value.in }
+  const after = swapVolume({ ...row, amount_in_usd: value.in })
+  return { ...base, proposedUsd: after.usd, basis: after.basis, capped: value.capped, patch, left: null }
 }
 
 export interface RunOptions {
@@ -179,14 +187,14 @@ function usd(value: number): string {
 }
 
 function describe(d: Decision): string {
-  const price = d.left === null ? `proposed=${usd(d.proposedUsd)} side=${d.basis === 'in' ? 'sold' : d.basis === 'out' ? 'bought' : d.basis} source=defillama${d.capped ? ' capped=3x' : ''}` : `left=${d.left}`
+  const price = d.left === null ? `proposed=${usd(d.proposedUsd)} side=sold source=defillama${d.capped ? ' capped=yes' : ''}` : `left=${d.left}`
   return [
     `${forLog(d.at, 16).replace('T', ' ')} UTC`,
     `id=${forLog(d.id, 8)}`,
     `chain=${d.chainId}`,
     `${forLog(d.sold, 20) || '?'} -> ${forLog(d.bought, 20) || '?'}`,
-    `sold_raw=${forLog(d.rawIn, 80) || '-'}`,
-    `bought_raw=${forLog(d.rawOut, 80) || '-'}`,
+    `sold_raw=${forLog(d.rawIn, 80)}`,
+    `bought_raw=${forLog(d.rawOut, 80)}`,
     `verified=${d.verified ? 'yes' : 'no'}`,
     `table_today=${usd(d.tableUsd)}`,
     price,
@@ -203,7 +211,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
     candidates: 0,
     priced: 0,
     left: 0,
-    leftByReason: { eth_in_router_rule: 0, no_price: 0, read_failed: 0 },
+    leftByReason: { eth_in_router_rule: 0, no_price: 0, bought_unpriced: 0, read_failed: 0 },
     pageTotalToday: 0,
     proposedTotal: 0,
     difference: 0,
@@ -215,7 +223,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
   for (const row of rows) {
     const today = swapVolume(row).usd
     totals.pageTotalToday += today
-    if (!(isEmpty(row.amount_in_usd) && isEmpty(row.amount_out_usd)) || row.status !== 'confirmed') {
+    if (!isEmpty(row.amount_in_usd) || row.status !== 'confirmed') {
       totals.proposedTotal += today
       continue
     }
@@ -249,9 +257,9 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
   await options.out('')
   await options.out(`mode: ${options.apply ? 'APPLY (wrote only empty values)' : 'DRY RUN (nothing written)'}`)
   await options.out(`confirmed swaps read: ${totals.confirmedRows}`)
-  await options.out(`rows with both USD values empty: ${totals.candidates}`)
+  await options.out(`rows with no sold-side USD value: ${totals.candidates}`)
   await options.out(`rows priced: ${totals.priced}`)
-  await options.out(`rows left unpriced: ${totals.left} (no price: ${totals.leftByReason.no_price}, read failed: ${totals.leftByReason.read_failed}, ETH-in router rule: ${totals.leftByReason.eth_in_router_rule})`)
+  await options.out(`rows left unpriced: ${totals.left} (no price: ${totals.leftByReason.no_price}, sold priced but bought not: ${totals.leftByReason.bought_unpriced}, read failed: ${totals.leftByReason.read_failed}, ETH-in router rule: ${totals.leftByReason.eth_in_router_rule})`)
   await options.out(`page total today (swaps only, order executions not read): ${usd(totals.pageTotalToday)}`)
   await options.out(`proposed total: ${usd(totals.proposedTotal)}`)
   await options.out(`difference: ${totals.difference >= 0 ? '+' : ''}${usd(totals.difference)}`)
@@ -301,14 +309,13 @@ export function supabaseBackfillDb(client: SwapsClient): BackfillDb {
       return rows
     },
     async fill(id, patch) {
-      // Only while the row is confirmed and BOTH columns are still empty: a value stored meanwhile is never overwritten.
+      // Only while the row is confirmed and its sold-side USD is still empty: a value stored meanwhile is never overwritten.
       const { data, error } = await client
         .from('swaps')
         .update(patch)
         .eq('id', id)
         .eq('status', 'confirmed')
         .is('amount_in_usd', null)
-        .is('amount_out_usd', null)
         .select('id')
       if (error) return 'error'
       return data !== null && data.length === 1 ? 'written' : 'unchanged'

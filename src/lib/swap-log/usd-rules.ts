@@ -44,18 +44,6 @@ export interface SoldValue {
   capped: boolean
 }
 
-export interface CappedUsd {
-  in: number | null
-  out: number | null
-  capped: boolean
-}
-
-/** [goal 183, round 1; the script still uses it until the next commit replaces it with soldValueUsd] */
-export function capTradeUsd(usdIn: number | null, usdOut: number | null): CappedUsd {
-  if (usdIn !== null && usdOut !== null && usdIn > TRADE_USD_MAX_RATIO * usdOut) return { in: usdOut, out: usdOut, capped: true }
-  return { in: usdIn, out: usdOut, capped: false }
-}
-
 /** The USD rule above, for one swap. `sold` and `bought` are the two sides as priced. */
 export function soldValueUsd(sold: PricedSide, bought: PricedSide): SoldValue {
   const out = bought.usd

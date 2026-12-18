@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * [goal 183, commit 4] scripts/swaps/backfill-usd-lib.ts on a recorded fixture: the twelve rows of the owner's read of
+ * [goal 183, commit 4; round 2 = 183b: a swap counts only by what it SOLD] scripts/swaps/backfill-usd-lib.ts on a recorded fixture: the twelve rows of the owner's read of
  * 2026-12-18 (src/lib/__fixtures__/analytics-volume-twelve-rows.ts, made-up prices), through the fake database of the
  * swap-log tests. No network, no production database. Each case names what it pins.
  */
@@ -41,25 +41,26 @@ async function go(db: FakeSwapsDb, opts: { apply: boolean; price?: PriceAt; db?:
 const rowById = (db: FakeSwapsDb, id: string) => db.rows().find((r) => r.id === id) as Record<string, unknown>
 
 describe('the dry run on the twelve rows (the default: nothing is written)', () => {
-  it('reads the confirmed rows, finds the three that have no value on either side, prices them at their own time, and prints the totals', async () => {
+  it('reads the confirmed rows, finds the four that have no sold-side value, prices them at their own time, and prints the totals', async () => {
     const db = freshDb()
     const { price, asked } = priceFn()
     const { lines, totals } = await go(db, { apply: false, price })
     expect(lines).toEqual([
       '2026-12-18 09:53 UTC | id=r2 | chain=1 | SKY -> 0x5086...0c72 | sold_raw=15618951006835366823986 | bought_raw=437000000000000000000 | verified=yes | table_today=0.00 | proposed=1093.33 side=sold source=defillama',
+      '2026-12-16 12:16 UTC | id=r3 | chain=8453 | UNI -> ETH | sold_raw=1806217274955688211 | bought_raw=4500000000000000 | verified=yes | table_today=21.67 | proposed=11.74 side=sold source=defillama',
       '2026-12-12 20:42 UTC | id=r5 | chain=1 | EURCV -> USDC | sold_raw=100000000000000000000 | bought_raw=116000000 | verified=yes | table_today=0.00 | proposed=110.00 side=sold source=defillama',
       '2026-12-10 09:04 UTC | id=r10 | chain=1 | 0x5086...0c72 -> SKY | sold_raw=57449825963825288394 | bought_raw=2000000000000000000000 | verified=yes | table_today=0.00 | proposed=143.62 side=sold source=defillama',
       '',
       'mode: DRY RUN (nothing written)',
       'confirmed swaps read: 7',
-      'rows with both USD values empty: 3',
-      'rows priced: 3',
-      'rows left unpriced: 0 (no price: 0, read failed: 0, ETH-in router rule: 0)',
-      'page total today (swaps only, order executions not read): 515.56',
-      'proposed total: 1862.51',
-      'difference: +1346.95',
+      'rows with no sold-side USD value: 4',
+      'rows priced: 4',
+      'rows left unpriced: 0 (no price: 0, sold priced but bought not: 0, read failed: 0, ETH-in router rule: 0)',
+      'page total today (swaps only, order executions not read): 530.93',
+      'proposed total: 1867.95',
+      'difference: +1337.02',
     ])
-    expect(totals).toMatchObject({ confirmedRows: 7, candidates: 3, priced: 3, left: 0 })
+    expect(totals).toMatchObject({ confirmedRows: 7, candidates: 4, priced: 4, left: 0 })
     // Each side was priced at the row's own time (seconds), not now.
     expect(asked.filter((a) => a.token === SKY).map((a) => a.atSec).sort()).toEqual([sec('2026-12-10T09:04:00.000Z'), sec('2026-12-18T09:53:00.000Z')])
     // Writes nothing.
@@ -81,14 +82,24 @@ describe('the dry run on the twelve rows (the default: nothing is written)', () 
     expect(out).not.toMatch(/tx_hash|wallet/)
   })
 
-  it('a row that already has a value, on either side, is not read as a candidate and is never priced', async () => {
+  it('a row that already has a sold-side value is not a candidate and is never priced; one that holds only a bought-side value IS a candidate (the page does not count that column)', async () => {
     const db = freshDb()
     const { price, asked } = priceFn()
     await go(db, { apply: false, price })
-    // r3 (out value), r4, r9 and r12 (in value) are valued: none of their times was asked.
-    for (const at of ['2026-12-16T12:16:00.000Z', '2026-12-16T12:15:00.000Z', '2026-12-11T07:53:00.000Z', '2026-12-07T17:59:00.000Z']) {
+    // r4, r9 and r12 hold amount_in_usd: none of their times was asked.
+    for (const at of ['2026-12-16T12:15:00.000Z', '2026-12-11T07:53:00.000Z', '2026-12-07T17:59:00.000Z']) {
       expect(asked.filter((a) => a.atSec === sec(at)), at).toEqual([])
     }
+    // r3 holds only amount_out_usd (6.30): it is priced.
+    expect(asked.some((a) => a.atSec === sec('2026-12-16T12:16:00.000Z'))).toBe(true)
+  })
+
+  it('a sold-side value stored as 0.00 is a stored value: never a candidate, never overwritten', async () => {
+    const db = freshDb([{ ...TWELVE_ROWS.find((r) => r.id === 'r5')!, id: 'zero', tx_hash: '0xzero', created_at: '2026-12-13T08:00:00.000Z', amount_in_usd: 0 }])
+    const { price, asked } = priceFn()
+    await go(db, { apply: true, price })
+    expect(asked.filter((a) => a.atSec === sec('2026-12-13T08:00:00.000Z'))).toEqual([])
+    expect(rowById(db, 'zero').amount_in_usd).toBe(0)
   })
 
   it('a row that is not confirmed is not read and is never priced (rows 1, 6, 7, 8, 11 are pending)', async () => {
@@ -103,25 +114,28 @@ describe('the dry run on the twelve rows (the default: nothing is written)', () 
 })
 
 describe('APPLY: only empty values, only on a row still confirmed with both columns still empty', () => {
-  it('writes the three priced rows, only the columns it priced, and nothing else of any row changes', async () => {
+  it('writes the four priced rows, ONLY amount_in_usd (amount_out_usd is never written), and nothing else of any row changes', async () => {
     const db = freshDb()
     const before = new Map(db.rows().map((r) => [String(r.id), JSON.stringify(r)]))
     const { lines, totals } = await go(db, { apply: true })
-    expect(totals).toMatchObject({ written: 3, changedMeanwhile: 0, writeFailed: 0 })
-    expect(lines.at(-1)).toBe('written: 3, changed meanwhile (left): 0, write failed: 0')
-    expect(rowById(db, 'r2')).toMatchObject({ amount_in_usd: 1093.33, amount_out_usd: 1092.5 })
-    expect(rowById(db, 'r5')).toMatchObject({ amount_in_usd: 110, amount_out_usd: 116 })
-    expect(rowById(db, 'r10')).toMatchObject({ amount_in_usd: 143.62, amount_out_usd: 140 })
+    expect(totals).toMatchObject({ written: 4, changedMeanwhile: 0, writeFailed: 0 })
+    expect(lines.at(-1)).toBe('written: 4, changed meanwhile (left): 0, write failed: 0')
+    expect(rowById(db, 'r2')).toMatchObject({ amount_in_usd: 1093.33, amount_out_usd: null })
+    expect(rowById(db, 'r3')).toMatchObject({ amount_in_usd: 11.74, amount_out_usd: 6.3 })
+    expect(rowById(db, 'r5')).toMatchObject({ amount_in_usd: 110, amount_out_usd: null })
+    expect(rowById(db, 'r10')).toMatchObject({ amount_in_usd: 143.62, amount_out_usd: null })
     for (const r of db.rows()) {
-      if (['r2', 'r5', 'r10'].includes(String(r.id))) continue
+      if (['r2', 'r3', 'r5', 'r10'].includes(String(r.id))) continue
       expect(JSON.stringify(r), String(r.id)).toBe(before.get(String(r.id)))
     }
-    // The writes are conditional updates, one per row.
+    // The writes are conditional updates, one per row, on the sold-side column only.
     expect(db.writes().map((w) => w.filters)).toEqual([
-      ['id=eq.r2', 'status=eq.confirmed', 'amount_in_usd=is.null', 'amount_out_usd=is.null'],
-      ['id=eq.r5', 'status=eq.confirmed', 'amount_in_usd=is.null', 'amount_out_usd=is.null'],
-      ['id=eq.r10', 'status=eq.confirmed', 'amount_in_usd=is.null', 'amount_out_usd=is.null'],
+      ['id=eq.r2', 'status=eq.confirmed', 'amount_in_usd=is.null'],
+      ['id=eq.r3', 'status=eq.confirmed', 'amount_in_usd=is.null'],
+      ['id=eq.r5', 'status=eq.confirmed', 'amount_in_usd=is.null'],
+      ['id=eq.r10', 'status=eq.confirmed', 'amount_in_usd=is.null'],
     ])
+    expect(db.writes().every((w) => JSON.stringify(Object.keys(w.detail as object)) === '["amount_in_usd"]')).toBe(true)
   })
 
   it('running it twice changes nothing the second time', async () => {
@@ -135,25 +149,26 @@ describe('APPLY: only empty values, only on a row still confirmed with both colu
     expect(JSON.stringify(db.rows())).toBe(snapshot)
   })
 
-  it('a value stored (either column), or a status changed, between the read and the write is never overwritten; an untouched row is still written', async () => {
+  it('a sold-side value stored, or a status changed, between the read and the write is never overwritten; a bought-side value stored meanwhile is never touched; an untouched row is still written', async () => {
     const db = freshDb([{ ...TWELVE_ROWS.find((r) => r.id === 'r5')!, id: 'ok', tx_hash: '0xok', created_at: '2026-12-13T08:00:00.000Z' }])
     const real = supabaseBackfillDb(db.service as never)
     const racing: BackfillDb = {
       async readConfirmed(limit) {
         const rows = await real.readConfirmed(limit)
         rowById(db, 'r2').amount_in_usd = 5 // somebody stored the sold side after we read
-        rowById(db, 'r10').amount_out_usd = 7 // somebody stored the bought side after we read
+        rowById(db, 'r10').amount_out_usd = 7 // somebody stored the bought side after we read: not the page's column, so r10 is still written, and the 7 stays
         rowById(db, 'r5').status = 'pending' // and another row stopped being confirmed
         return rows
       },
       fill: (id, patch) => real.fill(id, patch),
     }
     const { totals } = await go(db, { apply: true, db: racing })
-    expect(totals).toMatchObject({ written: 1, changedMeanwhile: 3, writeFailed: 0 })
+    // r3, r10 and ok are written; r2 (value stored meanwhile) and r5 (no longer confirmed) are left.
+    expect(totals).toMatchObject({ written: 3, changedMeanwhile: 2, writeFailed: 0 })
     expect(rowById(db, 'r2')).toMatchObject({ amount_in_usd: 5, amount_out_usd: null })
-    expect(rowById(db, 'r10')).toMatchObject({ amount_in_usd: null, amount_out_usd: 7 })
+    expect(rowById(db, 'r10')).toMatchObject({ amount_in_usd: 143.62, amount_out_usd: 7 })
     expect(rowById(db, 'r5')).toMatchObject({ status: 'pending', amount_in_usd: null, amount_out_usd: null })
-    expect(rowById(db, 'ok')).toMatchObject({ amount_in_usd: 110, amount_out_usd: 116 })
+    expect(rowById(db, 'ok')).toMatchObject({ amount_in_usd: 110, amount_out_usd: null })
   })
 
   it('writes in batches: 45 rows are written 20 at a time, never more at once', async () => {
@@ -175,7 +190,7 @@ describe('APPLY: only empty values, only on a row still confirmed with both colu
     }
     const { totals } = await go(db, { apply: true, db: counting })
     expect(APPLY_BATCH).toBe(20)
-    expect(totals.written).toBe(45 + 3)
+    expect(totals.written).toBe(45 + 4)
     expect(peak).toBe(20)
   })
 })
@@ -185,8 +200,8 @@ describe('what goes wrong for one row does not stop the run', () => {
     const db = freshDb()
     const { price } = priceFn({ throwFor: [EURCV] })
     const { lines, totals } = await go(db, { apply: true, price })
-    expect(totals).toMatchObject({ candidates: 3, priced: 2, left: 1, written: 2 })
-    expect(totals.leftByReason).toEqual({ eth_in_router_rule: 0, no_price: 0, read_failed: 1 })
+    expect(totals).toMatchObject({ candidates: 4, priced: 3, left: 1, written: 3 })
+    expect(totals.leftByReason).toEqual({ eth_in_router_rule: 0, no_price: 0, bought_unpriced: 0, read_failed: 1 })
     expect(lines.find((l) => l.includes('id=r5'))).toContain('left=read_failed')
     expect(rowById(db, 'r5')).toMatchObject({ amount_in_usd: null, amount_out_usd: null })
     expect(rowById(db, 'r2').amount_in_usd).toBe(1093.33)
@@ -194,23 +209,37 @@ describe('what goes wrong for one row does not stop the run', () => {
     expect(lines.join('\n')).not.toContain('SECRET-ERROR-TEXT')
   })
 
-  it('a token nobody prices leaves that side null: the priced side alone is written, and the page counts it', async () => {
+  it('A126 S-5: the row a failed price read left behind is a candidate again, and a LATER run writes it (the second run is not always empty)', async () => {
     const db = freshDb()
-    const { price } = priceFn({ missing: [T5086] })
-    const { totals } = await go(db, { apply: true, price })
-    // r2 sold SKY (priced) for T5086 (not): only the sold side. r10 sold T5086 (not) for SKY (priced): only the bought side.
-    expect(rowById(db, 'r2')).toMatchObject({ amount_in_usd: 1093.33, amount_out_usd: null })
-    expect(rowById(db, 'r10')).toMatchObject({ amount_in_usd: null, amount_out_usd: 140 })
-    expect(totals).toMatchObject({ priced: 3, left: 0, written: 3 })
+    const first = await go(db, { apply: true, price: priceFn({ throwFor: [EURCV] }).price })
+    expect(first.totals).toMatchObject({ written: 3 })
+    expect(rowById(db, 'r5').amount_in_usd).toBeNull()
+    const second = await go(db, { apply: true })
+    expect(second.totals).toMatchObject({ candidates: 1, priced: 1, written: 1 })
+    expect(rowById(db, 'r5')).toMatchObject({ amount_in_usd: 110, amount_out_usd: null })
+    const third = await go(db, { apply: true })
+    expect(third.totals).toMatchObject({ candidates: 0, written: 0 })
   })
 
-  it('both sides unpriced: the row is left as "no_price" and nothing is written', async () => {
+  it('the sold side priced and the bought side not: the row is LEFT (a second-source sold side needs a priced bought side), never written from the sold price alone', async () => {
     const db = freshDb()
-    const { price } = priceFn({ missing: [T5086, SKY] })
-    const { totals } = await go(db, { apply: true, price })
-    expect(totals.leftByReason.no_price).toBe(2) // r2 (SKY, T5086) and r10 (T5086, SKY)
+    const { price } = priceFn({ missing: [T5086] })
+    const { lines, totals } = await go(db, { apply: true, price })
+    // r2 sold SKY (priced) for T5086 (not): left. r10 sold T5086 (not): no sold price. r3 and r5 are written.
     expect(rowById(db, 'r2')).toMatchObject({ amount_in_usd: null, amount_out_usd: null })
     expect(rowById(db, 'r10')).toMatchObject({ amount_in_usd: null, amount_out_usd: null })
+    expect(lines.find((l) => l.includes('id=r2'))).toContain('left=bought_unpriced')
+    expect(lines.find((l) => l.includes('id=r10'))).toContain('left=no_price')
+    expect(totals).toMatchObject({ priced: 2, left: 2, written: 2 })
+    expect(totals.leftByReason).toEqual({ eth_in_router_rule: 0, no_price: 1, bought_unpriced: 1, read_failed: 0 })
+  })
+
+  it('A126 S-1 on the script: what was sold has no price and what was bought is worth millions: nothing is written, the row is left as "no_price"', async () => {
+    const sold = { ...TWELVE_ROWS.find((r) => r.id === 'r5')!, id: 'atk', tx_hash: '0xatk', created_at: '2026-12-13T08:00:00.000Z', amount_out: '13680000000000', token_out: USDC }
+    const db = freshDb([sold])
+    const { lines } = await go(db, { apply: true, price: priceFn({ missing: [EURCV] }).price })
+    expect(rowById(db, 'atk')).toMatchObject({ amount_in_usd: null, amount_out_usd: null })
+    expect(lines.find((l) => l.includes('id=atk'))).toContain('left=no_price')
   })
 
   it('a row that is not confirmed is skipped even when the database hands it back (defence in depth: the read already asks for confirmed only)', async () => {
@@ -235,19 +264,26 @@ describe('what goes wrong for one row does not stop the run', () => {
     const real = supabaseBackfillDb(db.service as never)
     const refusing: BackfillDb = { readConfirmed: (l) => real.readConfirmed(l), fill: async () => 'error' }
     const { totals } = await go(db, { apply: true, db: refusing })
-    expect(totals).toMatchObject({ written: 0, writeFailed: 3 })
+    expect(totals).toMatchObject({ written: 0, writeFailed: 4 })
   })
 })
 
 describe('the rules of a confirmation apply to the old rows too', () => {
   const sold = (over: Record<string, unknown>) => ({ ...TWELVE_ROWS.find((r) => r.id === 'r5')!, id: 'x', ...over, tx_hash: `0x${String(over.id ?? 'x')}` })
 
-  it('the in side more than 3 times the out side: the smaller is stored on both, and the line says capped=3x', async () => {
-    // 10 000 SKY at 0.07 = 700; 1 token of 0x5086... at 2.5 = 2.50.
+  it('the sold side more than 3 times the bought side: 3 times the bought side is stored (and only that column), and the line says capped=yes', async () => {
+    // 10 000 SKY at 0.07 = 700; 1 token of 0x5086... at 2.5 = 2.50; 3 times that is 7.50.
     const db = freshDb([sold({ id: 'cap', token_in: SKY, token_in_symbol: 'SKY', token_out: T5086, token_out_symbol: '0x5086...0c72', amount_in: '10000000000000000000000', amount_out: '1000000000000000000' })])
     const { lines } = await go(db, { apply: true })
-    expect(rowById(db, 'cap')).toMatchObject({ amount_in_usd: 2.5, amount_out_usd: 2.5 })
-    expect(lines.find((l) => l.includes('id=cap'))).toContain('capped=3x')
+    expect(rowById(db, 'cap')).toMatchObject({ amount_in_usd: 7.5, amount_out_usd: null })
+    expect(lines.find((l) => l.includes('id=cap'))).toContain('capped=yes')
+  })
+
+  it('both sides priced by the second source, above 10 000: 10 000 is the most one swap is given', async () => {
+    // 1 000 000 SKY at 0.07 = 70 000; 20 000 of 0x5086... at 2.5 = 50 000 (3 times that is 150 000).
+    const db = freshDb([sold({ id: 'big', token_in: SKY, token_in_symbol: 'SKY', token_out: T5086, token_out_symbol: '0x5086...0c72', amount_in: '1000000000000000000000000', amount_out: '20000000000000000000000' })])
+    await go(db, { apply: true })
+    expect(rowById(db, 'big')).toMatchObject({ amount_in_usd: 10_000, amount_out_usd: null })
   })
 
   it('an ETH-in router row is left as it is (ADR-029 8.2): never priced, never written, listed with its reason', async () => {
@@ -267,7 +303,7 @@ describe('the rules of a confirmation apply to the old rows too', () => {
     await go(db, { apply: true, price })
     expect(asked.some((a) => a.token === WETH_MAINNET && a.chainId === 1)).toBe(true)
     expect(asked.some((a) => a.token === NATIVE)).toBe(false)
-    expect(rowById(db, 'eth-fc')).toMatchObject({ amount_in_usd: 14, amount_out_usd: 14 })
+    expect(rowById(db, 'eth-fc')).toMatchObject({ amount_in_usd: 14, amount_out_usd: null })
   })
 
   it('a value that is not usable (negative, 1e15) is not stored', async () => {
@@ -275,7 +311,7 @@ describe('the rules of a confirmation apply to the old rows too', () => {
     const bad: PriceAt = async (_c, token) => (token === SKY ? -3 : 1e15)
     const { totals } = await go(db, { apply: true, price: bad })
     expect(totals.written).toBe(0)
-    expect(totals.leftByReason.no_price).toBe(3)
+    expect(totals.leftByReason.no_price).toBe(4)
   })
 })
 
@@ -288,6 +324,15 @@ describe('what is printed is safe to print', () => {
     expect(line).toBeDefined()
     expect(line).not.toMatch(/[\u0000-\u001f\u007f]/)
     expect(line).toContain('A[2Jfakeline -> B')
+  })
+
+  it('A126 S-4: a raw amount that is not plain digits is printed as "-", never as the text the database holds', async () => {
+    const hostile = { ...TWELVE_ROWS.find((r) => r.id === 'r5')!, id: 'rawx', amount_in: 'SECRET-TEXT-FROM-A-CALLER\u001b[2J', amount_out: '12.5e3' }
+    const db = freshDb([hostile])
+    const { lines } = await go(db, { apply: false })
+    const line = lines.find((l) => l.includes('id=rawx')) as string
+    expect(line).toContain('sold_raw=- | bought_raw=-')
+    expect(lines.join('\n')).not.toContain('SECRET-TEXT')
   })
 
   it('the id is shortened to 8 characters', async () => {

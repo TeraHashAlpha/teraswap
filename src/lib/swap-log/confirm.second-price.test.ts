@@ -119,6 +119,19 @@ describe('a side the first source cannot price is priced by the second (FeeColle
     expect(trackOracleUnavailable).toHaveBeenCalledTimes(1)
   })
 
+  it('A126 S-6: a first source that THROWS is a missing price, not a refused one: the second source is asked and its value is stored', async () => {
+    const d = await derived(receipt)
+    oracles({ [priced(42161, d.tokenOut)]: 100 }, { [d.tokenIn.toLowerCase()]: 250 })
+    const answers = vi.mocked(computeTokenAmountUsd).getMockImplementation() as (token: string, amount: string, chainId?: number) => Promise<{ usd: number; price: number; decimals: number } | null>
+    vi.mocked(computeTokenAmountUsd).mockImplementation(async (token: string, amount: string, chainId?: number) => {
+      if (token.toLowerCase() === d.tokenIn.toLowerCase()) throw new Error('rpc down')
+      return answers(token, amount, chainId)
+    })
+    const { row } = await confirm(receipt)
+    expect(row).toMatchObject({ status: 'confirmed', amount_in_usd: 250, amount_out_usd: 100 })
+    expect(vi.mocked(secondSourceUsd).mock.calls).toEqual([[42161, d.tokenIn, d.amountIn]])
+  })
+
   it('a second source that throws is no price: the confirmation still completes', async () => {
     const d = await derived(receipt)
     oracles({ [priced(42161, d.tokenOut)]: 100 }, {})
