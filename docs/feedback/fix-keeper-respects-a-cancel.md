@@ -208,3 +208,11 @@ move out of.
 - Concern: the first cycles after this ships send one `order-cancelled-on-chain` for EVERY row the database missed so far
   (never held back: one per order). Their number is not known here (no production read). The runbook row says to look at who
   cancelled them first.
+
+### Commit 2, follow-up: the column guard's floor (found after commit 3)
+
+- `scripts/orders/production-columns.test.ts` (vitest, not run before commit 2): its vacuity floor counts the keeper's PATCH
+  sites, **8 on commit 1, 7 from commit 2 on**, because `updateOrderStatus` no longer sends its own PATCH (its body reaches
+  `patchOrderRow`'s site through `moveOrderStatus`). The test also checks that each of the 11 columns (`status`, `error`,
+  `consecutive_failures`, ...) is found, and that check is unchanged and passes: the collector follows `moveOrderStatus`'s
+  `patch` to every caller. CHANGED EXPECTATION (capitals in the file): `>= 7`. A new commit, as commit 2 is not amended.
