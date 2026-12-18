@@ -379,3 +379,20 @@ Every test of the eleven also asserts no line says a timed-out write was not mad
 - Keeper suite on the §5 tree, Node 22.23.5: 3795 tests, 3792 pass, 1 fail, 2 skipped, 341 s. The failure was
   `execution-path-unchanged.test.mjs` "the functions the path calls are origin/main's, byte for byte" › `supabaseFetch`
   (the pin above). After its change, that file: 20/20. The rest of the suite is unchanged since that run.
+
+## Feedback — commit 6, §6: runbook words
+
+`docs/Runbooks/EXECUTOR-OPERATIONS.md` § 9:
+- R2-2: the `order-cancelled-on-chain` row, after "a machine never sends two for one order", gets one sentence. A
+  Telegram that delivers but answers late (no answer in 10 s) is taken for a send that hung, so it gets the alert again;
+  § 11's caveat on the leg alerts' pending file holds for this alert too.
+- The held-fills file (§ 1): a new **Held fills (goal 187)** bullet under "Stops, restarts and the order in flight" covers
+  what is held, the file and its bounds, when a hold leaves it, the boot line, and that nothing is sent or signed for a
+  hold. It also says never to remove or edit the file to silence an alert. Two alert rows were added, `held-fill-dropped`
+  and `held-fills-unreadable` (what each means, what to run), and both kinds join the "never held back" list. Their texts
+  already pointed at § 9.
+- The mark (§ 2): the Boot bullet's marked-rows lookup says the fill's record clears the mark, so a recorded fill is not
+  looked up again and does not count against the 100.
+
+Test: `runbook-scan-section.test.mjs` "[187 §6]". The held-fill kinds are read from executor.js's constants and each must
+have a row in § 9; § 9 must name the file; the cancel row must point at § 11's caveat, which must exist in § 11.
