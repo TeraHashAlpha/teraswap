@@ -169,7 +169,6 @@ function functionText(src, declaration) {
 describe("the functions the path calls are origin/main's, byte for byte", () => {
   const UNCHANGED = [
     "async function supabaseFetch(path, options = {}) {",
-    "async function updateOrderStatus(orderId, status) {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
     "function classifyOrderUrgency(dbOrder, orderStruct) {",
@@ -205,8 +204,15 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
     }
     assert.equal(now, functionText(MAIN, "async function patchOrderRow(orderId, patch) {"))
     // only patchFillRow passes the third argument
+    // [goal 184 C2] CHANGED EXPECTATION: AND moveOrderStatus, TWICE: ITS MOVE (THE STATUS IT REPLACES, AND THE COUNT) AND, WHEN
+    // THE MOVE CHANGED NO ROW, THE ATTEMPT'S RECORD WITHOUT THE STATUS (ANSWERING THE STATUS).
     const calls = [...NOW.matchAll(/patchOrderRow\([^()]*(?:\([^()]*\)[^()]*)*\)/g)].map((m) => m[0]).filter((c) => c.includes("{ where:"))
-    assert.deepEqual(calls, ['patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })', "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })"])
+    assert.deepEqual(calls, [
+      'patchOrderRow(orderId, patch, { where: `&status=eq.${from}`, prefer: "return=minimal,count=exact" })',
+      'patchOrderRow(orderId, record, { where: "&select=status", prefer: "return=representation" })',
+      'patchOrderRow(orderId, patch, { where: FILL_MAY_MOVE, prefer: "return=representation" })',
+      "patchOrderRow(orderId, kept, { where: FILL_KEEPS_STATUS })",
+    ])
   })
 
   // [goal 184 C1] CHANGED EXPECTATION: lockOrder ASKS THE DATABASE HOW MANY ROWS ITS PATCH CHANGED (`count=exact` IN ITS PREFER
@@ -227,11 +233,38 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
 
   // [goal 168b S-2] CHANGED EXPECTATION: handleExecutionFailure IS origin/main's PLUS TWO ADDED LINES, `id: dbOrder.id` IN ITS
   // TWO ALERTS' ARGUMENTS (ID_LINE): a failed Telegram send names the order. Removing exactly them gives main's function.
-  test("async function handleExecutionFailure(dbOrder, {: origin/main's, plus two id lines in its alerts", () => {
-    const now = functionText(NOW, "async function handleExecutionFailure(dbOrder, {").split("\n")
+  // [goal 184 C2] CHANGED EXPECTATION: AND ONE REWRITTEN LINE: THE PLAN'S PATCH GOES THROUGH moveOrderStatus, ONLY OUT OF THE
+  // KEEPER'S OWN `executing` (THE SAME PATCH; A STATUS SOMEONE ELSE WROTE IS KEPT, THE REST OF THE PATCH STILL WRITTEN).
+  test("async function handleExecutionFailure(dbOrder, {: origin/main's, plus two id lines in its alerts and its patch moved only out of executing", () => {
+    let now = functionText(NOW, "async function handleExecutionFailure(dbOrder, {").split("\n")
     const added = now.filter((line) => line.includes("[ADR-028 / goal 168b S-2]")).map((line) => line.trim())
     assert.deepEqual(added, [ID_LINE, ID_LINE])
-    assert.equal(now.filter((line) => !line.includes("[ADR-028 / goal 168b S-2]")).join("\n"), functionText(MAIN, "async function handleExecutionFailure(dbOrder, {"))
+    now = now.filter((line) => !line.includes("[ADR-028 / goal 168b S-2]")).join("\n")
+    const after = '  await moveOrderStatus(dbOrder.id, "executing", plan.patch) // [goal 184 C2] only out of the keeper\'s own lock: a status someone else wrote is kept'
+    assert.equal(now.split(after).length - 1, 1, "the one rewritten line")
+    assert.equal(now.replace(after, "  await patchOrderRow(dbOrder.id, plan.patch)"), functionText(MAIN, "async function handleExecutionFailure(dbOrder, {"))
+  })
+
+  // [goal 184 C2] CHANGED EXPECTATION: updateOrderStatus IS NO LONGER origin/main's. MAIN SENT `{ status, updated_at }` ON
+  // `orders?id=eq.<id>` (THE ID ALONE); IT NOW SENDS THE SAME BODY THROUGH moveOrderStatus, ON THE ROW ONLY WHILE IT IS IN THE
+  // STATUS THE KEEPER PUT IT IN (MOVES_FROM: `active` FROM `executing`, `expired` FROM `active`). Its 15 call sites are main's.
+  test("async function updateOrderStatus(orderId, status): main's body, moved only out of the status the keeper put the row in", () => {
+    assert.ok(functionText(MAIN, "async function updateOrderStatus(orderId, status) {").includes("    body: JSON.stringify({ status, updated_at: new Date().toISOString() }),\n"))
+    assert.ok(functionText(MAIN, "async function updateOrderStatus(orderId, status) {").includes("  await supabaseFetch(`orders?id=eq.${orderId}`, {\n"))
+    assert.equal(
+      functionText(NOW, "async function updateOrderStatus(orderId, status) {"),
+      [
+        "async function updateOrderStatus(orderId, status) {",
+        "  const from = MOVES_FROM[status]",
+        "  if (from === undefined) throw new TypeError(`updateOrderStatus: the keeper never moves a row to ${status} this way`)",
+        "  await moveOrderStatus(orderId, from, { status, updated_at: new Date().toISOString() })",
+        "}",
+      ].join("\n"),
+    )
+    const calls = (src) => [...src.matchAll(/updateOrderStatus\(dbOrder\.id, "([a-z]+)"\)/g)].map((m) => m[1])
+    // the 15 call sites of 20e1d1a5 (FEEDBACK commit 0: U1a-U1e), unchanged; main 03308a89 had only these two statuses too
+    assert.deepEqual(calls(NOW).sort(), [...Array(14).fill("active"), "expired"])
+    assert.deepEqual([...new Set(calls(MAIN))].sort(), ["active", "expired"])
   })
 
   test("the two executor ABIs and the price-feed ABI are origin/main's", () => {

@@ -50,3 +50,34 @@ export function lockAnswer(res) {
   if (rows === null) return { locked: false, why: `the lock's answer cannot be read (${shownRange(range)})` }
   return { locked: false, why: `the lock changed ${rows} rows, not one` }
 }
+
+/**
+ * [goal 184 C2] The status each of the keeper's own updateOrderStatus moves comes from. An unlock (to `active`) undoes the
+ * keeper's own lock (`executing`); the path's expiry check before the lock (to `expired`) moves a row the keeper read
+ * `active`. No other status is ever written through updateOrderStatus.
+ */
+export const MOVES_FROM = Object.freeze({ active: "executing", expired: "active" })
+
+/**
+ * [goal 184 C2] The columns that belong to a status move and are written only with it: `status` itself, `error` (the
+ * terminal reason of a `failed`; the site reads any non-null error as a failed order) and `executed_at`. Everything else
+ * of the keeper's patch (attempt time, miss reason, counters) records the attempt and is written whatever the status.
+ */
+export const STATUS_BOUND = Object.freeze(["status", "error", "executed_at"])
+
+/**
+ * [goal 184 C2] What of a status patch is still written when the row is no longer in the status the keeper expects: the
+ * patch without STATUS_BOUND. null when nothing is left but `updated_at` (an unlock records nothing else).
+ * @param {object} patch
+ * @returns {object|null}
+ */
+export function recordOf(patch) {
+  const out = { ...patch }
+  for (const col of STATUS_BOUND) delete out[col]
+  return Object.keys(out).some((k) => k !== "updated_at") ? out : null
+}
+
+/** A status as it may be shown in a log line (a status is a short lowercase word); anything else is not shown. */
+export function shownStatus(status) {
+  return typeof status === "string" && /^[a-z_]{1,24}$/.test(status) ? status : "unknown"
+}

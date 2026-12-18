@@ -18,7 +18,7 @@ nothing. No extra RPC when nothing is cancelled.
 
 - [x] 0. The list of every keeper write that sets or changes `orders.status`, with its filter (this file, below)
 - [x] 1. The lock knows whether it took the row
-- [ ] 2. The keeper moves a row only out of the state it put it in
+- [x] 2. The keeper moves a row only out of the state it put it in
 - [ ] 3. A cancel made on the chain becomes a cancelled row
 - [ ] 4. A pick is not sent when its basket was cancelled after the decision
 - [ ] 5. Tests, the property and the differential
@@ -80,3 +80,68 @@ move out of.
   lines are named; undoing them gives main's text, byte for byte. The loop's three lock lines are rewritten. 20/20.
 - Whole keeper suite (`node --test`, Node 22): 3605 tests, 3603 pass, 0 fail, 2 skipped (`BASKET_DOUBLES_DSN` and
   `BASE_FORK_RPC_URL` unset).
+
+## Commit 2. The keeper moves a row only out of the state it put it in
+
+- `executor.js` `moveOrderStatus(orderId, from, patch)` (new, beside `updateOrderStatus`). The first write is the whole patch on
+  `orders?id=eq.<id>&status=eq.<from>`, with `Prefer: return=minimal,count=exact`, read by `rowsChanged`.
+  - One row: done, as on main.
+  - No row: the status is someone else's and is KEPT. The attempt's record (`order-status.js recordOf`: the patch without
+    `status`, `error` and `executed_at`) is written by a SECOND PATCH on the row without `status` (`&select=status`,
+    `return=representation`), which also returns the status. With nothing left to record (an unlock, an expiry), the status is
+    only read (one GET). The line is `Order <id8>... status kept: <status> (the keeper's <from> -> <to> found the row no
+    longer <from>...)`.
+  - An unreadable answer: the same second request, and a line that says the answer could not be read.
+  - A refused request: patchOrderRow logs it, as on main, and nothing more is asked.
+  - Choice: two requests, not one split patch. The first is main's request plus the filter, so with nobody else writing,
+    the requests are main's requests apart from that filter (see the differential).
+  - `error` goes only with the status: v2 shows any row with a non-null `error` as failed (`DcaOrdersList.tsx:110`).
+- `updateOrderStatus(id, status)` passes the status the move comes from (`order-status.js MOVES_FROM`): `active` comes from
+  `executing` (every unlock), `expired` from `active` (only the path's expiry check before the lock). Any other status throws
+  (none is passed: all 15 calls are listed above). The text of the 15 call sites is unchanged.
+- `handleExecutionFailure` (P1a) and `legUnfundedMiss` (P1b) call `moveOrderStatus(id, "executing", patch)` in place of
+  `patchOrderRow(id, patch)`.
+- Unchanged: `patchFillRow` (F1, PR #773) and the scan's own writes (S1-S4), which already carried their status.
+- Tests: `status-kept.test.mjs`, 44 tests, all through the shipped keeper. The other party writes `cancelled`, `expired` or
+  `failed` (with its `error`) at each point:
+  - after the lock (the path's canExecute, then the unlock);
+  - during the gas read (unlock);
+  - during the gas estimate (retry write);
+  - after the send, the tx reverting (retry write);
+  - during the receipt wait, receipt unreadable (infra-miss write, then the reconcile's fill);
+  - during the receipt wait, receipt read (the fill);
+  - during the fill write;
+  - during an infra-miss write (swap API 503);
+  - during the retry write (NO_ROUTE);
+  - during the fail write (the 8th miss);
+  - during a held leg search (goal 168b's boot search);
+  - during a leg's unfunded miss write;
+  - during a leg's count read with the row locked (the not-sent unlock);
+  - the path's expiry check (a second row whose expiry passed while the path handled the first).
+
+  At the end, every test checks that the other party's status and error are still there, that a fill that landed is recorded
+  once, that nothing is sent again (two more cycles, an hour apart), that the attempt's record columns are written, and that
+  the line "status kept: <status>" appears. The file also has the move's own answer: unreadable (204 with no content-range)
+  and refused (503).
+- Failing first:
+  - Against commit 1's `executor.js` (`452df0c6`), **36 of the 44 fail**. 33 fail on "the other party's status is still
+    there"; the other 3 on the `error` kept or on the move's own answer.
+  - The 8 that pass on commit 1 are the fill points: receipt read and fill write, x3, plus the held leg search, x3. They pass
+    there because PR #773's fill condition (F1) already protects them. Proof that they can fail: with
+    `FILL_MAY_MOVE = "&select=id"` (F1's condition removed), **all 6 fill-point tests and all 3 held-search tests fail**.
+  - With commit 2: 44/44.
+- CHANGED EXPECTATION (in capitals in each file):
+  - `execution-path-unchanged.test.mjs`: `updateOrderStatus` left the unchanged list (its new text is pinned whole, and its
+    15 call sites are pinned); `handleExecutionFailure` has one rewritten line; the `patchOrderRow` calls with `where` now
+    include moveOrderStatus's two.
+  - `retry-cap-restart.test.mjs`: its two source anchors now read `moveOrderStatus(...)`.
+  - New `status-condition.fixture.mjs` (`undoStatusCondition`, `conditionedMoves`, `statusMoves`), used by
+    `execution-path-differential`, `leg-send-ordinary-differential` and `basket-leg-unfunded` (the S1 tests). Each takes the
+    condition off and checks that every move carries it.
+    - In `execution-path-differential` it is counted on this keeper's own moves: main 03308a89's path also unlocked a
+      not-ready row that this tree's scan never hands to the path, which the per-order comparison already allows for.
+- `adr028-mutants.mjs` G2 retargeted to the rewritten line (same fault planted). Separately, a check of every keeper mutant's
+  text: 224 edits, **7 do not occur once (N9, N12, Q2, Q4, Q7, Q8, Q11): the same 7 on origin/main 20e1d1a5**. Pre-existing,
+  not touched here.
+- Whole keeper suite before the expectation edits: 3649 tests, 16 failing, all in the five files above (request text or
+  source anchors). After them, those five files plus `status-kept`: all pass (see the runs list).

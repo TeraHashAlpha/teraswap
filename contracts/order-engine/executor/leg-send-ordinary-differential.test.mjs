@@ -21,6 +21,7 @@ import { mulberry32 } from "./basket-leg-send.property.fixture.mjs"
 import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { MAIN_SHA, mainExecutorSource } from "./main-copy.fixture.mjs"
 import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
+import { conditionedMoves, statusMoves, undoStatusCondition } from "./status-condition.fixture.mjs"
 
 const START = Date.parse("2026-12-01T00:00:00.000Z")
 const SEEDS = 8
@@ -124,10 +125,13 @@ describe(`[167] ordinary orders: this tree = origin/main ${MAIN_SHA}, no fault`,
         const req = (w) => w.db.requests.map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
         // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id`
         // (fill-condition.fixture.mjs): taken off here, and counted against main's fill patches
-        const headReq = (w) => w.db.requests.map(undoFillCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
+        // [goal 184 C2] CHANGED EXPECTATION: A KEEPER STATUS MOVE CARRIES THE STATUS IT REPLACES (status-condition.fixture.mjs):
+        // taken off here too, and counted against main's moves
+        const headReq = (w) => w.db.requests.map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
         assert.deepEqual(b.db.unexpected, [])
         assert.deepEqual(headReq(b), req(a), `seed ${seed}: the database requests differ`)
         assert.deepEqual([conditionedFillPatches(b.db.requests), conditionedFillPatches(a.db.requests)], [fillPatches(a.db.requests), 0], `seed ${seed}: every fill patch here carries the fill condition`)
+        assert.deepEqual([conditionedMoves(b.db.requests), conditionedMoves(a.db.requests)], [statusMoves(a.db.requests), 0], `seed ${seed}: every status move here carries the status it replaces`)
         assert.deepEqual(b.chain.fills.map((f) => [f.nonce, f.hash]), a.chain.fills.map((f) => [f.nonce, f.hash]), `seed ${seed}: the transactions differ`)
         assert.deepEqual(b.rpc, a.rpc, `seed ${seed}: the RPC calls differ`)
         assert.deepEqual(b.db.tables.orders, a.db.tables.orders, `seed ${seed}: the rows differ`)
@@ -162,15 +166,18 @@ describe(`[167 B] ordinary orders, errors at the send: this tree = origin/main $
       let met = 0
       let failed = 0
       let counted = 0
-      const statusWrites = (w) => w.db.requests.filter((r) => r.method === "PATCH" && r.table === "orders" && r.body && typeof r.body === "object" && "status" in r.body).map(undoFillCondition).map((r) => `${r.search} ${JSON.stringify(r.body)}`)
+      // [goal 184 C2] CHANGED EXPECTATION: A KEEPER STATUS MOVE CARRIES THE STATUS IT REPLACES (status-condition.fixture.mjs): taken
+      // off here and below, and counted against main's moves
+      const statusWrites = (w) => w.db.requests.filter((r) => r.method === "PATCH" && r.table === "orders" && r.body && typeof r.body === "object" && "status" in r.body).map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.search} ${JSON.stringify(r.body)}`)
       for (let seed = 101; seed < 101 + ERROR_SEEDS; seed++) {
         const a = await runKeeper(main, seed, baskets, errors)
         const b = await runKeeper(head, seed, baskets, errors)
         assert.deepEqual(b.db.unexpected, [])
         assert.equal(b.errorsMet, a.errorsMet, `seed ${seed}: the sends that met an error differ`)
         assert.deepEqual(statusWrites(b), statusWrites(a), `seed ${seed}: the status writes differ`)
-        const req = (w) => w.db.requests.map(undoFillCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
+        const req = (w) => w.db.requests.map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
         assert.deepEqual(req(b), req(a), `seed ${seed}: the database requests differ`)
+        assert.deepEqual([conditionedMoves(b.db.requests), conditionedMoves(a.db.requests)], [statusMoves(a.db.requests), 0], `seed ${seed}: every status move here carries the status it replaces`)
         assert.deepEqual(b.rpc, a.rpc, `seed ${seed}: the RPC calls differ`)
         assert.deepEqual(b.db.tables.orders, a.db.tables.orders, `seed ${seed}: the rows differ`)
         const alerts = (w) => w.telegram.map((t) => t.replace(/Time: \d{4}-\d\d-\d\dT[\d:.]+Z/g, "Time: <wall clock>"))

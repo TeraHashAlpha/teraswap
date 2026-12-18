@@ -481,7 +481,8 @@ const MUTANTS = [
     edits: [["  if (!basketLegs.isLeg(dbOrder, basketCycle ? basketCycle.legHashes : null)) return null\n  const cause = unfundedCauseOf(", "  const cause = unfundedCauseOf("]],
     tests: ["leg-send-ordinary-differential.test.mjs"] },
   { id: "G2", what: "167 B the miss counted on the 8-miss ladder", file: "executor.js",
-    edits: [["    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))\n", "    await patchOrderRow(dbOrder.id, { ...buildInfraMissPatch(new Date().toISOString(), reason), consecutive_failures: Number(dbOrder.consecutive_failures ?? 0) + 1 })\n"]],
+    // [goal 184 C2] the line now moves the row only out of `executing` (moveOrderStatus); the mutant plants the same count
+    edits: [["    await moveOrderStatus(dbOrder.id, \"executing\", buildInfraMissPatch(new Date().toISOString(), reason)) // [goal 184 C2] only out of the keeper's own lock\n", "    await moveOrderStatus(dbOrder.id, \"executing\", { ...buildInfraMissPatch(new Date().toISOString(), reason), consecutive_failures: Number(dbOrder.consecutive_failures ?? 0) + 1 })\n"]],
     tests: ["basket-leg-unfunded.test.mjs"] },
   { id: "G3", what: "167 B the leg marked failed after 3 unfunded misses in a row", file: "executor.js",
     edits: [["  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1\n", "  if (infra.streak >= 3) await patchOrderRow(dbOrder.id, { status: \"failed\", error: `insufficient_${cause}` })\n  if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1\n"]],

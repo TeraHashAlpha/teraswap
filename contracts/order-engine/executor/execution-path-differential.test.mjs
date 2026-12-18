@@ -32,6 +32,7 @@
 // Run: node --test contracts/order-engine/executor/execution-path-differential.test.mjs
 
 import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
+import { conditionedMoves, statusMoves, undoStatusCondition } from "./status-condition.fixture.mjs"
 import { test, describe, before } from "node:test"
 import assert from "node:assert/strict"
 
@@ -140,7 +141,9 @@ function decisionsFor(world, spec) {
   return {
     // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id` (fill-condition.fixture.mjs):
     // taken off here; the table's run counts it against main's fill patches
-    writes: world.db.writes().map(undoFillCondition).filter((w) => w.table === "orders" && w.search.includes(`id=eq.${r.id}`)).map((w) => ({ search: w.search, body: w.body })),
+    // [goal 184 C2] CHANGED EXPECTATION: A KEEPER STATUS MOVE CARRIES THE STATUS IT REPLACES (status-condition.fixture.mjs): taken
+    // off here too; counted against main's moves below
+    writes: world.db.writes().map(undoFillCondition).map(undoStatusCondition).filter((w) => w.table === "orders" && w.search.includes(`id=eq.${r.id}`)).map((w) => ({ search: w.search, body: w.body })),
     // [goal 150c R2-1(b)] the scan's first-contact write names its rows in one `id=in.(...)` list (one write per 100 rows)
     firstContact: world.db.writes().filter((w) => w.table === "orders" && w.search.includes("id=in.(") && decodeURIComponent(w.search).includes(r.id)).map((w) => ({ search: decodeURIComponent(w.search), body: w.body })),
     pathAsks: world.chain.calls.filter((c) => c.kind === "path" && c.ids[0] === nonce).map((c) => c.to),
@@ -230,6 +233,10 @@ describe("the same ready orders, origin/main's keeper and this one: the same dec
         }
       }
       assert.deepEqual([conditionedFillPatches(onNow.db.requests), conditionedFillPatches(onMain.db.requests)], [fillPatches(onMain.db.requests), 0], "every fill patch here carries the fill condition")
+      // [goal 184 C2] every status move here carries the status it replaces (the per-order `writes` above compare each one with
+      // main's, the condition taken off). Counted on this keeper's own moves: main 03308a89's path also unlocked rows this
+      // tree's scan never hands it (the not-ready case), which the per-order comparison already allows for.
+      assert.deepEqual([conditionedMoves(onNow.db.requests), conditionedMoves(onMain.db.requests)], [statusMoves(onNow.db.requests), 0], "[goal 184 C2] every status move here carries the status it replaces")
       assert.equal(onNow.chain.fills.length, onMain.chain.fills.length, "the two keepers executed a different number of orders")
       assert.deepEqual([...onNow.chain.fills.map((f) => f.nonce)].sort(), [...onMain.chain.fills.map((f) => f.nonce)].sort())
       if (compareFillOrder) assert.deepEqual(onNow.chain.fills.map((f) => f.nonce), onMain.chain.fills.map((f) => f.nonce), "the fills came in a different order")

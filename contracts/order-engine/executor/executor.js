@@ -257,7 +257,7 @@ import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publish
 import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
 import { LEG_CHAIN_READ_TIMEOUT_MS, createCountSearch, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
 import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
-import { lockAnswer } from "./order-status.js" // [goal 184 C1] the lock knows whether it took the row
+import { MOVES_FROM, lockAnswer, recordOf, rowsChanged, shownRange, shownStatus } from "./order-status.js" // [goal 184 C1] the lock knows whether it took the row; [goal 184 C2] a status someone else wrote is kept
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
@@ -1701,7 +1701,7 @@ async function legUnfundedMiss(dbOrder, { err, swapReason, executorErrorName, tx
   if (cause === null) return null
   const reason = unfundedReason(cause)
   try {
-    await patchOrderRow(dbOrder.id, buildInfraMissPatch(new Date().toISOString(), reason))
+    await moveOrderStatus(dbOrder.id, "executing", buildInfraMissPatch(new Date().toISOString(), reason)) // [goal 184 C2] only out of the keeper's own lock
   } catch { /* the stale unlock returns the row; nothing is counted either way */ }
   const infra = recordInfraMiss(orderInfraMisses, dbOrder.id, { reason, nowMs: Date.now() })
   if (basketStatsNow) basketStatsNow.unfunded = (basketStatsNow.unfunded ?? 0) + 1
@@ -2575,12 +2575,48 @@ async function lockOrder(orderId) {
   return lockAnswer(res) // [goal 184 C1] { locked, why }
 }
 
+/**
+ * [goal 184 C2] The keeper's own status moves through this: an unlock (`active`) lands only on a row still `executing`
+ * (the keeper's lock), the path's expiry before the lock (`expired`) only on a row still `active` (order-status.js
+ * MOVES_FROM). A row someone else moved keeps its status (moveOrderStatus). Before, the PATCH filtered by id only.
+ */
 async function updateOrderStatus(orderId, status) {
-  await supabaseFetch(`orders?id=eq.${orderId}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ status, updated_at: new Date().toISOString() }),
-  })
+  const from = MOVES_FROM[status]
+  if (from === undefined) throw new TypeError(`updateOrderStatus: the keeper never moves a row to ${status} this way`)
+  await moveOrderStatus(orderId, from, { status, updated_at: new Date().toISOString() })
+}
+
+/**
+ * [goal 184 C2] A status move of the keeper's: `patch` (its `status` included) lands only on a row still in `from`, the
+ * status the keeper put the row in. The database says how many rows that changed (`count=exact`, as the lock). None: the
+ * row's status is someone else's (`cancelled`, `expired`, `failed`, `executed`, or `active` again) and is KEPT; the rest of
+ * the attempt's record (order-status.js recordOf: attempt time, miss reason, counters; never `status`, `error`,
+ * `executed_at`) is written by a second request on the row without `status`, which also answers the status; with nothing to
+ * record, the status is only read. One line says "status kept: <status>". A refused request is logged by patchOrderRow and
+ * nothing more is asked; a request that throws throws, as before. Resolves to { moved, res } (res: the last Response).
+ */
+async function moveOrderStatus(orderId, from, patch) {
+  const res = await patchOrderRow(orderId, patch, { where: `&status=eq.${from}`, prefer: "return=minimal,count=exact" })
+  if (!res.ok) return { moved: false, res }
+  const range = res.headers.get("content-range")
+  const rows = rowsChanged(range)
+  if (rows === 1) return { moved: true, res }
+  const record = recordOf(patch)
+  const second = record === null
+    ? await supabaseFetch(`orders?id=eq.${orderId}&select=status`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+    : await patchOrderRow(orderId, record, { where: "&select=status", prefer: "return=representation" })
+  let now = null
+  try {
+    const got = await second.clone().json()
+    now = Array.isArray(got) && got.length === 1 ? got[0]?.status : null
+  } catch { /* the status is not readable: "unknown" */ }
+  const id8 = String(orderId).slice(0, 8)
+  if (rows === 0) {
+    log(`  Order ${id8}... status kept: ${shownStatus(now)} (the keeper's ${from} -> ${patch.status} found the row no longer ${from}${record === null ? "" : "; the attempt's record is written without the status"})`)
+  } else {
+    log(`  Order ${id8}... the keeper's ${from} -> ${patch.status} has an answer that cannot be read (${shownRange(range)}); the row is now ${shownStatus(now)}${record === null ? "" : "; the attempt's record is written without the status"}`)
+  }
+  return { moved: rows === null && now === patch.status, res: record === null ? res : second }
 }
 
 // [FIX-RETRY-CAP-RESTART] PATCH an orders row, tolerating a database that has not yet received
@@ -2764,7 +2800,7 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
   }
 
   // Apply the Supabase patch (status [+ error] + updated_at + consecutive_failures/last_attempt_at).
-  await patchOrderRow(dbOrder.id, plan.patch)
+  await moveOrderStatus(dbOrder.id, "executing", plan.patch) // [goal 184 C2] only out of the keeper's own lock: a status someone else wrote is kept
 
   // [A73 S-1] An ORDER miss (retry / fail / expired) ends the run of consecutive infra misses.
   if (plan.kind !== "infra") clearInfraMisses(orderInfraMisses, dbOrder.id)
