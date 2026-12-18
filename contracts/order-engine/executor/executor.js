@@ -1571,6 +1571,18 @@ const legAlertRetry = new Map() // `${kind}:${id}` -> { kind, id, detail, lastTr
 const legAlertPendingFile = () => join(keeperStateDir(), `pending-leg-alerts-${CHAIN_ID}.json`)
 const LEG_ALERT_KIND = /^basket-leg-[a-z-]{1,40}$/
 let legAlertPendingLoaded = false
+/**
+ * [goal 184b §1, audit A127 S-1] `order-cancelled-on-chain` (cancelledOnChain below) goes through this same machinery: its
+ * entry is PENDING ON DISK before the keeper's move, with two more fields, `address` (the executor that holds the order
+ * cancelled) and `settled` (true once the keeper KNOWS its move landed: the database said one row changed). An entry not
+ * settled is settled at its send by a read of the row (settleCancelAlerts): `cancelled` with error `cancelled` is sent;
+ * anything else is dropped with one line; a failed read keeps it. Its mark (legAlertFile) is written only on Telegram's
+ * OK, so one machine never delivers two for one order. Before (943e2bac): one plain send after the move, never retried.
+ */
+const CANCEL_ALERT_KIND = "order-cancelled-on-chain"
+const isPendingAlertKind = (kind) => kind === CANCEL_ALERT_KIND || LEG_ALERT_KIND.test(kind)
+const EXECUTOR_ADDRESS = /^0x[0-9a-fA-F]{40}$/
+const ORDER_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
 /**
  * [goal 168c, CodeQL js/http-to-file-access] The pending file holds text from ONE fixed alphabet: printable ASCII and "§",
@@ -1603,6 +1615,7 @@ function saveLegAlertPending() {
       continue
     }
     out[`${r.kind}:${id}`] = { kind: r.kind, id, detail: storableText(r.detail, 8000) }
+    if (r.kind === CANCEL_ALERT_KIND) Object.assign(out[`${r.kind}:${id}`], { address: storableText(r.address, 42), settled: r.settled === true }) // [goal 184b §1]
   }
   try {
     writeOwnedState(legAlertPendingFile(), JSON.stringify(out))
@@ -1632,15 +1645,20 @@ function loadLegAlertPending() {
     }
   }
   let n = 0
+  let cancels = 0 // [goal 184b §1]
   for (const r of Object.values(stored)) {
-    if (!r || typeof r !== "object" || typeof r.kind !== "string" || !LEG_ALERT_KIND.test(r.kind)) continue
+    if (!r || typeof r !== "object" || typeof r.kind !== "string" || !isPendingAlertKind(r.kind)) continue
     if (typeof r.id !== "string" || r.id.length === 0 || r.id.length > 200 || typeof r.detail !== "string" || r.detail.length > 8000) continue
+    const cancel = r.kind === CANCEL_ALERT_KIND
+    if (cancel && (typeof r.address !== "string" || !EXECUTOR_ADDRESS.test(r.address) || typeof r.settled !== "boolean")) continue
     const key = `${r.kind}:${r.id}`
     if (legAlertRetry.has(key)) continue
-    legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity })
-    n++
+    legAlertRetry.set(key, { kind: r.kind, id: r.id, detail: r.detail, lastTryMs: -Infinity, ...(cancel ? { address: r.address, settled: r.settled } : {}) })
+    if (cancel) cancels++
+    else n++
   }
   if (n > 0) log(`  Split DCA: ${n} leg alert(s) an earlier keeper process could not deliver -- sent now, then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
+  if (cancels > 0) log(`  ${cancels} ${CANCEL_ALERT_KIND} alert(s) an earlier keeper process could not deliver -- sent now (a move whose outcome it did not know: its row read first), then at most once every ${LEG_ALERT_RETRY_MS / 60_000} minutes until Telegram takes them`)
 }
 function legAlertFile(kind, id) {
   const digest = createHash("sha256").update(`${CHAIN_ID}:${kind}:${id}`).digest("hex").slice(0, 32)
@@ -1712,6 +1730,7 @@ async function sendLegAlert(kind, id, detail) {
 async function retryLegAlerts() {
   const nowMs = Date.now()
   const due = []
+  const dueCancels = [] // [goal 184b §1] the order-cancelled-on-chain ones: settled, then sent together (sendCancelAlerts)
   for (const r of [...legAlertRetry.values()]) {
     if (nowMs - r.lastTryMs < legAlertRetryDelayMs(r.timeouts)) continue // [goal 168d R3-2] the timeout ladder
     if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
@@ -1719,9 +1738,161 @@ async function retryLegAlerts() {
       saveLegAlertPending()
       continue
     }
+    if (r.kind === CANCEL_ALERT_KIND) dueCancels[dueCancels.length] = r
+    else due[due.length] = r
+  }
+  const cancels = dueCancels.length > 0 ? sendCancelAlerts(dueCancels) : null // [goal 184b §1] beside the leg alerts, not after them
+  await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+  if (cancels) await cancels
+}
+
+/**
+ * [goal 184b §1, audit A127 S-1 / M-1] The `order-cancelled-on-chain` alerts, through the leg alerts' machinery above.
+ * CANCEL_BATCH_FROM or more due at once go as ONE message per CANCEL_BATCH_LINES orders: the count, then one line per
+ * order (its id, the chain, the executor's address; never a wallet). Owner decision 2026-12-18 ("Name every order"): more
+ * than 30 are split into several such messages, so every order is named in one; the specification's "and N more" is not
+ * used. 30 lines keep a message under alert.js ALERT_TEXT_MAX (cancel-alert-durable.test.mjs measures it). Fewer than
+ * CANCEL_BATCH_FROM: one message each, as before. The messages of one send go together (one Telegram time limit, 10 s, in
+ * all). Never throws.
+ */
+const CANCEL_BATCH_FROM = 4
+const CANCEL_BATCH_LINES = 30
+const cancelAlertKey = (id) => `${CANCEL_ALERT_KIND}:${id}`
+
+/** The single message's text: round 1's (goal 184 C3), unchanged. */
+function cancelAlertDetail(id, from, address) {
+  return `Order ${id} on chain ${CHAIN_ID} is cancelled on the chain (the executor ${address}'s cancelledOrders says so) while its row was ${from}: the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again. The database had missed that cancel. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`
+}
+
+/** One batch message's text (`part` of `parts`). */
+function cancelBatchDetail(chunk, part, parts) {
+  const head = `${chunk.length} orders on chain ${CHAIN_ID} are cancelled on the chain (their executor's cancelledOrders says so) while their rows were not${parts > 1 ? ` (message ${part} of ${parts})` : ""}: each row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again. The database had missed those cancels. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`
+  return [head, ...chunk.map((r) => `${r.id} chain ${CHAIN_ID} executor ${r.address}`)].join("\n")
+}
+
+/**
+ * Before the keeper's move: the order's entry, pending on disk (not settled). null when an earlier process on this
+ * machine delivered this order's alert already (its mark): none is pending, none is sent again.
+ */
+function pendCancelAlert(dbOrder, from, target) {
+  if (!legAlertPendingLoaded) loadLegAlertPending() // never write the file before reading what an earlier process left
+  const key = cancelAlertKey(dbOrder.id)
+  const known = legAlertRetry.get(key)
+  if (known) return known
+  if (legAlertSentBefore(CANCEL_ALERT_KIND, dbOrder.id, { quiet: true })) {
+    log(`  Order ${String(dbOrder.id).slice(0, 8)}... its ${CANCEL_ALERT_KIND} alert was delivered by a keeper process on this machine already -- not sent again`)
+    return null
+  }
+  const r = { kind: CANCEL_ALERT_KIND, id: dbOrder.id, detail: cancelAlertDetail(dbOrder.id, from, target.address), address: target.address, settled: false, lastTryMs: -Infinity, timeouts: 0 }
+  legAlertRetry.set(key, r)
+  saveLegAlertPending()
+  return r
+}
+
+/**
+ * The entries whose move's outcome the keeper does not know, settled by ONE read of their rows (by id, this chain): a row
+ * `cancelled` with error `cancelled` (the keeper's own move) is sent; any other row, or none, is dropped with one line. A
+ * failed read keeps them all (tried again at the next send, LEG_ALERT_RETRY_MS later). Resolves to the ones to send.
+ */
+async function settleCancelAlerts(entries) {
+  const readable = entries.filter((r) => ORDER_ID.test(r.id))
+  for (const r of entries) {
+    if (readable.includes(r)) continue
+    legAlertRetry.delete(cancelAlertKey(r.id))
+    log(`  Order ${String(r.id).slice(0, 8)}... its ${CANCEL_ALERT_KIND} alert is dropped: its id is not an order id, its row cannot be read`)
+  }
+  let rows = []
+  try {
+    if (readable.length > 0) {
+      const res = await supabaseFetch(`orders?id=in.(${readable.map((r) => r.id).join(",")})&chain_id=eq.${CHAIN_ID}&select=id,status,error`, { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      rows = await jsonOf(res)
+      if (!Array.isArray(rows)) throw new Error("the answer is not a list")
+    }
+  } catch (err) {
+    const kind = errorName(err)
+    const nowMs = Date.now()
+    for (const r of readable) r.lastTryMs = nowMs
+    log(`  ${readable.length} ${CANCEL_ALERT_KIND} alert(s) whose move's outcome is not known: their rows could not be read (${kind}) -- kept, read again in ${LEG_ALERT_RETRY_MS / 60_000} minutes`)
+    if (readable.length < entries.length) saveLegAlertPending()
+    return []
+  }
+  const byId = new Map(rows.filter((row) => row && typeof row.id === "string").map((row) => [row.id, row]))
+  const out = []
+  for (const r of readable) {
+    const row = byId.get(r.id)
+    if (row && row.status === "cancelled" && row.error === FAILURE_REASON.CANCELLED) {
+      r.settled = true
+      out[out.length] = r
+      continue
+    }
+    legAlertRetry.delete(cancelAlertKey(r.id))
+    const now = row ? `${shownStatus(row.status)}${row.status === "cancelled" ? " (not the keeper's cancel)" : ""}` : "not found"
+    log(`  Order ${String(r.id).slice(0, 8)}... no ${CANCEL_ALERT_KIND} alert: the row is ${now}, the keeper's move did not land`)
+  }
+  saveLegAlertPending()
+  return out
+}
+
+/** One batch message; its orders' marks only on Telegram's OK, else each is retried as a leg alert is. */
+async function tryCancelBatch(chunk, part, parts) {
+  let outcome = TELEGRAM_OUTCOMES.failed
+  try {
+    outcome = await deliverOpsAlertOutcome({ kind: CANCEL_ALERT_KIND, detail: cancelBatchDetail(chunk, part, parts), id: `batch of ${chunk.length} from ${chunk[0].id}` }, TIER_WARN_THRESHOLD)
+  } catch {
+    outcome = TELEGRAM_OUTCOMES.failed
+  }
+  const nowMs = Date.now()
+  if (outcome !== TELEGRAM_OUTCOMES.delivered) {
+    for (const r of chunk) {
+      r.lastTryMs = nowMs
+      r.timeouts = outcome === TELEGRAM_OUTCOMES.timeout ? (r.timeouts ?? 0) + 1 : 0 // the leg alerts' ladder
+    }
+    return
+  }
+  for (const r of chunk) {
+    try {
+      writeOwnedState(legAlertFile(r.kind, r.id), JSON.stringify({ lastSentAt: nowMs, suppressed: 0 }))
+    } catch { /* cannot persist: a later process says it again (louder, never quieter) */ }
+    legAlertRetry.delete(cancelAlertKey(r.id))
+  }
+  saveLegAlertPending()
+}
+
+/** The due cancel alerts: the unknown ones settled by a read, then sent (one batch per 30 from 4 up). Never throws. */
+async function sendCancelAlerts(due) {
+  try {
+    const known = due.filter((r) => r.settled === true)
+    const unknown = due.filter((r) => r.settled !== true)
+    const sendable = unknown.length > 0 ? [...known, ...(await settleCancelAlerts(unknown))] : known
+    if (sendable.length === 0) return
+    if (sendable.length < CANCEL_BATCH_FROM) {
+      await Promise.allSettled(sendable.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+      return
+    }
+    const chunks = []
+    for (let i = 0; i < sendable.length; i += CANCEL_BATCH_LINES) chunks[chunks.length] = sendable.slice(i, i + CANCEL_BATCH_LINES)
+    await Promise.allSettled(chunks.map((chunk, i) => tryCancelBatch(chunk, i + 1, chunks.length)))
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  The ${CANCEL_ALERT_KIND} alerts could not be sent (${kind}) -- they stay pending`)
+  }
+}
+
+/** After a cancel step (the scan's, or one at the path): every cancel alert due now. Never throws. */
+async function flushCancelAlerts() {
+  const nowMs = Date.now()
+  const due = []
+  for (const r of [...legAlertRetry.values()]) {
+    if (r.kind !== CANCEL_ALERT_KIND || nowMs - r.lastTryMs < legAlertRetryDelayMs(r.timeouts)) continue
+    if (legAlertSentBefore(r.kind, r.id, { quiet: true })) {
+      legAlertRetry.delete(cancelAlertKey(r.id))
+      saveLegAlertPending()
+      continue
+    }
     due[due.length] = r
   }
-  await Promise.allSettled(due.map((r) => tryLegAlert(r.kind, r.id, r.detail)))
+  if (due.length > 0) await sendCancelAlerts(due)
 }
 
 /**
@@ -2583,7 +2754,8 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   }
   // [goal 184 C3] A row whose canExecute said "Order cancelled": the executor's own cancelled state is read, and only that
   // read can make the row `cancelled` (from `active`, as the scan read it). No such answer: nothing is read.
-  for (const { row, call } of saidCancelled) await cancelledOnChain(publicClient, row, "active", orderTargetOfCall(call))
+  // [goal 184b §1, audit A127 M-1] 5 at a time, no new read after 15 s, then the alerts (on 943e2bac: one after the other).
+  if (saidCancelled.length > 0) await readScanCancels(publicClient, saidCancelled)
 
   // The ready list: rows that answered true join it (behind those already waiting), rows that answered
   // "not executable" leave it, and only a COMPLETE read removes a row for being absent.
@@ -2901,8 +3073,50 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
  * nothing. One ops alert per order, when the keeper moved it. A basket leg so moved is a stopped leg (the coordinator's).
  * true when the row is no longer the keeper's to unlock (moved, or found in another status); false otherwise (the caller
  * goes on as before). Never throws.
+ * [goal 184b §1, audit A127 S-1] The alert is no longer one best-effort send after the move: its entry is pending on disk
+ * BEFORE the move (pendCancelAlert), settled when the database says the move changed one row, and sent by
+ * flushCancelAlerts (at the path: at once; in the scan: once every read of the step is done, readScanCancels), retried
+ * until Telegram answers OK.
  */
 async function cancelledOnChain(publicClient, dbOrder, from, target) {
+  const moved = await cancelReadAndMove(publicClient, dbOrder, from, target)
+  await flushCancelAlerts() // [goal 184b §1] the path's alert at once (with any other due)
+  return moved
+}
+
+/**
+ * [goal 184b §1, audit A127 M-1] The scan's cancel step: the rows whose canExecute said "Order cancelled", read
+ * CANCEL_READS_AT_ONCE at a time (each within LEG_CHAIN_READ_TIMEOUT_MS), and no new read is started once
+ * CANCEL_READS_BUDGET_MS have passed (owner decision 2026-12-18: 5 at a time alone take 40 s for 38 reads that do not
+ * answer; the ones left are read at their next refusal, next cycle). Then the alerts due. Before (943e2bac): one after
+ * the other, each with its own alert send, 190 s for 38 reads that hang and 380 s for 38 sends that hang. Never throws.
+ */
+const CANCEL_READS_AT_ONCE = 5
+const CANCEL_READS_BUDGET_MS = 15_000
+async function readScanCancels(publicClient, saidCancelled) {
+  let next = 0
+  let over = false
+  const budget = setTimeout(() => {
+    over = true
+  }, CANCEL_READS_BUDGET_MS) // a timer, not the clock: no new read once it fires
+  const reader = async () => {
+    while (!over && next < saidCancelled.length) {
+      const { row, call } = saidCancelled[next++]
+      await cancelReadAndMove(publicClient, row, "active", orderTargetOfCall(call))
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(CANCEL_READS_AT_ONCE, saidCancelled.length) }, reader))
+  } finally {
+    clearTimeout(budget)
+  }
+  const left = saidCancelled.length - next
+  if (left > 0) log(`  ${left} of the ${saidCancelled.length} orders whose canExecute said "Order cancelled" were not read this cycle (its reads took ${CANCEL_READS_BUDGET_MS / 1000} s) -- read at their next refusal`)
+  await flushCancelAlerts()
+}
+
+/** cancelledOnChain's read and move, without the send. */
+async function cancelReadAndMove(publicClient, dbOrder, from, target) {
   const id8 = String(dbOrder.id).slice(0, 8)
   let cancelled = null
   try {
@@ -2922,13 +3136,14 @@ async function cancelledOnChain(publicClient, dbOrder, from, target) {
     return false
   }
   if (cancelled === false) return false
+  const pending = pendCancelAlert(dbOrder, from, target) // [goal 184b §1] on disk BEFORE the move: a lost answer or a restart loses no alert
   let move
   try {
     move = await moveOrderStatus(dbOrder.id, from, { status: "cancelled", error: FAILURE_REASON.CANCELLED, updated_at: new Date().toISOString() })
   } catch (err) {
     const kind = errorName(err)
     log(`  Order ${id8}... is cancelled on the chain; the write that records it failed (${kind}) -- tried again at its next refusal`)
-    return false
+    return false // [goal 184b §1] its alert stays pending, not settled: the row is read before any send
   }
   if (!move.res.ok) {
     log(`  Order ${id8}... is cancelled on the chain; the write that records it was refused (HTTP ${move.res.status}) -- tried again at its next refusal`)
@@ -2938,18 +3153,14 @@ async function cancelledOnChain(publicClient, dbOrder, from, target) {
   orderRetries.delete(dbOrder.id)
   quorumSkips.delete(dbOrder.id)
   clearInfraMisses(orderInfraMisses, dbOrder.id)
+  // [goal 184b §1] Settled only when the database said ONE row changed; a move moveOrderStatus took from the status it read
+  // after an answer it could not read stays "not known" (its row is read before the send).
+  if (pending && move.moved && rowsChanged(move.res.headers.get("content-range")) === 1) {
+    pending.settled = true
+    saveLegAlertPending()
+  }
   if (!move.moved) return true // its status was someone else's: kept (moveOrderStatus said which)
   log(`  Order ${id8}... is cancelled on the chain (the executor's cancelledOrders says so): the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again`)
-  try {
-    await alertOps(
-      {
-        kind: "order-cancelled-on-chain",
-        id: dbOrder.id,
-        detail: `Order ${dbOrder.id} on chain ${CHAIN_ID} is cancelled on the chain (the executor ${target.address}'s cancelledOrders says so) while its row was ${from}: the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again. The database had missed that cancel. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
-      },
-      TIER_WARN_THRESHOLD,
-    )
-  } catch { /* alert is best-effort */ }
   return true
 }
 
