@@ -21,9 +21,40 @@ nothing. No extra RPC when nothing is cancelled.
 - [x] 2. The keeper moves a row only out of the state it put it in
 - [x] 3. A cancel made on the chain becomes a cancelled row
 - [x] 4. A pick is not sent when its basket was cancelled after the decision
-- [ ] 5. Tests, the property and the differential
+- [x] 5. Tests, the property and the differential
 - [ ] Verify: `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
 - [ ] Evidence 1-5 below, push, compare link, STOP (no PR action: the owner opens it as DRAFT, Auditor required)
+
+## Evidence 1-5 (one screen; the details are in each commit's section)
+
+1. **Commit 0's list.** Before (20e1d1a5): table "Commit 0" below.
+   9 of its 15 keeper rows were filtered by id only. After (HEAD): table "Commit 0, after" below. Every keeper write of
+   `orders.status` carries the status it moves out of, and the lock counts its row.
+2. **Per commit.**
+
+   | Commit | Where | Tests | Failing first |
+   |---|---|---|---|
+   | 1 `452df0c6` | `executor.js:2609` lockOrder, `order-status.js` | `lock-takes-the-row` 11 | 6/11 fail on main's executor |
+   | 2 `1b092b67` | `executor.js:2647` moveOrderStatus, `:2632`, `:2852`, `:1743` | `status-kept` 44 | 36/44 on commit 1; the 8 others fail with F1's filter removed |
+   | 3 `2832feee` | `executor.js:2905` cancelledOnChain, `:2586` (scan), `:4199` (path) | `cancel-on-chain` 11 | 10/11 on commit 2; the 11th by a mutant |
+   | 4 `5efefce0` | `executor.js:3055-3081`, `basket-db.js:422` | `basket-cancelled-after-decision` 13 | 5/5 on commit 3's executor, 8/8 on its basket-db |
+   | 5 `0af7c821`, `baa75212` | the property, the differential | 3 tests, 340 seeds each | fail on main, commits 1, 2, 3 and 4 mutants (table in "Commit 5") |
+
+   Follow-up `1f4b82c2`: the column guard's floor, 8 → 7 keeper PATCH sites (CHANGED EXPECTATION).
+3. **Property** (340 seeds, both trees, every seed; seeds, draws and plan in "Commit 5"):
+
+   | | overwritten | sends after a cancel seen at the lock (row / chain / basket) | fills lost | rows left executing | chain cancels left open |
+   |---|---|---|---|---|---|
+   | HEAD | **0** | **0 / 0 / 0** | 5, all "held, then restart" (main loses each one too) | 0 | **0** |
+   | main 20e1d1a5 | 70 | 87 / 0 / 2 | 6, all "held, then restart" | 0 | 38 |
+
+   **Differential** (340 seeds, no cancel, expiry or outside failure; 196 ordinary, 144 Split DCA): identical but for the
+   lock's Prefer, the 257 conditioned moves (same requests, one more filter), the lock line text (34) and 5 unlock failures
+   now logged. In addition: 500 basket GETs (exactly one per leg pick attempt: 24265 vs 23765 database requests) and 11
+   `cancelledOrders` reads (one per refusal of the path's canExecute: 23372 vs 23361 RPC). An ordinary order's attempt sends
+   **0 more database requests**, and 1 more RPC read only when the path's canExecute refuses.
+4. **Ordinary orders: what the keeper now does differently** (table "Ordinary orders" below, 8 rows).
+5. **Verify:** section "Verify" below.
 
 ## Commit 0. Every keeper write of `orders.status` (origin/main 20e1d1a5, before)
 
@@ -55,6 +86,39 @@ inserts `order_executions` (its `nextOrderStatus` only computes the fill patch's
 
 The work list of commits 1 and 2: L1 (commit 1); U1 with U1a-U1e, P1a, P1b (commit 2). F1, S1-S4 already carry the status they
 move out of.
+
+## Commit 0, after (HEAD, before the merge of main; `E` = `executor.js`)
+
+| # | Where (HEAD) | From → to | Filter now | Someone else's status |
+|---|---|---|---|---|
+| L1 | `E:2609` lockOrder (loop `E:4067`, a leg's found fills `E:1889`) | active → executing | unchanged, plus `Prefer: …,count=exact` | lock only when exactly one row changed (C1) |
+| M | `E:2647` moveOrderStatus: first write `E:2648` | `from` → patch's status | `id=eq&status=eq.<from>`, `count=exact` | kept; the record without status by `E:2656` (`&select=status`), or only read (`E:2655`) |
+| U1 | `E:2632` updateOrderStatus → M (`MOVES_FROM`) | executing → active; active → expired | via M | kept |
+| U1a | `E:4040` path expiry before the lock | active → expired | `status=eq.active` | kept |
+| U1b-e | the same 15 call sites, text unchanged (15 `await updateOrderStatus(` on main, 15 here) | executing → active | `status=eq.executing` | kept |
+| P1a | `E:2852` handleExecutionFailure → M | executing → active / failed / expired | `status=eq.executing` | kept |
+| P1b | `E:1743` legUnfundedMiss → M | executing → active | `status=eq.executing` | kept |
+| C3 | `E:2905` cancelledOnChain → M; scan `E:2586`, path `E:4199` | active / executing → cancelled | `status=eq.active` / `status=eq.executing` | kept (no alert) |
+| P1 | `E:2692` patchOrderRow | no status write of its own any more: its only callers are M (`E:2648`, `E:2656`) and F1 (`E:2778`, `E:2789`) | | |
+| F1 | `E:2777` patchFillRow | unchanged | unchanged | yes |
+| S1-S4 | `E:1118`, `E:933`, `E:2406`, `E:3211` | unchanged | unchanged | yes |
+
+## Ordinary orders (DCA and Limit): what the keeper now does differently (evidence 4)
+
+| # | When | origin/main 20e1d1a5 | HEAD |
+|---|---|---|---|
+| O1 | Every lock | `Prefer: return=headers-only` | `…,count=exact` (same query string) |
+| O2 | The lock is answered 2xx with `*/*`, no content-range, or an unreadable one | taken as a lock: the order is sent | not a lock: not sent; the line says why |
+| O3 | The lock took no row | log `already locked` | log `not locked: <why>` |
+| O4 | Any status move (unlock, retry, infra miss, fail, expiry before the lock) | `id=eq` only | `&status=eq.<from>` and `count=exact`: the same request with no outside write |
+| O5 | That move finds the row no longer `<from>` (cancelled, expired, failed or completed by someone else) | overwrites it (a cancel becomes `active` and is sent again) | keeps it; writes the attempt's record without `status`/`error` (a second request), or only reads the status; logs `status kept: <status>` |
+| O6 | An unlock's PATCH is refused | nothing logged (the answer was not read) | `orders PATCH FAILED (…) — patch keys: status,updated_at` (patchOrderRow's existing line) |
+| O7 | The path's canExecute refuses | unlock, asked again every cycle | one `cancelledOrders(hash)` read (5 s): true → `cancelled`, `error` `cancelled`, one `order-cancelled-on-chain` alert, never asked again; false or failed → as main |
+| O8 | The scan's canExecute answers exactly "Order cancelled" | the row stays `active` for ever | the same read; true → `active` → `cancelled`, the same alert |
+
+Unchanged for ordinary orders: which rows are executable, the retry ladder, the floor, the freeze flag, every existing alert
+text, the fill write (F1), the scan's own writes (S1-S4), and every transaction the keeper sends (none is added: O2 and O5
+only remove sends).
 
 ## Commit 1. The lock knows whether it took the row
 
@@ -258,3 +322,179 @@ move out of.
   step was stopped there. The same edits were then made with the Edit tool, which is how the memory note on this guard
   says branch files are edited (commits 0 to 3 here had been edited through Python scripts run from Bash, against that
   note). No command was reworded to pass the guard.
+
+## Commit 5. Tests, the property and the differential (`0af7c821`, then `baa75212`)
+
+- Main's keeper, frozen: `fixtures/main-20e1d1a5/` holds main's text of the three modules this branch changes (`executor.js`,
+  `basket-db.js`, `alert.js`) and of every keeper module that imports one of them (`basket-wiring.js`, `basket-capability.js`,
+  `event-watcher.js`, `monitor.js`). Without the importers, main's executor got this tree's basket-db through basket-wiring,
+  and `instanceof` failed across the two copies. Each copy was written by `git show` and checked by sha256 (64-char sentinels):
+  the changed ones equal 20e1d1a5, the importers equal this tree. `main-copy.test.mjs` [184] pins all of that. It checks that
+  the set is closed (no keeper module importing a copied module lacks a copy), that main's executor imports no
+  `order-status.js`, and that it never names `cancelledOrders`. origin/main at the time of the verify (`09ee531e`) has the same
+  `contracts/` as 20e1d1a5 (`git diff --quiet`).
+- `cancel-respected.property.fixture.mjs`: `drawSeed(seed)` (mulberry32, `seed*7919+184`), `runSeed(draw, tree)`,
+  `compareRuns`.
+  - The subject: a DCA order (35%), a Limit order (20%) or a leg of a three-leg Split DCA basket (45%). For an ordinary
+    order, a second order of the other type runs beside it.
+  - The event: none, a database cancel, a database expiry, a database failure (`failed` with its `error`), a chain cancel,
+    chain then database, database then chain, or, for a leg, a basket cancel.
+  - The point (commit 2's list): between cycles, before the lock (on the lock's own request), after the lock, during the gas
+    read, the gas estimate, after the send (the tx reverting), during the receipt wait (receipt unreadable), during the fill
+    write, the infra-miss write (not for Limit: its route is pinned), the retry write, the fail write (8th miss), a held leg
+    search, and, for a basket cancel, after the decision.
+  - The second write of a two-sided event lands in the cycle after the first. Database and RPC faults at 0, 0, 5% or 20%,
+    keyed by the request with the status condition undone, so both trees meet the same faults. A restart (30%) or a death
+    while a fill is held (15%).
+- What a run measures, after every cycle:
+  - an outside status the keeper overwrote;
+  - every send after an outside write that landed before its lock (a row or chain cancel) or before its pick's row read (a
+    basket cancel);
+  - every fill on the chain that the database does not record;
+  - rows left `executing`;
+  - chain cancels the keeper asked about and left open (and those it never asked, the accepted limit).
+- Property (`cancel-respected.property.test.mjs`): seeds 1 to 340, each on both trees. Per seed, HEAD must have:
+  - 0 overwritten;
+  - 0 sends after a cancel it could have seen;
+  - every lost fill held for the next cycle and then taken by a restart (the pre-existing finding below), and none that main
+    records;
+  - no row left `executing` where main's is not;
+  - 0 chain cancels left open.
+
+  Controls: main overwrites, sends after a row cancel and after a basket cancel, and leaves chain cancels open; HEAD sent
+  and filled more than 300 times; each point's first write landed in its cycle in at least 3 seeds. A first test checks
+  that every point is drawn at least 5 times with an outside write, every event 15 times, and that a seed always draws the
+  same thing.
+- Draws: points between-cycles 25, before-lock 19, after-lock 27, gas-read 28, gas-estimate 30, after-send 29, receipt-wait 17,
+  fill-write 26, infra-miss-write 10, retry-write 32, fail-write 30, held-search 11, after-decision 8. Events none 48,
+  db-cancelled 42, db-expired 48, db-failed 38, chain-cancel 47, chain-then-db 52, db-then-chain 46, basket-cancel 19.
+  Where the first write landed (in its cycle / late): between 25/0, before-lock 18/1, after-lock 23/4, gas-read 20/8,
+  gas-estimate 25/5, after-send 17/12, receipt-wait 11/6, fill-write 19/7, infra-miss 9/1, retry 26/6, fail 23/7,
+  held-search 11/0, after-decision 8/0.
+- Totals:
+  - HEAD: `{"overwritten":0,"sendsAfterRow":0,"sendsAfterChain":0,"sendsAfterBasket":0,"fillsLost":5,"lostHeldThenRestart":5,
+    "executing":0,"chainCancelOpen":0,"chainCancelNeverAsked":5,"landed":800,"sends":785}`
+  - main: `{"overwritten":70,"sendsAfterRow":87,"sendsAfterChain":0,"sendsAfterBasket":2,"fillsLost":6,"lostHeldThenRestart":6,
+    "executing":0,"chainCancelOpen":38,"chainCancelNeverAsked":5,"landed":890,"sends":875}`
+  - What main does on the same seeds: it overwrites 70 outside statuses (a cancel back to `active`, then sent: 87 sends after a
+    cancel the lock could have seen), sends 2 picks of a basket cancelled after the decision, and leaves 38 chain cancels
+    `active`.
+  - `sendsAfterChain` is 0 on both: the contract refuses a cancelled order, which is why none of this is exploitable today.
+  - HEAD lands 90 fewer fills than main (800 vs 890). 89 of main's sends came after a cancel the lock could have seen
+    (87 + 2); the 90th was not traced.
+- Differential (`cancel-respected.differential.test.mjs`): the same 340 draws with no outside write, both trees. Per seed, it
+  compares the requests whole, after taking off:
+  - each basket re-read (right after its pick row read; counted);
+  - each `cancelledOrders` read (right after a refused `readContract:path`; counted);
+  - the lock's Prefer and the status condition, after checking that every move carries it and that the conditioned moves
+    are main's moves.
+
+  It also compares fills, orders, executions, baskets, the journal, alerts and logs. Log differences allowed: the lock line
+  (`already locked` / `not locked: <why>`), and the unlock-failure line (main never has one). Per seed: database requests in
+  addition = basket reads, RPC in addition = cancel reads. Numbers: `{"basketReads":500,"cancelReads":11,"conditioned":257,
+  "lockLines":34,"unlockFailLines":5,"requestsHead":24265,"requestsMain":23765,"rpcHead":23372,"rpcMain":23361,
+  "legSeeds":144,"ordinarySeeds":196}`, identical otherwise.
+- Failing first, on the committed tree (`git archive` of `baa75212` into a scratch directory, never the worktree), both tests
+  run with an earlier keeper put in place (`executor.js`, `basket-db.js`, `alert.js`, `order-status.js` of that revision) or
+  with one mutant planted in `executor.js`:
+
+  | Keeper | Property | Differential |
+  |---|---|---|
+  | main 20e1d1a5 | FAIL: overwritten 70, after a row cancel 87, after a basket cancel 2, chain left open 38 | FAIL (no basket re-read) |
+  | commit 1 `452df0c6` | FAIL: 68, 78, 2, 38 | FAIL (same) |
+  | commit 2 `1b092b67` | FAIL: after a basket cancel 2, chain left open 38 | FAIL (same) |
+  | commit 3 `2832feee` | FAIL: after a basket cancel 2 | FAIL (same) |
+  | mutant C1: any 2xx is a lock | FAIL: after a row cancel 6 | pass: with no outside write the lock always finds its row |
+  | mutant C2: the move's filter removed | FAIL: overwritten 68, after a row cancel 78 | FAIL: "every status move carries its condition" |
+  | mutant C3: the mapping never read | FAIL: chain left open 38 | FAIL: "control: no path refusal" |
+  | mutant C4: the basket re-read ignored | FAIL: after a basket cancel 2 | pass: the basket is always active |
+  | HEAD `baa75212` | pass | pass |
+- `baa75212`, two fixes found by those runs (a new commit; `0af7c821` is not amended):
+  - The C1 mutant passed the property of `0af7c821`: a point's write was numbered after the request it lands on, so a cancel
+    written as the lock was asked counted as later than the lock. The write now lands first. Main's count went from 81 to 87,
+    and the mutant is caught (6).
+  - The differential under the C1 mutant failed once at seed 238 and passed on the next run, and seed 238 was identical when
+    run alone. The cause is a race in the SHARED fake chain:
+    - `executor-cycle.fixture.mjs:609` stamps a Chainlink round with the real clock's current second;
+    - the basket's own-feed read takes its "now" before the read (`basket-prices.js:130`) and refuses a round from the
+      future with no skew (`:61`);
+    - so a second boundary between the two gives the stable leg's own feed on one tree and the quorum price on the other.
+
+    Fixed here only: every round in this property is 60 s old (`chain.priceAgeSec`, the chain kept across restarts). Proof,
+    with a real clock that steps 700 ms per read, seeds 200-260: 16 of 61 differ with `0af7c821`'s fixture, 0 with
+    `baa75212`'s.
+- Kept unchanged: the 19 test files of PR #775's leg follow-ups (its 7 property tests, `basket-leg-count-search`,
+  `basket-leg-pick-count`, `basket-leg-fill-search`, `basket-leg-boot-search(-bound)`, `basket-leg-search-backoff`, their
+  fixtures `basket-leg-search` and `basket-leg-restart.property`), plus `basket-leg-chain-count.test.mjs` and the
+  `basket-leg-send.property` pair. `git diff --name-only 20e1d1a5 HEAD` on the 19: none. They import two shared fixtures this
+  branch changed:
+  - `executor-cycle.fixture.mjs`: commit 1's Content-Range by `count=exact`, commit 3's `cancelledOrders` answer;
+  - `basket-leg-send.fixture.mjs`: commit 3's `cancelOnChain`, and "Order cancelled" for a cancelled row.
+
+  All pass in the whole keeper suite (runs below).
+
+### Pre-existing findings (not changed here: outside the goal)
+
+- **P-1, a held fill lost on restart (main and HEAD):** a transaction that landed but whose receipt could not be read, or
+  whose fill write did not land, is held in memory for the next cycle. A restart before that cycle loses it for good. The
+  boot reconcile does not see it, and `catchUpLegFills` (`executor.js:1411-1460`) only runs for a leg picked again. Seeds
+  analysed: 89, 103, 147 and 159 (147 is a leg whose basket was cancelled, so it is never picked again). The property counts
+  these (`lostHeldThenRestart`) and checks that HEAD loses none that main records: 5 on HEAD, 6 on main.
+- **P-2, the shared fake chain's clock race:** described above. Any test that compares two runs of a basket with a stable
+  leg can flip on a second boundary. `executor-cycle.fixture.mjs` is shared with many tests and was not changed.
+- **P-3, keeper:** `basket-prices.js:61` refuses a Chainlink round whose `updatedAt` is even one second ahead of the
+  keeper's clock, where `price-sources.js:212-214` allows `FUTURE_SKEW_SEC`. A keeper clock behind the chain turns the
+  stable leg's own feed into the quorum price, with `bandAdd` 0. Not changed (the basket decision is out of scope).
+
+### Accepted limits (from the details file)
+
+- A cancel written after the send cannot stop it: the fill is recorded, and the row keeps `cancelled` (F1).
+- The keeper does not scan the chain for cancels of rows it is not trying. `chainCancelNeverAsked` is 5 on both trees: rows
+  cancelled on the chain whose next canExecute the run never reached.
+- The second-whitelisted-executor cases were accepted by the owner on 2026-12-16.
+
+### Read beyond the goal's list (read or searched)
+
+- Keeper modules: `order-status.js` (new), `alert.js`, `reconcile.js`, `revert-decode.js`, `leg-unfunded.js`,
+  `basket-capability.js`, `basket-coordinator.js`, `basket-prices.js`, `price-sources.js`, `order-floor.js`,
+  `dca-price-quorum.js`, `runtime-config.js`, `record-execution.js`, `basket-selfcheck.js`, `monitor.js`, `event-watcher.js`,
+  `backfill-execution.mjs`. Reasons: commit 0's search, the importers of the frozen copies, the alert, and the race above.
+- The v2 contract `TeraSwapOrderExecutor.sol` (`cancelledOrders :146`, `cancelOrder :576-581`).
+- Other tests and fixtures of the keeper:
+  - fixtures: `executor-cycle`, `basket-cycle`, `basket`, `basket-leg-send(.property)`, `basket-leg-search`,
+    `basket-leg-restart.property`, `fill-condition`, `main-copy`;
+  - `adr028-mutants.mjs`;
+  - tests: `redact`, `ops-alert-cooldown`, `alert(-send-failed)`, `runbook-scan-section`, `runbook-basket-section`,
+    `execution-path-*`, `leg-send-ordinary-differential`, `leg-followups-differential`, `basket-scale`, `retry-cap-restart`,
+    `fill-keeps-closed-status`, `basket-leg-unfunded`, `basket-leg-chain-count`, `basket-leg-boot-search`,
+    `script-stdout-exit-guard`.
+- Outside the keeper:
+  - `src/lib/order-engine/failed-reason.ts`, `DcaOrdersList.tsx`, `DCAPanel.tsx`, `LimitOrderPanel.tsx`,
+    `positions-model.ts`: how a cancelled row and its `error` show; nothing changed;
+  - the vitest tests that read keeper source (`scripts/orders/production-columns.test.ts`, `orders-columns.ts`, and others
+    found by grep);
+  - `docs/Runbooks/EXECUTOR-OPERATIONS.md`, `.github/workflows/ci.yml`, `scripts/agent-verify.sh`, `scripts/goal-lint.mjs`,
+    `package.json`.
+
+### Every run (Node v22.23.5, `/opt/homebrew/opt/node@22/bin` first)
+
+| What | Tree | Result |
+|---|---|---|
+| keeper suite `node --test` | commit 1 | 3605 tests, 3603 pass, 0 fail, 2 skipped (`BASKET_DOUBLES_DSN`, `BASE_FORK_RPC_URL` unset) |
+| keeper suite | commit 2, before its expectation edits | 3649 tests, 16 fail (5 files: request text, source anchors); after the edits those files + `status-kept` pass |
+| keeper suite | commit 3, before the redact fix | 3660 tests, 3657 pass, 1 fail (`redact`), 2 skipped; fixed, then the targeted 68/68 |
+| keeper suite | commit 4, before its expectation edits | 3673 tests, 3669 pass, 2 fail (`basket-scale`, `leg-followups-differential`), 2 skipped; after: 20/20 targeted |
+| vitest `production-columns.test.ts` | commit 4 | 25/25 (after `1f4b82c2`; "expected 7 to be >= 8" before) |
+| vitest, the 8 files that read keeper source | commit 4 | 172/172 |
+| keeper suite | commit 5 (`0af7c821` content, before commit) | **3677 tests, 3675 pass, 0 fail, 2 skipped** |
+| property + differential | `0af7c821` | 3/3 (twice: first run, then in the suite) |
+| property + differential | `baa75212` (worktree, before commit) | 3/3, numbers above |
+| failing first and mutants | `baa75212` archive | the table above (9 runs) |
+| clock probe (stepping clock, seeds 200-260) | `0af7c821` / `baa75212` fixtures | 16/61 differ / 0/61 |
+| C1 mutant, twice | `0af7c821` archive | property pass both times (the numbering fix above); differential FAIL at seed 238, then pass (the race above) |
+
+Probes ran only in the scratch directory; each mutant ran in its own `git archive` copy, never in the worktree.
+
+## Verify
+
+(below, after the run)
