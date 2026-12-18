@@ -504,6 +504,7 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
     block: 1_000n,
     fail: () => null,
     receiptUnavailable: false,
+    cancelledHashes: new Set(), // [goal 184 C3] order hashes (lowercase) the executor's cancelledOrders answers true for
   }
   const decoded = new Map() // calldata → { nonce, order }
   const decodeCanExecute = (data) => {
@@ -624,6 +625,8 @@ export function createFakeChain({ registry = { [USDC]: USDC_FEED, [WETH]: WETH_F
         }
         return BigInt(Math.max(0, now - after))
       }
+      // [goal 184 C3] the executor's public mapping cancelledOrders(bytes32) -> bool (v2 :146, v3 :173)
+      if (functionName === "cancelledOrders") return chain.cancelledHashes.has(String(args[0]).toLowerCase())
       throw new Error(`fake chain: readContract ${functionName} is not modelled`)
     },
     async waitForTransactionReceipt({ hash }) {

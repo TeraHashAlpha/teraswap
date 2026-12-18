@@ -99,6 +99,7 @@ import {
   zeroAddress,
   encodeFunctionData,
   decodeFunctionResult,
+  decodeFunctionData, // [goal 184 C3] the order a scan record's canExecute call asks about
   hashStruct,
 } from "viem"
 import { createServer } from "http"
@@ -257,7 +258,7 @@ import { buildRuntimeConfigRow, publishRuntimeConfig, readKeeperVersion, publish
 import { createBasketDb, errorName, withTimeLimit } from "./basket-db.js"
 import { LEG_CHAIN_READ_TIMEOUT_MS, createCountSearch, createFillSearch, legChainVerdict } from "./leg-chain-count.js"
 import { unfundedCauseOf, unfundedReason } from "./leg-unfunded.js"
-import { MOVES_FROM, lockAnswer, recordOf, rowsChanged, shownRange, shownStatus } from "./order-status.js" // [goal 184 C1] the lock knows whether it took the row; [goal 184 C2] a status someone else wrote is kept
+import { MOVES_FROM, lockAnswer, recordOf, rowsChanged, saysCancelled, shownRange, shownStatus } from "./order-status.js" // [goal 184 C1] the lock knows whether it took the row; [goal 184 C2] a status someone else wrote is kept
 import { BASKET_READ_EVERY_MS, BASKET_READ_FAILING_MS, BASKET_STEP_DEADLINE_MS, createBasketClock, createBasketStep, createBasketTables } from "./basket-wiring.js"
 import { createBasketPriceResolver } from "./basket-prices.js"
 import { createLegIndex, legRefusal, scanInput } from "./basket-legs.js"
@@ -527,6 +528,18 @@ const DCA_EXECUTIONS_ABI = [
     stateMutability: "view",
     inputs: [{ name: "orderHash", type: "bytes32" }],
     outputs: [{ name: "", type: "uint256" }],
+  },
+]
+
+// [goal 184 C3] The executor's own cancelled state of an order (public mapping `cancelledOrders(bytes32) -> bool`, v2 and v3:
+// TeraSwapOrderExecutor.sol:146, TeraSwapOrderExecutorV3.sol:173; set by cancelOrder, :579 / :639).
+const CANCELLED_ORDERS_ABI = [
+  {
+    name: "cancelledOrders",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "bytes32" }],
+    outputs: [{ name: "", type: "bool" }],
   },
 ]
 
@@ -1049,6 +1062,32 @@ function decodeCanExecute(abi, data) {
   try {
     const [canExec] = decodeFunctionResult({ abi, functionName: "canExecute", data })
     return canExec === true
+  } catch {
+    return null
+  }
+}
+
+/** [goal 184 C3] The executor's hash of an order struct (getOrderHash = EIP-712 hashStruct over canExecute's Order). */
+function orderHashOf(abi, orderStruct) {
+  const fields = abi.find((f) => f.name === "canExecute").inputs[0].components.map(({ name, type }) => ({ name, type }))
+  return hashStruct({ data: orderStruct, primaryType: "Order", types: { Order: fields } })
+}
+
+/** [goal 184 C3] The order a canExecute call asks about, and its executor: the struct is decoded from the call itself. */
+function orderTargetOfCall(call) {
+  try {
+    const { args } = decodeFunctionData({ abi: call.abi, data: call.data })
+    return { orderHash: orderHashOf(call.abi, args[0]), address: call.to }
+  } catch {
+    return null
+  }
+}
+
+/** [goal 184 C3] canExecute's reason from its return data (a string), or null when it does not decode. */
+function decodeCanExecuteReason(abi, data) {
+  try {
+    const [, reason] = decodeFunctionResult({ abi, functionName: "canExecute", data })
+    return typeof reason === "string" ? reason : null
   } catch {
     return null
   }
@@ -2474,12 +2513,16 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   })
   const readyTrusted = []
   const notReady = []
+  const saidCancelled = [] // [goal 184 C3] rows whose canExecute answered the contract's "Order cancelled": the mapping is read for them
   for (const it of items) {
     const answer = asked.answers.get(it.id)
     if (!answer) continue // no answer this cycle: unknown, never hostile; asked again next cycle
     scanState.lastExamined.set(it.id, scanState.cycle)
     if (answer.returnData && decodeCanExecute(it.abi, answer.returnData) === true) readyTrusted.push(it.row)
-    else notReady.push(it.id)
+    else {
+      notReady.push(it.id)
+      if (answer.returnData && saysCancelled(decodeCanExecuteReason(it.abi, answer.returnData))) saidCancelled.push({ row: it.row, call: it }) // [goal 184 C3]
+    }
   }
   const trustedAnswered = [...asked.answers.values()].some((a) => typeof a.returnData === "string")
   scan.trusted = trusted.length
@@ -2490,6 +2533,7 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
   }
 
   // UNTRUSTED: each one alone, with the gas limit, in rotation.
+  const untrustedSaidCancelled = new Set() // [goal 184 C3]
   const askable = []
   for (const o of untrusted) {
     const c = canExecuteCallFor(o)
@@ -2507,6 +2551,7 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
     decode: (item, data) => {
       const canExec = decodeCanExecute(item.abi, data)
       if (canExec === null) throw new Error("the answer is not a canExecute answer")
+      if (canExec === false && saysCancelled(decodeCanExecuteReason(item.abi, data))) untrustedSaidCancelled.add(item.id) // [goal 184 C3]
       return canExec
     },
   })
@@ -2534,7 +2579,11 @@ async function scanOrders(publicClient, orders, complete, present = new Set(orde
     if (outcome?.kind === ASK_ANSWERED && outcome.canExec === true) readyUntrusted.push(row)
     else if (outcome?.kind === ASK_ANSWERED || outcome?.kind === ASK_EXECUTION) notReady.push(row.id)
     // a read error says nothing: a row already on the ready list stays there
+    if (outcome?.kind === ASK_ANSWERED && outcome.canExec === false && untrustedSaidCancelled.has(row.id)) saidCancelled.push({ row, call: canExecuteCallFor(row) }) // [goal 184 C3]
   }
+  // [goal 184 C3] A row whose canExecute said "Order cancelled": the executor's own cancelled state is read, and only that
+  // read can make the row `cancelled` (from `active`, as the scan read it). No such answer: nothing is read.
+  for (const { row, call } of saidCancelled) await cancelledOnChain(publicClient, row, "active", orderTargetOfCall(call))
 
   // The ready list: rows that answered true join it (behind those already waiting), rows that answered
   // "not executable" leave it, and only a COMPLETE read removes a row for being absent.
@@ -2841,6 +2890,67 @@ async function handleExecutionFailure(dbOrder, { err = null, swapReason = null, 
   } else {
     log(`  Order ${dbOrder.id.slice(0, 8)}... transient miss ${plan.failures}/${MAX_CYCLE_FAILURES} cause=${plan.cause}:${plan.causeReason}, retry in ~${Math.round(plan.backoffMs / 1000)}s (left active)`)
   }
+}
+
+/**
+ * [goal 184 C3] A cancel made on the chain becomes a cancelled row. Asked when canExecute refused the order: at the path
+ * (any refusal, the row locked: `from` "executing") and in the scan (a refusal that says "Order cancelled", the row
+ * `active`). The executor's OWN cancelled state for the order hash is READ (`cancelledOrders`, the public mapping of the v2
+ * and v3 executors, within LEG_CHAIN_READ_TIMEOUT_MS); only `true` moves the row, from `from` to `cancelled` with `error`
+ * FAILURE_REASON.CANCELLED (moveOrderStatus: a status someone else wrote is kept). A false, failed or timed-out read changes
+ * nothing. One ops alert per order, when the keeper moved it. A basket leg so moved is a stopped leg (the coordinator's).
+ * true when the row is no longer the keeper's to unlock (moved, or found in another status); false otherwise (the caller
+ * goes on as before). Never throws.
+ */
+async function cancelledOnChain(publicClient, dbOrder, from, target) {
+  const id8 = String(dbOrder.id).slice(0, 8)
+  let cancelled = null
+  try {
+    if (!target) throw new Error("no order hash")
+    const raw = await withTimeLimit(LEG_CHAIN_READ_TIMEOUT_MS, () =>
+      publicClient.readContract({ address: target.address, abi: CANCELLED_ORDERS_ABI, functionName: "cancelledOrders", args: [target.orderHash] }),
+    )
+    cancelled = typeof raw === "boolean" ? raw : null
+  } catch (err) {
+    const kind = errorName(err)
+    scanState.now.readErrors++
+    log(`  Order ${id8}... the executor's cancelled state could not be read (${kind}) -- nothing changed, asked again at its next refusal`)
+    return false
+  }
+  if (cancelled === null) {
+    log(`  Order ${id8}... the executor's cancelled state is not a yes or a no -- nothing changed`)
+    return false
+  }
+  if (cancelled === false) return false
+  let move
+  try {
+    move = await moveOrderStatus(dbOrder.id, from, { status: "cancelled", error: FAILURE_REASON.CANCELLED, updated_at: new Date().toISOString() })
+  } catch (err) {
+    const kind = errorName(err)
+    log(`  Order ${id8}... is cancelled on the chain; the write that records it failed (${kind}) -- tried again at its next refusal`)
+    return false
+  }
+  if (!move.res.ok) {
+    log(`  Order ${id8}... is cancelled on the chain; the write that records it was refused (HTTP ${move.res.status}) -- tried again at its next refusal`)
+    return false
+  }
+  scanState.ready.remove(dbOrder.id)
+  orderRetries.delete(dbOrder.id)
+  quorumSkips.delete(dbOrder.id)
+  clearInfraMisses(orderInfraMisses, dbOrder.id)
+  if (!move.moved) return true // its status was someone else's: kept (moveOrderStatus said which)
+  log(`  Order ${id8}... is cancelled on the chain (the executor's cancelledOrders says so): the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again`)
+  try {
+    await alertOps(
+      {
+        kind: "order-cancelled-on-chain",
+        id: dbOrder.id,
+        detail: `Order ${dbOrder.id} on chain ${CHAIN_ID} is cancelled on the chain (the executor ${target.address}'s cancelledOrders says so) while its row was ${from}: the row is now cancelled (${FAILURE_REASON.CANCELLED}) and is not tried again. The database had missed that cancel. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+      },
+      TIER_WARN_THRESHOLD,
+    )
+  } catch { /* alert is best-effort */ }
+  return true
 }
 
 /**
@@ -4067,6 +4177,7 @@ async function executeCycle(publicClient, walletClient, contract, flashbotsPubli
       if (!canExec) {
         pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list
         log(`  Order ${dbOrder.id.slice(0, 8)}... -- ${reason}`)
+        if (await cancelledOnChain(publicClient, dbOrder, "executing", { orderHash: orderHashOf(execAbi, orderStruct), address: execAddress })) { skipped++; continue } // [ADR-028 / goal 184 C3] canExecute refused: the executor's own cancelled state is read; a cancel made on the chain becomes a cancelled row
         await updateOrderStatus(dbOrder.id, "active") // Unlock
         skipped++
         continue

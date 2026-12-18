@@ -49,12 +49,16 @@ function loopBody(src, header) {
 // [goal 168b S-2] CHANGED EXPECTATION: SIX MORE ADDED LINES, EACH `id: dbOrder.id` IN AN ALERT'S ARGUMENT (ID_LINE): A TELEGRAM
 // SEND THAT FAILS LOGS ONE LINE NAMING THE ALERT'S KIND AND ITS ORDER (alert.js sendFailedLine). THE ALERT'S MESSAGE, AND
 // EVERY DECISION OF THE PATH, ARE UNCHANGED (the message is built from kind and detail only: alert-send-failed.test.mjs).
+// [goal 184 C3] CHANGED EXPECTATION: ONE MORE ADDED LINE, WHERE THE PATH'S canExecute REFUSED: THE EXECUTOR'S cancelledOrders IS
+// READ FOR THE ORDER; TRUE, THE ROW (LOCKED BY THE KEEPER) BECOMES `cancelled` AND THE PATH GOES ON TO THE NEXT ROW; FALSE, OR
+// A FAILED READ, THE UNLOCK BELOW AS BEFORE (cancel-on-chain.test.mjs). ONE READ MORE PER REFUSAL AT THE PATH.
 const ID_LINE = "id: dbOrder.id, // [ADR-028 / goal 168b S-2] named in a failed send's line"
 const ADDED_LINES = [
   "if (shutdown.requested) break // [ADR-028 / goal 150b R3.4] a stop was asked: no new order is started (the one before finished)",
   "pathTook.push(dbOrder.id) // [ADR-028 §4.5] the ready list learns which rows the path took",
   "if ((await basketRefusal(dbOrder)) !== null) { skipped++; continue } // [ADR-028 / goal 158 B.2] a Split DCA leg runs only on a pick of THIS cycle whose tick is still current and whose row, read again, has not run it: else skipped, with its reason",
   "pathNotReady.add(dbOrder.id) // [ADR-028 §4.5] no longer executable: it leaves the ready list",
+  `if (await cancelledOnChain(publicClient, dbOrder, "executing", { orderHash: orderHashOf(execAbi, orderStruct), address: execAddress })) { skipped++; continue } // [ADR-028 / goal 184 C3] canExecute refused: the executor's own cancelled state is read; a cancel made on the chain becomes a cancelled row`,
   ID_LINE,
   ID_LINE,
   ID_LINE,

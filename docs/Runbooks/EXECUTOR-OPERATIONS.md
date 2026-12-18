@@ -361,7 +361,7 @@ alert sends). The alerts held back meanwhile are counted, and the next one of th
 `(N more alert(s) of this kind were suppressed since HH:MM UTC: one per 10 min)`; `failed-exec` (an order failed at the
 retry cap, one per order) is one of them. Never held back: `dca-frozen` (the DCA freeze), `pinned-route-revert` (a sent
 transaction reverted), `dca-deviation` (a DCA fill sent at its window's end, still below the best quote), `long-cycle`,
-`reconcile-pending`, `reconcile-unresolved`, `boot-reconcile-unresolved`.
+`reconcile-pending`, `reconcile-unresolved`, `boot-reconcile-unresolved`, `order-cancelled-on-chain` (goal 184).
 
 | Kind | Means | Do |
 |---|---|---|
@@ -374,6 +374,7 @@ transaction reverted), `dca-deviation` (a DCA fill sent at its window's end, sti
 | `boot-reconcile-unresolved` | a new keeper process could not check, in 20 cycles, whether the orders the previous process left `executing` were filled on the chain | They are released to the normal flow. Run `list-missing-fills.mjs` from the time of the restart and `backfill-execution.mjs` for any fill it lists. The RPC (getLogs) or Supabase was failing: § 7. |
 | `long-cycle` | one cycle has run for more than 5 minutes | It is NOT ended (it may be waiting for a transaction it sent). `pm2 logs` shows what it is waiting for. No other order is examined until it ends. Repeats hourly. |
 | `reconcile-pending` | a fill's record is still owed after 20 cycles. The alert gives the reason in brackets: `(write-failed)`, a write does not land (the execution row or the order's patch); `(moved)`, the node does not serve the state at the fill's block, the executor counts two or more fills beyond the row, and a search of that order's missing fills is already running, so the entry waits for it (a Split DCA leg, § 11); or `(unreadable)`, the order row or the chain could not be read. | `write-failed`: Supabase (status, service key). `moved`: not the writes. Read the running search's lines for the same order (`the search for its missing fill(s) is not answered` / `not finished`, or `the search for the fill(s) after its last recorded one is ...`): `not answered` again and again is the RPC (§ 7). A search gives up 2 hours after it began, with a `gave up` line. `unreadable`: Supabase, then the RPC (§ 7). In each case the order stays held and is retried every cycle, with no limit. |
+| `order-cancelled-on-chain` | the executor holds an order cancelled (its `cancelledOrders` mapping says so, read when canExecute refused it) while its row was `active` or `executing`: the owner cancelled it on the chain, the database never heard of it | Nothing to fix: the row is now `cancelled` (`error` = `cancelled`) and is never asked again. One alert per order, never held back. If many arrive at once, the database missed many cancels: check who cancelled them (the executor's `OrderCancelled` events) before anything else. A Split DCA leg so cancelled is a stopped leg (§ 11). |
 | `reconcile-unresolved` | a sent transaction still has no receipt after 20 cycles | Look the transaction up on the explorer. The order is released; if the transaction lands later, record it with `list-missing-fills.mjs` / `backfill-execution.mjs`. |
 
 ### Orders that can never execute

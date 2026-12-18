@@ -19,7 +19,7 @@ nothing. No extra RPC when nothing is cancelled.
 - [x] 0. The list of every keeper write that sets or changes `orders.status`, with its filter (this file, below)
 - [x] 1. The lock knows whether it took the row
 - [x] 2. The keeper moves a row only out of the state it put it in
-- [ ] 3. A cancel made on the chain becomes a cancelled row
+- [x] 3. A cancel made on the chain becomes a cancelled row
 - [ ] 4. A pick is not sent when its basket was cancelled after the decision
 - [ ] 5. Tests, the property and the differential
 - [ ] Verify: `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate first)
@@ -145,3 +145,66 @@ move out of.
   not touched here.
 - Whole keeper suite before the expectation edits: 3649 tests, 16 failing, all in the five files above (request text or
   source anchors). After them, those five files plus `status-kept`: all pass (see the runs list).
+
+## Commit 3. A cancel made on the chain becomes a cancelled row
+
+- The read: the executor's public mapping `cancelledOrders(bytes32) -> bool`, the same in v2 (`TeraSwapOrderExecutor.sol:146`,
+  set by `cancelOrder` at `:576-581`) and v3 (`TeraSwapOrderExecutorV3.sol:173`, set at `:636-641`). It is read through
+  `CANCELLED_ORDERS_ABI` (`executor.js`, beside `DCA_EXECUTIONS_ABI`, outside the two executor ABIs, which stay main's), within
+  `LEG_CHAIN_READ_TIMEOUT_MS` (5 s). The order hash is the executor's own (EIP-712 hashStruct over canExecute's Order):
+  - at the path, from the struct the path just asked about;
+  - in the scan, decoded from the canExecute call the scan made (`orderTargetOfCall`), so the hash is that of the order whose
+    refusal chose it. A scan record keeps no whole `order_data`.
+- When the mapping is read (owner decision, above):
+  - at EVERY refusal of the path's canExecute, the row locked: `executing` -> `cancelled`;
+  - in the scan, only for a refused row whose answer is exactly "Order cancelled" (`order-status.js saysCancelled`;
+    `decodeCanExecuteReason` on the trusted batch's return data, and inside the untrusted single call's decode): `active` ->
+    `cancelled`.
+  - Never matched on revert text. The reason text only chooses which rows are read; the mapping alone decides.
+- `cancelledOnChain` (`executor.js`): when the read is true, `moveOrderStatus(id, from, { status: "cancelled", error:
+  FAILURE_REASON.CANCELLED, updated_at })`.
+  - The error is the existing code `"cancelled"` (`retry-policy.js:30`), which the site already labels: "This order was
+    cancelled. No further funds were moved." (`src/lib/order-engine/failed-reason.ts`).
+  - Why not a new `cancelled_on_chain` code: it has no label, so v2's failed banner would show it raw (`DcaOrdersList.tsx:110`
+    shows any non-null error), and `src/` is out of scope.
+  - The API never writes `error` on a cancel, so `cancelled` + `error = "cancelled"` is exactly "found cancelled on the chain".
+  - The row leaves the ready list and the in-memory retry and infra state, and is never asked again (the scan reads `active`
+    rows only).
+  - One alert, `order-cancelled-on-chain`, through `alertOps`, added to `OPS_ALERT_NEVER_SUPPRESSED`: one per order. It is
+    sent only when the keeper moved the row. A row found in another status: `status kept`, no alert.
+  - A false read, a failed one or one that timed out changes nothing: the path unlocks as before, the scan leaves the row as
+    it was, and the read is asked again at the next refusal.
+- Runbook `EXECUTOR-OPERATIONS.md` § 9: a row for `order-cancelled-on-chain`, and the kind added to the never-held-back list.
+- A Split DCA leg so cancelled is a stopped leg: the coordinator sees a `cancelled` leg and sends its unchanged
+  `basket-leg-stopped` alert, once.
+- Fixtures:
+  - the fake chain answers `cancelledOrders` (`chain.cancelledHashes`);
+  - `cancelOnChain(world, row)` (`basket-leg-send.fixture.mjs`);
+  - `contractGate` answers "Order cancelled" first for a cancelled DCA row, as the contract does (V3 `:364`).
+- Tests: `cancel-on-chain.test.mjs`, 11 tests, through the shipped keeper:
+  - a trusted Limit order, a trusted DCA order and an untrusted Limit order, each cancelled on the chain only: cancelled, `error`
+    `cancelled`, one alert, one read, one write `&status=eq.active`, never read again, nothing sent;
+  - at the path, cancelled after the scan found it ready: `&status=eq.executing`, never unlocked;
+  - two orders in one cycle: two alerts;
+  - a failed read: unchanged, no alert, moved at the next refusal;
+  - a read that never answers: given up at 5 s, the cycle goes on;
+  - "Order cancelled" with the mapping false: nothing changes;
+  - any other refusal: no read;
+  - on the chain first, then in the database just before the keeper's write: the database's cancel kept, `error` null, no
+    alert;
+  - a Split DCA leg: cancelled, never sent, one `order-cancelled-on-chain`, one `basket-leg-stopped`.
+- Failing first: against commit 2's `executor.js` (`1b092b67`), with the fixtures above, **10 of 11 fail**. The one that passes
+  is the negative control "any other refusal: the mapping is not read" (nothing reads it on commit 2). Its proof is a mutant:
+  with the trusted scan reading the mapping at every refusal, it fails. With commit 3: 11/11.
+- Moved out of this file: "cancelled in the database first, then on the chain". Such a row is never asked (the scan reads
+  `active` rows only), on main as here; the property (commit 5) runs it against main.
+- CHANGED EXPECTATION:
+  - `execution-path-unchanged.test.mjs`: one more ADDED line in the loop (the read at the path's refusal, marked
+    `[ADR-028 / goal 184 C3]`);
+  - `ops-alert-cooldown.test.mjs`: the never-suppressed list has `order-cancelled-on-chain`.
+- The redact source guard (`redact.test.mjs`) flagged `errorName(err)` written inside the two new log lines. Fixed as in goal
+  158c: the kind goes through a `kind` name. The alert detail names the order id and the executor address only, no other
+  database text.
+- Concern: the first cycles after this ships send one `order-cancelled-on-chain` for EVERY row the database missed so far
+  (never held back: one per order). Their number is not known here (no production read). The runbook row says to look at who
+  cancelled them first.

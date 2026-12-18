@@ -74,7 +74,8 @@ export function contractGate(world) {
         const count = world.chain.dcaCount.get(chainHashOf(world, row)) ?? 0
         const last = lastFillSec.get(nonce)
         let reason = null
-        if (count >= Number(od.dcaTotal)) reason = "DCA complete"
+        if (world.chain.cancelledHashes.has(chainHashOf(world, row))) reason = "Order cancelled" // [goal 184 C3] the contract checks it first (V3 :364)
+        else if (count >= Number(od.dcaTotal)) reason = "DCA complete"
         else if (last !== undefined && nowSec < last + Number(od.dcaInterval)) reason = "DCA interval not reached"
         else if (gate.short.get(nonce) === "balance") reason = "Insufficient balance"
         else if (gate.short.get(nonce) === "allowance") reason = "Insufficient allowance"
@@ -84,6 +85,15 @@ export function contractGate(world) {
   }
   world.chain.gate = gate
   return gate
+}
+
+/**
+ * [goal 184 C3] The owner cancels an order ON THE CHAIN (the executor's cancelOrder): its hash joins the executor's
+ * cancelledOrders, and its canExecute answers "Order cancelled" from now on (contractGate keeps that for a DCA row).
+ */
+export function cancelOnChain(world, row) {
+  world.chain.cancelledHashes.add(chainHashOf(world, row))
+  world.chain.set(row, { ready: false, reason: "Order cancelled" })
 }
 
 /** `count` baskets of 3 + 2 + 1 chunks over 6 daily cycles, `now` mode, t0 100 s ago (tick 0 current). */

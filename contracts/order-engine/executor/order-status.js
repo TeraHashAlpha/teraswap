@@ -81,3 +81,15 @@ export function recordOf(patch) {
 export function shownStatus(status) {
   return typeof status === "string" && /^[a-z_]{1,24}$/.test(status) ? status : "unknown"
 }
+
+/**
+ * [goal 184 C3] The reason canExecute gives for an order the executor holds cancelled: "Order cancelled", the same string in
+ * v2 (TeraSwapOrderExecutor.sol:325) and v3 (TeraSwapOrderExecutorV3.sol:364). It only CHOOSES which refused rows of the scan
+ * get a read of the executor's cancelledOrders mapping; the mapping alone decides.
+ */
+export const CANCELLED_REASON = "Order cancelled"
+
+/** [goal 184 C3] Whether a canExecute reason is the executor's own cancelled answer (exactly; nothing else is read so). */
+export function saysCancelled(reason) {
+  return reason === CANCELLED_REASON
+}
