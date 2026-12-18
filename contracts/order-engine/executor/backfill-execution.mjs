@@ -336,7 +336,11 @@ async function main() {
     // patchFillRow). The status never moves. One row changed: "status kept: <status>". None (the status changed since the
     // read): it is read again and printed, and nothing else is written. Before (465e46c8): the write was conditioned on
     // `active`/`executing`, so such a row kept its old count (the execution row was recorded, dca_executed left behind).
-    const { status: _never, executed_at: _neither, ...kept } = orderPatch
+    // Built as a spread, then two keys deleted (not a rest binding): scripts/orders/orders-columns.ts reads every request
+    // body on `orders` from the code, and it follows a spread but not a destructuring rest. The body sent is the same.
+    const kept = { ...orderPatch }
+    delete kept.status
+    delete kept.executed_at
     const pres = await supabaseFetch(`orders?id=eq.${order.id}&status=eq.${order.status}&select=id`, {
       method: "PATCH",
       headers: { Prefer: "return=representation" },

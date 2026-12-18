@@ -64,6 +64,7 @@ The goal names its reads; these were made in addition, each for the reason given
   (lines 1-200), `redact.test.mjs` (its failure text only): tests whose expectation §1 changes (named below).
 - `contracts/order-engine/executor/basket-cycle.fixture.mjs`, `basket-leg-send.fixture.mjs` (`T`, `cycleAt`): how the
   basket differentials move the clock (§3).
+- `scripts/orders/orders-columns.ts` (lines 230-300, and a grep): why verify run 1 failed (below, "Verify runs").
 
 ## Feedback — commit 1, §1: held fills persisted and settled at boot
 
@@ -396,3 +397,18 @@ Every test of the eleven also asserts no line says a timed-out write was not mad
 
 Test: `runbook-scan-section.test.mjs` "[187 §6]". The held-fill kinds are read from executor.js's constants and each must
 have a row in § 9; § 9 must name the file; the cancel row must point at § 11's caveat, which must exist in § 11.
+
+## Verify runs
+
+- **Run 1**, on `0d03d70c` (§6), Node v22.23.5, load `{ 2.52 3.35 3.70 }` at 2026-12-18T22:41:24Z (gate self-tested first:
+  15.66 → wait, 9.5 → start), nothing else of mine running: **FAIL (1 failed)**. `suite` FAIL, 13812 passed, 2 failed. Both
+  failures were in `scripts/orders/production-columns.test.ts` ("every request on orders could be read from the code" and
+  "[158b §6] that test reads the keeper folder only…"), each with `kept has no declaration at
+  contracts/order-engine/executor/backfill-execution.mjs:343`. Every other check passed: lint-delta +0/+0, tsc, build,
+  v1-css, v1v2-parity 126/126, rpc-budget 36/36, CodeQL new 0 (head 4, base 4), keeper on Node 20 and 22 3794/3794 each.
+  **The cause was mine (§4):** the root check reads every request body sent to `orders` from the code, to hold it to
+  production's columns, and it follows a spread but not a destructuring rest. §4's body was `const { status, executed_at,
+  ...kept } = orderPatch`. I had run only the keeper's tests for §4, not this root vitest file.
+- **Fix** (attempt 1, its own commit): `kept` is built as `{ ...orderPatch }`, and then `status` and `executed_at` are
+  deleted. The request is the same. `production-columns.test.ts`: 25/25. `backfill-chain-rpc` + `backfill-execution`:
+  65/65.
