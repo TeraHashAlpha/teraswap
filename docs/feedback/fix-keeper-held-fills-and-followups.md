@@ -6,14 +6,14 @@ Commits are listed by their short SHA in the evidence below.
 
 ## Checklist
 
-- [ ] 1. Held fills are persisted in the keeper's own state folder and settled at boot (§1, P-1 and R2-3).
-- [ ] 2. The receipt-unavailable mark is cleared when its fill is recorded (§2, R2-1).
-- [ ] 3. The basket's own-feed read uses the ordinary path's `FUTURE_SKEW_SEC` (§3, P-3 and P-2).
-- [ ] 4. backfill-execution.mjs advances the count of a row that is no longer active, without touching its status (§4).
-- [ ] 5. Every keeper database request has a time limit (§5).
-- [ ] 6. Runbook words; property, differential, mutants; FEEDBACK (§6).
-- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate self-tested first).
-- [ ] Push `fix/keeper-held-fills-and-followups`, report the compare link. No PR action: the owner opens it as a Draft (Auditor required).
+- [x] 1. Held fills are persisted in the keeper's own state folder and settled at boot (§1, P-1 and R2-3).
+- [x] 2. The receipt-unavailable mark is cleared when its fill is recorded (§2, R2-1).
+- [x] 3. The basket's own-feed read uses the ordinary path's `FUTURE_SKEW_SEC` (§3, P-3 and P-2).
+- [x] 4. backfill-execution.mjs advances the count of a row that is no longer active, without touching its status (§4).
+- [x] 5. Every keeper database request has a time limit (§5).
+- [x] 6. Runbook words; property, differential, mutants; FEEDBACK (§6).
+- [x] ONE `caffeinate -i scripts/agent-verify.sh --codeql --keeper` on the last code commit (load gate self-tested first).
+- [x] Push `fix/keeper-held-fills-and-followups`, report the compare link. No PR action: the owner opens it as a Draft (Auditor required).
 
 ## Setup
 
@@ -412,3 +412,109 @@ have a row in § 9; § 9 must name the file; the cancel row must point at § 11'
 - **Fix** (attempt 1, its own commit): `kept` is built as `{ ...orderPatch }`, and then `status` and `executed_at` are
   deleted. The request is the same. `production-columns.test.ts`: 25/25. `backfill-chain-rpc` + `backfill-execution`:
   65/65.
+- **Run 2**, on `f8aac53c` (the fix, the last code commit), Node v22.23.5, load `{ 1.73 4.15 4.67 }` at 2026-12-18T23:05:26Z.
+  Before it: the gate self-tested again (15.66 → wait, 9.5 → start); origin/main fetched again (465e46c8, nothing to merge);
+  §4's planted fault on `f8aac53c` (the same 4 tests kill it); nothing else of mine running. Result: **PASS**.
+
+
+## Evidence (goal 187: 1-7)
+
+Commits (all SSH-signed, `G`): §1 `6b2cf3ac`, §2 `871b4590`, §3 `886a41be`, §4 `61b1c620`, §5 `600eb354`, §6 `0d03d70c`,
+the §4 fix after verify run 1 `f8aac53c`, then this FEEDBACK commit. Base: origin/main 465e46c8 (fetched again before the verify: unchanged, nothing to merge).
+
+**1. §1.** The file is `~/.teraswap-keeper/held-fills-<chain>.json` (0700 folder, 0600 file, never through a link). Each hold
+holds `orderId`, `chainId`, `txHash`, `orderNonce` (the order's signed nonce), `atIso`, `kind`, `execAddress`, `nextBestOut`
+and `nextBestSource`, and nothing else. The bound is one hold per order, at most 2,400 (`HELD_FILLS_MAX`, the creation
+ceilings 2,000 + 400). A file over 2 MiB is not read. A hold older than 7 days is dropped, with alert `held-fill-dropped`.
+Counts of fills lost (scratch probes; the committed seed tests were refused by the command guard, see "Command guard
+refusals"):
+
+| check | 465e46c8 (before) | this tree (after) | main 20e1d1a5 |
+|---|---|---|---|
+| P-1, seeds 6001-6400 | 8 fills lost | 0 | 9 |
+| P-1, seeds 6001-6700 (300 new) | 16 | 0 | 18 |
+| R2-3's shape (the mark's write fails, 20% database faults), seeds 7001-7200 | 76 fills in 58 of 200 seeds | 0 of 200 | 65 fills in 55 seeds |
+
+In the committed tests, `held-fills-persisted.test.mjs` (15) covers P-1 and R2-3 case by case, with controls, and the
+property's rule on 540 seeds is now "no fill lost at all".
+
+**2. §2.** `receipt-mark-cleared.test.mjs` (7). The keeper's clock moves 5 ms at every read, so time passes inside a cycle:
+the mark is later than the hold. The fill write clears the mark in the same request, so the next restart, an hour later,
+does not look the row up, does not write `dca_last_exec` again, and logs no "is recorded now". CONTROL: with the marks put
+back, R2-1 is reproduced. 100 cleared rows leave the boot read's limit free for the lost one.
+
+**3. §3.** The decisions that change: a stable leg's own round 1-300 s ahead now prices it by its own feed (bandAdd its
+threshold) instead of the quorum (bandAdd 0). Under a clock stepping 700 ms per read: 618 of 1,469 decisions (seeds 1-100)
+and 412 of 918 (200-260) went quorum → own feed. Under the real clock: 0. In both, 0 went from no price to priced or own →
+quorum, 0 picks changed, and the same legs were bought. Stepping clock, P-2: `leg-followups-differential` 1-100 failed at
+seed 1 before and passes after (0 differ). Seeds 200-260 of it and a count past its first differing seed: not measured (the
+probe was refused). Cancel differential: 0 → 0 on both ranges (its 60 s round age masks the flake). The tables are in §3
+above.
+
+**4. §4-§6.** §4: a row read cancelled, expired or failed gets `dca_executed` 1 → 2 in a PATCH without `status`, on
+`status=eq.<it>`, with "status kept: <status>" printed; a status changed since the read is not written. §5: every database
+request now has a limit (15 s, or the caller's own), and each of the 11 status-moving writes timed out before and after it
+lands ends where the order belongs (23 tests). §6: runbook § 9 has the held-fills bullet, both alert rows, the cleared
+mark, and R2-2's sentence pointing to § 11's caveat (a late Telegram gets the alert again).
+
+**5. Property and differential of PR #796** (on `0d03d70c`, 10/10, 48 s):
+- Property, 340 seeds: this tree 0 statuses overwritten, 0 sends after a cancel (row / chain / basket), 0 fills lost, 0 rows
+  left executing, 0 chain cancels open (`chainCancelNeverAsked` 5, as on main). Main
+  20e1d1a5: 70 overwritten, 87 / 0 / 2 sends after a cancel, 6 fills lost, 38 chain cancels open.
+- Property, seeds 341-440 and 441-540: this tree 0 violations on each; main 21 + 22 overwritten, 1 fill lost.
+- Differential, 340 + 100 + 100 seeds: identical to main except the counted differences. Held: `heldSame` 6 + 1 + 0,
+  `heldCut` 6 + 1 + 4, `heldRecorded` 6 + 1 + 4 (`heldMainLost` 5 + 1 + 2). Mark clears: `markClears` = `rowsCleared` =
+  22 + 6 + 10.
+- `leg-followups-differential`: the ordinary half (320 orders, tables absent and present) and the basket half (300 baskets,
+  1,325 fills) are identical to 08c697db.
+
+**6. One planted fault per section, each killed** (`git archive` copies of `0d03d70c` in the scratchpad, one at a time):
+
+| fault | killed by |
+|---|---|
+| §1 a hold not written to the file | `held-fills-persisted`: 5 claims (on disk at once; recorded by the next process; status kept; never twice; a hold beside a link). Its 2 CONTROLs also fail, in their setup (the file they move aside does not exist), not in their claim: 7 in all |
+| §2 the clearing line removed | `receipt-mark-cleared`: the 4 that are not controls |
+| §3 the own feed back to 0 s of skew | `basket-prices`: 3 (the 300/301 s bounds, the `isFresh` match, the stable ahead) |
+| §4 the `&status=eq.` condition dropped | `backfill-chain-rpc` [187 §4]: 4 (cancelled, expired, failed; read cancelled then made active); planted again on `f8aac53c`: the same 4 |
+| §5 no default limit | `db-write-timeout` (no request without a limit) and `scan-visibility-cycle` (writes limited) |
+| §5 a timeout read as "not written" | `db-write-timeout`: 10 (the stale-lock release, expiry, route, unexecutable and leg-lock cases) |
+| §6 the late-Telegram sentence removed / the `held-fills-unreadable` row unnamed | `runbook-scan-section` [187 §6], each |
+
+**7. Verify.**
+Run 1 on `0d03d70c` was red on one check, caused by my §4 code; the fix is in its own commit (above, "Verify runs").
+Run 2 on `f8aac53c`, `node -v` = v22.23.5, `caffeinate -i scripts/agent-verify.sh --codeql --keeper`:
+
+```
+=== EVIDENCE ===
+branch: fix/keeper-held-fills-and-followups @ f8aac53c (base origin/main @ 465e46c8)
+suite:       PASS 13814 tests passed, 0 failed, 659 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1382 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      PASS node20:3794-pass/0-fail/0-cancelled node22:3794-pass/0-fail/0-cancelled
+diff --stat origin/main...HEAD: 25 files changed, 2165 insertions(+), 53 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-held-fills-and-followups
+RESULT: PASS
+=== END EVIDENCE ===
+```
+
+Compare link: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/keeper-held-fills-and-followups. No PR action
+was taken: the owner opens it as a Draft (Auditor required).
+
+### NOT verified
+- Whether Arbitrum One nodes answer a read 480 blocks back (the cancel read's depth): no RPC was called.
+- P-1 and R2-3 as committed seed tests: the command guard refused the command that wrote them. The counts above come from
+  scratch probes (`propertySeeds`, P-1 6001-6700 and R2-3's shape 7001-7200, run by hand).
+- `leg-followups-differential` under the stepping clock on seeds 200-260, and how many seeds differ past the first: the
+  probe was refused.
+- Whether a real PostgREST write that times out at 15 s has landed. The fake database models both cases ("timeout",
+  "landed-timeout"); production was not called. Whether any ordinary write takes longer than 15 s in production: not
+  measured.
+- The held-fills file across a real pm2 restart on the keeper's host (`pm2` is owner-only): only the fixture's restart.
+- `backfill-execution.mjs` §4 against a real database: only the stub server.
+- The site: `src/app/api/orders/order-read-columns.ts:15-17`'s comment ("No fill clears them") is now partly untrue, and
+  `/api/monitor/keepers` `infraMissOrders24h` can read lower (§2 above). `src/` is out of scope and not changed.
