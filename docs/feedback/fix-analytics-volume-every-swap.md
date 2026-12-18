@@ -9,7 +9,7 @@ Specification (binding): `~/Desktop/teraswap-architect-pack/goals/183-details.md
 - [x] Commit 2: the page's rule in one function (`in` USD, else `out` USD, else the table until the script has run), `unpricedTradeCount` and `estimatedTradeCount`
 - [x] Commit 3: a second price at confirmation (DefiLlama, by chain and address, confidence at least 0.9, at most 1 hour old, 3 times cap)
 - [x] Commit 4: `scripts/swaps/backfill-usd.ts` for the owner (dry run by default, `APPLY=1` fills only empty values) and its runbook section
-- [ ] Commit 5: tests (each proven to fail without its change)
+- [x] Commit 5: tests (each proven to fail without its change)
 - [ ] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, Node 22, load gate
 - [ ] This file final (evidence 1 to 5), commit, push, compare link, stop
 
@@ -107,3 +107,90 @@ What it changes for the security trackers that read the same values (`runTracker
 - Not used: the first source's historical helper `fetchHistoricalPrice`. The goal says "if the repo already has a helper": it has one, but it accepts a round "within 50% of the target age" and reads at most 16 rounds, so for a row weeks old it can answer with a price days away; it cannot meet the 1 hour rule. Owner: say so if you want it as a first attempt with a 1 hour check on the round's own timestamp (it also costs up to 16 RPC reads per side).
 - Judgment calls to confirm: (a) an ETH-in router row is never filled (ADR-029 8.2 gives it no USD when withheld, the page adds 0 for it, and "stays exactly as it is"); it is listed as `left=eth_in_router_rule`. (b) `created_at` is the row's time, not the block time; a row confirmed through a claim long after the swap can be priced at the wrong day by the gap. (c) If a stored value is 0 on both sides (a dust-priced out side, after the 3 times rule), the page's rule "above 0" falls through to the typed table until the table is removed.
 - Security review note (automated, on the commit): a trade with ONE side priced, and only by the second source, has no cross-check and no 3 times rule. This is what the goal asks for ("a token nobody prices stays null", otherwise counted at a real price) and is the case the confidence, freshness and exact-address rules guard. Evidence 4 says what it could gain.
+
+## Feedback: commit 5, tests, and the proof that each one fails without its change
+
+New test files (all run in the normal vitest include set): `src/lib/swap-log/volume.test.ts`, `src/app/api/analytics/route.volume.test.ts`, `src/lib/defillama.checked.test.ts`, `src/lib/swap-log/second-price.test.ts`, `src/lib/swap-log/confirm.second-price.test.ts`, `scripts/swaps/backfill-usd.test.ts`, and the shared fixture `src/lib/__fixtures__/analytics-volume-twelve-rows.ts` (the twelve rows: the owner's real stored values, everything else made up and labelled so).
+
+How each was proven: a harness planted ONE mutation at a time in the committed source (the change the test is for, removed or bent), ran the new tests together with the existing swap-log, analytics and differential tests, recorded whether anything failed, and restored the file from git. The baseline (no mutation) passed. 69 mutations; a test that still passed with its change removed is a finding, so each survivor was fixed before the next run.
+
+- First run: 66 applied, 63 killed. S3 (decimals above 30 accepted) SURVIVED: the "answer states other decimals" guard hid the 1 to 30 range check, so the test did not isolate it. The test now gives an answer with no decimals and decimals 0, 31 (refused) and 1, 30 (accepted); S3 is killed. B17 and B20 were not applied (a wrong indentation in my mutation text, not a code finding); corrected and rerun, both killed.
+- Final: 69 of 69 killed, 0 survived.
+
+| id | file | mutation planted | result (tests failing) |
+|---|---|---|---|
+| V1 | `volume.ts` | the bought side's stored value is never used | killed (8) |
+| V2 | `volume.ts` | the ETH-in router withheld rule is gone | killed (2) |
+| V3 | `volume.ts` | the withheld rule is tried AFTER the bought side | killed (1) |
+| V4 | `volume.ts` | a stored Infinity counts | killed (1) |
+| V5 | `volume.ts` | a table-valued swap is not marked as an estimate | killed (4) |
+| V6 | `volume.ts` | an execution is not marked as an estimate | killed (8) |
+| V7 | `volume.ts` | the sold side's stored value is never used | killed (16) |
+| R1 | `analytics/route.ts` | executions have no basis (not counted) | killed (7) |
+| R2 | `analytics/route.ts` | a stored bought-side value counts as an estimate | killed (3) |
+| R3 | `analytics/route.ts` | swaps always report basis in | killed (2) |
+| R4 | `analytics/route.ts` | unpriced trades are counted as estimated | killed (3) |
+| R5 | `analytics/route.ts` | the fee rule changes | killed (7) |
+| D1 | `defillama.ts` | confidence floor 0.5 instead of 0.9 | killed (1) |
+| D2 | `defillama.ts` | confidence above 1 accepted | killed (1) |
+| D3 | `defillama.ts` | missing confidence and timestamp are defaulted | killed (2) |
+| D4 | `defillama.ts` | no age limit | killed (1) |
+| D5 | `defillama.ts` | no limit on a future timestamp | killed (2) |
+| D6 | `defillama.ts` | key matched by address only (any chain) | killed (1) |
+| D7 | `defillama.ts` | two matching keys accepted | killed (1) |
+| D8 | `defillama.ts` | a price of 0 accepted | killed (1) |
+| D9 | `defillama.ts` | no check of the address and slug before the request | killed (1) |
+| D10 | `defillama.ts` | the address is not lowercased in the request | killed (2) |
+| D11 | `defillama.ts` | no search width on the historical read | killed (1) |
+| D12 | `defillama.ts` | no check of the time | killed (1) |
+| S1 | `second-price.ts` | an answer with other decimals is accepted | killed (1) |
+| S2 | `second-price.ts` | no check of the token and amount | killed (1) |
+| S3 | `second-price.ts` | decimals above 30 accepted | killed (1) |
+| S4 | `second-price.ts` | the fractional part is dropped | killed (1) |
+| S5 | `second-price.ts` | a zero amount is no price | killed (1) |
+| S6 | `second-price.ts` | the chain id instead of the slug is asked | killed (1) |
+| S7 | `second-price.ts` | the time is not passed | killed (1) |
+| S8 | `second-price.ts` | an unknown chain is asked as ethereum | killed (2) |
+| C1 | `confirm.ts` | the second source is never asked | killed (5) |
+| C2 | `confirm.ts` | the second source is always asked | killed (6) |
+| C3 | `confirm.ts` | a refused first-source value falls through to the second | killed (1) |
+| C4 | `confirm.ts` | a throwing second source breaks the confirmation | killed (1) |
+| C5 | `confirm.ts` | native ETH is asked as the placeholder | killed (16) |
+| C6 | `confirm.ts` | no 3 times rule | killed (4) |
+| C7 | `confirm.ts` | an ETH-in router row uses the 3 times rule instead of its own | killed (5) |
+| C8 | `confirm.ts` | the log line carries the wallet | killed (1) |
+| C9 | `confirm.ts` | no log line | killed (1) |
+| C10 | `confirm.ts` | the deviation alert sees the capped values | killed (3) |
+| C11 | `confirm.ts` | no usability check on a priced side | killed (4) |
+| U1 | `usd-rules.ts` | ratio 4 | killed (1) |
+| U2 | `usd-rules.ts` | ratio 2 | killed (2) |
+| U3 | `usd-rules.ts` | capped but the in side is not replaced | killed (5) |
+| U4 | `usd-rules.ts` | a negative value is stored | killed (1) |
+| U5 | `usd-rules.ts` | a value at the cap is stored | killed (3) |
+| U6 | `usd-rules.ts` | no rounding to cents | killed (6) |
+| B1 | `backfill-usd-lib.ts` | a row with ONE value is a candidate | killed (9) |
+| B2 | `backfill-usd-lib.ts` | the status of a returned row is not checked | killed (1) |
+| B3 | `backfill-usd-lib.ts` | the write does not require status confirmed | killed (2) |
+| B4 | `backfill-usd-lib.ts` | the write does not require the in column empty | killed (2) |
+| B5 | `backfill-usd-lib.ts` | the write does not require the out column empty | killed (2) |
+| B6 | `backfill-usd-lib.ts` | no batches | killed (1) |
+| B7 | `backfill-usd-lib.ts` | an ETH-in router row is priced | killed (1) |
+| B8 | `backfill-usd-lib.ts` | no 3 times rule in the script | killed (1) |
+| B9 | `backfill-usd-lib.ts` | no usability check in the script | killed (5) |
+| B10 | `backfill-usd-lib.ts` | priced now, not at the row's time | killed (1) |
+| B11 | `backfill-usd-lib.ts` | database symbols printed raw | killed (1) |
+| B12 | `backfill-usd-lib.ts` | the wallet is read | killed (1) |
+| B13 | `backfill-usd-lib.ts` | a dry run writes | killed (1) |
+| B14 | `backfill-usd-lib.ts` | a failed read stops the run | killed (1) |
+| B15 | `backfill-usd-lib.ts` | only the first page is read | killed (1) |
+| B16 | `backfill-usd-lib.ts` | the id is not shortened | killed (1) |
+| B17 | `backfill-usd-lib.ts` | native ETH is asked as the placeholder in the script | killed (1) |
+| B18 | `backfill-usd-lib.ts` | unconfirmed rows are read | killed (3) |
+| B19 | `backfill-usd-lib.ts` | a row with no price is written empty | killed (3) |
+| B20 | `backfill-usd-lib.ts` | a null out value is written | killed (3) |
+
+Not covered by a mutation (stated, not hidden): the `src/test-utils/setup.ts` mock of `second-price` is protective, not asserting (without it the old tests would reach DefiLlama; it has no behaviour to pin). The 5-minute future allowance of a current read is pinned by D5 with a case at 300 and 301 s.
+
+CHANGED EXPECTATION (commit 2, named again here): `src/app/api/swaps-readers.differential.test.ts`, the `/api/analytics` reader, now removes the two new counters before the byte comparison against main's recorded answer and pins their values (12 and 0). Nothing else in an existing test was changed: the existing swap-log, log-swap, analytics and script tests pass as they were.
+
+One more commit on the branch that is not one of the five: `1b49165d` (commit 4 follow-up): the script asks the wrapped native by its lowercase address (the registry returns it checksummed). It was found by the commit 5 tests and is its own commit because commit 4 could not be amended.
