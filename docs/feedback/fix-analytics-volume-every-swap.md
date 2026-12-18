@@ -376,3 +376,42 @@ Unverified: the attack on-chain; DefiLlama's confidence for an attacker's token;
 - Targeted tests before the commits: `src/lib/swap-log`, `scripts/swaps`, `src/app/api/analytics`, `src/app/api/log-swap`: 22 files, 428 tests passed.
 - Compare link: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/analytics-volume-every-swap
 - **NOT verified:** nothing was run against production, Supabase or any RPC, and no public price API was called (every price in tests is a recorded or made-up fixture). The attack was not run on-chain; the script (`backfill-usd.ts` CLI wrapper) was not run, in dry run or apply mode, against a database; DefiLlama's confidence for an attacker's token is not measured; production's `SWAPS_PUBLIC_VERIFIED_ONLY` and the stored out values of the 100 rows are not read. No Auditor pass yet on round 2 (the owner opens the PR as Draft, "Auditor required").
+
+## Round 3 (goal 183c, after A126b: blocked 0C/1H on R2-1)
+
+Commits: `2e35dfb0` R2-1 (usd-rules.ts, confirm.ts header, tests), `405cb4db` R2-2 and R2-3 (runbook, the dry run's totals line, the route comment). The worktree under `~/ts-worktrees/analytics-volume-every-swap` was not gone (clean, at `0036177f`, no other process in it): it was reused after `npm ci` under Node 22.
+
+### Evidence 1. The Auditor's check 2 table, what each row adds now (sold / bought)
+| Sold / bought | Round 2 | Now | Pinned by |
+|---|---|---|---|
+| first 5000 / first or second 100 | 100 | 100 | `usd-rules.test.ts` rows 3, 4 |
+| first 5000 / 13.68M or unpriced | 5000 | 5000 | `confirm.second-price.test.ts` R2-1 "first-source sold side is untouched" |
+| first 60 000 / first 59 000 | 60 000 | 60 000 | same, and `usd-rules.test.ts` |
+| first 0.004 / anything | 0, unpriced | 0, unpriced | unchanged |
+| second 5000 / 100 | 300 | 300 | unchanged |
+| second 5000 / unpriced | 0, unpriced | 0, unpriced | unchanged |
+| second 8000 / first 50 000 | 8000 | 8000 | R2-1 "under the ceiling" |
+| second 1e12 / second 13.68M | 10 000 | 10 000 | R2-1 "bought side by the second source" |
+| **second 1e12 / first 13.68M** | **41 040 000** (fee 41 040) | **10 000** (fee 10) | R2-1 "the Auditor's row", through `confirmSwap` then `computeDashboard` |
+| second 100 000 / first 50 000 | 100 000 | 10 000 | CHANGED, below |
+| none / any | 0, unpriced | 0, unpriced | unchanged |
+
+CHANGED EXPECTATIONS (named; each follows from the rule, none loosened): `usd-rules.test.ts` "second 100 000 against first 50 000" 100 000 to 10 000; `usd-rules.test.ts` "exactly 10 000 is allowed" (title and cases, now also with a first-source bought side); `confirm.second-price.test.ts` "second-source sold side and a first-source bought side above 10 000" `{in: 100 000}` to `{in: 10 000}`; `backfill-usd.test.ts` totals line `rows priced: 4` to `rows priced: 4 (held to the 10000 USD ceiling: 0)`. The new tests failed on `0036177f` first (6 failures, among them 41 040 000 against 10 000).
+
+### Evidence 2. The most one swap adds with no first-source SOLD price
+**10 000 USD** (`HIGH_VALUE_THRESHOLD_USD`), whichever source priced the bought side: `usd-rules.ts` `soldValueUsd` takes `min(sold, 3 x bought, 10 000)` for every second-source sold side, and only when the bought side is priced. Test: `confirm.second-price.test.ts` "goal 183c, R2-1" (second 1e12 with first 13 680 000 bought and with second 13 680 000 bought: stored 10 000, the page adds 10 000, fee figure 10, through the real confirmation and the real route) and `usd-rules.test.ts` rows with `second(1e12), first(13_680_000)`.
+
+### Known (R2-2, R2-3)
+- The backfill script prices every side from the second source at the row's own time, so it can never write more than 10 000 USD for one row, even where a confirmation would have stored more (a sold side Chainlink priced: live 50 000 sold / 49 900 bought stores 50 000, the script 10 000). A first-source sold side with an unpriced bought side is stored live, but the script leaves it (`bought_unpriced`). Large old sales therefore count lower than a live one. Said in the runbook; the dry run's `rows priced` line now counts the rows the ceiling held down; not rebuilt (Architect's decision).
+- A sale confirmed during a first-source outage is stored once, as a second-source side (10 000 at most), and is not corrected later.
+- `analytics/route.ts` comment: now says the value of what was bought is never read.
+
+### Evidence 3. The verify run
+`node -v` printed `v22.23.5` (`/opt/homebrew/opt/node@22/bin` first). One run: `caffeinate -i scripts/agent-verify.sh --codeql`, started by a runner that waited for the second field of `LC_ALL=C sysctl -n vm.loadavg` under 10 as a number (awk `$2+0 < 10`, tested first: 15.66 gave WAIT, 9.5 gave GO); it started at 6.89 and nothing else of mine ran beside it. Another session's keeper run had held the load near 26 before that.
+
+| Run | Verified tip | Base | Result |
+|---|---|---|---|
+| 1 (the only one) | `405cb4db` | origin/main `09ee531e` | suite PASS 13 679 passed, 0 failed, 652 files; lint-delta PASS (+0/+0); tsc PASS; build PASS; v1-css PASS; v1v2-parity PASS 126; rpc-budget PASS 36; codeql PASS (head 4, base 4, new 0) |
+
+- Last code commit `405cb4db`; the FEEDBACK commit after it changes only this file. Compare link: https://github.com/TeraHashAlpha/teraswap/compare/main...fix/analytics-volume-every-swap
+- **NOT verified:** nothing was run against production, Supabase, an RPC or a price API; the attack was not run on-chain; DefiLlama's confidence for an attacker's token is unmeasured; the script's CLI wrapper was not run. No PR action taken.
