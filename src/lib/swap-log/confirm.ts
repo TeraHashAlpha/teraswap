@@ -21,8 +21,8 @@
  * chain the caller named). The trackers (large trade, oracle, failed swap) run after the write, from derived values.
  * USD is the server's price of the DERIVED amounts; for a router row that paid ETH in, only when the out side is worth
  * at least half as much and at most twice as much (ADR-029 8.2, details O): else no USD and no security event. Inside
- * that band its in side counts the smaller of the two values (ADR-029 9.2, A106 R3-2). The oracle-deviation alert alone
- * is computed from the two values as priced, before the smaller is taken (A107 R4-1): from the stored ones it is 0.
+ * that band its in side counts the smaller of the two values (ADR-029 9.2, A106 R3-2). The security events of any other row
+ * (large trade, oracle deviation, oracle unavailable) read the sold side as priced, before any cap (A107 R4-1, A126 S-3).
  *
  * [goal 183 and 183b] A side the first source (the Chainlink read) cannot price is priced by the second one (second-price.ts:
  * DefiLlama by chain and address, confidence at least 0.9, at most 1 hour old). The stored value of any row other than an
@@ -179,13 +179,20 @@ function buildUpdate(
  * `usdWithheld` (O.2, owner's answer of 2026-11-26): an ETH-in router row whose USD was not stored raises no security
  * event (no large trade, no oracle unavailable, no oracle deviation); its wallet-activity line is still written, with
  * no USD, as for any confirmed swap whose token has no price.
- * `priced` (A107 R4-1): the two sides as the oracle priced them. They differ from the stored values only on an ETH-in
- * router row, whose stored in side is the smaller one (ADR-029 9.2).
+ * `priced` (A107 R4-1, A126 S-3): the two sides as the oracle priced them, BEFORE any cap. They differ from the stored values
+ * when the stored sold value is lowered by the bought side (usd-rules.ts, ADR-029 9.2) or is withheld (a second-source sold
+ * side with no priced bought side stores nothing). Every tracker reads the SOLD side as priced: a sale of 60 000 that
+ * received 15 000 is a large trade whatever the page counts, and the bought side is never a trade's value. The one exception
+ * is an ETH-in router row (`ethIn`): its sold side is the transaction value, which a refund can make almost all of, so its
+ * stored value (the smaller of the two sides, ADR-029 9.2) is what the trackers read. Thresholds are unchanged.
  */
-function runTrackers(wallet: string, txHash: string, update: VerifiedUpdate, priced: { in: number | null; out: number | null }, usdWithheld = false): void {
+function runTrackers(wallet: string, txHash: string, update: VerifiedUpdate, priced: { in: number | null; out: number | null }, usdWithheld = false, ethIn = false): void {
   const tokenIn = update.token_in_symbol ?? ''
   const tokenOut = update.token_out_symbol ?? ''
-  const tradeUsd = update.amount_in_usd ?? update.amount_out_usd ?? 0
+  const soldUsd = ethIn ? update.amount_in_usd : priced.in
+  // Monitoring only, and as before goal 183 (A126 "pre-existing"): a sale nobody can price is reported at what it received.
+  // The page never does this: a swap's value for the page is the sold side's, or nothing.
+  const tradeUsd = soldUsd ?? update.amount_out_usd ?? 0
 
   if (update.status === 'failed') {
     trackSwapFailed({ wallet, tokenIn: '', tokenOut: '', amountUsd: 0, source: update.source, error: 'Transaction reverted' })
@@ -199,7 +206,7 @@ function runTrackers(wallet: string, txHash: string, update: VerifiedUpdate, pri
     source: update.source,
     tokenIn: update.token_in_symbol ?? undefined,
     tokenOut: update.token_out_symbol ?? undefined,
-    amountUsd: update.amount_in_usd ?? update.amount_out_usd ?? undefined,
+    amountUsd: soldUsd ?? update.amount_out_usd ?? undefined,
     success: true,
     txHash,
     metadata: { status: 'confirmed', kind: update.verified_kind },
@@ -211,18 +218,18 @@ function runTrackers(wallet: string, txHash: string, update: VerifiedUpdate, pri
   }
 
   // A derived side the server could not price: the oracle had no answer for that token.
-  const inUnpriced = update.amount_in !== null && update.amount_in_usd === null
-  const outUnpriced = update.amount_out !== null && update.amount_out_usd === null
+  const inUnpriced = update.amount_in !== null && priced.in === null
+  const outUnpriced = update.amount_out !== null && priced.out === null
   if (inUnpriced || outUnpriced) {
     trackOracleUnavailable({ wallet, tokenIn: inUnpriced ? tokenIn : tokenOut, tokenOut: inUnpriced ? tokenOut : tokenIn, amountUsd: tradeUsd, blocked: false })
   }
 
   // Both sides priced by the oracle and far apart: what was paid and what was received disagree at oracle prices.
-  // The event's USD is the value the row counts.
-  if (update.amount_in_usd !== null && priced.in !== null && priced.out !== null && priced.in > 0) {
+  // The event's USD is the sold side as priced.
+  if (soldUsd !== null && priced.in !== null && priced.out !== null && priced.in > 0) {
     const deviation = Math.abs(priced.in - priced.out) / priced.in
     if (deviation >= ORACLE_DEVIATION_WARN) {
-      trackOracleDeviation({ wallet, tokenIn, tokenOut, deviation, amountUsd: update.amount_in_usd, blocked: false })
+      trackOracleDeviation({ wallet, tokenIn, tokenOut, deviation, amountUsd: soldUsd, blocked: false })
     }
   }
 }
@@ -496,6 +503,6 @@ async function recordFound(args: ConfirmArgs, candidates: readonly PendingCandid
 
   // The claim is decided: the claim rows of this hash are deleted (a claim row holds nothing else).
   if (leftClaims) await deleteClaimsOf(args.db, args.wallet, args.txHash)
-  if (deps.trackers !== false) runTrackers(args.wallet, args.txHash, update, { in: usdIn, out: usdOut }, usdWithheld)
+  if (deps.trackers !== false) runTrackers(args.wallet, args.txHash, update, { in: usdIn, out: usdOut }, usdWithheld, ethIn)
   return { result: 'verified' }
 }

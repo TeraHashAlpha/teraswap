@@ -171,11 +171,11 @@ describe('both sides priced, by any source: the stored in side never exceeds 3 t
     expect(warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('usd_capped'))).toEqual([])
   })
 
-  it('trackers: the large-trade alert sees the stored (capped) value; the deviation alert sees the two values as priced, before the cap', async () => {
+  it('trackers: CHANGED (goal 183b S-3; was "no large trade, deviation amount 100"): both alerts see the sold side as priced, before the cap', async () => {
     const { wallet } = await priceBoth(60_000, 100)
-    expect(trackLargeTrade).not.toHaveBeenCalled()
+    expect(vi.mocked(trackLargeTrade).mock.calls).toEqual([[expect.objectContaining({ wallet, amountUsd: 60_000 })]])
     expect(vi.mocked(trackOracleDeviation).mock.calls).toEqual([
-      [expect.objectContaining({ wallet, deviation: (60_000 - 100) / 60_000, amountUsd: 100, blocked: false })],
+      [expect.objectContaining({ wallet, deviation: (60_000 - 100) / 60_000, amountUsd: 60_000, blocked: false })],
     ])
   })
 
@@ -242,6 +242,60 @@ describe('goal 183b: a swap counts ONLY by what it sold, decided once when it is
 
   it('both sides priced by the first source keep the cap: a sold side 10 times the bought side counts the bought value', async () => {
     expect(await stored({ firstSold: 1000, firstBought: 100 })).toEqual({ in: 100, out: 100 })
+  })
+})
+
+describe('A126 S-3: the security trackers are fed the sold side as priced, before any cap (thresholds unchanged)', () => {
+  const receipt = R.arbitrumFcTokenToEth
+
+  async function run(a: { firstSold?: number; firstBought?: number; secondSold?: number; secondBought?: number }) {
+    const d = await derived(receipt)
+    const sold = d.tokenIn.toLowerCase()
+    const bought = priced(42161, d.tokenOut)
+    const first: Answers = {}
+    const second: Answers = {}
+    if (a.firstSold !== undefined) first[sold] = a.firstSold
+    if (a.firstBought !== undefined) first[bought] = a.firstBought
+    if (a.secondSold !== undefined) second[sold] = a.secondSold
+    if (a.secondBought !== undefined) second[bought] = a.secondBought
+    oracles(first, second)
+    return confirm(receipt)
+  }
+
+  it('a sale of 60 000 that received 15 000 (stored as 15 000, the smaller side) fires large_trade at 60 000, and the deviation event reports 60 000', async () => {
+    const { wallet, row } = await run({ firstSold: 60_000, firstBought: 15_000 })
+    expect(row).toMatchObject({ amount_in_usd: 15_000, amount_out_usd: 15_000 })
+    expect(vi.mocked(trackLargeTrade).mock.calls).toEqual([[expect.objectContaining({ wallet, amountUsd: 60_000 })]])
+    expect(vi.mocked(trackOracleDeviation).mock.calls).toEqual([[expect.objectContaining({ wallet, deviation: 0.75, amountUsd: 60_000 })]])
+  })
+
+  it('the threshold is unchanged: 49 999.99 sold fires nothing, 50 000 fires', async () => {
+    await run({ firstSold: 49_999.99, firstBought: 49_999.99 })
+    expect(trackLargeTrade).not.toHaveBeenCalled()
+    db = createFakeSwapsDb()
+    await run({ firstSold: 50_000, firstBought: 50_000 })
+    expect(trackLargeTrade).toHaveBeenCalledTimes(1)
+  })
+
+  it('a second-source sold side of 80 000 stored as 300 (3 times the 100 bought, second source) still fires large_trade at 80 000, before the cap', async () => {
+    const { row } = await run({ secondSold: 80_000, secondBought: 100 })
+    expect(row).toMatchObject({ amount_in_usd: 300 })
+    expect(vi.mocked(trackLargeTrade).mock.calls).toEqual([[expect.objectContaining({ amountUsd: 80_000 })]])
+  })
+
+  it('a second-source sold side with the bought side unpriced is stored as no value, is still a large trade at its price, and does NOT raise "oracle unavailable" for the sold side it did price', async () => {
+    const { row } = await run({ secondSold: 80_000 })
+    expect(row).toMatchObject({ amount_in_usd: null, amount_out_usd: null })
+    expect(vi.mocked(trackLargeTrade).mock.calls).toEqual([[expect.objectContaining({ amountUsd: 80_000 })]])
+    // The bought side (ETH) has no price: that is the one the alert names.
+    expect(vi.mocked(trackOracleUnavailable).mock.calls).toEqual([[expect.objectContaining({ amountUsd: 80_000, blocked: false })]])
+  })
+
+  it('a sold side nobody prices: the monitoring event still reports what it received, as before goal 183 (the page counts 0 for it)', async () => {
+    const { row } = await run({ firstBought: 13_680_000 })
+    expect(row).toMatchObject({ amount_in_usd: null, amount_out_usd: 13_680_000 })
+    expect(vi.mocked(trackLargeTrade).mock.calls).toEqual([[expect.objectContaining({ amountUsd: 13_680_000 })]])
+    expect(trackOracleUnavailable).toHaveBeenCalledTimes(1)
   })
 })
 
