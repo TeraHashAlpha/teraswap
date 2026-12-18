@@ -83,16 +83,99 @@ test('review sheet 390x844: a tap on the left edge of "Details" opens Details', 
   await reachReadyToSign(page)
   const details = page.getByRole('button', { name: 'Details' })
   await expect(details).toHaveAttribute('aria-expanded', 'false')
-  const b = (await details.boundingBox())!
-  // The sound button's left half sat over this point on origin/main: the controls' own geometry, so it is asserted, not assumed.
-  const m = (await music(page).boundingBox())!
-  expect(b.x + 4).toBeGreaterThanOrEqual(m.x)
-  expect(b.x + 4).toBeLessThanOrEqual(m.x + m.width)
-  expect(b.y + b.height / 2).toBeGreaterThanOrEqual(m.y)
-  expect(b.y + b.height / 2).toBeLessThanOrEqual(m.y + m.height)
-  await page.mouse.click(b.x + 4, b.y + b.height / 2)
-  await expect(details).toHaveAttribute('aria-expanded', 'true')
-  await expect(music(page)).toHaveAttribute('aria-pressed', 'true')
+  // Which sheet control lies under a floating button depends on the fonts (macOS: Details under the sound button; the Linux CI's sheet sits
+  // about 15 px higher and Details is not), so it is SEARCHED for at run time, never assumed. For a button: the sheet's interactive controls,
+  // Details first while it is closed; the first one whose visible box (clipped by its scrollers and the window) meets the button's circle gives
+  // the tap point, a point of that overlap where, with the button taken out of hit-testing, the control itself is what lies there.
+  const underFab = (fab: 'music' | 'help') =>
+    details.evaluate(
+      (detailsEl, { fabSel, name }) => {
+        document.querySelectorAll('[data-pw-under-fab]').forEach((e) => e.removeAttribute('data-pw-under-fab'))
+        const root = document.querySelector<HTMLElement>('[data-sheet="review"]')
+        const fabEl = document.querySelector<HTMLElement>(fabSel)
+        if (!root || !fabEl) return null
+        const f = fabEl.getBoundingClientRect()
+        const [cx, cy, r] = [f.x + f.width / 2, f.y + f.height / 2, f.width / 2]
+        const visible = (el: HTMLElement) => {
+          let box = { l: 0, t: 0, r: window.innerWidth, b: window.innerHeight }
+          for (let p = el.parentElement; p; p = p.parentElement) {
+            const o = getComputedStyle(p)
+            if (o.overflowX !== 'visible' || o.overflowY !== 'visible') {
+              const q = p.getBoundingClientRect()
+              box = { l: Math.max(box.l, q.left), t: Math.max(box.t, q.top), r: Math.min(box.r, q.right), b: Math.min(box.b, q.bottom) }
+            }
+            if (p === root) break
+          }
+          const q = el.getBoundingClientRect()
+          return { l: Math.max(box.l, q.left), t: Math.max(box.t, q.top), r: Math.min(box.r, q.right), b: Math.min(box.b, q.bottom) }
+        }
+        const controls = [...root.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])')]
+          .filter((el) => el !== detailsEl && el.getAttribute('data-testid') !== 'review-confirm' && !(el as HTMLButtonElement).disabled && getComputedStyle(el).visibility === 'visible')
+        const candidates = detailsEl.getAttribute('aria-expanded') === 'false' ? [detailsEl as HTMLElement, ...controls] : controls
+        const saved = fabEl.style.pointerEvents
+        fabEl.style.pointerEvents = 'none'
+        try {
+          for (const el of candidates) {
+            const v = visible(el)
+            let best: { x: number; y: number; d: number } | null = null
+            for (let x = Math.ceil(v.l); x < v.r; x += 2) {
+              for (let y = Math.ceil(v.t); y < v.b; y += 2) {
+                const d = Math.hypot(x - cx, y - cy)
+                if (d > r - 1 || (best && d >= best.d)) continue
+                const top = document.elementFromPoint(x, y)
+                if (top && el.contains(top)) best = { x, y, d }
+              }
+            }
+            if (!best) continue
+            el.setAttribute('data-pw-under-fab', fabSel)
+            ;(window as unknown as { __pwUnderFabClicks: number }).__pwUnderFabClicks = 0
+            el.addEventListener('click', () => { (window as unknown as { __pwUnderFabClicks: number }).__pwUnderFabClicks++ }, { capture: true, once: true })
+            return { x: best.x, y: best.y, isDetails: el === detailsEl, toggle: el.getAttribute('aria-expanded'), label: (el.getAttribute('aria-label') ?? el.textContent ?? el.tagName).trim().slice(0, 40) || name }
+          }
+        } finally {
+          fabEl.style.pointerEvents = saved
+        }
+        return null
+      },
+      { fabSel: fab === 'music' ? '[data-v2-music-toggle]' : '[data-ts-fab][aria-label="Open help"]', name: fab },
+    )
+  const tapped: string[] = []
+  for (const fab of ['music', 'help'] as const) {
+    const hit = await underFab(fab)
+    if (!hit) continue
+    await page.mouse.click(hit.x, hit.y)
+    const under = page.locator('[data-pw-under-fab]')
+    if (hit.isDetails) await expect(details).toHaveAttribute('aria-expanded', 'true')
+    else if (hit.toggle !== null) await expect(under).toHaveAttribute('aria-expanded', hit.toggle === 'true' ? 'false' : 'true')
+    else expect(await page.evaluate(() => (window as unknown as { __pwUnderFabClicks: number }).__pwUnderFabClicks)).toBe(1)
+    await expect(music(page)).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('[data-sheet="help"]')).toHaveCount(0)
+    tapped.push(`${fab}: "${hit.label}" at ${hit.x},${hit.y}`)
+  }
+  if (tapped.length > 0) {
+    console.log(`sheets-above-fabs: branch=overlap (the sheet control under the button was tapped and acted) ${tapped.join('; ')}`)
+  } else {
+    // No control of the sheet meets either button on this platform: the test must not pass by saying nothing. Details' left edge still opens
+    // Details, and at the centre of each button the thing on top belongs to the sheet and neither button acts.
+    console.log('sheets-above-fabs: branch=no-overlap (no control of the review sheet meets either floating button)')
+    const b = (await details.boundingBox())!
+    await page.mouse.click(b.x + 4, b.y + b.height / 2)
+    await expect(details).toHaveAttribute('aria-expanded', 'true')
+    const at = { music: await centre(page, 'music'), help: await centre(page, 'help') }
+    // Both centres are hit-tested while the sheet is open, before any tap: a tap on the sheet's veil closes the sheet.
+    for (const fab of ['music', 'help'] as const) {
+      expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ts-sheet-root'), at[fab])).toBe(true)
+    }
+    for (const fab of ['music', 'help'] as const) {
+      if ((await page.locator('[data-sheet="review"]').count()) === 0) {
+        console.log(`sheets-above-fabs: the previous tap landed on the sheet's veil and closed the sheet; the ${fab} centre was hit-tested above, not tapped`)
+        continue
+      }
+      await page.mouse.click(at[fab].x, at[fab].y)
+      await expect(music(page)).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('[data-sheet="help"]')).toHaveCount(0)
+    }
+  }
 })
 
 test('review sheet 390x844: Tab never lands on a floating button', async ({ page }) => {
