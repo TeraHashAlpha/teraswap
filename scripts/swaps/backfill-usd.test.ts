@@ -298,6 +298,23 @@ describe('the rules of a confirmation apply to the old rows too', () => {
     expect(totals).toMatchObject({ priced: 5, atCeiling: 0 })
   })
 
+  it('goal 186, commit 4 (A126c R3-1): a row sold at EXACTLY 10 000 is stored whole and is not held by the ceiling; one cent over is (boundary pair)', async () => {
+    // 10 000 USDC at 1 = 10 000 exactly; 4 000 of 0x5086... at 2.5 = 10 000 (3 times that is 30 000, so the 3-times rule does not bite).
+    const bought = { token_out: T5086, token_out_symbol: '0x5086...0c72', amount_out: '4000000000000000000000' }
+    const at = sold({ id: 'at10k', token_in: USDC, token_in_symbol: 'USDC', amount_in: '10000000000', ...bought })
+    const over = sold({ id: 'over10k', token_in: USDC, token_in_symbol: 'USDC', amount_in: '10000010000', ...bought })
+    const exact = await go(freshDb([at]), { apply: true })
+    expect(exact.totals).toMatchObject({ priced: 5, atCeiling: 0 })
+    expect(exact.lines).toContain('rows priced: 5 (held to the 10000 USD ceiling: 0)')
+    const dbOver = freshDb([over])
+    const above = await go(dbOver, { apply: true })
+    expect(above.totals).toMatchObject({ priced: 5, atCeiling: 1 })
+    expect(rowById(dbOver, 'over10k')).toMatchObject({ amount_in_usd: 10_000 })
+    const dbAt = freshDb([at])
+    await go(dbAt, { apply: true })
+    expect(rowById(dbAt, 'at10k')).toMatchObject({ amount_in_usd: 10_000 })
+  })
+
   it('an ETH-in router row is left as it is (ADR-029 8.2): never priced, never written, listed with its reason', async () => {
     const db = freshDb([sold({ id: 'eth-router', created_at: '2026-12-13T08:00:00.000Z', token_in: NATIVE, token_in_symbol: 'ETH', token_out: USDC, token_out_symbol: 'USDC', amount_in: '10000000000000000', amount_out: '14000000', verified_kind: 'router' })])
     const { price, asked } = priceFn()
