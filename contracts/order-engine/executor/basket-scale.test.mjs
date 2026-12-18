@@ -34,6 +34,7 @@ import { BASKET_IDS_PER_REQUEST, BASKET_PAGE_SIZE, LEG_HASHES_PER_REQUEST } from
 import { basketTimeline } from "./basket-coordinator.js"
 import { SCAN_PAGE_SIZE, TRUSTED_CHUNK } from "./order-scan.js"
 import { UNTRUSTED_BUDGET, UNTRUSTED_GAS_LIMIT } from "./untrusted-scan.js"
+import { isBasketReread, isPickRowRead } from "./status-condition.fixture.mjs"
 
 const MAIN_COPY = new URL("./fixtures/executor.main-e3a45a74.js.txt", import.meta.url)
 const START = Date.parse("2026-12-01T00:00:00.000Z")
@@ -214,6 +215,7 @@ describe("F.2: 100 baskets (300 legs) beside the ordinary rows", () => {
       const report = []
       let legAsks = 0
       let picksSeen = 0
+      let pickBasketReads = 0
       // tick 0 (first slot), then past + T / 2 (the second slot), then tick 1
       const at = []
       for (let k = 0; k < 12; k++) at.push((nowSec + 120) * 1000 + k * 30_000)
@@ -227,7 +229,13 @@ describe("F.2: 100 baskets (300 legs) beside the ordinary rows", () => {
         const reqs = world.db.requests.slice(before.req)
         const get = (table, pred = () => true) => reqs.filter((r) => r.table === table && r.method === "GET" && pred(r))
         // the bounds
-        const basketReads = get("baskets")
+        // [goal 184 C4] CHANGED EXPECTATION: A PICK'S BASKET IS READ AGAIN BY ID BESIDE ITS ROW, JUST BEFORE ITS LOCK. THE
+        // SCAN'S PAGES ARE THE OTHER READS OF `baskets`; THE BASKET READS ARE ONE PER PICK ROW READ, EACH TIME-LIMITED.
+        const basketReads = get("baskets", (r) => !isBasketReread(r))
+        const basketRereads = get("baskets", isBasketReread)
+        assert.equal(basketRereads.length, reqs.filter(isPickRowRead).length, "one basket read per pick row read")
+        for (const r of basketRereads) assert.ok(r.limited, "a basket read without a time limit")
+        pickBasketReads += basketRereads.length
         const journalReads = get("basket_ticks")
         const legReads = get("orders", (r) => r.params.has("order_hash"))
         const inserts = reqs.filter((r) => r.table === "basket_ticks" && r.method === "POST")
@@ -279,6 +287,7 @@ describe("F.2: 100 baskets (300 legs) beside the ordinary rows", () => {
       }
       assert.ok(picksSeen > 0 && report.some((r) => r.legSends > 0), "no pick was executed")
       assert.ok(legAsks > 0)
+      assert.ok(pickBasketReads > 0, "[goal 184 C4] no pick's basket was read again")
       assert.deepEqual(world.db.unexpected, [])
       t.diagnostic(`100 baskets: per cycle ${JSON.stringify(report)}`)
     } finally {

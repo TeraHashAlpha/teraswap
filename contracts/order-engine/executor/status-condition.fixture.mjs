@@ -40,3 +40,39 @@ export const conditionedMoves = (requests) => requests.filter((r) => isStatusMov
 
 /** How many status moves there are. */
 export const statusMoves = (requests) => requests.filter(isStatusMove).length
+
+// [goal 184 C4] CHANGED EXPECTATION FOR EVERY SUCH DIFFERENTIAL WITH BASKETS: A PICK'S ROW, READ AGAIN JUST BEFORE ITS
+// LOCK (`GET orders?id=eq.<id>&status=eq.active&chain_id=eq.<chain>&select=*`, on main too), IS NOW FOLLOWED BY ONE READ
+// OF ITS BASKET (`GET baskets?id=eq.<basket>&chain_id=eq.<chain>&select=id,status`). A differential takes each such read
+// off this keeper's list (`takeBasketRereads`), after checking it sits right after a pick's row read, and checks there is
+// exactly one per pick row read: nothing else differs.
+
+const PICK_ROW_READ = /^\?id=eq\.[^&]+&status=eq\.active&chain_id=eq\.\d+&select=\*$/
+const BASKET_REREAD = /^\?id=eq\.[^&]+&chain_id=eq\.\d+&select=id,status$/
+
+/** A pick's row read again before its lock (main's request too). */
+export const isPickRowRead = (r) => r.method === "GET" && r.table === "orders" && PICK_ROW_READ.test(r.search)
+
+/** goal 184 C4's read of a pick's basket. */
+export const isBasketReread = (r) => r.method === "GET" && r.table === "baskets" && BASKET_REREAD.test(r.search)
+
+/**
+ * The requests without goal 184 C4's basket reads: { kept, rereads, pickRowReads }. Throws when a basket read does not
+ * sit right after a pick's row read, or when the two counts differ.
+ */
+export function takeBasketRereads(requests) {
+  const kept = []
+  let rereads = 0
+  for (const r of requests) {
+    if (!isBasketReread(r)) {
+      kept.push(r)
+      continue
+    }
+    const before = kept.at(-1)
+    if (!before || !isPickRowRead(before)) throw new Error(`a basket read not right after a pick's row read: ${r.table}${r.search}`)
+    rereads++
+  }
+  const pickRowReads = kept.filter(isPickRowRead).length
+  if (rereads !== pickRowReads) throw new Error(`${rereads} basket reads for ${pickRowReads} pick row reads`)
+  return { kept, rereads, pickRowReads }
+}

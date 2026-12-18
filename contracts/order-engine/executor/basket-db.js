@@ -19,6 +19,8 @@
 //   insertTick          a plain INSERT with `return=representation`; the row AS STORED; any non-2xx rejects; a
 //                       unique violation on (basket_id, tick) reads the stored row back and returns THAT (C.1)
 //   setBasketStatus     only where status = 'active' (and this chain); true only if exactly one row changed
+//   readBasketStatus    [goal 184 C4] one basket's status, read again (a pick's basket, just before its leg's lock):
+//                       the status; any failure, or not exactly that one row of this chain, rejects
 //   publishBasketCapable keeper_runtime_config.basket_capable and basket_capable_at for this chain (D.1; 158b §3: the
 //                        ONE writer of both, basket-capability.js decides when)
 //
@@ -410,5 +412,24 @@ export function createBasketDb({ supabaseFetch, chainId, readTimeoutMs = BASKET_
    *  state that is not `present` ask the same question. Never throws. */
   const probe = () => probeBasketTables({ supabaseFetch, timeoutMs: readTimeoutMs })
 
-  return { chainId: chain, probe, readBaskets, readJournals, readLegRows, insertTick, setBasketStatus, publishBasketCapable }
+  /**
+   * [goal 184 C4] One basket's status, read again just before a pick's lock: a basket the API cancelled after the
+   * cycle's decision is seen here. Rejects on any failed read, and unless the answer is exactly that one row of this
+   * chain with a status.
+   * @param {string} basketId
+   * @returns {Promise<string>}
+   */
+  async function readBasketStatus(basketId) {
+    if (!isUuidLike(basketId)) throw new BasketDbError("basket status read: not a basket id")
+    const res = await page((signal) =>
+      supabaseFetch(`baskets?id=eq.${encodeURIComponent(basketId)}&chain_id=eq.${chain}&select=id,status`, { signal }),
+    )
+    const got = await rowsOf(res, "basket status read failed")
+    if (got.length !== 1 || !got[0] || got[0].id !== basketId || typeof got[0].status !== "string") {
+      throw new BasketDbError("basket status read: not exactly that basket", res.status)
+    }
+    return got[0].status
+  }
+
+  return { chainId: chain, probe, readBaskets, readJournals, readLegRows, insertTick, setBasketStatus, readBasketStatus, publishBasketCapable }
 }

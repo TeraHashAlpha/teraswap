@@ -24,6 +24,7 @@ import { mulberry32 } from "./basket-leg-send.property.fixture.mjs"
 import { BASE, BASE_FEEDS, makeBasket } from "./basket.fixture.mjs"
 import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { MAIN_SHA_168, mainExecutorSource } from "./main-copy.fixture.mjs"
+import { isBasketReread, takeBasketRereads } from "./status-condition.fixture.mjs"
 
 const realRandom = Math.random
 beforeEach(() => {
@@ -36,7 +37,8 @@ afterEach(() => {
 })
 
 const alertsOf = (w) => w.telegram.map((t) => t.replace(/Time: \d{4}-\d\d-\d\dT[\d:.]+Z/g, "Time: <wall clock>"))
-const requestsOf = (w) => w.db.requests.map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
+const requestText = (r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`
+const requestsOf = (w) => w.db.requests.map(requestText)
 const journalOf = (w) => w.db.tables.basket_ticks.map(({ created_at, ...rest }) => rest)
 
 /** Every RPC call of a world, as `method:kind:ids`, from now on. */
@@ -51,7 +53,13 @@ function tapRpc(world) {
 /** Two worlds' every observable, compared. `rpcEqual(head, main)` compares the RPC calls (commit 4 widens it). */
 function assertSame(head, main, what, rpcEqual = (b, a) => assert.deepEqual(b, a, `${what}: the RPC calls differ`)) {
   assert.deepEqual(head.db.unexpected, [], `${what}: unexpected requests`)
-  assert.deepEqual(requestsOf(head), requestsOf(main), `${what}: the database requests differ`)
+  // [goal 184 C4] CHANGED EXPECTATION: ONE READ OF ITS BASKET AFTER EACH PICK'S ROW READ, TAKEN OFF AND COUNTED
+  // (status-condition.fixture.mjs takeBasketRereads); main makes none.
+  const { kept, rereads, pickRowReads } = takeBasketRereads(head.db.requests)
+  assert.equal(main.db.requests.filter(isBasketReread).length, 0, `${what}: main read a basket again`)
+  assert.equal(rereads, pickRowReads, `${what}: one basket read per pick row read`)
+  head.basketRereads = rereads
+  assert.deepEqual(kept.map(requestText), requestsOf(main), `${what}: the database requests differ`)
   rpcEqual(head.rpc, main.rpc)
   assert.deepEqual(head.chain.fills.map((f) => [f.nonce, f.hash]), main.chain.fills.map((f) => [f.nonce, f.hash]), `${what}: the transactions differ`)
   assert.deepEqual(head.db.tables.orders, main.db.tables.orders, `${what}: the order rows differ`)
@@ -184,7 +192,7 @@ describe(`[168] baskets with no fault: this tree = origin/main ${MAIN_SHA_168}`,
     const { loaded, nowSec } = await loadedAt()
     const t0 = nowSec - 100
     const mainLoaded = await loadExecutor({ source: mainExecutorSource(MAIN_SHA_168), exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: loaded.clock.now })
-    const totals = { baskets: 0, fills: 0, completed: 0, picks: 0, rpcMain: 0, rpcHead: 0, dcaExecutionsMain: 0, dcaExecutionsHead: 0, dbMain: 0, dbHead: 0 }
+    const totals = { baskets: 0, fills: 0, completed: 0, picks: 0, rpcMain: 0, rpcHead: 0, dcaExecutionsMain: 0, dcaExecutionsHead: 0, dbMain: 0, dbHead: 0, basketRereadsHead: 0 }
     for (let seed = 1; seed <= BASKET_SEEDS; seed++) {
       // a fresh keeper process per seed and tree, both from the same clock
       const headLoaded = seed === 1 ? loaded : await loadExecutor({ exports: BASKET_EXPORTS, env: { TERASWAP_API_URL: FAKE_API_URL }, startAt: loaded.clock.now })
@@ -204,9 +212,12 @@ describe(`[168] baskets with no fault: this tree = origin/main ${MAIN_SHA_168}`,
       totals.dcaExecutionsHead += b.world.rpc.filter((c) => c.startsWith("readContract:dcaExecutions:")).length
       totals.dbMain += a.world.db.requests.length
       totals.dbHead += b.world.db.requests.length
+      totals.basketRereadsHead += b.world.basketRereads
     }
     console.log(`[168] basket differential: ${JSON.stringify(totals)}, identical`)
     // the run did something: baskets bought and completed
     assert.ok(totals.baskets >= 300 && totals.fills >= 1_000 && totals.completed >= 100, JSON.stringify(totals))
+    // [goal 184 C4] the basket reads were made (one per pick row read, checked per seed above)
+    assert.ok(totals.basketRereadsHead >= totals.fills / 2, JSON.stringify(totals))
   })
 })

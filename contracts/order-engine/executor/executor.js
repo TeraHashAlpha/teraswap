@@ -3061,14 +3061,33 @@ async function basketRefusal(dbOrder) {
     // pick's row is read again just before the lock: its executed count must still be the pick's. An ordinary row is
     // never a pick, so it costs nothing.
     if (reason === null && basketCycle !== null && basketCycle.picks.has(dbOrder.id)) {
-      const again = await readPickRowAgain(dbOrder.id)
+      // [goal 184 C4] the pick's basket is read again with its row: a basket cancelled (or otherwise no longer active)
+      // after the cycle's decision sends nothing. The decision journal stays as it was.
+      const [again, basket] = await Promise.all([readPickRowAgain(dbOrder.id), readPickBasketAgain(basketCycle.picks.get(dbOrder.id).basketId)])
       reason = again.row === null ? again.reason : legRefusal(again.row, { ...ask, nowSec: basketClock() })
+      if (reason === null && basket.status !== "active") reason = basket.reason
     }
   } catch {
     reason = "the check failed"
   }
   if (reason !== null) log(`  Order ${String(dbOrder.id).slice(0, 8)}... Split DCA leg NOT run: ${reason}`)
   return reason
+}
+
+/**
+ * [goal 184 C4] A pick's basket, read again just before its leg's lock: { status } when it is active, else
+ * { status, reason } (another status, or a failed read: status null). Never throws.
+ */
+async function readPickBasketAgain(basketId) {
+  let status
+  try {
+    status = await basketDb.readBasketStatus(basketId)
+  } catch (err) {
+    const kind = errorName(err)
+    return { status: null, reason: `its basket cannot be read again (${kind}): the pick is not sent` }
+  }
+  if (status === "active") return { status }
+  return { status, reason: `its basket is ${/^[a-z_]{1,24}$/.test(status) ? status : "no longer active"} since the decision: the pick is not sent` }
 }
 
 /** [goal 158 details B.2] One active row of this chain, whole, by id: { row } or { row: null, reason }. Never throws. */
