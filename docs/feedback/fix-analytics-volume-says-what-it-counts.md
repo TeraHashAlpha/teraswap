@@ -1,0 +1,88 @@
+# Feedback: fix/analytics-volume-says-what-it-counts (goal 186)
+
+STATUS: PARTIAL. Commits 1, 2, 4, 6 and 7 are in. Commits 3 and 5 are NOT done: the repo's command guard refused the Bash
+command that would have written each (twice, "layer 0 raw-text scan (push)": the word `push` next to a `+` / `:` in a code
+edit). By the goal's rule the step stopped; the same edit was not retried with another tool. The ONE verify run was not
+started (it would have covered a branch missing two commits), and nothing is pushed. NOT verified.
+
+## Task list
+
+- [x] 1. The script names a failed read (`read_failed`, not `no_price`)
+- [x] 2. The script checks each chain's endpoint before it reads a row
+- [ ] 3. "the database could not be read" says which kind (BLOCKED by the command guard)
+- [x] 4. R3-1 of audit A126c
+- [ ] 5. The page says what it counts (BLOCKED by the command guard)
+- [x] 6. Measure only: order executions
+- [x] 7. FEEDBACK (this file)
+- [ ] verify (one run), push, compare link
+
+## Evidence
+
+1. Commits 1 to 4, the test that fails on main (main's sources swapped in, then restored):
+   - 1 (`81e8c2c3`): `scripts/swaps/backfill-usd.test.ts` "every row of a chain whose reads FAILED is left=read_failed ..." and 13 more
+     (14 fail on main in `backfill-usd`, `second-price` and `defillama.checked` tests; the negative control "a token the source ANSWERED
+     about with no price is still left=no_price" is among them).
+   - 2 (`89797236`): `backfill-usd.test.ts` "a chain that does not answer ends the run before any row is priced: no line, no write
+     (APPLY too), the chain named" (5 fail on main; negative control: every chain answers, output identical to a run without the check).
+   - 3: NOT DONE (blocked). Design only: `classifyReadFailure` from the client's HTTP `status` (401/403 auth; other status query;
+     status 0 network, `ENOTFOUND` url) plus an https check of `SUPABASE_URL`, printed as fixed words `(kind: url|auth|query|network)`.
+   - 4 (`e863efde`): `backfill-usd.test.ts` "goal 186, commit 4 (A126c R3-1): a row sold at EXACTLY 10 000 ...". Test only, so it
+     passes on main by design; it FAILS with the mutant `sold.usd >= SECOND_SOURCE_ONLY_MAX_USD` in `backfill-usd-lib.ts`
+     (tried, restored).
+2. The differential: `src/app/api/swaps-readers.differential.test.ts` (main's recorded answer, golden `5465ceb0`) passes UNCHANGED,
+   with `confirm.second-price.test.ts`, `confirm.test.ts`, `second-price.test.ts`, `defillama.checked.test.ts` and `scripts/swaps`:
+   7 files, 182 tests, 0 failed (Node v22.23.5). `git diff origin/main` touches nothing under `src/app`, and not `confirm.ts` or `volume.ts`.
+   `secondSourceUsd` and `fetchDefiLlamaPriceChecked` keep their behaviour (the second is now the first's `answered`-less view).
+3. Screenshots and the line's exact words: NONE (commit 5 not done). The planned words, for the owner to approve:
+   "<priced> of <total> trades counted at a real price", then " · <n> estimated" and " · <n> without a price (count as a trade, add 0)"
+   only when above 0, in the Protocol Volume cell of the v2 Analytics tab, class `ts-an-sub`. Finding: the API's
+   `estimatedTradeCount` / `unpricedTradeCount` are ALL-TIME only, so the line can only describe the All Time period; 24H, 7D and 30D
+   would need per-period fields in `/api/analytics`.
+4. The measurement of commit 6: below.
+5. Verify: NOT RUN. `node -v` v22.23.5. Branch SHAs: `81e8c2c3`, `89797236`, `e863efde`, then this file's commit. Compare link: none (not
+   pushed). NOT verified.
+
+## Commit 6 (measure only): giving order executions a real sold-side value
+
+What exists (from the code; nothing was called):
+
+- Execution row, written by the keeper (`contracts/order-engine/executor/record-execution.js` `buildExecutionRow`): `order_id`,
+  `execution_number`, `tx_hash`, `amount_in` and `amount_out` (raw units, from the decoded `OrderExecuted` event, else the per-chunk
+  amount), `fee_amount`, `gas_used`, `status`, `created_at` (the block time when known), `price_at_execution` (TEXT, "Chainlink
+  price when executed", only when the keeper had one), `next_best_out`, `next_best_source`. The live table has diverged from
+  `contracts/order-engine/schema.sql` (the analytics route notes the keeper omits `execution_number` / `fee_amount`, adds `executed_at`).
+  There is NO USD column.
+- Its order (`orders`, embedded by the analytics read): `wallet`, `order_type`, `token_in`, `token_in_symbol`, `token_out`,
+  `token_out_symbol`, `chain_id`, `router`, `dca_total`, `amount_in`, `status`. So tokens, raw amounts, tx hash and time are all there.
+- Today the page values an execution only through the typed `APPROX_PRICES` table (by symbol, no time, 20-odd symbols); anything not in it adds 0.
+
+Options (not chosen):
+
+A. Price at read time, in `/api/analytics`: for each execution call the same second-price read the backfill uses (DefiLlama by chain and
+   address at the row's time, `decimals()` from the chain), cached per (chain, token, hour). Cost: no migration, no keeper change,
+   but one price read per distinct token-hour on every cold read of the route, an RPC and a third-party dependency on a public path,
+   and a figure that can move between reads. Writer: the route.
+B. Backfill script + a column: add `amount_in_usd` (nullable NUMERIC) to `order_executions`, fill the existing rows with a script
+   shaped like `backfill-usd.ts` (owner runs it; same sold-side rule, 10 000 ceiling, 3-times rule), and have the page read the column.
+   Cost: one migration applied by hand to the live DB (CI does not run migrations), a new script and runbook, and a second place the
+   rules must stay equal to `usd-rules.ts`. Writer for old rows: the owner's script. New rows still need C.
+C. The keeper stores the value when it records the fill: it already holds the Chainlink price at execution (`price_at_execution`)
+   and the decoded `amountIn`; with `decimals` it can write `amount_in_usd` in `buildExecutionRow`. Cost: a keeper change (own audit
+   pass; fund-flow adjacent, so `docs/security/AUDIT-TOTAL.md` first), the same column as B, and a rule for a fill with no Chainlink
+   price (leave null, then B's script fills it from the second source). Writer: the keeper (new rows) plus B's script (old rows).
+D. (Variant of C without the keeper) The existing server reader `computeTokenAmountUsd` runs when an order is created
+   (`src/app/api/orders/route.ts`), so the per-chunk USD at creation could be stored on `orders`; an execution then inherits
+   its order's per-chunk value. Cost: a column on `orders`, only orders created after the change, and it is the value at creation,
+   not at fill time.
+
+Once any of these gives executions a stored value, `APPROX_PRICES` can be removed (the owner's later step) without taking
+executions to 0.
+
+## Concerns
+
+- `decimals()` that reverts cannot be told from an RPC failure in `readErc20Decimals` (both null); such a token is `read_failed`, and
+  the runbook says so.
+- The command guard's `push` scan refuses ordinary code that contains `.push(` next to `+` or `:`. Two edits were blocked by it.
+  Writing the same edits with the Edit or Write tool was not done because the goal forbids "the same thing with another tool".
+  Owner decision needed: allow Edit/Write for commits 3 and 5, or relax that scan for these edits.
+- I read lines 730 to 800 of `src/lib/chainlink.ts` (outside the goal's read list) to learn what a null `decimals()` means.
