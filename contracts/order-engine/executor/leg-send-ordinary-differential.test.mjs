@@ -22,6 +22,7 @@ import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cyc
 import { MAIN_SHA, mainExecutorSource } from "./main-copy.fixture.mjs"
 import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
 import { conditionedMoves, statusMoves, undoStatusCondition } from "./status-condition.fixture.mjs"
+import { isBootMarkedRead, withoutBootMarkedReads } from "./boot-marked-read.fixture.mjs"
 
 const START = Date.parse("2026-12-01T00:00:00.000Z")
 const SEEDS = 8
@@ -127,7 +128,12 @@ describe(`[167] ordinary orders: this tree = origin/main ${MAIN_SHA}, no fault`,
         // (fill-condition.fixture.mjs): taken off here, and counted against main's fill patches
         // [goal 184 C2] CHANGED EXPECTATION: A KEEPER STATUS MOVE CARRIES THE STATUS IT REPLACES (status-condition.fixture.mjs):
         // taken off here too, and counted against main's moves
-        const headReq = (w) => w.db.requests.map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
+        // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): AND THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS PER PROCESS
+        // (boot-marked-read.fixture.mjs): taken off here, main makes none
+        // (one loaded keeper runs every seed of the block: its boot, and that read, is in the first world it ran)
+        assert.ok(b.db.requests.filter(isBootMarkedRead).length <= 1, `seed ${seed}: more than one marked-row read`)
+        assert.equal(a.db.requests.filter(isBootMarkedRead).length, 0, `seed ${seed}: main read marked rows`)
+        const headReq = (w) => withoutBootMarkedReads(w.db.requests).map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
         assert.deepEqual(b.db.unexpected, [])
         assert.deepEqual(headReq(b), req(a), `seed ${seed}: the database requests differ`)
         assert.deepEqual([conditionedFillPatches(b.db.requests), conditionedFillPatches(a.db.requests)], [fillPatches(a.db.requests), 0], `seed ${seed}: every fill patch here carries the fill condition`)
@@ -175,7 +181,12 @@ describe(`[167 B] ordinary orders, errors at the send: this tree = origin/main $
         assert.deepEqual(b.db.unexpected, [])
         assert.equal(b.errorsMet, a.errorsMet, `seed ${seed}: the sends that met an error differ`)
         assert.deepEqual(statusWrites(b), statusWrites(a), `seed ${seed}: the status writes differ`)
-        const req = (w) => w.db.requests.map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
+        // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): AND THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS PER PROCESS
+        // (boot-marked-read.fixture.mjs): taken off here, main makes none
+        // (one loaded keeper runs every seed of the block: its boot, and that read, is in the first world it ran)
+        assert.ok(b.db.requests.filter(isBootMarkedRead).length <= 1, `seed ${seed}: more than one marked-row read`)
+        assert.equal(a.db.requests.filter(isBootMarkedRead).length, 0, `seed ${seed}: main read marked rows`)
+        const req = (w) => withoutBootMarkedReads(w.db.requests).map(undoFillCondition).map(undoStatusCondition).map((r) => `${r.method} ${r.table}${r.search} ${JSON.stringify(r.body)}`)
         assert.deepEqual(req(b), req(a), `seed ${seed}: the database requests differ`)
         assert.deepEqual([conditionedMoves(b.db.requests), conditionedMoves(a.db.requests)], [statusMoves(a.db.requests), 0], `seed ${seed}: every status move here carries the status it replaces`)
         assert.deepEqual(b.rpc, a.rpc, `seed ${seed}: the RPC calls differ`)

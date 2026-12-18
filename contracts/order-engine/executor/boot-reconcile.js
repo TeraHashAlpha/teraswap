@@ -21,6 +21,12 @@
 //   5. while this is not done the rows stay held; after RECONCILE_MAX_CYCLES cycles it is given up: every row still held
 //      is released and the caller alerts ops.
 //
+// [goal 184b §2, audit A127 S-2] Also, when the caller gives `readMarked`: the rows whose status is someone else's (a
+// cancel, an expiry, ...) written while the keeper's transaction was out, and whose receipt could not be read (the keeper
+// kept that status and wrote only its miss: executor.js moveOrderStatus). The fill those hold lived only in the dead
+// process's reconcile list; on 943e2bac nothing read them again. Their window starts shortly before the earlier of their
+// last update and their miss (`last_infra_miss_at`), never later; they are looked up exactly as the executing rows are.
+//
 // Pure of I/O: every read is injected. In memory, for one process; it runs once, at the start.
 
 import { RECONCILE_MAX_CYCLES } from "./reconcile.js"
@@ -62,6 +68,8 @@ export function createBootReconcile({ chainId, maxCycles = RECONCILE_MAX_CYCLES,
      * One cycle's work. Never throws.
      * deps:
      *   readExecuting()                               this chain's rows in status `executing` (whole rows)
+     *   readMarked()                                  optional [goal 184b §2]: rows with another party's status whose fill
+     *                                                 may be unrecorded (whole rows); a failure is a failure of the first read
      *   target(row)                                   { orderHash, address } of the order the row signs, or null
      *   getBlockNumber()                              the latest block (bigint or number)
      *   getLogs({ address, orderHashes, fromBlock, toBlock })   the executor's OrderExecuted logs for those hashes
@@ -90,16 +98,20 @@ export function createBootReconcile({ chainId, maxCycles = RECONCILE_MAX_CYCLES,
       // 1. The rows left `executing`.
       if (!read) {
         let rows
+        let marked = [] // [goal 184b §2]
         try {
           rows = await deps.readExecuting()
           if (!Array.isArray(rows)) throw new Error("the executing rows are not a list")
+          if (typeof deps.readMarked === "function") {
+            marked = await deps.readMarked()
+            if (!Array.isArray(marked)) throw new Error("the marked rows are not a list")
+          }
         } catch {
           readErrors++
           return giveUpIfDue("error")
         }
         read = true
-        for (const row of rows) {
-          if (!row || typeof row.id !== "string") continue
+        const hold = (row, sinceMs) => {
           let t = null
           try {
             t = deps.target(row)
@@ -108,11 +120,20 @@ export function createBootReconcile({ chainId, maxCycles = RECONCILE_MAX_CYCLES,
           }
           if (!t || !t.orderHash || !t.address) {
             released.push(row.id) // no order the path could have sent (no usable order_data): nothing to find
-            continue
+            return
           }
-          const lockMs = Date.parse(row.updated_at ?? "")
-          earliestLockSec = Math.min(earliestLockSec, Number.isFinite(lockMs) ? Math.floor(lockMs / 1000) : 0)
+          earliestLockSec = Math.min(earliestLockSec, Number.isFinite(sinceMs) ? Math.floor(sinceMs / 1000) : 0)
           held.set(row.id, { orderHash: lower(t.orderHash), address: t.address, fill: null })
+        }
+        for (const row of rows) {
+          if (!row || typeof row.id !== "string") continue
+          hold(row, Date.parse(row.updated_at ?? ""))
+        }
+        for (const row of marked) {
+          if (!row || typeof row.id !== "string" || held.has(row.id) || released.includes(row.id)) continue
+          // [goal 184b §2] from the earlier of its last update and its miss: the transaction went out before the miss
+          const times = [Date.parse(row.updated_at ?? ""), Date.parse(row.last_infra_miss_at ?? "")].filter(Number.isFinite)
+          hold(row, times.length > 0 ? Math.min(...times) : Number.NaN)
         }
         if (held.size === 0) {
           done = true

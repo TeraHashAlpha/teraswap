@@ -62,7 +62,9 @@ test(`[184] every keeper module goal 184 changes has origin/main ${MAIN_SHA_184}
   const modules = readdirSync(dir).filter((f) => f.endsWith(".js"))
   const changed = modules.filter((f) => readFileSync(new URL(f, dir), "utf8").includes(MARK_184) && !NEW_184.includes(f))
   const frozen = frozenNames(MAIN_SHA_184)
-  assert.deepEqual(changed.sort(), ["alert.js", "basket-db.js", "executor.js"])
+  // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): AND boot-reconcile.js (ITS readMarked STEP; ITS 20e1d1a5 COPY ADDED,
+  // WITH leg-chain-count.js, WHICH IMPORTS IT: THE CLOSURE BELOW)
+  assert.deepEqual(changed.sort(), ["alert.js", "basket-db.js", "boot-reconcile.js", "executor.js"])
   assert.deepEqual(changed.filter((f) => !frozen.includes(f)), [], "a changed module has no copy of main's text")
   for (const f of frozen) {
     const text = readFileSync(new URL(`fixtures/main-${MAIN_SHA_184}/${f}.txt`, dir), "utf8")

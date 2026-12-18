@@ -24,6 +24,7 @@
 // Run: node --test contracts/order-engine/executor/basket-scale.test.mjs
 
 import { conditionedFillPatches, fillPatches, undoFillCondition } from "./fill-condition.fixture.mjs"
+import { isBootMarkedRead, withoutBootMarkedReads } from "./boot-marked-read.fixture.mjs"
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
@@ -94,7 +95,10 @@ async function runCycles(world, table) {
     out.push({
       // [goal 167 C] CHANGED EXPECTATION: A FILL'S ORDER PATCH CARRIES `&status=in.(active,executing)&select=id` (fill-condition.fixture.mjs):
       // taken off here and counted (`fillConditioned`, `fillPatches`); compared with main's fill patches below
-      orders: reqs.filter((r) => r.table === "orders").map(undoFillCondition).map((r) => ({ method: r.method, search: r.search, body: r.body })),
+      // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS PER PROCESS
+      // (boot-marked-read.fixture.mjs) TAKEN OFF HERE TOO, counted in `bootMarkedReads` (main's: none, checked below)
+      orders: withoutBootMarkedReads(reqs).filter((r) => r.table === "orders").map(undoFillCondition).map((r) => ({ method: r.method, search: r.search, body: r.body })),
+      bootMarkedReads: reqs.filter(isBootMarkedRead).length,
       fillConditioned: conditionedFillPatches(reqs),
       fillPatches: fillPatches(reqs),
       other: reqs.filter((r) => r.table !== "orders" && !BASKET_TABLES.has(r.table)).map((r) => ({ method: r.method, table: r.table, search: r.search, body: r.body })),
@@ -150,6 +154,7 @@ describe("F.2: 0 baskets, the empty differential against origin/main", () => {
           for (const [name, run] of [["present", present], ["missing", missing]]) {
             const x = run.cycles[c]
             assert.deepEqual([x.fillConditioned, m.fillConditioned], [m.fillPatches, 0], `cycle ${c}, tables ${name}: every fill patch here carries the fill condition`)
+            assert.equal(m.bootMarkedReads, 0, `cycle ${c}: main read marked rows`) // [goal 184b §2] the one taken off is this tree's
             for (const part of ["orders", "calls", "fills", "api", "telegram", "adr028", "logs"]) {
               assert.deepEqual(x[part], m[part], `cycle ${c}, tables ${name}: ${part} differ from origin/main's`)
             }

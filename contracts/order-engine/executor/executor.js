@@ -3543,6 +3543,34 @@ function legBootCount(row) {
  * once; a row with no fill (and no transaction of ours still pending) is released to the normal flow. Until then those
  * rows are held: no unlock touches them. Never throws.
  */
+/**
+ * [goal 184b §2, audit A127 S-2] A row whose status is someone else's and whose last transaction's receipt could not be read
+ * AFTER its last recorded fill: the keeper kept that status (moveOrderStatus) and wrote only its miss
+ * (`last_infra_miss_reason` receipt-unavailable, `last_infra_miss_at`), and the fill lived only in that process's reconcile
+ * list. A DCA row: the miss is later than `dca_last_exec` (catchUpLegFills' rule); any other row: no `tx_hash` yet (its one
+ * fill would have written it). Existing fields only: no migration.
+ */
+function fillLostToReceipt(row) {
+  if (row?.last_infra_miss_reason !== "receipt-unavailable") return false
+  const missMs = Date.parse(row.last_infra_miss_at ?? "")
+  if (!Number.isFinite(missMs)) return false
+  if (row.order_type === "dca") {
+    const lastMs = Date.parse(row.dca_last_exec ?? "")
+    return !(Number.isFinite(lastMs) && missMs <= lastMs)
+  }
+  return !(typeof row.tx_hash === "string" && row.tx_hash.length > 0)
+}
+/**
+ * [goal 184b §2] The bound of that read: ONE request, the rows marked in the last BOOT_MARKED_WINDOW_MS, newest first, at most
+ * BOOT_MARKED_LIMIT. 48 hours: a keeper down for two days still finds them; in the S-2 seeds the new process boots 1 hour
+ * (an ordinary order) or 24 hours (a Split DCA leg, at its basket's next daily tick) after the miss, half the window at most.
+ * The logs are read back as far as the oldest one, as for an executing row (boot-reconcile.js). 100 rows: such a row needs a
+ * lost receipt AND another party's write in the same seconds; a full answer is said in one line.
+ */
+const BOOT_MARKED_WINDOW_MS = 48 * 60 * 60_000
+const BOOT_MARKED_LIMIT = 100
+const bootMarkedRows = new Map() // [goal 184b §2] id -> the rows the boot reconcile read for a fill lost under another party's status
+
 async function runBootReconcile(publicClient, walletAddress) {
   let r
   try {
@@ -3553,6 +3581,21 @@ async function runBootReconcile(publicClient, walletAddress) {
         const rows = await jsonOf(res)
         if (Array.isArray(rows)) for (const row of rows) if (row && typeof row.id === "string" && basketLegs.isLeg(row, null)) bootLegRows.set(row.id, row) // [goal 168 S-2]
         return rows
+      },
+      // [goal 184b §2, audit A127 S-2] the rows with another party's status whose fill a lost receipt left unrecorded
+      readMarked: async () => {
+        const since = new Date(Date.now() - BOOT_MARKED_WINDOW_MS).toISOString()
+        const res = await supabaseFetch(
+          `orders?chain_id=eq.${CHAIN_ID}&status=not.in.(active,executing)&last_infra_miss_reason=eq.receipt-unavailable&last_infra_miss_at=gte.${since}&select=*&order=last_infra_miss_at.desc&limit=${BOOT_MARKED_LIMIT}`,
+          { signal: AbortSignal.timeout(SCAN_READ_TIMEOUT_MS) },
+        )
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const rows = await jsonOf(res)
+        if (!Array.isArray(rows)) throw new Error("the answer is not a list")
+        if (rows.length >= BOOT_MARKED_LIMIT) log(`  Boot reconcile: ${rows.length} rows (the most read) carry another party's status after a lost receipt in the last ${BOOT_MARKED_WINDOW_MS / 3_600_000} h -- older ones are not looked up; backfill-execution.mjs records a fill by its transaction`)
+        const lost = rows.filter((row) => row && typeof row.id === "string" && fillLostToReceipt(row))
+        for (const row of lost) bootMarkedRows.set(row.id, row)
+        return lost
       },
       target: (row) => orderTargetOf(row),
       getBlockNumber: () => publicClient.getBlockNumber(),
@@ -3574,6 +3617,15 @@ async function runBootReconcile(publicClient, walletAddress) {
   scanState.now.readErrors += r.readErrors
   const atIso = new Date().toISOString()
   for (const f of r.fills) {
+    // [goal 184b §2, audit A127 S-2] a fill a lost receipt left unrecorded on a row with another party's status: recorded
+    // by the reconcile, which keeps that status (patchFillRow); a Split DCA leg's numbered from the chain at its own block
+    if (bootMarkedRows.has(f.orderId)) {
+      const row = bootMarkedRows.get(f.orderId)
+      scanState.reconcile.add({ orderId: f.orderId, txHash: f.txHash, kind: RECONCILE_FILL, execAddress: f.execAddress, atIso, nextBestOut: null, nextBestSource: null, ...(basketLegs.isLeg(row, null) ? { numberAtBlock: true } : {}) })
+      stats.bootReconciled++
+      log(`  Boot reconcile: order ${f.orderId.slice(0, 8)}... is ${shownStatus(row.status)} (not the keeper's status) and the chain holds the fill its lost receipt left unrecorded (tx ${String(f.txHash).slice(0, 10)}...): it is recorded now, the status kept`)
+      continue
+    }
     // [goal 168 S-2] a Split DCA leg more than one fill behind the chain: every missing fill through the leg's search
     const leg = bootLegRows.has(f.orderId) ? await legBootFill(publicClient, bootLegRows.get(f.orderId), f) : false
     if (leg === true) continue
@@ -3584,17 +3636,25 @@ async function runBootReconcile(publicClient, walletAddress) {
   }
   // [goal 168c R2-1] a Split DCA leg released with no fill in the window: its count is read before it is released
   for (const id of r.released) if (bootLegRows.has(id)) legBootCount(bootLegRows.get(id))
+  // [goal 184b §2] the rows with another party's status: nothing is released (their status was never the keeper's)
+  const markedOut = r.released.filter((id) => bootMarkedRows.has(id))
+  if (markedOut.length > 0) {
+    log(`  Boot reconcile: ${markedOut.length} order(s) with another party's status after a lost receipt (${markedOut.map((id) => id.slice(0, 8)).join(", ")}) ${r.outcome === "unresolved" ? `could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- if one was filled, its record is missing: backfill-execution.mjs` : "have no fill on the chain in their window -- nothing to record"}`)
+    r = { ...r, released: r.released.filter((id) => !bootMarkedRows.has(id)) }
+  }
   // [goal 168c R2-2] rows handed out: each boot search takes its stored start before its first step
-  if (r.fills.length > 0 || r.released.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
+  if (r.fills.length > 0 || r.released.length > 0 || markedOut.length > 0 || scanState.boot.done()) syncLegBootSearchStored(Date.now())
   if (r.outcome === "unresolved") {
-    log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
+    if (r.released.length > 0) log(`  Boot reconcile: ${r.released.length} order(s) left executing could not be checked on the chain in ${RECONCILE_MAX_CYCLES} cycles -- released to the normal flow`)
+    const told = []
+    if (r.released.length > 0) told[told.length] = `${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. They are released to the normal flow.`
+    // [goal 184b §2] and the rows with another party's status: their status is kept, a fill of theirs may be unrecorded
+    if (markedOut.length > 0) told[told.length] = `${markedOut.length} order(s) with another party's status after a lost receipt (${markedOut.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles; their status is kept.`
     try {
       await alertOps(
         {
           kind: "boot-reconcile-unresolved",
-          detail:
-            `On chain ${CHAIN_ID}, ${r.released.length} order(s) the previous keeper process left executing (${r.released.map((id) => id.slice(0, 8)).join(", ")}) could not be checked for a fill on the chain in ${RECONCILE_MAX_CYCLES} cycles. ` +
-            `They are released to the normal flow. If one of them was filled, its record is missing: run list-missing-fills.mjs / backfill-execution.mjs. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
+          detail: `On chain ${CHAIN_ID}, ${told.join(" ")} If one of them was filled, its record is missing: run list-missing-fills.mjs / backfill-execution.mjs. Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9.`,
         },
         TIER_WARN_THRESHOLD,
       )

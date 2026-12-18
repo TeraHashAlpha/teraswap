@@ -25,6 +25,7 @@ import { BASE, BASE_FEEDS, makeBasket } from "./basket.fixture.mjs"
 import { FAKE_API_URL, createWorld, loadExecutor, makeRow } from "./executor-cycle.fixture.mjs"
 import { MAIN_SHA_168, mainExecutorSource } from "./main-copy.fixture.mjs"
 import { isBasketReread, takeBasketRereads } from "./status-condition.fixture.mjs"
+import { isBootMarkedRead, withoutBootMarkedReads } from "./boot-marked-read.fixture.mjs"
 
 const realRandom = Math.random
 beforeEach(() => {
@@ -55,7 +56,11 @@ function assertSame(head, main, what, rpcEqual = (b, a) => assert.deepEqual(b, a
   assert.deepEqual(head.db.unexpected, [], `${what}: unexpected requests`)
   // [goal 184 C4] CHANGED EXPECTATION: ONE READ OF ITS BASKET AFTER EACH PICK'S ROW READ, TAKEN OFF AND COUNTED
   // (status-condition.fixture.mjs takeBasketRereads); main makes none.
-  const { kept, rereads, pickRowReads } = takeBasketRereads(head.db.requests)
+  // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): AND THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS PER PROCESS
+  // (boot-marked-read.fixture.mjs), TAKEN OFF AND COUNTED; main makes none.
+  assert.equal(main.db.requests.filter(isBootMarkedRead).length, 0, `${what}: main read marked rows`)
+  head.bootMarkedReads = head.db.requests.filter(isBootMarkedRead).length
+  const { kept, rereads, pickRowReads } = takeBasketRereads(withoutBootMarkedReads(head.db.requests))
   assert.equal(main.db.requests.filter(isBasketReread).length, 0, `${what}: main read a basket again`)
   assert.equal(rereads, pickRowReads, `${what}: one basket read per pick row read`)
   head.basketRereads = rereads

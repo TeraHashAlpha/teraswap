@@ -30,14 +30,15 @@ afterEach(() => {
 })
 
 test(`${SEEDS} seeds with no outside write: this tree = origin/main 20e1d1a5 but the lock's request and the added filters`, { timeout: 1_800_000 }, async () => {
-  const totals = { basketReads: 0, cancelReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0, legSeeds: 0, ordinarySeeds: 0 }
+  const totals = { basketReads: 0, markedReads: 0, cancelReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0, legSeeds: 0, ordinarySeeds: 0 }
   for (let seed = 1; seed <= SEEDS; seed++) {
     const d = drawSeed(seed)
     const main = await runSeed(d, "main", { outside: false })
     const head = await runSeed(d, "head", { outside: false })
     const c = compareRuns(head, main, `seed ${seed} ${JSON.stringify([d.subject, d.point, d.variant, d.dbRate, d.rpcRate, d.restart, d.died])}`)
     // the requests this tree makes in addition are exactly the counted ones
-    assert.equal(c.requestsHead - c.requestsMain, c.basketReads, `seed ${seed}: database requests in addition`)
+    // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): PLUS THE BOOT RECONCILE'S ONE READ OF MARKED ROWS PER PROCESS (markedReads)
+    assert.equal(c.requestsHead - c.requestsMain, c.basketReads + c.markedReads, `seed ${seed}: database requests in addition`)
     assert.equal(c.rpcHead - c.rpcMain, c.cancelReads, `seed ${seed}: RPC calls in addition`)
     for (const k of Object.keys(c)) totals[k] += c[k]
     if (d.subject === "leg") totals.legSeeds++
@@ -46,6 +47,7 @@ test(`${SEEDS} seeds with no outside write: this tree = origin/main 20e1d1a5 but
   console.log(`[184] differential, ${SEEDS} seeds: ${JSON.stringify(totals)}, identical otherwise`)
   // not vacuous: each counted difference happened, so each comparison above saw it taken off
   assert.ok(totals.basketReads > 0, "control: no pick was read again")
+  assert.ok(totals.markedReads >= SEEDS, "control: a boot that did not read the marked rows") // [goal 184b §2] one boot per seed at least
   assert.ok(totals.cancelReads > 0, "control: no path refusal")
   assert.ok(totals.conditioned > 0, "control: no status move")
   assert.ok(totals.lockLines > 0, "control: no refused lock")

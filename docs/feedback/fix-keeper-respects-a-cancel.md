@@ -574,7 +574,7 @@ One question, four points; the owner chose **"Name every order"**:
 ## Round 2 checklist
 
 - [x] 1. S-1 and M-1: `order-cancelled-on-chain` through the durable leg-alert machinery; batch; 5 reads at a time
-- [ ] 2. S-2: the boot reconcile records a landed fill on a row that carries someone else's status
+- [x] 2. S-2: the boot reconcile records a landed fill on a row that carries someone else's status
 - [ ] 3. S-3: `cancelledOrders` read at a confirmed depth, one constant per chain
 - [ ] 4. S-4: backfill-execution.mjs conditions its PATCH on the status it read
 - [ ] 5. Lows L-1, L-2, L-4 and runbook § 9
@@ -662,3 +662,97 @@ staged tree, node_modules linked):
   the archive had left out. My archive's error, not the commit's.
 - run C (17:41), archive of the whole index tree 4d7a5d77: **3,700 tests, 3,698 pass, 0 fail, 2 skipped, 368 s**, exit 0
   (load at start 5.59).
+
+## R2 commit 2. S-2: the boot reconcile records a fill lost under another party's status
+
+The mechanism (probe on round 1's fixture, and A127's description): the receipt of the keeper's transaction cannot be read; while
+it waits, someone else writes `cancelled`, `expired` or `failed` on the `executing` row; the keeper's infra-miss move keeps that
+status (round 1) and writes only its record, `last_infra_miss_reason` = `receipt-unavailable` and `last_infra_miss_at`; the
+landed fill is held in the process's reconcile list (memory). The process dies before its next cycle. On origin/main the miss
+move wrote `active` over the status, the row was locked again and the next boot reconcile read it `executing`; on 943e2bac the
+boot read `executing` rows only, and the fill was never recorded.
+
+`boot-reconcile.js`: an optional `readMarked()` beside `readExecuting()` (a failure of either is the first read's failure: the
+executing rows stay held, no unlock). A marked row is looked up exactly as an executing row, its window from 600 s before the
+earlier of its `updated_at` and its `last_infra_miss_at` (only the finite ones).
+
+`executor.js` `runBootReconcile`:
+- `readMarked`: ONE request,
+  `orders?chain_id=eq.<chain>&status=not.in.(active,executing)&last_infra_miss_reason=eq.receipt-unavailable&last_infra_miss_at=gte.<now − 48 h>&select=*&order=last_infra_miss_at.desc&limit=100`,
+  10 s time limit, once per process (at its boot). Existing columns only (all in `supabase/production-columns/orders.json`).
+- In code, `fillLostToReceipt`: a DCA row whose miss is after its `dca_last_exec` (or none), catchUpLegFills' own rule; any
+  other row with no `tx_hash` yet.
+- A fill found: the reconcile list (`patchFillRow` keeps the status), a Split DCA leg with `numberAtBlock` (its number from
+  the chain at its own block), never `recount` (no boot search starts on a row whose status is not the keeper's); one line
+  "is <status> (not the keeper's status) and the chain holds the fill its lost receipt left unrecorded ... the status kept".
+- None found: one line, nothing released (the status was never the keeper's). Given up after 20 cycles: said in the same
+  `boot-reconcile-unresolved` alert, as a second sentence; the alert's text for executing rows alone is unchanged.
+
+**The bound.** Window 48 hours, limit 100 rows, newest first. Why no row of the S-2 seeds falls outside them, measured (probe
+`probe-s2-age.mjs` in the scratch folder, on this tree): the new process's boot read comes **3,640 s** after the mark for the
+DCA and limit seeds (5437, 5473, 5545: the property's next cycle, an hour later) and **86,400 s** after it for the two legs
+(5278, 5310: their basket's next daily tick); each run holds exactly one marked row, against a limit of 100. A first draft had
+24 hours: the two legs sat exactly on its edge (`gte` takes the equal), so it was widened before this commit to 48 hours, which
+leaves them half the window. A row marked more than 48 hours before a boot is not read (test "49 hours"): its fill is recorded by
+`backfill-execution.mjs`. A full answer (100) is said in one line. Cost: the logs are read back to the oldest marked row, as for
+an executing row (Arbitrum, 0.25 s blocks: 48 h ≈ 691,200 blocks ≈ 70 calls of 10,000, 4 cycles at 20 a cycle, while the
+executing rows stay held; Base ≈ 9 calls; Ethereum ≈ 2).
+
+**The S-2 seeds** (`boot-reconcile-marked.test.mjs`; `cancel-respected.property.fixture.mjs` `forceS2(seed)`: round 1's draw for
+the seed with S-2's shape forced, owner decision 2), fills lost that origin/main records:
+
+| Seed | Case | 943e2bac | this commit |
+|---|---|---|---|
+| 5278 | leg, expired | **1** (head 1, main 0) | **0** (0, 0) |
+| 5310 | leg, cancelled | **1** (1, 0) | **0** (0, 0) |
+| 5437 | DCA, expired | **1** (2, 1) | **0** (1, 1) |
+| 5473 | DCA, expired | **1** (2, 1) | **0** (1, 1) |
+| 5545 | limit, expired | **1** (2, 1) | **0** (1, 1) |
+
+The fill both trees lose in 5437, 5473 and 5545 is a second order's: its row `executed` with its `tx_hash` written and no
+execution row (the fill write's half that failed, held, then the restart): P-1's family, not S-2.
+
+Direct tests (same file, 14 in all; on 943e2bac 13 fail, the CONTROL passes): a DCA order cancelled, a limit order expired and a
+DCA order failed by someone else while the receipt was lost, then a restart: recorded once by the next process, the status kept,
+never sent again (943e2bac: never recorded); CONTROL: the same process records it at its next cycle (both trees); a row whose fill
+was already recorded is read but not looked up and not written; a transaction that never landed: nothing recorded, one line; the
+request's exact bound; a row marked 25 hours before the boot is not read; a failed read keeps the executing rows held and is read
+again next cycle.
+
+**P-1 does not close.** Its rows are `active` (the keeper's own miss move landed, no other status), which this read leaves out on
+purpose: the specification says not to fix P-1 unless this change closes it by itself, and reading `active` rows would change runs
+with no outside write. Its other half (a fill write that failed, the row then `executed` with its `tx_hash`) is not a marked row
+either (the second order above). The count, round 1's 340 seeds: fills lost held-then-restarted, head **5** on commit 1, **4**
+on this commit (main 6). The one now recorded sat on a row with another party's status (the only rows this read finds), so it
+was S-2's kind. Each of the 4 left is a held fill a restart took and a fill main loses too (the property checks both per
+seed); which half of P-1 each one is was not looked at seed by seed.
+
+**CHANGED EXPECTATIONS** (in capitals in each file). The new read is one more database request at every boot, so every test
+that compares this tree's requests with origin/main's, or says a boot makes no `not.in` read, now takes it off. The predicate is
+shared (`boot-marked-read.fixture.mjs` `isBootMarkedRead`), and each site also checks that main makes none:
+- `cancel-respected.property.fixture.mjs` `compareRuns`: taken off and counted. Each one is right after a read of the executing
+  rows, and there are never more of them than of those reads: that read is made again when it fails, the marked read only once
+  it has answered. A first draft asserted one each; run 1 below refuted it (seed 3: 2 for 3).
+- `cancel-respected.differential.test.mjs`: the requests in addition are `basketReads + markedReads`; control: at least one
+  marked read per seed.
+- `leg-followups-differential.test.mjs` (goal 168), `leg-send-ordinary-differential.test.mjs` (goal 167, 167 B: at most one per
+  seed, because one loaded keeper runs every seed of a block), `basket-read-failing.fixture.mjs` (`runCycles`, used by
+  158b § 5 and the restarted-keeper tests), `basket-scale.test.mjs` (F.2) and `basket-idle-path.test.mjs`: taken off this
+  tree's requests.
+- `reconcile-cycle.test.mjs` "no row is held when every write lands": no `not.in` read but the boot's one marked read.
+- `main-copy.test.mjs` [184]: goal 184 now changes `boot-reconcile.js` too. Its 20e1d1a5 copy is added
+  (`fixtures/main-20e1d1a5/boot-reconcile.js.txt`, from `git show 20e1d1a5:…`, identical to 943e2bac's), and so is
+  `leg-chain-count.js`'s, which imports it (the closure rule; identical to this tree's).
+
+Keeper suite runs for this commit (Node v22.23.5, archive of the staged tree):
+- run 1 (17:48, tree 2f092597): **3,714 tests, 20 fail**. Every failure is the new boot read: the exact-request differentials
+  of goals 158b, 167, 168, F.2 and the restarted-keeper tests; `reconcile-cycle`'s `not.in` check; `main-copy`; and my own
+  `compareRuns` equality. The S-2 seeds and round 1's 340-seed property passed in it (head 4 fills lost, all held then
+  restarted, main 6).
+- run 2 (18:00, tree 924e0b4a, the take-offs above): **3,714 tests, 3,711 pass, 1 fail, 2 skipped**. The failure was round 1's
+  differential, seed 8 (faults at 0.2): the fault draw hit the new marked read. Head then held the boot's executing rows one
+  cycle (as a failed read of them does), and main's stale unlock in that cycle had no match. The fixture never faults a
+  request only this tree makes in the differential (`onlyHere`: the basket re-read and the move's second request); the marked
+  read is added to it, and is still faulted in the property. Then the three files importing that fixture, on the commit's tree:
+  **17/17** (`cancel-respected.differential`, `cancel-respected.property`, `boot-reconcile-marked`). Differential: 340 seeds,
+  `markedReads` 478 (restarts add processes), identical otherwise.

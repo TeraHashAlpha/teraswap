@@ -100,7 +100,9 @@ function fateOf(seed, text) {
 
 /** The requests only this tree makes (never faulted in the differential: main makes none of them). */
 const isSecondOfMove = (req) => req.table === "orders" && /^\?id=eq\.[^&]+&select=status$/.test(req.search)
-const onlyHere = (req) => isBasketReread(req) || isSecondOfMove(req)
+// [goal 184b §2] AND THE BOOT'S MARKED-ROW READ (faulted in the property all the same: a failed one holds the executing rows
+// one more cycle, as a failed read of them does)
+const onlyHere = (req) => isBasketReread(req) || isSecondOfMove(req) || isMarkedRead(req)
 
 const idOf = (req) => /[?&]id=eq\.([^&]+)/.exec(req.search)?.[1] ?? null
 const isLock = (req) => req.method === "PATCH" && req.table === "orders" && req.body?.status === "executing"
@@ -299,6 +301,17 @@ function checkOutsides(st) {
 }
 
 /** One seed on one tree ("head" or "main"). `outside: false`: the differential's run (no outside write). */
+/**
+ * [goal 184b §2, audit A127 S-2; owner decision 2026-12-18 point 2] A seed's draw with S-2's shape forced: the receipt of
+ * the subject's transaction cannot be read (`receipt-wait`, its variant), another party's status written on the row while it
+ * is `executing` (a database cancel, expiry or failure, by the seed), no database or RPC fault, and the process dies with the
+ * attempt's cycle (`early`: the next cycle's reconcile never runs) holding the row as `died` does. The Auditor's own rig and
+ * draws for seeds 5278, 5310, 5437, 5473 and 5545 were deleted; round 1's draw for those seeds is another case.
+ */
+export function forceS2(seed) {
+  return { ...drawSeed(seed), point: "receipt-wait", variant: true, event: ["db-cancelled", "db-expired", "db-failed"][seed % 3], restart: false, died: true, early: true, dbRate: 0, rpcRate: 0 }
+}
+
 export async function runSeed(d, tree, { outside = true } = {}) {
   const loaded = await load(tree, START)
   const nowSec = Math.floor(START / 1000)
@@ -402,6 +415,7 @@ export async function runSeed(d, tree, { outside = true } = {}) {
         secondDone = true
         second?.()
       }
+      if (d.early && st.fired) break // [goal 184b §2] S-2's shape: the process ends with the attempt's cycle (forceS2)
     }
     if (!st.fired) {
       // the attempt never reached the point (a fault, or the path went another way): the write lands now
@@ -556,7 +570,17 @@ export function compareRuns(head, main, what) {
   // database: goal 184 C4's basket read after each pick row read, taken off and counted
   const kept = []
   let basketReads = 0
+  // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): THE BOOT RECONCILE'S ONE READ OF THE ROWS WITH ANOTHER PARTY'S STATUS AFTER
+  // A LOST RECEIPT (executor.js runBootReconcile readMarked), RIGHT AFTER ITS READ OF THE EXECUTING ROWS, ONCE PER PROCESS:
+  // TAKEN OFF AND COUNTED (main reads the executing rows only). AT MOST ONE PER READ OF THE EXECUTING ROWS: THAT READ IS
+  // MADE AGAIN WHEN IT FAILED, THE MARKED ONE ONLY AFTER IT ANSWERED
+  let markedReads = 0
   for (const r of h.requests) {
+    if (isMarkedRead(r)) {
+      assert.ok(kept.length > 0 && isExecutingRead(kept.at(-1)), `${what}: a marked-row read not right after the executing rows' read`)
+      markedReads++
+      continue
+    }
     if (!isBasketReread(r)) {
       kept.push(r)
       continue
@@ -565,6 +589,8 @@ export function compareRuns(head, main, what) {
     basketReads++
   }
   assert.equal(basketReads, kept.filter(isPickRowRead).length, `${what}: one basket read per pick row read`)
+  assert.ok(markedReads <= kept.filter(isExecutingRead).length, `${what}: more marked-row reads than reads of the executing rows`)
+  assert.equal(m.requests.filter(isMarkedRead).length, 0, `${what}: main read marked rows`)
   assert.equal(m.requests.filter(isBasketReread).length, 0, `${what}: main read a basket again`)
   const conditioned = kept.filter((r) => isStatusMove(r) && undoStatusCondition(r) !== r).length
   assert.equal(conditioned, m.requests.filter(isStatusMove).length, `${what}: every status move carries its condition`)
@@ -604,5 +630,9 @@ export function compareRuns(head, main, what) {
     logs.push(out)
   }
   assert.deepEqual(logs, m.logs, `${what}: the log lines differ`)
-  return { basketReads, cancelReads, conditioned, lockLines, unlockFailLines, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
+  return { basketReads, markedReads, cancelReads, conditioned, lockLines, unlockFailLines, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
 }
+
+/** [goal 184b §2] The boot reconcile's read of the executing rows, and its read of the rows marked after a lost receipt. */
+const isExecutingRead = (r) => r.method === "GET" && r.table === "orders" && r.search.startsWith("?status=eq.executing&")
+const isMarkedRead = (r) => r.method === "GET" && r.table === "orders" && r.search.includes("last_infra_miss_reason=eq.receipt-unavailable")

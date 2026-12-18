@@ -12,6 +12,7 @@ import { ABI_EXPORTS, DEFAULT_EXPORTS, FAKE_API_URL, createWorld, loadExecutor }
 import { makeBasket } from "./basket.fixture.mjs"
 import { BASKET_EXPORTS, basketWorld, loadedAt } from "./basket-cycle.fixture.mjs"
 import { MAIN_COPY, START } from "./basket-read-failing.fixture.mjs"
+import { isBootMarkedRead, withoutBootMarkedReads } from "./boot-marked-read.fixture.mjs"
 
 const T = 86_400
 const realRandom = Math.random
@@ -131,7 +132,10 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
         const mark = { req: w.db.requests.length, rpc: rpc[name].length, logs: w.logs.length, tg: w.telegram.length }
         await w.cycle()
         per[name][c] = {
-          requests: w.db.requests.slice(mark.req).map((r) => `${r.method} ${r.table}${r.search}`),
+          // [goal 184b §2] CHANGED EXPECTATION (ROUND 2): THE BOOT RECONCILE'S ONE READ OF THE MARKED ROWS PER PROCESS
+          // (boot-marked-read.fixture.mjs) TAKEN OFF HERE, counted in `bootMarkedReads` (main's: none, checked below)
+          requests: withoutBootMarkedReads(w.db.requests.slice(mark.req)).map((r) => `${r.method} ${r.table}${r.search}`),
+          bootMarkedReads: w.db.requests.slice(mark.req).filter(isBootMarkedRead).length,
           rpc: rpc[name].slice(mark.rpc),
           // [goal 167 A.6] CHANGED EXPECTATION: `chain_ahead=N` BETWEEN `stopped` AND `basket_read_errors` (LEGS FOUND, JUST BEFORE THEIR SEND, WITH THE EXECUTOR COUNTING MORE FILLS THAN THE DATABASE).
           // [goal 167 B] CHANGED EXPECTATION: `unfunded=N` AFTER `chain_ahead` (LEGS WHOSE OWNER WAS SHORT OF BALANCE OR ALLOWANCE AT THE SEND'S GAS ESTIMATE THIS CYCLE).
@@ -145,6 +149,7 @@ describe("158b §5 S-4: the basket step on the no-active-orders path", () => {
     for (let c = 0; c < cycles; c++) {
       const m = per.main[c]
       assert.ok(m.logs.some((l) => l.includes("  No active orders")), `cycle ${c}: the no-active-orders path on main`)
+      assert.equal(m.bootMarkedReads, 0, `cycle ${c}: main read marked rows`) // [goal 184b §2] the one taken off is this tree's
       const p = per.present[c]
       assert.deepEqual(p.requests.filter((r) => !basketRead(r) && !refresh(r)), m.requests, `cycle ${c}: present, the other requests`)
       assert.equal(p.requests.filter(basketRead).length, 1, `cycle ${c}: one basket read`)
