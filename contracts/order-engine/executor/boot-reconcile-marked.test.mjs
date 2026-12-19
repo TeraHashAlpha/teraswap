@@ -11,6 +11,8 @@
 
 import { test, describe, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
+import { renameSync } from "node:fs" // [goal 187 §1]
+import { join } from "node:path"
 
 import { BASKET_EXPORTS, cycleOnFakeTimers } from "./basket-cycle.fixture.mjs"
 import { contractGate, sendsOf } from "./basket-leg-send.fixture.mjs"
@@ -188,10 +190,25 @@ describe("[184b §2] what the read leaves alone", () => {
     const row = makeRow(8, { type: "dca", dcaTotal: 4 })
     let world = await lostUnderStatus(row, "cancelled")
     const from = world.db.requests.length
+    // the marked read's own bound, alone: without the held-fills file (as on 465e46c8), the row is not read and its fill is
+    // not recorded by the keeper (backfill-execution.mjs records it)
+    renameSync(join(world.machine.home, ".teraswap-keeper", "held-fills-8453.json"), join(world.machine.home, "held-fills-8453.json.aside"))
     world = await restartAt(world, 60 + 49 * 3600)
     await cycleAtSec(world, 60 + 49 * 3600)
     assert.equal(markedReads(world, from).length, 1, "control: read")
     assert.equal(executionsOf(world, row).length, 0, "the stated bound: not recorded by the keeper (backfill-execution.mjs records it)")
+  })
+
+  // [goal 187 §1] CHANGED EXPECTATION: WITH THE KEEPER'S HELD-FILLS FILE (THIS TREE), THE SAME FILL 49 HOURS LATER IS
+  // RECORDED (WAS: NOT RECORDED, THE MARKED READ'S 48-HOUR BOUND): THE HOLD IS LOADED AT THE BOOT, UP TO 7 DAYS OLD; THE
+  // MARKED READ STILL DOES NOT RETURN THE ROW
+  test("[187 §1] the same row 49 hours later, with the held-fills file: recorded from it, the status kept", async () => {
+    const row = makeRow(8, { type: "dca", dcaTotal: 4 })
+    let world = await lostUnderStatus(row, "cancelled")
+    world = await restartAt(world, 60 + 49 * 3600)
+    await cycleAtSec(world, 60 + 49 * 3600)
+    assert.equal(executionsOf(world, row).length, 1)
+    assert.equal(world.db.row(row.id).status, "cancelled")
   })
 
   // [goal 184b §2, round 2 commit 2b] CHANGED EXPECTATION: A FAILED READ OF THE MARKED ROWS HOLDS NOTHING (WAS: IT HELD THE

@@ -36,7 +36,9 @@ export async function propertySeeds(from, to) {
     const say = (what) => violations.push(`seed ${seed} ${JSON.stringify([d.subject, d.event, d.point, d.variant])}: ${what}`)
     if (head.overwritten !== 0) say(`${head.overwritten} outside status(es) overwritten`)
     if (head.sendsAfterSeen.row + head.sendsAfterSeen.chain + head.sendsAfterSeen.basket !== 0) say(`sent after a cancel it could have seen ${JSON.stringify(head.sendsAfterSeen)}`)
-    if (head.fillsLost !== head.lostHeldThenRestart) say(`${head.fillsLost - head.lostHeldThenRestart} fill(s) lost that were not held for a cycle a restart took`)
+    // [goal 187 §1] CHANGED EXPECTATION: NO FILL LOST AT ALL (WAS: NONE BUT A FILL HELD FOR A CYCLE A RESTART TOOK, P-1, WHICH
+    // MAIN LOSES TOO): THE HOLD IS IN THE KEEPER'S HELD-FILLS FILE AND THE NEXT PROCESS RECORDS IT
+    if (head.fillsLost !== 0) say(`${head.fillsLost} fill(s) lost (${head.lostHeldThenRestart} held for a cycle a restart took)`)
     const mainLost = new Set(main.lostHashes)
     if (head.lostHashes.some((h) => !mainLost.has(h))) say(`a fill lost that main recorded`)
     const mainExecuting = new Set(main.executing)
@@ -48,7 +50,9 @@ export async function propertySeeds(from, to) {
 
 /** The differential on seeds `from`..`to` (no outside write): the totals of the counted differences. */
 export async function differentialSeeds(from, to) {
-  const totals = { seeds: 0, basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0 }
+  // [goal 187 §1] heldSame / heldCut / heldRecorded / heldMainLost: the holds loaded at a restart (compareRuns)
+  // [goal 187 §2] markClears / rowsCleared: the fill writes that cleared a receipt-unavailable mark, the rows left cleared
+  const totals = { seeds: 0, basketReads: 0, markedReads: 0, cancelReads: 0, cancelBlockReads: 0, conditioned: 0, lockLines: 0, unlockFailLines: 0, failedExecWording: 0, failsNotMoved: 0, failedExecNotSent: 0, heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0, markClears: 0, rowsCleared: 0, requestsHead: 0, requestsMain: 0, rpcHead: 0, rpcMain: 0 }
   for (let seed = from; seed <= to; seed++) {
     const d = drawSeed(seed)
     const main = await runSeed(d, "main", { outside: false })

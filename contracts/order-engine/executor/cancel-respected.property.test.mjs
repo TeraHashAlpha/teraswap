@@ -76,7 +76,9 @@ test(`${SEEDS} seeds, this tree and origin/main: no status overwritten, no send 
     const say = (what) => violations.push(`seed ${seed} ${JSON.stringify([d.subject, d.event, d.point, d.variant])}: ${what}`)
     if (head.overwritten !== 0) say(`${head.overwritten} outside status(es) overwritten`)
     if (head.sendsAfterSeen.row + head.sendsAfterSeen.chain + head.sendsAfterSeen.basket !== 0) say(`sent after a cancel it could have seen ${JSON.stringify(head.sendsAfterSeen)}`)
-    if (head.fillsLost !== head.lostHeldThenRestart) say(`${head.fillsLost - head.lostHeldThenRestart} fill(s) lost that were not held for a cycle a restart took`)
+    // [goal 187 §1] CHANGED EXPECTATION: NO FILL LOST AT ALL (WAS: NONE BUT A FILL HELD FOR A CYCLE A RESTART TOOK, P-1, WHICH
+    // MAIN LOSES TOO): THE HOLD IS IN THE KEEPER'S HELD-FILLS FILE AND THE NEXT PROCESS RECORDS IT
+    if (head.fillsLost !== 0) say(`${head.fillsLost} fill(s) lost (${head.lostHeldThenRestart} held for a cycle a restart took)`)
     const mainLost = new Set(main.lostHashes)
     if (head.lostHashes.some((h) => !mainLost.has(h))) say(`a fill lost that main recorded`)
     const mainExecuting = new Set(main.executing)

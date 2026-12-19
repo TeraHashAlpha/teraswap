@@ -26,6 +26,9 @@
 import { buildExecutionRow, decodeOrderExecuted } from "./record-execution.js"
 import { resetRetryStateFields } from "./retry-policy.js"
 
+/** [goal 187 §2] The miss reason the failed path writes when a sent transaction's receipt could not be read. */
+const RECEIPT_UNAVAILABLE = "receipt-unavailable"
+
 /** Cycles an order is held while its transaction has no receipt (owner answer 4a: 20). */
 export const RECONCILE_MAX_CYCLES = 20
 
@@ -217,6 +220,13 @@ export async function reconcileEntry(entry, deps) {
       ...resetRetryStateFields(),
       ...(isDca ? { dca_executed: executionNumber, dca_last_exec: entry.atIso } : {}),
       ...(status === "executed" ? { executed_at: entry.atIso } : {}),
+      // [goal 187 §2, audit A127b R2-1] The receipt-unavailable mark (retry-policy.js `infra("receipt-unavailable")`, written
+      // by the failed path after the hold, so a few milliseconds AFTER entry.atIso) is cleared in this same write: its fill
+      // is recorded now. Kept, its time stayed later than the dca_last_exec written here (entry.atIso), so a restart within
+      // 48 h looked the row up again (executor.js fillLostToReceipt), wrote dca_last_exec again and said "is recorded now",
+      // and every such row took one of the boot read's 100 places. The row read above says whether it carries the mark: no
+      // extra request. A database without the two columns: patchOrderRow sends the patch without them (ADR-026).
+      ...(row.last_infra_miss_reason === RECEIPT_UNAVAILABLE ? { last_infra_miss_reason: null, last_infra_miss_at: null } : {}),
     }
     const res = await deps.patchOrder(entry.orderId, patch)
     if (!res || res.ok !== true) return { done: false, outcome: "write-failed" }

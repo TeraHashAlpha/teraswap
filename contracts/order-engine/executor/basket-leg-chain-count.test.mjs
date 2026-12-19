@@ -269,8 +269,12 @@ describe("[167 A] what it costs, and the leg's last chunk", () => {
     const calls = tapCalls(world)
     await cycleAt(world, t0, 2, 130)
     const counts = (list) => list.filter((c) => c === "readContract:dcaExecutions").length
-    // the catch-up's read, then the reconcile's own (reconcile.js reads the count of the fill it records)
-    assert.equal(counts(calls.splice(0)), 2, "the next cycle: the catch-up's read and the reconcile's")
+    // [goal 187 §1] CHANGED EXPECTATION: ONE READ (WAS TWO: THE CATCH-UP'S, THEN THE RECONCILE'S). THE HOLD IS IN THE
+    // KEEPER'S HELD-FILLS FILE: THE NEW PROCESS RECORDS THE FILL AT ITS FIRST CYCLE, BEFORE THE CATCH-UP, WITH THE
+    // RECONCILE'S OWN READ (reconcile.js reads the count of the fill it records); the leg is then complete and no catch-up
+    // reads it
+    assert.equal(counts(calls.splice(0)), 1, "the next cycle: the reconcile's read only")
+    assert.ok(world.logs.some((l) => l.includes("Held fills: 1 fill(s) an earlier keeper process held when it stopped")), "not settled from the held-fills file")
     for (const offset of [160, T / 2 + 100, T / 2 + 130]) await cycleAt(world, t0, 2, offset)
     assert.equal(counts(calls), 0, "none after it")
     assert.equal(sendsOf(world, leg2).length, 1, "never sent again (the contract says it is complete)")

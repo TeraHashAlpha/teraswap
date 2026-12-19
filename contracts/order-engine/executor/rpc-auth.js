@@ -370,11 +370,17 @@ function openStateFile(f, flags, mode, dirBefore, hooks) {
  * nobody else can write), never via a link, and only from a regular file with one name.
  * @param {string} f
  * @param {{ afterOpen?: () => void }} [hooks] — test seam
+ * @param {{ maxBytes?: number }} [limits] — [goal 187 §1] a file larger than `maxBytes` is refused (code EFBIG) before a
+ *   byte of it is read: its size is the OPENED descriptor's (fstat), so no other file can stand in between the check and
+ *   the read. Absent: no limit (the callers before goal 187, unchanged).
  */
-export function readOwnedState(f, hooks = {}) {
+export function readOwnedState(f, hooks = {}, limits = {}) {
   const dirBefore = pinStateDir(dirname(f), { tighten: false })
   const fd = openStateFile(f, constants.O_RDONLY, 0, dirBefore, hooks) // a symlinked gate file is refused, not followed
   try {
+    if (Number.isSafeInteger(limits.maxBytes) && fstatSync(fd).size > limits.maxBytes) {
+      throw Object.assign(new Error("state file is larger than its limit"), { code: "EFBIG" })
+    }
     return readFileSync(fd, "utf-8")
   } finally {
     closeSync(fd)
