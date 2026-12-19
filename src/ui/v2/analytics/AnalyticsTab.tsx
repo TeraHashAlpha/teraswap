@@ -17,6 +17,8 @@ import {
   periodMetrics,
   sourceLabel,
   timeAgo,
+  volumeBasis,
+  volumeBasisText,
   type Period,
 } from './analytics-model'
 import { PersonalStats } from './PersonalStats'
@@ -25,12 +27,13 @@ import { VolumeChart } from './VolumeChart'
 import { usePublicStats } from './use-public-stats'
 import './analytics.css'
 
-function Kpi({ label, value, sub, testId }: { label: string; value: string; sub?: string; testId?: string }) {
+function Kpi({ label, value, sub, note, testId }: { label: string; value: string; sub?: string; note?: { text: string; testId: string }; testId?: string }) {
   return (
     <div data-testid={testId}>
       <div className="ts-an-cap">{label}</div>
       <div className="ts-an-value">{value}</div>
       {sub && <div className="ts-an-sub mt-1">{sub}</div>}
+      {note && <div className="ts-an-sub mt-1" data-testid={note.testId}>{note.text}</div>}
     </div>
   )
 }
@@ -123,6 +126,7 @@ export function AnalyticsTab() {
   const stats = usePublicStats()
   const { isConnected } = useAccount()
   const metrics = useMemo(() => (dashboard ? periodMetrics(dashboard, period) : null), [dashboard, period])
+  const basis = useMemo(() => (dashboard ? volumeBasis(dashboard, period) : null), [dashboard, period])
   // "time ago" is measured from the instant the figures arrived (v1 reads Date.now() while rendering; its figures only change on a refresh too).
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -152,7 +156,7 @@ export function AnalyticsTab() {
 
         {metrics && (
           <div className="ts-an-section ts-an-kpis" data-testid="analytics-kpis">
-            <Kpi label="Protocol Volume" value={formatUsd(metrics.totalVolume)} sub={`${metrics.tradeCount} trades`} />
+            <Kpi label="Protocol Volume" value={formatUsd(metrics.totalVolume)} sub={`${metrics.tradeCount} trades`} note={basis ? { text: volumeBasisText(basis), testId: 'analytics-volume-basis' } : undefined} />
             <Kpi label="Users" value={metrics.uniqueWallets.toString()} sub="unique wallets" />
             <Kpi label="Avg Trade" value={metrics.tradeCount > 0 ? formatUsd(metrics.totalVolume / metrics.tradeCount) : '$0'} />
           </div>

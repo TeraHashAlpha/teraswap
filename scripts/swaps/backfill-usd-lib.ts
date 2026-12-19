@@ -48,14 +48,41 @@ export type Row = Record<string, unknown>
 /** The price of `rawAmount` of `token` on `chainId` at `atSec`: USD, or null when no source has an honest price. May throw. */
 export type PriceAt = (chainId: number, token: string, rawAmount: string, atSec: number) => Promise<number | null>
 
+/**
+ * [goal 186, commit 1] What a price read says about a side: `answered: false` = the read FAILED (price source or chain), nothing
+ * is known; `answered: true` = the sources answered, `usd` null when none has a usable price.
+ */
+export type PriceRead = { answered: true; usd: number | null } | { answered: false }
+export type PriceReadAt = (chainId: number, token: string, rawAmount: string, atSec: number) => Promise<PriceRead>
+
+/**
+ * The `PriceAt` that `run` takes, from a read that names a failed read: a FAILED read throws (fixed words, the run's own catch
+ * turns it into `left=read_failed`), an answered "no price" is null (`left=no_price`). Before this, a failed read was null too and
+ * was printed as `no_price`, the same words as a token nobody prices (the owner's run of 2026-12-18: every chain 1 row).
+ */
+export function priceFromRead(read: PriceReadAt): PriceAt {
+  return async (chainId, token, rawAmount, atSec) => {
+    const answer = await read(chainId, token, rawAmount, atSec)
+    if (!answer.answered) throw new Error('read_failed')
+    return answer.usd
+  }
+}
+
 /** The one column this script writes: what the page counts. `amount_out_usd` is never written. */
 export interface Patch {
   amount_in_usd: number
 }
 
+/**
+ * [goal 186, commit 3] Which kind of failure stopped the read of the database, in fixed words (never the error text, a URL or
+ * a value): `url` (not an https URL, or the host did not resolve), `auth` (HTTP 401 or 403), `query` (the database answered
+ * with anything else), `network` (no answer: connection refused, reset, timed out, aborted).
+ */
+export type ReadFailure = 'url' | 'auth' | 'query' | 'network'
+
 export interface BackfillDb {
-  /** The confirmed swaps, newest first, at most `limit`; 'error' when the database refused. */
-  readConfirmed(limit: number): Promise<Row[] | 'error'>
+  /** The confirmed swaps, newest first, at most `limit`; 'error' when the database refused; `{ readFailure }` when it says which kind. */
+  readConfirmed(limit: number): Promise<Row[] | 'error' | { readFailure: ReadFailure }>
   /** One conditional write: only while the row is confirmed and `amount_in_usd` is still empty. */
   fill(id: string, patch: Patch): Promise<'written' | 'unchanged' | 'error'>
 }
@@ -127,6 +154,11 @@ function isEmpty(value: unknown): boolean {
   return value === null || value === undefined
 }
 
+/** A confirmed row whose sold-side USD is empty: the only rows this script prices. */
+function isCandidate(row: Row): boolean {
+  return isEmpty(row.amount_in_usd) && row.status === 'confirmed'
+}
+
 /** One candidate row: priced (or left, with the reason). Never throws. */
 export async function decide(row: Row, price: PriceAt): Promise<Decision> {
   const chainId = Number(row.chain_id) || 1
@@ -187,6 +219,16 @@ export interface RunOptions {
   out: (line: string) => Promise<void> | void
   /** Pause between rows (a public endpoint is not flooded). */
   pause?: () => Promise<void>
+  /**
+   * [goal 186, commit 2] Does this chain's endpoint answer? Called once for each chain that has a candidate row, BEFORE any row
+   * is priced or written; false (or a throw) ends the run with `{ chainUnreadable: <chain id> }`: no line, no write.
+   */
+  checkChain?: (chainId: number) => Promise<boolean>
+}
+
+/** The line the script prints when a chain does not answer. Fixed words and a chain id (an integer): no URL, no error text. */
+export function chainUnreadableLine(chainId: number): string {
+  return `backfill-usd: chain ${chainId} could not be read (set RPC_URL_${chainId})`
 }
 
 function usd(value: number): string {
@@ -209,9 +251,25 @@ function describe(d: Decision): string {
 }
 
 /** The whole run. Returns the totals; every line it prints goes through `options.out`. */
-export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
+export async function run(options: RunOptions): Promise<Totals | 'read_error' | { readError: ReadFailure } | { chainUnreadable: number }> {
   const rows = await options.db.readConfirmed(READ_LIMIT)
   if (rows === 'error') return 'read_error'
+  if (!Array.isArray(rows)) return { readError: rows.readFailure }
+
+  // [goal 186, commit 2] Every chain that has a candidate row must answer before the first row is priced: a chain that does not
+  // would otherwise leave all its rows behind, one slow read at a time (the owner's run of 2026-12-18, chain 1).
+  if (options.checkChain) {
+    const chains = [...new Set(rows.filter(isCandidate).map((row) => Number(row.chain_id) || 1))].sort((a, b) => a - b)
+    for (const chainId of chains) {
+      let answers = false
+      try {
+        answers = await options.checkChain(chainId)
+      } catch {
+        answers = false
+      }
+      if (!answers) return { chainUnreadable: chainId }
+    }
+  }
 
   const totals: Totals = {
     confirmedRows: rows.length,
@@ -231,7 +289,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
   for (const row of rows) {
     const today = swapVolume(row).usd
     totals.pageTotalToday += today
-    if (!isEmpty(row.amount_in_usd) || row.status !== 'confirmed') {
+    if (!isCandidate(row)) {
       totals.proposedTotal += today
       continue
     }
@@ -278,11 +336,51 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error'> {
   return totals
 }
 
+// ── What a failed read of the database was (goal 186, commit 3) ──────────────────────────────────────────────────────
+
+/** The line the script prints when the database cannot be read. Fixed words: the kind, never the error text or the URL. */
+export function readFailureLine(kind: ReadFailure): string {
+  return `backfill-usd: the database could not be read (kind: ${kind})`
+}
+
+/** `url` when SUPABASE_URL is not an https URL with a host (checked before any request); null when it is one. */
+export function supabaseUrlProblem(value: string): 'url' | null {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' && parsed.hostname !== '' ? null : 'url'
+  } catch {
+    return 'url'
+  }
+}
+
+function errorText(error: unknown): string {
+  if (typeof error === 'string') return error
+  if (typeof error !== 'object' || error === null) return ''
+  const fields = error as Record<string, unknown>
+  return ['message', 'details', 'code'].map((key) => (typeof fields[key] === 'string' ? (fields[key] as string) : '')).join(' ')
+}
+
+/**
+ * The kind of a failed read, from the client's own answer: its HTTP `status` (supabase-js sets 0 when no answer came) and, for
+ * "no answer", the cause it names. Reads the error text to decide and returns only a fixed word.
+ */
+export function classifyReadFailure(result: { error?: unknown; status?: unknown }): ReadFailure {
+  const { status } = result
+  if (status === 401 || status === 403) return 'auth'
+  if (typeof status === 'number' && status !== 0) return 'query'
+  const text = errorText(result.error)
+  if (/ENOTFOUND/.test(text)) return 'url'
+  if (status === 0 || /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR|AbortError|network|timed? ?out/i.test(text)) return 'network'
+  return 'query'
+}
+
 // ── The database side ───────────────────────────────────────────────────────────────────────────────────────────
 
 interface DbResult {
   data: unknown[] | null
   error: unknown
+  /** The HTTP status of the answer; 0 when no answer came (supabase-js). */
+  status?: number
 }
 interface ReadBuilder {
   eq(column: string, value: unknown): ReadBuilder
@@ -307,13 +405,19 @@ export function supabaseBackfillDb(client: SwapsClient): BackfillDb {
     async readConfirmed(limit) {
       const rows: Row[] = []
       for (let from = 0; from < limit; from += PAGE) {
-        const { data, error } = await client
-          .from('swaps')
-          .select(BACKFILL_COLUMNS)
-          .eq('status', 'confirmed')
-          .order('created_at', { ascending: false })
-          .range(from, Math.min(from + PAGE, limit) - 1)
-        if (error || !data) return 'error'
+        let result: DbResult
+        try {
+          result = await client
+            .from('swaps')
+            .select(BACKFILL_COLUMNS)
+            .eq('status', 'confirmed')
+            .order('created_at', { ascending: false })
+            .range(from, Math.min(from + PAGE, limit) - 1)
+        } catch (thrown) {
+          return { readFailure: classifyReadFailure({ error: thrown }) }
+        }
+        const { data, error, status } = result
+        if (error || !data) return { readFailure: classifyReadFailure({ error, status }) }
         rows.push(...(data as Row[]))
         if (data.length < PAGE) break
       }
