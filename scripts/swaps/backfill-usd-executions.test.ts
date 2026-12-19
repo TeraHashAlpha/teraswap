@@ -229,6 +229,12 @@ describe('only executions the page counts', () => {
     expect(page).toBe(8)
   })
 
+  it('a row that is not confirmed is not counted even when the database hands it back (defence in depth: the read already asks for confirmed only)', () => {
+    const failed = ROWS.filter((r) => r.status === 'failed')
+    expect(failed).toHaveLength(1)
+    expect(countedExecutions(failed, [])).toEqual([])
+  })
+
   it('a swap the page does not count (not confirmed) hides no execution', async () => {
     const db = freshDb(ROWS, [{ ...SWAPS[0], status: 'pending' }])
     const { totals } = await go(db)
