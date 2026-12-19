@@ -458,6 +458,8 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
 
     // E: the rows, then the one write.
     const orders = legBodies.map((legBody, i) => orderRow(legBody, checked[i], prepared[i]))
+    // Every column written out (scripts/orders/orders-columns.ts reads these keys against production's baskets columns,
+    // and refuses a computed one).
     const basket: Record<string, unknown> = {
       wallet: p.wallet,
       chain_id: chainId,
@@ -472,13 +474,21 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
       stable_leg: d.stableLeg,
       band_bps: d.bandBps,
       band_ack_at: d.bandAckAt,
-    }
-    for (let i = 0; i < LEG_COUNT; i++) {
-      basket[`leg${i}_token_out`] = p.legs[i]
-      basket[`leg${i}_n`] = d.n[i]
-      basket[`leg${i}_weight_num`] = p.split[i][0]
-      basket[`leg${i}_weight_den`] = p.split[i][1]
-      basket[`leg${i}_order_hash`] = checked[i].serverOrderHash
+      leg0_token_out: p.legs[0],
+      leg0_n: d.n[0],
+      leg0_weight_num: p.split[0][0],
+      leg0_weight_den: p.split[0][1],
+      leg0_order_hash: checked[0].serverOrderHash,
+      leg1_token_out: p.legs[1],
+      leg1_n: d.n[1],
+      leg1_weight_num: p.split[1][0],
+      leg1_weight_den: p.split[1][1],
+      leg1_order_hash: checked[1].serverOrderHash,
+      leg2_token_out: p.legs[2],
+      leg2_n: d.n[2],
+      leg2_weight_num: p.split[2][0],
+      leg2_weight_den: p.split[2][1],
+      leg2_order_hash: checked[2].serverOrderHash,
     }
     let created = await createBasketWithinCeilings(db, { basket, orders, trust: null })
     if (created.kind === 'class_needed') {

@@ -15,7 +15,7 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
 - [x] Commit 4: `GET /api/baskets`
 - [x] Commit 5: tests (one per C/D rule, all-or-none at each of the 4 inserts, property of 500 baskets read back by the
       keeper's coordinator)
-- [ ] Commit 6: the production-column check stays green, no snapshot edited
+- [x] Commit 6: the production-column check stays green, no snapshot edited
 - [ ] Commit 7: SPEC corrections; this file
 - [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, load gate checked first
 - [ ] Push with the literal branch name, compare link, no PR action
@@ -216,6 +216,70 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
 - At this commit alone `scripts/orders/production-columns.test.ts` fails 2 tests: the new `.from('baskets')` and
   `.from('basket_ticks')` reads are "not read by this guard yet". Commit 6 extends the collector (the goal's order).
 
+## Feedback — P5 (commit 5, the tests)
+
+### Edge case
+- C.7 refuses only when `legAmounts` gives a leg 0 units: `chooseN` never refuses small capital, it gives every leg at
+  least one chunk (n clamps to 1). A leg whose chunk is below its minimum fill gets n = 1, and the D dust rules
+  (`dust_input`, `dust_min_out`) then decide it. The C.7 test uses capital '3' (3 units of USDC): one leg gets 0.
+- The D rules a basket leg can never reach, and the B/C rule that refuses the request first: the address rules,
+  `order_type`, `chain_id`, the `expiry_*` and `amount_*` rules, `dca_interval` and `dca_total` → C.8 / C.2 (the server
+  derives them and refuses any other value); `same_tokens` and `native_*` → C.1 / C.3; `dca_frozen` and the executor
+  check → A.3; `price_feed` → C.8; the `router_*` rules → only pinned or non-DCA orders; `dca_chunk` → C.7 (a chunk is
+  at least $16, far above 10 000 wei); `unpriceable_output`, `price_feed_required`, `stop_loss_deferred`, `limit_chain`
+  → not DCA orders. Each still runs on every leg (the shared function is called unchanged); no test can make them fire
+  through this route.
+- A trusted-registry pool needs a registry feed that is not zero: `feedFor` refuses a zero feed, so such a token is
+  never "trusted". The trusted-pool test uses a real feed tag.
+
+### Test gap (closed): every rule removed in turn
+Mutant runs on the committed tree of commit 5 (`30a98183`), `/private/tmp/claude-501/s/455409828606/scratchpad/mutants-188.mjs`:
+each rule replaced by a no-op (or its constant moved by one), `route.test.ts` run, the file restored and its hash
+checked. **95 mutants, 95 killed, 0 survived**, tree clean afterwards:
+
+| Group | Mutants | Killed |
+|---|---|---|
+| B (body shape: unknown keys, addresses, checksum, capital, split, cadence, cycles, t0, firstBuy, threshold, mode, legs, orders) | 17 | 17 |
+| C.1 to C.8 (token sold, legs, stable and band, t0 window, firstBuy, 90-day bound, capital, the 17 signed fields, nonces) + E (server hash) | 37 | 37 |
+| D (18 shared-check returns a leg can reach, the 3-order active limit, the lookup's 503, a signature that exists) | 21 | 21 |
+| A (flag, chain, capability, freeze, limiter; POST and GET) | 8 | 8 |
+| G (wallet, read signature, no-store, unfunded end, stopped, next tick, wallet filter, 20 / 200 limits, both orders, ticks counted) | 12 | 12 |
+
+### Concern
+- `src/lib/basket/create-basket-within-ceilings.pg.test.ts` named token and feed addresses as typed hex (commit 2). It
+  now uses generated values only (address hygiene); the test is unchanged otherwise and passes 12/12 on the scratch
+  Postgres 15.19 (11 skipped without `ORDERS_SQL_TEST_DSN`).
+
+## Feedback — P6 (commit 6, the production-column check)
+
+### Edge case
+- The collector read only the keeper's requests on `baskets` / `basket_ticks` and returned any site `.from('baskets')`
+  as "not read by this guard yet". It now reads, for those two tables, the site's supabase-js chains (as the `orders`
+  chains are read: a select list, filter column or body that is not written out, or an unknown method, is refused), the
+  basket row POST /api/baskets hands to `createBasketWithinCeilings`, the three leg rows handed to it (through
+  `legBodies.map(...)`: `keys()` now follows a `.map` callback's return) and the two INSERT column lists of
+  `create_basket_within_ceilings` (`basketFunctionInsert`). Every column is in the production snapshots; **no snapshot
+  was edited**.
+- The basket row in `src/lib/basket/create.ts` set its 15 leg columns with computed keys (``basket[`leg${i}_n`]``),
+  which the collector refuses by design. They are now written out; the row is the same (route tests 137/137, property
+  500/500 after the change).
+- The rows the route hands over equal the INSERT lists exactly (test): the basket row is every INSERT column but
+  `status`; the leg rows (`orderRow`, which also carries `status: 'active'`) are every INSERT column but `basket_id`;
+  the leg INSERT is the order function's INSERT plus `basket_id`. A key the function would silently drop
+  (`jsonb_populate_record` ignores unknown keys) or a column it would leave NULL now fails the test.
+
+### Test changed (named in CAPITALS in the test)
+- `production-columns.test.ts`, "the basket collector refuses what it cannot read": `db.from('baskets').select('id')`
+  in a src file was expected to be unresolved (1); it is now read (`['id']`, 0 unresolved). The refusals moved to the
+  goal 188 block (an unreadable select, filter, body, method or table, a computed key, a missing or empty row).
+- Same file, "not vacuous: the keeper's reads and writes on it were reached": it now looks at the keeper's sites only,
+  because the collection also holds the site's reads since this goal; its expected columns are unchanged. The
+  `describe.each` title says "the keeper and the site" now.
+
+### Test gap (closed): the extension removed in turn
+`/private/tmp/claude-501/s/455409828606/scratchpad/mutants-188-collector.mjs`, 7 mutants, 7 killed after one new case.
+The first run left "an empty row accepted" alive. No test handed the function an empty row, so a case was added.
+
 ## Command-guard refusals (goal rule: say so here)
 
 - Worktree setup: a presence check for environment files in the setup command was refused by the guard's raw-text scan
@@ -227,3 +291,8 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
   contained `push(` followed by a colon (the push-refspec pattern). The same edit was made with the Edit tool.
 - Commit 4: a `python3` heredoc appending the GET test was refused by the raw-text scan because the CODE text contained
   `push(` and, later, a `+` (the push-plus pattern). The same edit was made with the Edit tool.
+- Commit 6: a `python3` heredoc editing `scripts/orders/orders-columns.ts` was refused by the raw-text scan because the
+  CODE text contained `sites.push(` followed by a colon (the push-refspec pattern). The same edits were made with the
+  Edit tool.
+- Commit 6: a `python3` heredoc writing this file's P5 and P6 sections was refused by the raw-text scan (its PROSE quotes
+  the scanned words of the refusals above). The same text was written with the Edit tool.
