@@ -15,6 +15,8 @@ export type Split = Weight[]
 
 export const MIN_FILL_USD: Readonly<{ canonicalRoute: number; otherRoute: number }> = params.MIN_FILL_USD
 export const SPLITS = params.SPLITS as unknown as readonly Split[]
+/** [goal 188] The legs of a basket: one weight per leg in every split (the scheduler's own LEGS is not exported). */
+export const LEG_COUNT: number = SPLITS[0].length
 export const CADENCES_S: readonly number[] = params.CADENCES_S
 export const MIN_CYCLES: number = params.MIN_CYCLES
 export const BAND_DEFAULT_BPS: number = params.BAND_DEFAULT_BPS

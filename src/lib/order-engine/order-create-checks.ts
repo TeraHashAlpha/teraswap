@@ -146,6 +146,10 @@ const PRICE_CONDITION_LABEL = ['above', 'below'] as const
 
 export const ORDER_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
 const MAX_EXPIRY_DAYS = 90
+/** [goal 188 C2] The order expiry limit in seconds: the one bound of the expiry check below, read by POST /api/baskets. */
+export const MAX_ORDER_EXPIRY_S = MAX_EXPIRY_DAYS * 86400
+/** [goal 188] Now, in whole unix seconds, as the expiry check reads it. */
+export const unixSeconds = (ms: number = Date.now()): number => Math.floor(ms / 1000)
 const MAX_ACTIVE_ORDERS = 20
 // [API-02] MIN_ORDER_AMOUNT (= contract's 10_000) is now imported from order-engine/config.ts —
 // [CHORE-DCA-PRELAUNCH-FIXES] single source of truth shared with the client pre-sign guard.
@@ -251,11 +255,11 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
   }
 
   // Validate expiry
-  const now = Math.floor(Date.now() / 1000)
+  const now = unixSeconds()
   if (body.expiry <= now) {
     return fail('expiry_past', 400, { error: 'Expiry must be in the future' })
   }
-  if (body.expiry > now + MAX_EXPIRY_DAYS * 86400) {
+  if (body.expiry > now + MAX_ORDER_EXPIRY_S) {
     return fail('expiry_too_far', 400, { error: `Expiry cannot exceed ${MAX_EXPIRY_DAYS} days` })
   }
 

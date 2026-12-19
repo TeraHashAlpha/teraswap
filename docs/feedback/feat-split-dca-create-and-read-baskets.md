@@ -11,7 +11,7 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
       checks.
 - [x] Commit 2: one migration, a function inserting a basket and its three orders in one transaction under the existing
       ceilings; runbook section "Split DCA: before the flag"
-- [ ] Commit 3: `POST /api/baskets`
+- [x] Commit 3: `POST /api/baskets`
 - [ ] Commit 4: `GET /api/baskets`
 - [ ] Commit 5: tests (one per C/D rule, all-or-none at each of the 4 inserts, property of 500 baskets read back by the
       keeper's coordinator)
@@ -86,8 +86,21 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
    read; what to do with an invalid one), the flag last, and the rollback (the flag first, then the function).
 3. Every 4xx/5xx of both routes, with the words
 4. Property counts
-5. `firstBuy: now`: where the first leg lives
-6. What decides "canonical route"
+5. `firstBuy: now`: where the first leg lives. The schema has a place, and it is positional: **leg index 0**. Sources:
+   `supabase/migrations/20261116120000_baskets_split_dca.sql:11` (header) and `:172` (`COMMENT ON COLUMN
+   baskets.first_buy`: "now: the first purchase is at t0 and leg 0 is the token the user chose"); SPEC-BASKET-DCA.md §4
+   lines 50 and 78; the keeper learns it from the order of the legs only: `basket-scheduler.js:29` (in 'now' mode the
+   ties of tick 0 give the first chunk to leg 0), `basket-coordinator.js` `readBasket` reads `leg0..2_*` in that order.
+   No column was invented. The route therefore requires `firstLeg: 0` with `firstBuy: 'now'` (400 `With firstBuy "now"
+   the token bought first must be leg 0`, field `firstLeg`) and refuses `firstLeg` with `'reference'`; the client puts
+   the chosen token at leg 0, so it takes the split's first weight. Not built (SPEC §4 line 89, not in goal 188): the
+   check at creation that leg 0 has a price at tick 0, and a minimum capital; see Concern.
+6. What decides "canonical route": **nothing, for a DCA order**. `getCanonicalRouteRouter` / `CANONICAL_ROUTE_ROUTER_KEY`
+   (`src/lib/order-engine/config.ts:388`, `:401`) exist only for the pinned non-DCA Limit/Take-Profit route; a DCA
+   signs `getDefaultRouter(chainId)` (`src/components/DCAPanel.tsx`), and the keeper builds each DCA fill from a fresh
+   `/api/swap` quote (`contracts/order-engine/executor/swap-route.js:155-176`), not from a route the order names. So
+   every leg uses `MIN_FILL_USD.otherRoute` (`src/lib/basket/create.ts`, C.7), as the specification says to when
+   nothing decides it.
 7. The verify run, `node -v`, SHAs, compare link, NOT verified
 
 ## Feedback — P2 (commit 2, the migration)
@@ -113,6 +126,44 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
   needs `--keeper`, which this goal's verify does not run). The 6 keeper tests that READ the runbook
   (`runbook-basket-section`, `runbook-scan-section`, `runbook-rpc-inventory`, `basket-step-slow`, `basket-stopped-leg`,
   `basket-leg-alert-storable`, plus the two redact tests) pass with the new § 11 subsection: 179 of 182, the 3 above.
+
+## Feedback — P3 (commit 3, `POST /api/baskets`)
+
+### Edge case
+- **Gate order (A).** The specification lists flag, chain, capability, rate limit and body limit "in this order". In a
+  POST the chain is IN the body, which the body cap (A.4) must bound first, and `src/app/api/CLAUDE.md` puts the
+  per-client limit before any database read. The route runs: the flag (no I/O), the body cap (a header check), the rate
+  limit, the body, the chain, then the capability, the freeze flag and the v3 executor. Only the answer to a request
+  that fails several gates at once differs; nothing signed or stored does.
+- **Defaults** (B lists `firstBuy`, `thresholdBps` and `mode` without `?`): `firstBuy` absent = `'reference'` (C.6),
+  `thresholdBps` absent = `RULE9_DEFAULT_THRESHOLD_BPS` (C.2), and `mode` absent = `RULE9_DEFAULT_MODE` (the same
+  pattern; the specification names no default for it).
+- An optional field sent as `null` (`stableLeg`, `bandBps`, `bandAck`, `firstLeg`) counts as absent: the F answer itself
+  says `stableLeg: null` when there is no stable leg.
+- **Unknown keys** are refused in the body, in each `legs[i]` and in each order object (B says "unknown keys: 400"; an
+  ordinary order ignores unknown keys, a leg does not). The 400 does not name the key (it is the client's text).
+- **The client's `orderHash`** must be exactly the server's hash, lower case (400 `Order does not match the basket`,
+  field `orderHash`). `POST /api/orders` only logs a mismatch (observe mode); a leg refuses it. This is how the route
+  refuses "a leg hash in upper case" (E): the stored hash is always the server's, so the check is on what the client
+  claims.
+- **Symbols and decimals** stored in a leg row are the registry's (`readBasketTokens`), not the client's; a client copy
+  that differs is refused (field by name). The orders route stores the client's text.
+- **Words.** The shared checks' bodies carry values for some rules (a chunk amount, the client's decimals, the freeze
+  reason, USD figures). A leg's refusal keeps the shared check's STATUS and uses fixed words per rule
+  (`LEG_CHECK_WORDS`), plus `leg`, and only server words beside them (`requiredTier` for floor consent, `field`
+  tokenIn/tokenOut).
+
+### Concern
+- **Signed fields the specification does not pin.** C.7 pins amountIn, dcaTotal, dcaInterval, expiry, type, owner and
+  the tokens; the rest of a leg (minAmountOut, maxSlippageBps, router, routerDataHash, priceFeed, targetPrice,
+  priceCondition, nonce) gets the checks of an ordinary v3 DCA order (D), as SPEC §3.6 says ("derived as for a single
+  DCA today"). The keeper's `basket-coordinator.js` note S-9 lists exactly these as "must be checked by the API". A leg
+  signed with a real `priceFeed` and a condition, or a non-zero `routerDataHash`, passes D and may never fill when the
+  coordinator picks it (the keeper builds DCA fills from a fresh quote). Pinning them (zero feed, `'0'` target,
+  `above`, zero routerDataHash, the default router) would change what a user may sign: an owner decision, not taken
+  here.
+- `firstBuy: 'now'`: SPEC §4 line 89 says the API refuses a 'now' basket whose leg 0 has no price at tick 0, and
+  enforces a minimum capital. Goal 188 does not ask for either and neither is built.
 
 ## Command-guard refusals (goal rule: say so here)
 
