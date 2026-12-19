@@ -529,9 +529,75 @@ A pick shares the 5 executions per cycle with ordinary orders (`MAX_BATCH`).
 2. Restart the keeper of the chain. At boot it reads both tables and publishes `basket_capable` with its stamp
    `basket_capable_at`, then keeps the stamp fresh (below).
 3. Then the API (SPEC §6: `POST /api/baskets` refuses with 503 unless the chain is capable by the readers' rule below and
-   `BASKET_DCA_ENABLED` is set), then the interface. Phase 1 is Base only (SPEC §1).
+   `BASKET_DCA_ENABLED` is set), then the interface. Phase 1 is Base only (SPEC §1). The database steps the API needs
+   come first: "Split DCA: before the flag" below.
 
 Never the other way round: a keeper without this wiring would run the three legs as three independent DCA orders.
+
+### Split DCA: before the flag (goal 188)
+
+`POST /api/baskets` writes a basket and its three leg orders through ONE database function,
+`create_basket_within_ceilings` (`supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql`): one
+transaction, all or none, under the same advisory locks and ceilings as `create_order_within_ceilings` (§ 9; the three
+legs counted together), refusing a leg hash any order or basket already holds. Without the function the route answers
+503 to every basket; it never writes a basket or a leg any other way. `GET /api/baskets` reads the legs by
+`orders.basket_id`, which has no index until step 4. Every step below is the owner's, by hand, in the Supabase SQL
+editor of the live project; `BASKET_DCA_ENABLED` stays unset until all of them are done.
+
+1. **What must be there first.** Run, and expect one row `t | t | t`:
+
+   ```sql
+   SELECT to_regclass('public.baskets') IS NOT NULL AS baskets,
+          to_regprocedure('public.create_order_within_ceilings(jsonb, text, jsonb)') IS NOT NULL AS orders_function,
+          EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'basket_id') AS basket_id;
+   ```
+
+   An `f`: apply the missing migration first (`20261116120000_baskets_split_dca.sql` for the first and third,
+   `20261201180000_add_create_order_within_ceilings.sql` for the second; § 9).
+2. **The function.** Paste the whole file `supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql`, as
+   it is on `main`, into the editor and run it once. It creates one function and nothing else (no table, column, index
+   or row); it is safe to run twice.
+3. **The read that confirms it.** Run, and expect exactly one row `f | bcd29bf069550856020edc802d2d302abe4bef57c28044d6128bce486feca76d | f | f | t`:
+
+   ```sql
+   SELECT p.prosecdef AS security_definer,
+          encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') AS body_sha256,
+          has_function_privilege('anon', p.oid, 'execute') AS anon,
+          has_function_privilege('authenticated', p.oid, 'execute') AS authenticated,
+          has_function_privilege('service_role', p.oid, 'execute') AS service_role
+     FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb)');
+   ```
+
+   `body_sha256` is the hash of the function body as the database stored it; the value above is the body of the file on
+   `main` (a test keeps this line and the file in step: `src/lib/basket/create-basket-within-ceilings.pg.test.ts`).
+   Another value: the pasted text is not that file (a copy cut short, an older version). Run step 2 again with the
+   file from `main`. No row: step 2 did not run. `anon` or `authenticated` `t`: stop, and run
+   `REVOKE ALL ON FUNCTION public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb) FROM PUBLIC, anon, authenticated;`.
+4. **The index on `orders.basket_id`, a separate step.** Run this statement ALONE (the only text in the editor):
+   `CONCURRENTLY` builds the index without blocking order creation and the keeper's writes, and it cannot run inside a
+   transaction (with other statements around it the editor answers error 25001 and builds nothing):
+
+   ```sql
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_basket_id ON public.orders (basket_id) WHERE basket_id IS NOT NULL;
+   ```
+
+   Then confirm, and expect one row `t`:
+
+   ```sql
+   SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass('public.idx_orders_basket_id');
+   ```
+
+   `f` (a concurrent build that failed leaves an invalid index behind): run
+   `DROP INDEX CONCURRENTLY IF EXISTS public.idx_orders_basket_id;` alone, then the `CREATE` again.
+5. Only then, and only when the owner decides to open baskets: `BASKET_DCA_ENABLED=true` in the server environment
+   (never `NEXT_PUBLIC_`). The route also needs the chain capable by the readers' rule below.
+
+**Rollback.** Unset `BASKET_DCA_ENABLED` FIRST (the route answers 503 before it calls the function), then, if the
+function itself must go: `DROP FUNCTION IF EXISTS public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb);`.
+Baskets and legs already written stay: they are ordinary rows the keeper serves. Never delete them by hand. The index
+can stay (it costs one small write per leg row).
 
 ### `basket_capable` is a live statement
 

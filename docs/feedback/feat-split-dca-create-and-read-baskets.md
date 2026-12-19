@@ -9,7 +9,7 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
       (differential over at least 2 000 generated requests, 0 differences, kept as a test). Three commits: 1a records
       the golden on the unchanged route (twice: the second also records database calls and log lines), 1b moves the
       checks.
-- [ ] Commit 2: one migration, a function inserting a basket and its three orders in one transaction under the existing
+- [x] Commit 2: one migration, a function inserting a basket and its three orders in one transaction under the existing
       ceilings; runbook section "Split DCA: before the flag"
 - [ ] Commit 3: `POST /api/baskets`
 - [ ] Commit 4: `GET /api/baskets`
@@ -40,12 +40,79 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
    (`Signature mismatch!`, 9 of 12 tests red), the active-orders argument (`p_max_orders` 19, 10 red), a log line's event
    name (10 red), a row column's default (`token_out_decimals ?? 6`, 2 red); the file was restored (same sha-256 prefix
    `3d922213cf190acf` before and after) and the differential green again.
-2. The function's SQL and the all-or-none test
+2. The function's SQL and the all-or-none test. `supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql`
+   creates `create_basket_within_ceilings(p_basket jsonb, p_orders jsonb, p_trust jsonb, p_trusted jsonb)`, plpgsql,
+   SECURITY INVOKER, `search_path = public, pg_temp`, EXECUTE revoked from PUBLIC / anon / authenticated and granted to
+   service_role only; no table, column, index or row. One call: `lock_timeout` 2 s; the arguments checked (22023: three
+   orders, each a DCA order of the basket's wallet, chain and token sold, buying its leg's token, `dca_total` = the leg's
+   `n`, the leg's hash in lower case); the same advisory locks as the orders function (28001 chain, then 28002
+   `hashtext('<chain>:<wallet>')`), so a basket and an ordinary order of one wallet wait for each other; the same ceilings
+   with the three rows counted together (wallet: live + 3 within 36; pools: only once live + 3 is over 400, then
+   `class_needed` without classes, and per leg the untrusted legs within 400 and the trusted within 2 000, a row trusted
+   exactly as the orders function says); a leg hash any order (any letter case) or any basket's leg column holds:
+   `{refused: 'exists'}`; past 2 s since the call started: 57014; then the basket insert (status `active`) and the three
+   leg inserts in leg order (each with `basket_id`, status `active`). Returns `{basket, orders: [3 rows]}` or
+   `{refused}`. Its body's sha-256, as PostgreSQL stores it (`prosrc`), is
+   `bcd29bf069550856020edc802d2d302abe4bef57c28044d6128bce486feca76d` (8 055 characters), the same computed from the
+   file and by the database (both printed; the runbook's confirming read expects it, and a test keeps that line and the
+   file in step).
+   **Run** on a scratch postgres:15 (Docker, `postgres:15` already on the Mac, `--pull never`, 127.0.0.1:55432, the
+   database created and dropped by the test; 15.19), `src/lib/basket/create-basket-within-ceilings.pg.test.ts`,
+   **12 passed of 12** (without `ORDERS_SQL_TEST_DSN`: 1 passed, 11 skipped, as in CI):
+   - **all or none**: a trigger raises at the basket insert, at leg 0, at leg 1, at leg 2 (four runs): each time the
+     call errors (P0001) and 0 baskets, 0 orders remain; the same basket without the injection writes 1 basket and 3
+     legs (the control). And a NOT NULL violation the table raises at leg 2 (23502): 0 and 0.
+   - the wallet ceiling: 33 live + 3 = 36 written; 34 live refused `wallet`, 0 rows; one of the 34 cancelled: written.
+   - the pools: 397 live + 3 written with no class; 398 live: `class_needed`; three untrusted legs `untrusted`; three
+     trusted written; then (398 untrusted + 3 trusted) three untrusted refused, two untrusted + one trusted written
+     (exactly 400). 1 997 trusted + 3 trusted written (2 000), the next refused `trusted`.
+   - `exists`: a leg hash held by an order (same case; upper case), by a basket's leg 1, by a basket's leg 2 in upper
+     case: `{refused: 'exists'}` each time, row counts unchanged.
+   - 22023 for an upper-case leg hash, legs out of order, a leg of another wallet, `dca_total` not `n`, a leg not DCA, two
+     orders, a class that is neither; the well-formed basket then written (control).
+   - privileges: anon `f`, authenticated `f`, service_role `t`, `prosecdef` `f`; the runbook's confirming read, run
+     there, gives exactly the row the runbook expects.
+   - 6 baskets of one wallet at 30 live, started together behind a barrier: exactly 2 written (36), 4 refused `wallet`.
+   - the chain lock held 3.5 s by another session: the call errors 55P03 after 2 029 ms, nothing written.
+   - the hash lookup (step 3) over 20 000 orders and 2 000 baskets, under `EXPLAIN ANALYZE`, five runs: 13.1, 11.7, 11.6,
+     11.6, 11.7 ms (no index on `lower(order_hash)`, a sequential scan; see Concern below).
+   **Negative controls**, one mutant of the migration at a time (`perl` on the file, restored after each, sha-256 prefix
+   `82ac4fed2bbd389c` before and after): the wallet test as one row (`v_live >= 36`): the wallet case red; the basket
+   lookup off: the `exists` case red; `lower()` off on the orders lookup: the `exists` case red; the untrusted test
+   without the new legs: the pools case red. Each run: 1 red of 10.
+   Runbook: `docs/Runbooks/EXECUTOR-OPERATIONS.md` § 11 "Split DCA: before the flag (goal 188)": what must be there
+   first (one read), the function (the file, as it is on `main`), the confirming read and the row it must give, the
+   index `idx_orders_basket_id` as a separate step (`CONCURRENTLY`, alone, outside a transaction; its `indisvalid`
+   read; what to do with an invalid one), the flag last, and the rollback (the flag first, then the function).
 3. Every 4xx/5xx of both routes, with the words
 4. Property counts
 5. `firstBuy: now`: where the first leg lives
 6. What decides "canonical route"
 7. The verify run, `node -v`, SHAs, compare link, NOT verified
+
+## Feedback — P2 (commit 2, the migration)
+
+### Concern
+- The leg-hash lookup compares `lower(order_hash)`: no index serves it, so it is a sequential scan of `orders` inside the
+  chain lock (measured 11.6 to 13.1 ms over 20 000 orders and 2 000 baskets). The unique index on `orders.order_hash`
+  already refuses an equal text; `lower()` only adds the other letter case, which the server never writes (its hashes
+  are lower case, and the function refuses an upper-case leg hash). A `lower(order_hash)` index would make it an index
+  probe; not added here (the goal's migration is "one function"; an index on `orders` is an owner step, as
+  `idx_orders_basket_id`). Worth measuring again on production's row count.
+
+### Edge case
+- A leg's class (`p_trust[i]`) comes from the route, but the existing rows are classed by `p_trusted` (token in and
+  feed), exactly as in `create_order_within_ceilings`. A leg the route calls untrusted whose token and feed `p_trusted`
+  calls trusted is counted as trusted by the NEXT creation. The orders function has the same split; kept identical on
+  purpose (the same ceilings), seen while writing the pools test.
+
+### Test gap
+- `contracts/order-engine/executor/backfill-chain-rpc.test.mjs` (3 tests that run the runbook's recovery scripts) cannot
+  run in this worktree: the keeper's own `node_modules` is not installed (the goal installs the root only, and forbids
+  installing anything else), so the copied scripts fail `ERR_MODULE_NOT_FOUND: viem`. Not caused by this change (it
+  needs `--keeper`, which this goal's verify does not run). The 6 keeper tests that READ the runbook
+  (`runbook-basket-section`, `runbook-scan-section`, `runbook-rpc-inventory`, `basket-step-slow`, `basket-stopped-leg`,
+  `basket-leg-alert-storable`, plus the two redact tests) pass with the new § 11 subsection: 179 of 182, the 3 above.
 
 ## Command-guard refusals (goal rule: say so here)
 
