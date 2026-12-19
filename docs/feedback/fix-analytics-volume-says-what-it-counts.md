@@ -51,8 +51,20 @@ both were written with the Edit and Write tools. The verify result is at the end
      period; 24H, 7D and 30D would need per-period fields in `/api/analytics` (an owner decision). v1's Analytics component is not
      changed (the goal names v2 and "no other pages"; v1 stays a subset of v2).
 4. The measurement of commit 6: below.
-5. Verify: NOT RUN. `node -v` v22.23.5. Branch SHAs: `81e8c2c3`, `89797236`, `e863efde`, then this file's commit. Compare link: none (not
-   pushed). NOT verified.
+5. Verify: ONE run, `caffeinate -i scripts/agent-verify.sh --codeql`, `node -v` v22.23.5, started at load 2.26 (the predicate
+   `$2+0 < 10` was tested first: 15.66 refused, 9.5 accepted), nothing else of mine running. It ran on `80b1dadc`; that commit adds only
+   this file to the last code commit `eeee1d3f`. RESULT: PASS. suite 13852 passed, 0 failed (660 files); lint-delta +0 errors +0
+   warnings; tsc 0 errors; build ok; v1-css OK; v1v2-parity 126 passed; rpc-budget 36 passed; codeql security-extended head 4,
+   base 4, new 0. Keeper: not requested.
+   Runs (every one): the verify above is the only one. Before it I ran targeted vitest runs only (`scripts/swaps`, `src/lib`
+   second-price / defillama, `src/ui/v2/analytics`, the PR #793 differential), one production build for the screenshots, and the
+   screenshot rig. Two waits for the machine: Spotlight indexing held the load above 10 for about 15 minutes, then another session's
+   `agent-verify` ran for about 35 minutes; mine started after both had ended.
+   Branch SHAs, in order: `81e8c2c3` (1), `89797236` (2), `e863efde` (4), `97228b25` (6, first FEEDBACK), `ccec8273` (3), `eeee1d3f` (5),
+   `80b1dadc` (FEEDBACK with the screenshots), then this file's final commit. Compare link:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...fix/analytics-volume-says-what-it-counts . No PR action taken.
+   NOT verified: v1's Analytics (untouched); any real browser against real data (the screenshots use a made-up fixture); real
+   `/api/analytics` figures; the backfill script against a real database or chain (the owner runs it); Linux and CI.
 
 ## Commit 6 (measure only): giving order executions a real sold-side value
 
@@ -94,7 +106,9 @@ executions to 0.
 
 - `decimals()` that reverts cannot be told from an RPC failure in `readErc20Decimals` (both null); such a token is `read_failed`, and
   the runbook says so.
-- The command guard's `push` scan refuses ordinary code that contains `.push(` next to `+` or `:`. Two edits were blocked by it.
-  Writing the same edits with the Edit or Write tool was not done because the goal forbids "the same thing with another tool".
-  Owner decision needed: allow Edit/Write for commits 3 and 5, or relax that scan for these edits.
+- The command guard's `push` scan refuses ordinary code that contains `.push(` next to `+` or `:` in one Bash command. Two edits were
+  blocked by it and stopped as the goal says; the owner chose "allow Edit/Write for commits 3 and 5", and they were written that way.
+  The scan will refuse the same text again for any agent; it may be worth narrowing to `git push` (owner's call).
+- The page line is on v2 only and on All Time only (the API's counts are all-time). Per-period counts in `/api/analytics` would let
+  24H, 7D and 30D carry the same line.
 - I read lines 730 to 800 of `src/lib/chainlink.ts` (outside the goal's read list) to learn what a null `decimals()` means.
