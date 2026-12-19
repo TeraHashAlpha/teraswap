@@ -13,7 +13,7 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
       ceilings; runbook section "Split DCA: before the flag"
 - [x] Commit 3: `POST /api/baskets`
 - [x] Commit 4: `GET /api/baskets`
-- [ ] Commit 5: tests (one per C/D rule, all-or-none at each of the 4 inserts, property of 500 baskets read back by the
+- [x] Commit 5: tests (one per C/D rule, all-or-none at each of the 4 inserts, property of 500 baskets read back by the
       keeper's coordinator)
 - [ ] Commit 6: the production-column check stays green, no snapshot edited
 - [ ] Commit 7: SPEC corrections; this file
@@ -85,7 +85,17 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
    index `idx_orders_basket_id` as a separate step (`CONCURRENTLY`, alone, outside a transaction; its `indisvalid`
    read; what to do with an invalid one), the flag last, and the rollback (the flag first, then the function).
 3. Every 4xx/5xx of both routes, with the words
-4. Property counts
+4. Property counts. `src/app/api/baskets/route.property.test.ts`, seed 188, 500 baskets, all 48 combinations of
+   split (4) × cadence (3) × firstBuy (2) × stable leg or none (2); drawn: the legs and their order, capital
+   (100 to 1 000 000 USDC), cycles (6 up to the 90-day bound of the cadence), t0 (now − 300 to now + 60), band
+   (default, ≤ 10 %, above 10 % with the acknowledgement), threshold, mode. Through the real route and the real shared
+   checks: **500 accepted (201), 1 500 legs equal to the server's derivation, 500 read by the keeper's coordinator
+   (`coordinateBasket`: its own `readBasket` and `readOrders` on the stored rows), 0 refused.** Replayed through the
+   real function on the scratch Postgres 15.19: **500 stored, the rows read back with `to_jsonb`, 500 read by the
+   keeper, 0 refused** (`{"generated":500,"accepted":500,"keeperRead":500,"keeperRefused":0,"legsEqual":1500,
+   "combos":48,"pgStored":500,"pgKeeperRead":500,"pgKeeperRefused":0,"pg":true}`). The negative control: the same
+   reader answers `orders_mismatch` for a stored leg whose `token_out`, `dca_total`, `order_data.owner` or `basket_id`
+   differs, and `basket_unreadable` for an odd cadence.
 5. `firstBuy: now`: where the first leg lives. The schema has a place, and it is positional: **leg index 0**. Sources:
    `supabase/migrations/20261116120000_baskets_split_dca.sql:11` (header) and `:172` (`COMMENT ON COLUMN
    baskets.first_buy`: "now: the first purchase is at t0 and leg 0 is the token the user chose"); SPEC-BASKET-DCA.md §4

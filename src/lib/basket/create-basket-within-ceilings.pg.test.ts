@@ -19,38 +19,23 @@
  *   - a held chain lock: the call gives up after the 2 s lock_timeout (55P03), nothing written.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-
-const DSN = process.env.ORDERS_SQL_TEST_DSN ?? ''
-const PSQL = ['/opt/homebrew/opt/libpq/bin/psql', '/usr/local/opt/libpq/bin/psql', '/usr/bin/psql', '/usr/local/bin/psql'].find((p) => existsSync(p)) ?? ''
-const RUN = DSN !== '' && PSQL !== ''
+import { readFileSync } from 'node:fs'
+import { BASKET_FN, PG_RUN as RUN, SCRATCH_DSN as DSN, psql } from '@/test-utils/scratch-pg'
+import { BASKET_TOKENS, tokenTag } from '@/test-utils/basket-request'
 
 const SCHEMA = new URL('../../../contracts/order-engine/schema.sql', import.meta.url)
 const ORDERS_FN = new URL('../../../supabase/migrations/20261201180000_add_create_order_within_ceilings.sql', import.meta.url)
-const BASKET_FN = new URL('../../../supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql', import.meta.url)
 const DBNAME = `baskets_${process.pid}_${Date.now()}`
-const ZERO = '0x0000000000000000000000000000000000000000'
-const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
-const USDC_FEED = '0x7e860098f58bbfc8648a4311b374b1d669a2bc6b'
-const FAKE = '0x00000000000000000000000000000000000bad01'
-const TRUSTED = JSON.stringify([{ token: USDC, feed: USDC_FEED }])
-const LEG_TOKENS = ['0x4200000000000000000000000000000000000006', '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf', '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2']
+// Generated addresses only (address hygiene): the function compares them, it never asks a chain what they are.
 const hex = (n: number, width: number) => n.toString(16).padStart(width, '0')
+const ZERO = `0x${hex(0, 40)}`
+const USDC = BASKET_TOKENS.tokenIn.address
+const USDC_FEED = tokenTag(0x3001)
+const FAKE = `0x${hex(0xbad01, 40)}`
+const TRUSTED = JSON.stringify([{ token: USDC, feed: USDC_FEED }])
+const LEG_TOKENS = BASKET_TOKENS.legs.slice(0, 3).map((l) => l.address)
 
-function psql(dsn: string, args: string[], stdin?: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(PSQL, ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-d', dsn, ...args], { stdio: ['pipe', 'pipe', 'pipe'] })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (d) => (out += d))
-    child.stderr.on('data', (d) => (err += d))
-    child.on('error', reject)
-    child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`psql exited ${code}: ${err.slice(0, 400)}`))))
-    child.stdin.end(stdin ?? '')
-  })
-}
 const admin = (text: string) => psql(DSN, ['-c', text])
 const inDb = () => `${DSN} dbname=${DBNAME}`
 const sql = (text: string) => psql(inDb(), ['-c', text])
