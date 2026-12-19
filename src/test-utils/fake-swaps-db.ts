@@ -191,6 +191,11 @@ export function createFakeSwapsDb(options: FakeSwapsDbOptions = {}) {
       // An embed (`orders(...)`, `orders!inner(...)`): the stored parent object, as it is.
       return open === -1 ? item : item.slice(0, open).split('!')[0]
     })
+    // [goal 189] `*, orders(...)`: every column of the row, plus the embed (as stored on the row), as PostgREST answers.
+    if (names.includes('*')) {
+      const embeds = Object.fromEntries(names.filter((n) => n !== '*').map((name) => [name, Object.prototype.hasOwnProperty.call(row, name) ? (row[name] ?? null) : null]))
+      return { ...project(table, row, '*'), ...embeds }
+    }
     // Own properties of the row only, so a selected name can not read (or, in the copy, become) anything inherited.
     return Object.fromEntries(names.map((name) => [name, Object.prototype.hasOwnProperty.call(row, name) ? (row[name] ?? null) : null]))
   }

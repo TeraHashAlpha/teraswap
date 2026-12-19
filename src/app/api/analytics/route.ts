@@ -4,7 +4,7 @@ import { PUBLIC_ORDER_STATUSES } from '@/lib/order-engine/read-auth'
 import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { errorDetailForLog } from '@/lib/sanitize-error'
 import { limitClient } from '@/lib/route-limits'
-import { executionVolume, rawToHuman, swapVolume, type VolumeBasis } from '@/lib/swap-log/volume'
+import { executionVolume, onePerTransaction, perChunkAmount, rawToHuman, swapVolume, type VolumeBasis } from '@/lib/swap-log/volume'
 
 /**
  * GET /api/analytics
@@ -81,9 +81,9 @@ export async function GET(req: Request) {
 /**
  * [CHORE-ANALYTICS-DCA-EXECUTIONS] Fetch confirmed conditional-order fills with
  * their parent order embedded (wallet, token pair, chain, router live on the
- * order). Selects only columns that reliably exist (the live order_executions
- * table has diverged from contracts/order-engine/schema.sql — the keeper omits
- * execution_number/fee_amount and adds executed_at). Fail-soft: any error or
+ * order). Reads `*`: the live order_executions table has diverged from
+ * contracts/order-engine/schema.sql, and a column not there yet (amount_in_usd,
+ * goal 189) must read as null instead of failing the read. Fail-soft: any error or
  * unconfigured client returns [] so instant-swap analytics never regress.
  */
 async function fetchConfirmedExecutions(
@@ -93,7 +93,7 @@ async function fetchConfirmedExecutions(
     const { data, error } = await supabase
       .from('order_executions')
       .select(
-        'id,created_at,tx_hash,amount_in,amount_out,status,order_id,' +
+        '*,' +
           // [A97 S-2] `status`: whether the parent order is finished decides if its fill may be listed in recentTrades.
           'orders(wallet,order_type,token_in,token_in_symbol,token_out,token_out_symbol,chain_id,router,dca_total,amount_in,status)',
       )
@@ -269,32 +269,10 @@ const ORDER_TYPE_EVENT: Record<string, string> = {
 }
 
 /**
- * Per-execution gross input amount, in raw token units.
- * The keeper records the FULL signed order amount on every execution row
- * (executor.js recordExecution → dbOrder.amount_in), so a single chunk is
- * orders.amount_in / dca_total. For limit/stop-loss orders dca_total is 1, so
- * this is the full amount (one execution). BigInt floor division, string in/out.
- */
-function perChunkAmount(amountInRaw: unknown, dcaTotal: number): string {
-  try {
-    const total = BigInt(String(amountInRaw ?? '0').split('.')[0] || '0')
-    const n = BigInt(Math.max(Math.floor(dcaTotal) || 1, 1))
-    return (total / n).toString()
-  } catch {
-    // Non-numeric amount_in (DB stores it as free TEXT). Fall back to 0 — the
-    // execution still counts as a trade but contributes $0, the same as an
-    // instant swap with an unpriceable token. Warn so silent data corruption is
-    // visible in logs rather than vanishing into a zero-volume row.
-    console.warn('[analytics] perChunkAmount: invalid amount_in', { amountInRaw, dcaTotal })
-    return '0'
-  }
-}
-
-/**
  * Convert an order_executions row (with its `orders` parent embedded) into a
  * TradeEvent. Returns null when the parent order didn't embed (can't value or
- * attribute it). USD volume uses the SAME estimate path swaps fall back (swap-log/volume.ts)
- * to — no fabrication, no stored USD invented.
+ * attribute it). USD volume is the execution's rule in swap-log/volume.ts: the stored value of what was sold, else
+ * the same estimate swaps fall back to. No fabrication.
  */
 function embeddedOrder(row: Record<string, unknown>): Record<string, unknown> | null | undefined {
   const orderRaw = (row as { orders?: unknown }).orders
@@ -328,8 +306,8 @@ function executionToEventWithBasis(row: Record<string, unknown>): { event: Trade
   const dcaTotal = Math.max(Number(order.dca_total) || 1, 1)
   const chunkRaw = perChunkAmount(order.amount_in, dcaTotal)
 
-  // An execution stores no USD value (the route selects none): the typed estimate is its only valuation. [goal 183]
-  const { usd: volumeUsd, basis } = executionVolume(chunkRaw, tokenInSymbol)
+  // [goal 189] The stored USD of what this fill sold, else the typed estimate of the chunk (swap-log/volume.ts).
+  const { usd: volumeUsd, basis } = executionVolume(chunkRaw, tokenInSymbol, row.amount_in_usd)
   const humanIn = rawToHuman(chunkRaw, tokenInSymbol)
 
   const router = ((order.router as string) || '').toLowerCase()
@@ -403,16 +381,8 @@ export function computeDashboard(
     execEvents.push(e)
   }
 
-  const seenTx = new Set<string>()
-  const events: TradeEvent[] = []
   // Swaps first so a tx present in both tables resolves to the swap row.
-  for (const e of [...swapEvents, ...execEvents]) {
-    if (e.txHash) {
-      if (seenTx.has(e.txHash)) continue
-      seenTx.add(e.txHash)
-    }
-    events.push(e)
-  }
+  const events = onePerTransaction([...swapEvents, ...execEvents], (e) => e.txHash)
   events.sort((a, b) => b.timestamp - a.timestamp)
 
   return buildDashboard(events, liveOrderFills, basisOf)
