@@ -17,8 +17,10 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
       keeper's coordinator)
 - [x] Commit 6: the production-column check stays green, no snapshot edited
 - [x] Commit 7: SPEC corrections (§3 `t0` from the client and `minFill`; §7 rewritten as built); this file
-- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, load gate checked first
-- [ ] Push with the literal branch name, compare link, no PR action
+- [x] ONE `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, load gate checked first: PASS
+      on `2d595089` (E7)
+- [x] Push with the literal branch name, compare link, no PR action (this file's last commit is the head pushed; the
+      owner opens the PR as a Draft, Auditor required)
 
 ## Evidence (one screen; the detail of each is in the appendix at the end)
 
@@ -38,7 +40,10 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
    `basket-scheduler.js:29`); no column invented; the route requires `firstLeg: 0`.
 6. **"Canonical route" for a DCA order**: **nothing decides it** (`config.ts:388`, `:401` serve only the pinned non-DCA
    route); every leg uses `MIN_FILL_USD.otherRoute` (16 USD). SPEC §3 now says so.
-7. **Verify**: see appendix E7 (filled after the one run).
+7. **Verify**: ONE run, `agent-verify.sh --codeql` on `2d595089`, node v22.23.5, load 1.23 at start: **RESULT PASS**
+   (suite 14 026 / 0 failed, lint +0, tsc 0, build, v1-css, parity, rpc-budget, CodeQL 0 new). Compare:
+   https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-create-and-read-baskets. NOT verified:
+   production, the migration applied there, a running keeper reading a created basket (E7).
 
 ## Feedback — P2 (commit 2, the migration)
 
@@ -388,4 +393,50 @@ those marked "not reachable by a leg" (P5). No answer carries a value the client
    every leg uses `MIN_FILL_USD.otherRoute` (`src/lib/basket/create.ts`, C.7), as the specification says to when
    nothing decides it.
 
-**E7.** The verify run, `node -v`, SHAs, compare link, NOT verified
+**E7.** The verify run, `node -v`, SHAs, compare link, NOT verified.
+
+**Every verify run of this goal: ONE**, `caffeinate -i scripts/agent-verify.sh --codeql`, on `2d5950896d863bf0518a6ef382fdd0c51187d12e`
+(commit 7, the head holding every code commit; the commit after it changes this file only). Log:
+`/Users/tiagocruz/ts-worktrees/split-dca-create-and-read-baskets.verify/verify-1.log`.
+- Before it: origin/main fetched, still `3db4a653` (nothing to merge); `git worktree list --porcelain` 1 706 bytes; no
+  other agent-verify or CodeQL process; the scratch Postgres stopped by its ID (`docker stop 4cbf6df3c81c`) and the
+  Docker app quit. Docker was not running before this session: opening it had restarted three old `w3pi-*` containers
+  (restart policy, one in a restart loop), so quitting it put the machine back as it was.
+- The load gate: `LC_ALL=C sysctl -n vm.loadavg | awk '{exit !($2+0 < 10)}'`, first tested on `{ 15.66 … }` (hold)
+  and `{ 9.5 … }` (start); load read twice 30 s apart (1.28, 1.25), then re-read in the launching command itself:
+  `{ 1.23 1.54 1.76 }`. Nothing else of mine ran beside it.
+- `node -v` **v22.23.5** (`/opt/homebrew/opt/node@22/bin/node`), tree clean, 2026-12-19 19:12:42Z to 19:23:17Z, exit 0.
+
+```
+branch: feat/split-dca-create-and-read-baskets @ 2d595089 (base origin/main @ 3db4a653)
+suite:       PASS 14026 tests passed, 0 failed, 665 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1397 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      SKIP not requested (--keeper)
+26 files changed, 5228 insertions(+), 936 deletions(-)
+compare: https://github.com/TeraHashAlpha/teraswap/compare/main...feat/split-dca-create-and-read-baskets
+RESULT: PASS
+```
+
+Commits (all SSH-signed, "Good git signature", ED25519): 1a `4fea6db8`, 1a' `c898aa84`, 1b `14d11655`, 2 `eca06bd5`,
+3 `2bdcfa0e`, 4 `3c59603e`, 5 `30a98183`, 6 `8bc96729`, 7 `2d595089`, then this file's last edit.
+
+Run by hand, outside the verify (the verify's suite skips them: no `ORDERS_SQL_TEST_DSN`, no `--keeper`): the Postgres
+tests on the scratch postgres:15.19 (`create-basket-within-ceilings.pg.test.ts` 12/12, the property's replay 500/500,
+both before the container was stopped); the keeper test files that read the SPEC, 899/899 (P7).
+
+**NOT verified**:
+- production: no call to production, Supabase, an RPC or a price API was made. Every database answer in the route
+  tests comes from the in-memory double, and every vendor answer from mocks.
+- the migration applied anywhere but the scratch database. Production gets it by the owner's hand (runbook § 11
+  "Split DCA: before the flag"), and the route answers 503 until then.
+- a real keeper process reading a basket this route created. The property runs the keeper's own `coordinateBasket`
+  in-process on the stored rows, not the running keeper against Supabase.
+- supabase-js and PostgREST themselves: the rpc call, `abortSignal`, the max-rows cap and the error codes as
+  production returns them (the code maps them from the documented codes).
+- CI: no CI was run or watched (no PR; the owner opens it as a Draft, Auditor required).
