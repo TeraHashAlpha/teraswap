@@ -1,4 +1,4 @@
-# Backfill the USD value of old confirmed swaps
+# Backfill the USD value of old confirmed swaps and order executions
 
 Goal 183 and 183b, owner decision of 2026-12-18: every confirmed swap counts in the Analytics volume, at a real price, and a
 swap counts ONLY by what it sold: what it bought is never its value. New swaps are priced when they are confirmed (Chainlink
@@ -6,7 +6,37 @@ first, DefiLlama second). Swaps confirmed before that have no value for what the
 estimate for them. This script prices what those old rows sold, at the time of the swap, and writes it as `amount_in_usd`, the
 one column the page counts. It never writes `amount_out_usd`.
 
+Goal 189 adds a second pass for **order executions** (DCA, limit, stop-loss fills): the same rules, written to
+`order_executions.amount_in_usd`. Do the migration step below first.
+
 Run it yourself, in your own terminal. An agent never runs it (it reads, and with `APPLY=1` writes, the production database).
+
+## Step 0: the migration (once, by hand)
+
+`supabase/migrations/20261219120000_order_executions_amount_in_usd.sql`. In the Supabase SQL editor:
+
+```sql
+ALTER TABLE public.order_executions ADD COLUMN IF NOT EXISTS amount_in_usd NUMERIC;
+```
+
+Confirm it with this read:
+
+```sql
+select column_name, data_type, is_nullable, column_default from information_schema.columns where table_schema = 'public' and table_name = 'order_executions' and column_name = 'amount_in_usd';
+```
+
+Expected: one row, `amount_in_usd | numeric | YES | (empty)`. No row means it is not applied. No default, no index.
+
+The order of the deploy and this step does not matter: without the column the page keeps counting executions by the typed
+estimate, and the script's executions pass ends with `the database could not be read (kind: query)` after the swaps report.
+
+**For the column snapshot** (`supabase/production-columns/`): `order_executions` has no snapshot there today (`orders`,
+`baskets`, `basket_ticks` do), and no check needs one for this change. If one is wanted, run this and send the one line it
+returns, with the date; an agent never edits a snapshot from the migration:
+
+```sql
+select string_agg(column_name, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'order_executions';
+```
 
 ## What it does
 
@@ -16,7 +46,7 @@ Run it yourself, in your own terminal. An agent never runs it (it reads, and wit
 - Then the same rule as a confirmation for a side priced by the second source (`src/lib/swap-log/usd-rules.ts`): a value is finite, not negative, under 1e15, rounded to cents; the stored value is the smaller of what was sold and 3 times what was bought, only when what was bought is priced too, and never more than 10 000 USD. The line says `capped=yes` when the stored value is below what was sold. What was bought is never the value.
 - Because every side here is priced by the second source, this script never writes more than 10 000 USD for one row, whatever a confirmation would have stored for the same swap (a sold side Chainlink priced can count above 10 000 there); the dry run's `rows priced` line says how many rows that ceiling held down.
 - An ETH-in router row (`verified_kind` `router`, native ETH sold) is left as it is: ADR-029 8.2 gives it no USD when it was withheld. It is listed as `left=eth_in_router_rule`.
-- A price that cannot be read, or that no source has, leaves the row and the run goes on: `left=read_failed` (a read FAILED: the price source or the chain's `decimals()` did not answer, so nothing is known; a `decimals()` that reverts counts here too; run it again), `left=no_price` (the sources ANSWERED and what was sold has no usable price: running again will not change it), `left=bought_unpriced` (what was sold has a price but what was bought has none: the second source alone is not trusted for a sale it cannot cross-check). Order executions (DCA, limit, stop-loss) are not swaps rows and are not touched.
+- A price that cannot be read, or that no source has, leaves the row and the run goes on: `left=read_failed` (a read FAILED: the price source or the chain's `decimals()` did not answer, so nothing is known; a `decimals()` that reverts counts here too; run it again), `left=no_price` (the sources ANSWERED and what was sold has no usable price: running again will not change it), `left=bought_unpriced` (what was sold has a price but what was bought has none: the second source alone is not trusted for a sale it cannot cross-check). Order executions (DCA, limit, stop-loss) are not swaps rows: the second pass below handles them.
 - The first source's historical helper (`fetchHistoricalPrice`) is not used: it accepts a round within 50% of the target age and reads at most 16 rounds, so for an old row it can answer with a price days away.
 
 ## Environment (names only; no value is ever printed)
@@ -24,6 +54,7 @@ Run it yourself, in your own terminal. An agent never runs it (it reads, and wit
 | Name | For |
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | the database (read; write only with `APPLY=1`) |
+| `SWAPS_PUBLIC_VERIFIED_ONLY` | set it here only if production has it `true`: it decides which swaps the page counts, so which executions sharing a transaction with a swap are skipped |
 | `RPC_URL_1`, `RPC_URL_8453`, `RPC_URL_42161` | the `decimals()` read per chain. **Set the one of every chain you have rows on, `RPC_URL_1` included.** Unset, the script falls back to a public endpoint, and that endpoint may not answer (on 2026-12-18 it did not, for chain 1) |
 | `APPLY=1` | write. Anything else, or unset, is a dry run |
 
@@ -53,6 +84,8 @@ URL or a key): `backfill-usd: the database could not be read (kind: <kind>)`.
 | `network` | no answer at all (refused, reset, timed out) | your connection, then run it again |
 
 ## Run
+
+The same two commands run both passes: the swaps report first, then the order executions report.
 
 1. Dry run (writes nothing):
 
@@ -88,16 +121,44 @@ One line per candidate row (an illustration with made-up numbers, not a real row
 - `left=...` instead of `proposed` means nothing would be written for that row, and why.
 
 Then the totals: rows read, rows with no sold-side value, rows priced (and how many of them the 10 000 USD ceiling held down), rows left (by reason), the page's total today over the
-swaps read, the proposed total, and the difference. The page's own figure also includes order executions, which this script does
-not read, so the "page total today" here is lower than the page's.
+swaps read, the proposed total, and the difference. The page's own figure also includes order executions, which have their own
+totals (below), so the swaps' "page total today" is lower than the page's.
 
 Before you apply, look at: rows left as `no_price` or `bought_unpriced` (a token nobody prices, or a sale with nothing to cross-check it against: it stays counted as a trade and adds 0); rows with
 `capped=yes` (the two sides disagreed by more than 3 times, or the value was held to 10 000); `verified=no` rows (a row the server never verified on-chain: with
 `SWAPS_PUBLIC_VERIFIED_ONLY=true` the page does not count it at all); and any line whose `proposed` is far from what you expect
 for that day.
 
+## The order executions report
+
+It follows the swaps report under `order executions (DCA, limit, stop-loss), counted apart from the swaps:`.
+
+- **Which rows:** confirmed executions the page counts (they have their order, and their transaction is not already counted by a
+  swap or by a newer execution), with `amount_in_usd` empty. A stored value, `0` included, is never priced again or overwritten.
+  Transaction hashes are read for that one check and never printed; no wallet is read.
+- **What was sold** (`sold_raw`): one fill of the order (the order's amount over its number of fills), the same amount the page
+  values. Older rows hold the whole order's amount in their own `amount_in`; where the row differs, the line ends with
+  `recorded_amount_in=` so you can see it.
+- **What was bought** (`bought_raw`): the row's `amount_out`. A row with none recorded (`0`) prints `-` and is
+  `left=bought_unpriced`: there is nothing to cross-check the sale against, and it stays estimated.
+- **Rules:** those of the swaps pass (price at the fill's time, the 3-times rule, at most 10 000 USD per row, `left=` reasons
+  `no_price`, `bought_unpriced`, `read_failed`).
+
+A line (made-up numbers):
+
+```
+2026-12-09 10:00 UTC | execution id=1a2b3c4d | chain=8453 | USDC -> WETH | sold_raw=25000000 | bought_raw=10000000000000000 | table_today=25.00 | proposed=25.00 side=sold source=defillama | recorded_amount_in=100000000
+```
+
+**The totals** are apart from the swaps': executions read, counted by the page, without a value, priced (and held to the
+ceiling), left (by reason), what they add to the page today, what they would add, and the difference. Add the two
+`proposed` totals to compare with the Analytics page.
+
+Before you apply, look at: the `difference` line; every `capped=yes` line; how many rows are `left=bought_unpriced`.
+
 ## After it has run
 
-Order executions have no stored USD value and keep the typed estimate; removing the typed table from the page (a later change)
-would take them to 0 unless they get a value of their own. The API reports `estimatedTradeCount` (counted trades still valued by
-the table, executions included) and `unpricedTradeCount` (counted trades that add 0); the page does not show them yet.
+A new fill has no stored value: it stays **estimated** until you run the script again, or until the keeper writes the value
+itself (a later, audited change). The API's `estimatedTradeCount` (counted trades still valued by the table, executions
+included) and `unpricedTradeCount` (counted trades that add 0) show how many are left. Do not remove the typed table from the
+page while that count includes executions: they would drop to 0.
