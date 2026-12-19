@@ -98,6 +98,9 @@ export const BASKET_WORDS = {
   unavailable: 'Could not create the basket right now. Try again shortly.',
   saveFailed: 'Could not save the basket. Try again.',
   internal: 'Internal error',
+  // [goal 188 G] GET
+  readAuth: 'Reading baskets requires a wallet signature',
+  readUnavailable: 'Could not read baskets right now. Try again shortly.',
 } as const
 
 /**

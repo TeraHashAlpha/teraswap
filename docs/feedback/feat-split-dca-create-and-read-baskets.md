@@ -12,7 +12,7 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
 - [x] Commit 2: one migration, a function inserting a basket and its three orders in one transaction under the existing
       ceilings; runbook section "Split DCA: before the flag"
 - [x] Commit 3: `POST /api/baskets`
-- [ ] Commit 4: `GET /api/baskets`
+- [x] Commit 4: `GET /api/baskets`
 - [ ] Commit 5: tests (one per C/D rule, all-or-none at each of the 4 inserts, property of 500 baskets read back by the
       keeper's coordinator)
 - [ ] Commit 6: the production-column check stays green, no snapshot edited
@@ -165,6 +165,47 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
 - `firstBuy: 'now'`: SPEC §4 line 89 says the API refuses a 'now' basket whose leg 0 has no price at tick 0, and
   enforces a minimum capital. Goal 188 does not ask for either and neither is built.
 
+## Feedback — P4 (commit 4, `GET /api/baskets`)
+
+### Edge case
+- **Gates** in the specification's order (the chain is a query parameter here): the flag, the chain (`chainId` must be
+  exactly `8453`), 60 per minute per client (`baskets-read:<client ip>`), the wallet, its read signature, then the
+  reads. Every answer, 4xx and 5xx included, is `Cache-Control: private, no-store` (the orders reads' helper).
+- **The read signature is the orders one** (`verifyOrdersReadAccess`, typed data `OrdersReadAccess`, headers
+  `x-orders-read-issued` / `x-orders-read-signature`): one signature a day reads both. Required for every basket,
+  whatever its status (G: stricter than orders, whose terminal rows need none).
+- **`unfunded`**: `src/lib/basket/read.ts` `unfundedOf` is the keeper's rule (`leg-unfunded.js` `unfundedReasonOf`),
+  written a second time because the site cannot import that module: it imports `retry-policy.js`, which imports
+  `rpc-auth.js`, which imports `node:fs` / `node:os`. A test compares the two on generated rows (commit 5). How a mark
+  ends: **the keeper never clears an `unfunded:*` reason** (PR #797's clearing, `reconcile.js:229`, is for
+  `receipt-unavailable` only). The reason stops counting when the leg's next fill is recorded (`dca_last_exec` at or
+  after `last_infra_miss_at`), or when a later miss of another kind replaces it (`buildInfraMissPatch`).
+- **`stopped`** is G's literal rule: the order's status is one of the keeper's `STOPPED_LEG_STATUSES` (cancelled,
+  expired, failed). The keeper's `isStoppedLeg` also needs chunks left; the two differ only for a leg whose every chunk
+  was bought and whose status is one of those three.
+- **The journal**: one read per basket (`.eq('basket_id', id).order('tick', desc).limit(200)`), not one read for all 20:
+  PostgREST caps a response at its `max-rows` (1 000 on a default Supabase project), which a single read of 20 × 200 rows
+  could reach and cut silently. Answered in tick order (the reference row `-1` first). 200 rows hold the whole journal of
+  any basket this API can create: the 90-day expiry bound allows at most 85 cycles (a day each), so at most
+  85 + 3 grace + 1 reference rows.
+- **`progress`**: `ticksDecided` counts the journal rows past the reference tick; `chunksBought` sums the legs'
+  `dca_executed`; `chunksTotal` the basket's `leg{i}_n`; `nextTickAt` and `endsAt` are unix seconds from the keeper's
+  `basketTimeline` (imported through `params.ts`); `nextTickAt` is null once the basket is not `active` or its last tick
+  has started. `progress` is null for a stored row the timeline refuses (no basket written by the function is one).
+- The legs are read with `.in('basket_id', ids).eq('wallet', wallet)`: the wallet filter keeps another wallet's row out
+  even if a basket id were shared.
+- Every read is bounded at 3 s (as the signature lookup and the ceilings call are); any read error, a timeout included,
+  answers 503 with fixed words, the detail only in the log.
+
+### Concern
+- The legs read uses `orders.basket_id`. Without the owner's `idx_orders_basket_id` (runbook § 11 "Split DCA: before
+  the flag", step 4) every GET scans `orders`. The runbook puts that index before the flag.
+- The read names `last_infra_miss_reason` / `last_infra_miss_at` (migration 20261104120000). A database without them
+  fails the read (42703) and GET answers 503. Production has them: the keeper writes them (ADR-026) and migration
+  20261116120000, which the baskets need, came later.
+- At this commit alone `scripts/orders/production-columns.test.ts` fails 2 tests: the new `.from('baskets')` and
+  `.from('basket_ticks')` reads are "not read by this guard yet". Commit 6 extends the collector (the goal's order).
+
 ## Command-guard refusals (goal rule: say so here)
 
 - Worktree setup: a presence check for environment files in the setup command was refused by the guard's raw-text scan
@@ -174,3 +215,5 @@ Base: origin/main `3db4a653` (fetched 2026-12-19). Node v22.23.5 first on PATH (
   file was read with the Read tool instead.
 - Commit 1: a `python3` heredoc editing the differential test was refused by the raw-text scan because the CODE text
   contained `push(` followed by a colon (the push-refspec pattern). The same edit was made with the Edit tool.
+- Commit 4: a `python3` heredoc appending the GET test was refused by the raw-text scan because the CODE text contained
+  `push(` and, later, a `+` (the push-plus pattern). The same edit was made with the Edit tool.
