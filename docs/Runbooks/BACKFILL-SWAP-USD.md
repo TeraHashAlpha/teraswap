@@ -16,7 +16,7 @@ Run it yourself, in your own terminal. An agent never runs it (it reads, and wit
 - Then the same rule as a confirmation for a side priced by the second source (`src/lib/swap-log/usd-rules.ts`): a value is finite, not negative, under 1e15, rounded to cents; the stored value is the smaller of what was sold and 3 times what was bought, only when what was bought is priced too, and never more than 10 000 USD. The line says `capped=yes` when the stored value is below what was sold. What was bought is never the value.
 - Because every side here is priced by the second source, this script never writes more than 10 000 USD for one row, whatever a confirmation would have stored for the same swap (a sold side Chainlink priced can count above 10 000 there); the dry run's `rows priced` line says how many rows that ceiling held down.
 - An ETH-in router row (`verified_kind` `router`, native ETH sold) is left as it is: ADR-029 8.2 gives it no USD when it was withheld. It is listed as `left=eth_in_router_rule`.
-- A price that cannot be read, or that no source has, leaves the row and the run goes on: `left=read_failed` (the read failed), `left=no_price` (what was sold has no price), `left=bought_unpriced` (what was sold has a price but what was bought has none: the second source alone is not trusted for a sale it cannot cross-check). Order executions (DCA, limit, stop-loss) are not swaps rows and are not touched.
+- A price that cannot be read, or that no source has, leaves the row and the run goes on: `left=read_failed` (a read FAILED: the price source or the chain's `decimals()` did not answer, so nothing is known; a `decimals()` that reverts counts here too; run it again), `left=no_price` (the sources ANSWERED and what was sold has no usable price: running again will not change it), `left=bought_unpriced` (what was sold has a price but what was bought has none: the second source alone is not trusted for a sale it cannot cross-check). Order executions (DCA, limit, stop-loss) are not swaps rows and are not touched.
 - The first source's historical helper (`fetchHistoricalPrice`) is not used: it accepts a round within 50% of the target age and reads at most 16 rounds, so for an old row it can answer with a price days away.
 
 ## Environment (names only; no value is ever printed)
@@ -24,8 +24,33 @@ Run it yourself, in your own terminal. An agent never runs it (it reads, and wit
 | Name | For |
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | the database (read; write only with `APPLY=1`) |
-| `RPC_URL_1`, `RPC_URL_8453`, `RPC_URL_42161` | the `decimals()` read per chain (a public endpoint when unset, as in `verify-stored-swaps.ts`) |
+| `RPC_URL_1`, `RPC_URL_8453`, `RPC_URL_42161` | the `decimals()` read per chain. **Set the one of every chain you have rows on, `RPC_URL_1` included.** Unset, the script falls back to a public endpoint, and that endpoint may not answer (on 2026-12-18 it did not, for chain 1) |
 | `APPLY=1` | write. Anything else, or unset, is a dry run |
+
+## Before it reads a row: the chain check
+
+For each chain that has a candidate row, the script first reads one `decimals()` (the chain's wrapped native token). A chain that
+does not answer ends the run before anything is priced or written, with exit code 1 and one line on stderr:
+
+```
+backfill-usd: chain 1 could not be read (set RPC_URL_1)
+```
+
+Set `RPC_URL_<chain id>` to an endpoint you trust and run it again. Why: without a `decimals()` a side cannot be converted to
+USD, and before this check a chain that did not answer left every one of its rows behind, one slow read at a time. The line
+carries only the chain id and the variable's name, never the endpoint.
+
+## When the database cannot be read
+
+The script ends with exit code 1 and one line on stderr that names the KIND of failure, in fixed words (never the error text, the
+URL or a key): `backfill-usd: the database could not be read (kind: <kind>)`.
+
+| Kind | Meaning | What to check |
+|---|---|---|
+| `url` | `SUPABASE_URL` is not an https URL, or its host did not resolve | the value of `SUPABASE_URL` (by name; do not paste it anywhere) |
+| `auth` | the database answered 401 or 403 | `SUPABASE_SERVICE_ROLE_KEY` (the service role key, for this project) |
+| `query` | the database answered, with anything else | the `swaps` table and the columns the script reads (a migration not applied) |
+| `network` | no answer at all (refused, reset, timed out) | your connection, then run it again |
 
 ## Run
 

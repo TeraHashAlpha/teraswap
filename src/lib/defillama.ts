@@ -423,17 +423,24 @@ export function acceptDefiLlamaCoin(
 }
 
 /**
- * The strict read: the price of `tokenAddress` on `chainSlug` now (`atSec` omitted) or at `atSec`, or null on any miss,
- * failure, timeout or answer the rule above refuses. Never throws, never caches (a stored value must not be a cached one).
- * The address is checked here too: the URL is built only from a 40-hex address and the registry's chain slug.
+ * [goal 186, commit 1] What the strict read found, with the one thing `null` cannot say: whether the source ANSWERED.
+ * `answered: false` = the read FAILED (network error, timeout, HTTP error, unreadable body): nothing is known about the price.
+ * `answered: true, price: null` = the source answered (or the request was never needed) and there is no price the rule accepts.
  */
-export async function fetchDefiLlamaPriceChecked(
+export type CheckedDefiLlamaRead = { answered: true; price: CheckedDefiLlamaPrice | null } | { answered: false }
+
+/**
+ * The strict read, naming a failed read apart from "no usable price". Same request, same acceptance rule, same never-throws and
+ * never-caches as `fetchDefiLlamaPriceChecked`, which is this function with the difference dropped. An address, slug or time that
+ * makes no request is not a failed read: `answered: true, price: null`.
+ */
+export async function fetchDefiLlamaPriceCheckedRead(
   tokenAddress: string,
   chainSlug: string,
   atSec?: number,
-): Promise<CheckedDefiLlamaPrice | null> {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(tokenAddress) || !/^[a-z0-9-]+$/.test(chainSlug)) return null
-  if (atSec !== undefined && (!Number.isInteger(atSec) || atSec <= 0)) return null
+): Promise<CheckedDefiLlamaRead> {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(tokenAddress) || !/^[a-z0-9-]+$/.test(chainSlug)) return { answered: true, price: null }
+  if (atSec !== undefined && (!Number.isInteger(atSec) || atSec <= 0)) return { answered: true, price: null }
   const key = `${chainSlug}:${tokenAddress.toLowerCase()}`
   const url = atSec === undefined ? `${DEFILLAMA_BASE}/${key}` : `${DEFILLAMA_HISTORICAL_BASE}/${atSec}/${key}?searchWidth=1h`
   const referenceSec = atSec ?? Math.floor(Date.now() / 1000)
@@ -443,13 +450,30 @@ export async function fetchDefiLlamaPriceChecked(
     let json: unknown
     try {
       const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
-      if (!res.ok) return null
+      if (!res.ok) return { answered: false }
       json = await res.json()
     } finally {
       clearTimeout(timeout)
     }
-    return acceptDefiLlamaCoin(json, chainSlug, tokenAddress, referenceSec, atSec === undefined ? CURRENT_MAX_AHEAD_SEC : SECOND_SOURCE_MAX_AGE_SEC)
+    return {
+      answered: true,
+      price: acceptDefiLlamaCoin(json, chainSlug, tokenAddress, referenceSec, atSec === undefined ? CURRENT_MAX_AHEAD_SEC : SECOND_SOURCE_MAX_AGE_SEC),
+    }
   } catch {
-    return null
+    return { answered: false }
   }
+}
+
+/**
+ * The strict read: the price of `tokenAddress` on `chainSlug` now (`atSec` omitted) or at `atSec`, or null on any miss,
+ * failure, timeout or answer the rule above refuses. Never throws, never caches (a stored value must not be a cached one).
+ * The address is checked here too: the URL is built only from a 40-hex address and the registry's chain slug.
+ */
+export async function fetchDefiLlamaPriceChecked(
+  tokenAddress: string,
+  chainSlug: string,
+  atSec?: number,
+): Promise<CheckedDefiLlamaPrice | null> {
+  const read = await fetchDefiLlamaPriceCheckedRead(tokenAddress, chainSlug, atSec)
+  return read.answered ? read.price : null
 }

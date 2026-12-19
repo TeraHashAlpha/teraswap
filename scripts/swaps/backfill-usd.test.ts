@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import { DECIMALS, PRICES_USD, SKY, T5086, TWELVE_ROWS, USDC, NATIVE, EURCV, WETH_MAINNET } from '@/lib/__fixtures__/analytics-volume-twelve-rows'
 import { createFakeSwapsDb, type FakeSwapsDb } from '@/test-utils/fake-swaps-db'
-import { APPLY_BATCH, BACKFILL_COLUMNS, decide, run, supabaseBackfillDb, type BackfillDb, type PriceAt, type Totals } from './backfill-usd-lib'
+import { APPLY_BATCH, BACKFILL_COLUMNS, chainUnreadableLine, classifyReadFailure, decide, priceFromRead, readFailureLine, run, supabaseBackfillDb, supabaseUrlProblem, type BackfillDb, type PriceAt, type PriceReadAt, type SwapsClient, type Totals } from './backfill-usd-lib'
 
 const WALLET = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const sec = (iso: string) => Date.parse(iso) / 1000
@@ -298,6 +298,23 @@ describe('the rules of a confirmation apply to the old rows too', () => {
     expect(totals).toMatchObject({ priced: 5, atCeiling: 0 })
   })
 
+  it('goal 186, commit 4 (A126c R3-1): a row sold at EXACTLY 10 000 is stored whole and is not held by the ceiling; one cent over is (boundary pair)', async () => {
+    // 10 000 USDC at 1 = 10 000 exactly; 4 000 of 0x5086... at 2.5 = 10 000 (3 times that is 30 000, so the 3-times rule does not bite).
+    const bought = { token_out: T5086, token_out_symbol: '0x5086...0c72', amount_out: '4000000000000000000000' }
+    const at = sold({ id: 'at10k', token_in: USDC, token_in_symbol: 'USDC', amount_in: '10000000000', ...bought })
+    const over = sold({ id: 'over10k', token_in: USDC, token_in_symbol: 'USDC', amount_in: '10000010000', ...bought })
+    const exact = await go(freshDb([at]), { apply: true })
+    expect(exact.totals).toMatchObject({ priced: 5, atCeiling: 0 })
+    expect(exact.lines).toContain('rows priced: 5 (held to the 10000 USD ceiling: 0)')
+    const dbOver = freshDb([over])
+    const above = await go(dbOver, { apply: true })
+    expect(above.totals).toMatchObject({ priced: 5, atCeiling: 1 })
+    expect(rowById(dbOver, 'over10k')).toMatchObject({ amount_in_usd: 10_000 })
+    const dbAt = freshDb([at])
+    await go(dbAt, { apply: true })
+    expect(rowById(dbAt, 'at10k')).toMatchObject({ amount_in_usd: 10_000 })
+  })
+
   it('an ETH-in router row is left as it is (ADR-029 8.2): never priced, never written, listed with its reason', async () => {
     const db = freshDb([sold({ id: 'eth-router', created_at: '2026-12-13T08:00:00.000Z', token_in: NATIVE, token_in_symbol: 'ETH', token_out: USDC, token_out_symbol: 'USDC', amount_in: '10000000000000000', amount_out: '14000000', verified_kind: 'router' })])
     const { price, asked } = priceFn()
@@ -371,5 +388,180 @@ describe('the database side', () => {
     const noToken = { ...TWELVE_ROWS.find((r) => r.id === 'r5')!, token_in: null, token_out: 'nope' }
     expect((await decide(noToken, price)).left).toBe('no_price')
     expect(asked).toEqual([])
+  })
+})
+
+describe('[goal 186, commit 1] the script names a failed read: read_failed, never no_price', () => {
+  /** The fixture's prices as a READ: a chain in `failChains` or a token in `noPrice` is told apart. */
+  function readFn(over: { failChains?: number[]; noPrice?: string[] } = {}): PriceReadAt {
+    const { price } = priceFn()
+    return async (chainId, token, rawAmount, atSec) => {
+      if (over.failChains?.includes(chainId)) return { answered: false }
+      if (over.noPrice?.includes(token)) return { answered: true, usd: null }
+      return { answered: true, usd: await price(chainId, token, rawAmount, atSec) }
+    }
+  }
+
+  it('every row of a chain whose reads FAILED is left=read_failed (the owner\'s run of 2026-12-18: no RPC_URL_1), and the totals count it apart from no_price', async () => {
+    const db = freshDb()
+    const { lines, totals } = await go(db, { apply: false, price: priceFromRead(readFn({ failChains: [1] })) })
+    expect(totals.leftByReason).toEqual({ eth_in_router_rule: 0, no_price: 0, bought_unpriced: 0, read_failed: 3 })
+    expect(lines.filter((l) => l.includes('left=read_failed')).length).toBe(3)
+    expect(lines.filter((l) => l.includes('left=no_price')).length).toBe(0)
+    expect(lines.find((l) => l.includes('id=r3'))).toContain('proposed=')
+    expect(lines).toContain('rows left unpriced: 3 (no price: 0, sold priced but bought not: 0, read failed: 3, ETH-in router rule: 0)')
+  })
+
+  it('NEGATIVE CONTROL: a token the source ANSWERED about with no price is still left=no_price, and nothing is counted as read_failed', async () => {
+    const db = freshDb()
+    const { lines, totals } = await go(db, { apply: false, price: priceFromRead(readFn({ noPrice: [SKY] })) })
+    expect(lines.find((l) => l.includes('id=r2'))).toContain('left=no_price')
+    expect(totals.leftByReason.read_failed).toBe(0)
+    expect(totals.leftByReason.no_price).toBe(1)
+  })
+
+  it('priceFromRead: an answer is passed through, a failed read throws fixed words (no error text), an answered "no price" is null', async () => {
+    const answered = priceFromRead(async () => ({ answered: true, usd: 12.5 }))
+    expect(await answered(1, USDC, '1', 1)).toBe(12.5)
+    expect(await priceFromRead(async () => ({ answered: true, usd: null }))(1, USDC, '1', 1)).toBeNull()
+    await expect(priceFromRead(async () => ({ answered: false }))(1, USDC, '1', 1)).rejects.toThrow('read_failed')
+  })
+})
+
+describe('[goal 186, commit 2] the script checks each chain\'s endpoint before it reads a row', () => {
+  /** A chain check that records its asks. `down` chains do not answer. */
+  function checker(down: number[] = [], mode: 'false' | 'throw' = 'false') {
+    const asked: number[] = []
+    const checkChain = async (chainId: number) => {
+      asked.push(chainId)
+      if (down.includes(chainId)) {
+        if (mode === 'throw') throw new Error('SECRET-ERROR-TEXT')
+        return false
+      }
+      return true
+    }
+    return { asked, checkChain }
+  }
+  async function runWith(db: FakeSwapsDb, apply: boolean, checkChain?: (c: number) => Promise<boolean>) {
+    const lines: string[] = []
+    const { price, asked } = priceFn()
+    const result = await run({ db: supabaseBackfillDb(db.service as never), price, apply, out: (l) => { lines.push(l) }, checkChain })
+    return { lines, result, priced: asked }
+  }
+
+  it('a chain that does not answer ends the run before any row is priced: no line, no write (APPLY too), the chain named', async () => {
+    const db = freshDb()
+    const { checkChain, asked } = checker([1])
+    const { lines, result, priced } = await runWith(db, true, checkChain)
+    expect(result).toEqual({ chainUnreadable: 1 })
+    expect(lines).toEqual([])
+    expect(priced).toEqual([])
+    expect(db.writes()).toEqual([])
+    expect(asked).toEqual([1])
+  })
+
+  it('NEGATIVE CONTROL: every chain answers: the run is the one without a check, line for line (chains asked: 1 and 8453, once each)', async () => {
+    const { checkChain, asked } = checker([])
+    const withCheck = await runWith(freshDb(), false, checkChain)
+    const without = await runWith(freshDb(), false)
+    expect(withCheck.lines).toEqual(without.lines)
+    expect(withCheck.result).toEqual(without.result)
+    expect(asked).toEqual([1, 8453])
+  })
+
+  it('a chain with no candidate row is not asked (its rows hold a stored value), and the check stops at the first chain down', async () => {
+    const base = TWELVE_ROWS.find((r) => r.id === 'r3')!
+    const stored = { ...base, id: 'x42161', chain_id: 42161, amount_in_usd: 5 }
+    const { checkChain, asked } = checker([])
+    await runWith(freshDb([stored]), false, checkChain)
+    expect(asked).toEqual([1, 8453])
+    const both = checker([1, 8453])
+    expect((await runWith(freshDb(), false, both.checkChain)).result).toEqual({ chainUnreadable: 1 })
+    expect(both.asked).toEqual([1])
+  })
+
+  it('a check that throws is a chain that does not answer, and the error text is nowhere in the result', async () => {
+    const { checkChain } = checker([8453], 'throw')
+    const { result, lines } = await runWith(freshDb(), false, checkChain)
+    expect(result).toEqual({ chainUnreadable: 8453 })
+    expect(JSON.stringify([result, lines])).not.toContain('SECRET-ERROR-TEXT')
+  })
+
+  it('the line says which chain and which variable, in fixed words', () => {
+    expect(chainUnreadableLine(1)).toBe('backfill-usd: chain 1 could not be read (set RPC_URL_1)')
+    expect(chainUnreadableLine(42161)).toBe('backfill-usd: chain 42161 could not be read (set RPC_URL_42161)')
+  })
+})
+
+describe('[goal 186, commit 3] "the database could not be read" says which kind, in fixed words', () => {
+  /** A client whose one read answers `answer`, or throws it. */
+  function clientAnswering(answer: { data: unknown[] | null; error: unknown; status?: number } | { throws: unknown }): SwapsClient {
+    const read = {
+      eq: () => read,
+      order: () => read,
+      range: async () => {
+        if ('throws' in answer) throw answer.throws
+        return answer
+      },
+    }
+    return { from: () => ({ select: () => read as never, update: () => { throw new Error('must not be called') } }) } as unknown as SwapsClient
+  }
+  async function kindOf(answer: Parameters<typeof clientAnswering>[0]) {
+    const lines: string[] = []
+    const result = await run({ db: supabaseBackfillDb(clientAnswering(answer)), price: priceFn().price, apply: true, out: (l) => { lines.push(l) } })
+    return { result, lines }
+  }
+  const SECRET = { message: 'SECRET-ERROR-TEXT https://secret-project.supabase.co', details: 'SECRET-DETAILS', code: 'SECRET-CODE' }
+
+  it('HTTP 401 and 403 are auth; any other answer of the database is query', async () => {
+    expect((await kindOf({ data: null, error: SECRET, status: 401 })).result).toEqual({ readError: 'auth' })
+    expect((await kindOf({ data: null, error: SECRET, status: 403 })).result).toEqual({ readError: 'auth' })
+    expect((await kindOf({ data: null, error: SECRET, status: 400 })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: SECRET, status: 404 })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: SECRET, status: 500 })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: { code: '42703' } })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: null, status: 200 })).result).toEqual({ readError: 'query' })
+  })
+
+  it('no answer (status 0): a host that did not resolve is url, anything else is network', async () => {
+    const noAnswer = (details: string) => ({ data: null, error: { message: 'TypeError: fetch failed', details, code: '' }, status: 0 })
+    expect((await kindOf(noAnswer('Caused by: Error: getaddrinfo ENOTFOUND x.example (ENOTFOUND)'))).result).toEqual({ readError: 'url' })
+    expect((await kindOf(noAnswer('Caused by: Error: connect ECONNREFUSED (ECONNREFUSED)'))).result).toEqual({ readError: 'network' })
+    expect((await kindOf(noAnswer('Caused by: Error: read ETIMEDOUT (ETIMEDOUT)'))).result).toEqual({ readError: 'network' })
+    expect((await kindOf(noAnswer(''))).result).toEqual({ readError: 'network' })
+  })
+
+  it('a client that THROWS is classified the same way (no answer at all), never rethrown', async () => {
+    expect((await kindOf({ throws: new Error('getaddrinfo ENOTFOUND x.example') })).result).toEqual({ readError: 'url' })
+    expect((await kindOf({ throws: new TypeError('fetch failed') })).result).toEqual({ readError: 'network' })
+  })
+
+  it('NEGATIVE CONTROL: a read that works is rows, not a failure', async () => {
+    const ok = await kindOf({ data: [], error: null, status: 200 })
+    expect(ok.result).toMatchObject({ confirmedRows: 0 })
+  })
+
+  it('a failed read prints nothing and writes nothing, and the line is the kind only: no error text, no URL', async () => {
+    const { lines } = await kindOf({ data: null, error: SECRET, status: 401 })
+    expect(lines).toEqual([])
+    for (const kind of ['url', 'auth', 'query', 'network'] as const) {
+      expect(readFailureLine(kind)).toBe(`backfill-usd: the database could not be read (kind: ${kind})`)
+    }
+    expect(classifyReadFailure({ error: SECRET, status: 401 })).toBe('auth')
+    expect(readFailureLine(classifyReadFailure({ error: SECRET, status: 401 }))).not.toMatch(/SECRET|supabase/)
+  })
+
+  it('a custom database that only says "error" is still a plain read_error (the old answer is kept)', async () => {
+    const failing: BackfillDb = { readConfirmed: async () => 'error', fill: async () => { throw new Error('must not be called') } }
+    expect(await run({ db: failing, price: priceFn().price, apply: true, out: () => {} })).toBe('read_error')
+  })
+
+  it('SUPABASE_URL: only an https URL with a host passes; anything else is url before any request', () => {
+    expect(supabaseUrlProblem('https://abcdefgh.supabase.co')).toBeNull()
+    expect(supabaseUrlProblem('http://abcdefgh.supabase.co')).toBe('url')
+    expect(supabaseUrlProblem('abcdefgh.supabase.co')).toBe('url')
+    expect(supabaseUrlProblem('not a url')).toBe('url')
+    expect(supabaseUrlProblem('ftp://abcdefgh.supabase.co')).toBe('url')
+    expect(supabaseUrlProblem('https://')).toBe('url')
   })
 })

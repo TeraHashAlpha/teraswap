@@ -106,6 +106,12 @@ export interface DashboardData {
   recentTrades: TradeEvent[]
   /** Daily volume for chart (last 30 days) */
   dailyVolume: Array<{ date: string; volumeUsd: number; tradeCount: number }>
+  /**
+   * [goal 186] The server's own counts of what the ALL-TIME volume is made of (src/app/api/analytics/route.ts): trades that add 0
+   * (no honest price) and trades valued by the typed estimate table. Absent from an older answer. Not per period.
+   */
+  unpricedTradeCount?: number
+  estimatedTradeCount?: number
 }
 
 // ── Storage key ──

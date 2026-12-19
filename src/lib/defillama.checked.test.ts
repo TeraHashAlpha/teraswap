@@ -9,6 +9,7 @@ import {
   SECOND_SOURCE_MIN_CONFIDENCE,
   acceptDefiLlamaCoin,
   fetchDefiLlamaPriceChecked,
+  fetchDefiLlamaPriceCheckedRead,
 } from './defillama'
 
 const TOKEN = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' // gitleaks:allow — public USDC ERC-20 address, not a secret
@@ -143,5 +144,45 @@ describe('fetchDefiLlamaPriceChecked: the request and its failures', () => {
     await fetchDefiLlamaPriceChecked(TOKEN, 'ethereum')
     await fetchDefiLlamaPriceChecked(TOKEN, 'ethereum')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('[goal 186, commit 1] fetchDefiLlamaPriceCheckedRead: a failed read is not "no price"', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('a network error, an HTTP error and an unreadable body are FAILED reads (answered: false)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down') }))
+    expect(await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum')).toEqual({ answered: false })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => answer(key) })))
+    expect(await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum')).toEqual({ answered: false })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => { throw new Error('bad json') } })))
+    expect(await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum')).toEqual({ answered: false })
+  })
+
+  it('an answer with no coin, or a coin the rule refuses, is ANSWERED with no price (answered: true, price: null)', async () => {
+    const at = 1_700_000_000
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ coins: {} }) })))
+    expect(await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum', at)).toEqual({ answered: true, price: null })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => answer(`ethereum:${TOKEN.toLowerCase()}`, { confidence: 0.5, timestamp: at }) })))
+    expect(await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum', at)).toEqual({ answered: true, price: null })
+  })
+
+  it('a good answer is answered with its price; the old function returns exactly the same coin', async () => {
+    const at = 1_700_000_000
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => answer(`ethereum:${TOKEN.toLowerCase()}`, { timestamp: at }) })))
+    const read = await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum', at)
+    expect(read).toEqual({ answered: true, price: { price: 1.0002, timestamp: at, confidence: 0.99, decimals: 6 } })
+    expect(await fetchDefiLlamaPriceChecked(TOKEN, 'ethereum', at)).toEqual((read as { price: unknown }).price)
+  })
+
+  it('an address, slug or time that makes no request is not a failed read: no request, answered with no price', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => answer(key) }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await fetchDefiLlamaPriceCheckedRead('0x123', 'ethereum')).toEqual({ answered: true, price: null })
+    expect(await fetchDefiLlamaPriceCheckedRead(TOKEN, 'ethereum', -5)).toEqual({ answered: true, price: null })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
