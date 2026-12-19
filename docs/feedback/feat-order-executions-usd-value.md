@@ -80,6 +80,8 @@ Linux and CI; commit signatures (made with `-S`, not read back: see below).
 - Command guard, two refusals. (a) A commit command that also searched the commit object for its signature header was refused
   for the word in that search; I STOPPED that check, did not retry it in another form, and ran the commit without it.
   (b) A script editing `backfill-usd-lib.ts` was refused for the text of the code (`push` rule); made with the Edit tool.
+  A third, after the branch was pushed: a command adding a line to my own memory notes was refused for the same word as (a);
+  written with the Edit tool.
 - Further reads beyond the listed files and their tests: `src/test-utils/fake-swaps-db.ts`, `orders-db-fixture.ts` (parts),
   a grep of `fake-postgrest.ts`; a grep of `src` and `scripts` for other users of the route and of `order_executions`
   (single lines of `product-claims.ts`, `analytics-types.ts`, `history` and `orders` routes); the specification file; the
