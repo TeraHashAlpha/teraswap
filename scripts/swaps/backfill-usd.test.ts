@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import { DECIMALS, PRICES_USD, SKY, T5086, TWELVE_ROWS, USDC, NATIVE, EURCV, WETH_MAINNET } from '@/lib/__fixtures__/analytics-volume-twelve-rows'
 import { createFakeSwapsDb, type FakeSwapsDb } from '@/test-utils/fake-swaps-db'
-import { APPLY_BATCH, BACKFILL_COLUMNS, chainUnreadableLine, decide, priceFromRead, run, supabaseBackfillDb, type BackfillDb, type PriceAt, type PriceReadAt, type Totals } from './backfill-usd-lib'
+import { APPLY_BATCH, BACKFILL_COLUMNS, chainUnreadableLine, classifyReadFailure, decide, priceFromRead, readFailureLine, run, supabaseBackfillDb, supabaseUrlProblem, type BackfillDb, type PriceAt, type PriceReadAt, type SwapsClient, type Totals } from './backfill-usd-lib'
 
 const WALLET = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const sec = (iso: string) => Date.parse(iso) / 1000
@@ -490,5 +490,78 @@ describe('[goal 186, commit 2] the script checks each chain\'s endpoint before i
   it('the line says which chain and which variable, in fixed words', () => {
     expect(chainUnreadableLine(1)).toBe('backfill-usd: chain 1 could not be read (set RPC_URL_1)')
     expect(chainUnreadableLine(42161)).toBe('backfill-usd: chain 42161 could not be read (set RPC_URL_42161)')
+  })
+})
+
+describe('[goal 186, commit 3] "the database could not be read" says which kind, in fixed words', () => {
+  /** A client whose one read answers `answer`, or throws it. */
+  function clientAnswering(answer: { data: unknown[] | null; error: unknown; status?: number } | { throws: unknown }): SwapsClient {
+    const read = {
+      eq: () => read,
+      order: () => read,
+      range: async () => {
+        if ('throws' in answer) throw answer.throws
+        return answer
+      },
+    }
+    return { from: () => ({ select: () => read as never, update: () => { throw new Error('must not be called') } }) } as unknown as SwapsClient
+  }
+  async function kindOf(answer: Parameters<typeof clientAnswering>[0]) {
+    const lines: string[] = []
+    const result = await run({ db: supabaseBackfillDb(clientAnswering(answer)), price: priceFn().price, apply: true, out: (l) => { lines.push(l) } })
+    return { result, lines }
+  }
+  const SECRET = { message: 'SECRET-ERROR-TEXT https://secret-project.supabase.co', details: 'SECRET-DETAILS', code: 'SECRET-CODE' }
+
+  it('HTTP 401 and 403 are auth; any other answer of the database is query', async () => {
+    expect((await kindOf({ data: null, error: SECRET, status: 401 })).result).toEqual({ readError: 'auth' })
+    expect((await kindOf({ data: null, error: SECRET, status: 403 })).result).toEqual({ readError: 'auth' })
+    expect((await kindOf({ data: null, error: SECRET, status: 400 })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: SECRET, status: 404 })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: SECRET, status: 500 })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: { code: '42703' } })).result).toEqual({ readError: 'query' })
+    expect((await kindOf({ data: null, error: null, status: 200 })).result).toEqual({ readError: 'query' })
+  })
+
+  it('no answer (status 0): a host that did not resolve is url, anything else is network', async () => {
+    const noAnswer = (details: string) => ({ data: null, error: { message: 'TypeError: fetch failed', details, code: '' }, status: 0 })
+    expect((await kindOf(noAnswer('Caused by: Error: getaddrinfo ENOTFOUND x.example (ENOTFOUND)'))).result).toEqual({ readError: 'url' })
+    expect((await kindOf(noAnswer('Caused by: Error: connect ECONNREFUSED (ECONNREFUSED)'))).result).toEqual({ readError: 'network' })
+    expect((await kindOf(noAnswer('Caused by: Error: read ETIMEDOUT (ETIMEDOUT)'))).result).toEqual({ readError: 'network' })
+    expect((await kindOf(noAnswer(''))).result).toEqual({ readError: 'network' })
+  })
+
+  it('a client that THROWS is classified the same way (no answer at all), never rethrown', async () => {
+    expect((await kindOf({ throws: new Error('getaddrinfo ENOTFOUND x.example') })).result).toEqual({ readError: 'url' })
+    expect((await kindOf({ throws: new TypeError('fetch failed') })).result).toEqual({ readError: 'network' })
+  })
+
+  it('NEGATIVE CONTROL: a read that works is rows, not a failure', async () => {
+    const ok = await kindOf({ data: [], error: null, status: 200 })
+    expect(ok.result).toMatchObject({ confirmedRows: 0 })
+  })
+
+  it('a failed read prints nothing and writes nothing, and the line is the kind only: no error text, no URL', async () => {
+    const { lines } = await kindOf({ data: null, error: SECRET, status: 401 })
+    expect(lines).toEqual([])
+    for (const kind of ['url', 'auth', 'query', 'network'] as const) {
+      expect(readFailureLine(kind)).toBe(`backfill-usd: the database could not be read (kind: ${kind})`)
+    }
+    expect(classifyReadFailure({ error: SECRET, status: 401 })).toBe('auth')
+    expect(readFailureLine(classifyReadFailure({ error: SECRET, status: 401 }))).not.toMatch(/SECRET|supabase/)
+  })
+
+  it('a custom database that only says "error" is still a plain read_error (the old answer is kept)', async () => {
+    const failing: BackfillDb = { readConfirmed: async () => 'error', fill: async () => { throw new Error('must not be called') } }
+    expect(await run({ db: failing, price: priceFn().price, apply: true, out: () => {} })).toBe('read_error')
+  })
+
+  it('SUPABASE_URL: only an https URL with a host passes; anything else is url before any request', () => {
+    expect(supabaseUrlProblem('https://abcdefgh.supabase.co')).toBeNull()
+    expect(supabaseUrlProblem('http://abcdefgh.supabase.co')).toBe('url')
+    expect(supabaseUrlProblem('abcdefgh.supabase.co')).toBe('url')
+    expect(supabaseUrlProblem('not a url')).toBe('url')
+    expect(supabaseUrlProblem('ftp://abcdefgh.supabase.co')).toBe('url')
+    expect(supabaseUrlProblem('https://')).toBe('url')
   })
 })

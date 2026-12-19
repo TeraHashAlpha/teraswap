@@ -40,6 +40,18 @@ Set `RPC_URL_<chain id>` to an endpoint you trust and run it again. Why: without
 USD, and before this check a chain that did not answer left every one of its rows behind, one slow read at a time. The line
 carries only the chain id and the variable's name, never the endpoint.
 
+## When the database cannot be read
+
+The script ends with exit code 1 and one line on stderr that names the KIND of failure, in fixed words (never the error text, the
+URL or a key): `backfill-usd: the database could not be read (kind: <kind>)`.
+
+| Kind | Meaning | What to check |
+|---|---|---|
+| `url` | `SUPABASE_URL` is not an https URL, or its host did not resolve | the value of `SUPABASE_URL` (by name; do not paste it anywhere) |
+| `auth` | the database answered 401 or 403 | `SUPABASE_SERVICE_ROLE_KEY` (the service role key, for this project) |
+| `query` | the database answered, with anything else | the `swaps` table and the columns the script reads (a migration not applied) |
+| `network` | no answer at all (refused, reset, timed out) | your connection, then run it again |
+
 ## Run
 
 1. Dry run (writes nothing):

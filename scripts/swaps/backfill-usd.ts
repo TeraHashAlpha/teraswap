@@ -21,7 +21,7 @@ import { createClient } from '@supabase/supabase-js'
 import { secondSourceUsdRead } from '@/lib/swap-log/second-price'
 import { getWrappedNative } from '@/lib/chains/registry'
 import { readErc20Decimals } from '@/lib/chainlink'
-import { chainUnreadableLine, priceFromRead, run, supabaseBackfillDb, type SwapsClient } from './backfill-usd-lib'
+import { chainUnreadableLine, priceFromRead, readFailureLine, run, supabaseBackfillDb, supabaseUrlProblem, type SwapsClient } from './backfill-usd-lib'
 
 /** Writes one line and waits for the stream when it asks to (a pipe that is read slowly). */
 function out(line: string): Promise<void> {
@@ -55,6 +55,11 @@ async function main(): Promise<number> {
     console.error('backfill-usd: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set (names only; no value is printed)')
     return 1
   }
+  // [goal 186, commit 3] A URL that is not an https URL is named before any request (createClient would throw on it).
+  if (supabaseUrlProblem(url) !== null) {
+    console.error(readFailureLine('url'))
+    return 1
+  }
   const apply = process.env.APPLY === '1'
   const client = createClient(url, key, { auth: { persistSession: false } }) as unknown as SwapsClient
   // A failed read (price source or chain) is `read_failed`, never `no_price` (goal 186, commit 1).
@@ -68,7 +73,11 @@ async function main(): Promise<number> {
     checkChain,
   })
   if (result === 'read_error') {
-    console.error('backfill-usd: the database could not be read')
+    console.error(readFailureLine('query'))
+    return 1
+  }
+  if ('readError' in result) {
+    console.error(readFailureLine(result.readError))
     return 1
   }
   if ('chainUnreadable' in result) {

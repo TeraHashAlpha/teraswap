@@ -73,9 +73,16 @@ export interface Patch {
   amount_in_usd: number
 }
 
+/**
+ * [goal 186, commit 3] Which kind of failure stopped the read of the database, in fixed words (never the error text, a URL or
+ * a value): `url` (not an https URL, or the host did not resolve), `auth` (HTTP 401 or 403), `query` (the database answered
+ * with anything else), `network` (no answer: connection refused, reset, timed out, aborted).
+ */
+export type ReadFailure = 'url' | 'auth' | 'query' | 'network'
+
 export interface BackfillDb {
-  /** The confirmed swaps, newest first, at most `limit`; 'error' when the database refused. */
-  readConfirmed(limit: number): Promise<Row[] | 'error'>
+  /** The confirmed swaps, newest first, at most `limit`; 'error' when the database refused; `{ readFailure }` when it says which kind. */
+  readConfirmed(limit: number): Promise<Row[] | 'error' | { readFailure: ReadFailure }>
   /** One conditional write: only while the row is confirmed and `amount_in_usd` is still empty. */
   fill(id: string, patch: Patch): Promise<'written' | 'unchanged' | 'error'>
 }
@@ -244,9 +251,10 @@ function describe(d: Decision): string {
 }
 
 /** The whole run. Returns the totals; every line it prints goes through `options.out`. */
-export async function run(options: RunOptions): Promise<Totals | 'read_error' | { chainUnreadable: number }> {
+export async function run(options: RunOptions): Promise<Totals | 'read_error' | { readError: ReadFailure } | { chainUnreadable: number }> {
   const rows = await options.db.readConfirmed(READ_LIMIT)
   if (rows === 'error') return 'read_error'
+  if (!Array.isArray(rows)) return { readError: rows.readFailure }
 
   // [goal 186, commit 2] Every chain that has a candidate row must answer before the first row is priced: a chain that does not
   // would otherwise leave all its rows behind, one slow read at a time (the owner's run of 2026-12-18, chain 1).
@@ -328,11 +336,51 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error' | 
   return totals
 }
 
+// ── What a failed read of the database was (goal 186, commit 3) ──────────────────────────────────────────────────────
+
+/** The line the script prints when the database cannot be read. Fixed words: the kind, never the error text or the URL. */
+export function readFailureLine(kind: ReadFailure): string {
+  return `backfill-usd: the database could not be read (kind: ${kind})`
+}
+
+/** `url` when SUPABASE_URL is not an https URL with a host (checked before any request); null when it is one. */
+export function supabaseUrlProblem(value: string): 'url' | null {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' && parsed.hostname !== '' ? null : 'url'
+  } catch {
+    return 'url'
+  }
+}
+
+function errorText(error: unknown): string {
+  if (typeof error === 'string') return error
+  if (typeof error !== 'object' || error === null) return ''
+  const fields = error as Record<string, unknown>
+  return ['message', 'details', 'code'].map((key) => (typeof fields[key] === 'string' ? (fields[key] as string) : '')).join(' ')
+}
+
+/**
+ * The kind of a failed read, from the client's own answer: its HTTP `status` (supabase-js sets 0 when no answer came) and, for
+ * "no answer", the cause it names. Reads the error text to decide and returns only a fixed word.
+ */
+export function classifyReadFailure(result: { error?: unknown; status?: unknown }): ReadFailure {
+  const { status } = result
+  if (status === 401 || status === 403) return 'auth'
+  if (typeof status === 'number' && status !== 0) return 'query'
+  const text = errorText(result.error)
+  if (/ENOTFOUND/.test(text)) return 'url'
+  if (status === 0 || /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR|AbortError|network|timed? ?out/i.test(text)) return 'network'
+  return 'query'
+}
+
 // ── The database side ───────────────────────────────────────────────────────────────────────────────────────────
 
 interface DbResult {
   data: unknown[] | null
   error: unknown
+  /** The HTTP status of the answer; 0 when no answer came (supabase-js). */
+  status?: number
 }
 interface ReadBuilder {
   eq(column: string, value: unknown): ReadBuilder
@@ -357,13 +405,19 @@ export function supabaseBackfillDb(client: SwapsClient): BackfillDb {
     async readConfirmed(limit) {
       const rows: Row[] = []
       for (let from = 0; from < limit; from += PAGE) {
-        const { data, error } = await client
-          .from('swaps')
-          .select(BACKFILL_COLUMNS)
-          .eq('status', 'confirmed')
-          .order('created_at', { ascending: false })
-          .range(from, Math.min(from + PAGE, limit) - 1)
-        if (error || !data) return 'error'
+        let result: DbResult
+        try {
+          result = await client
+            .from('swaps')
+            .select(BACKFILL_COLUMNS)
+            .eq('status', 'confirmed')
+            .order('created_at', { ascending: false })
+            .range(from, Math.min(from + PAGE, limit) - 1)
+        } catch (thrown) {
+          return { readFailure: classifyReadFailure({ error: thrown }) }
+        }
+        const { data, error, status } = result
+        if (error || !data) return { readFailure: classifyReadFailure({ error, status }) }
         rows.push(...(data as Row[]))
         if (data.length < PAGE) break
       }
