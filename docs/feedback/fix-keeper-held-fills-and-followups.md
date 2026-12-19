@@ -518,3 +518,41 @@ was taken: the owner opens it as a Draft (Auditor required).
 - `backfill-execution.mjs` §4 against a real database: only the stub server.
 - The site: `src/app/api/orders/order-read-columns.ts:15-17`'s comment ("No fill clears them") is now partly untrue, and
   `/api/monitor/keepers` `infraMissOrders24h` can read lower (§2 above). `src/` is out of scope and not changed.
+
+## Round 1b — CI `full-suite` timeout in `production-columns.test.ts` (test only)
+
+- [x] Measure first (branch and origin/main). [x] Collect the keeper folder once at file level. [x] ONE verify, push.
+
+**Cause, partly confirmed.** The time in `:178` and `:184` is each test's own `collectOrdersColumns(KEEPER_SOURCES)`. **The
+branch did not measurably slow it here:** main is within a few percent (table below), although the keeper folder grew from
+1,028,970 to 1,054,738 bytes. Parsing is about 33 ms of the ~430 ms call; the rest is the collector's walk, the same on
+main, so no STOP and the collector is untouched. My reading, not measured: the CI runner passes 5 s because of its own
+speed and the parallel suite, and main had the same exposure.
+
+**Change** (`76ee0e91`): `KEEPER_COLLECTED` beside `ALL_SITES`; `:178` and `:184` use it. No assertion changed, no timeout
+added or raised. No command-guard refusal.
+
+**Reads beyond the list:** the `run-goal` skill text; a grep of `executor.js`'s `orders?` requests, to plant the control
+fault. That fault (`basket_id=is.null` in one query) was planted only in my own detached worktree used to measure
+main, checked out at `76ee0e91`, then reverted and the worktree removed: nothing under `contracts/` changed on this branch.
+
+**1. Durations, five runs each** (Node v22.23.5; the file alone, `--reporter=verbose` added to print each test):
+
+| | `:178` ms | `:184` ms | vitest `import` s (file level) | total s |
+|---|---|---|---|---|
+| before, branch `529c7d05` | 982 971 989 1008 979 | 975 961 982 996 975 | 5.09-5.23 | 7.21-7.42 |
+| before, main `465e46c8` | 967 976 957 964 963 | 969 959 941 957 966 | 5.16-5.22 | 7.25-7.42 |
+| after, `76ee0e91` | 0 0 0 0 0 | 0 0 0 0 0 | 6.15-6.26 | 6.32-6.42 |
+
+Scratch script, collector called directly, five processes per tree (load about 15, left from the runs above):
+`SOURCES` 2,086-2,222 ms branch, 2,136-2,279 main; `KEEPER_SOURCES` first call 424-455 ms branch, 422-432 main.
+Control run with the planted fault: `:178` fails, the other 24 pass.
+
+**2. `git diff --stat 529c7d05 HEAD`:** `scripts/orders/production-columns.test.ts` (+6 −3) and this file. Nothing else.
+
+**3. Verify**, the only run: `caffeinate -i scripts/agent-verify.sh --codeql` on `76ee0e91`, base origin/main `465e46c8`,
+`node -v` v22.23.5, started 2026-12-19T15:42:42Z at load 8.67 (gate tested first: 15.66 wait, 9.5 start). **PASS:** suite
+13814/0 (659 files), lint-delta +0/+0, tsc 0, build, v1-css, v1v2-parity 126/126, rpc-budget 36/36, CodeQL new 0; keeper
+skipped (not requested, no keeper file changed).
+
+**NOT verified:** the time on the CI runner, where the file-level collection now also carries the keeper call.
