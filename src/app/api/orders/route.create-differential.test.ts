@@ -13,8 +13,9 @@
  *                casing, another address, the native sentinel), signed before or after the change;
  *   limit        each bound on both sides (amountIn, expiry, dcaInterval, dcaTotal, the chunk, maxSlippageBps, the
  *                floor acknowledgement's age, the dust floor).
- * Every response's status and JSON body is compared with the record origin/main produced for the same case
- * (route.create-differential.golden.json: the status, the body's sha-256 and its `error` text). 0 differences.
+ * Every response's status and JSON body, every database call the route made with its arguments (the row it sends to
+ * create_order_within_ceilings included) and every line it logged are compared with the record origin/main produced for
+ * the same case (route.create-differential.golden.json: the status, two sha-256 digests, the `error` text). 0 differences.
  *
  * The golden file was written by running THIS file with ORDERS_DIFFERENTIAL_WRITE=1 on a tree whose route.ts was
  * origin/main 3db4a653's, byte for byte (the branch's first state; the feedback file has the check). Regenerate it the
@@ -125,7 +126,8 @@ vi.mock('@supabase/supabase-js', () => {
     createClient: () => ({
       rpc: (fn: string, args: Record<string, unknown>) => {
         const d = h.deps as unknown as Deps
-        h.calls.push(fn)
+        // the call and its arguments (the row the route sends included), in the order they came
+        h.calls.push(`${fn}(${JSON.stringify(args)})`)
         if (fn === 'check_order_rate_limit') {
           return thenable(async () => (d.canCreate === 'error' ? { data: null, error: { message: 'boom' } } : { data: d.canCreate, error: null }))
         }
@@ -151,8 +153,9 @@ vi.mock('@supabase/supabase-js', () => {
       from: (table: string) => {
         h.calls.push(`from:${table}`)
         if (table !== 'orders') throw new Error(`unexpected table ${table}`)
+        const step = (name: string) => (...a: unknown[]) => { h.calls.push(`${name}(${JSON.stringify(a)})`); return chain }
         const chain = {
-          select: () => chain, eq: () => chain, or: () => chain, limit: () => chain,
+          select: step('select'), eq: step('eq'), or: step('or'), limit: step('limit'),
           abortSignal: async () => {
             const d = h.deps as unknown as Deps
             h.calls.push('lookup')
@@ -452,12 +455,23 @@ async function buildCases(): Promise<Case[]> {
 }
 
 // ── Running a case ──────────────────────────────────────────────────────────────────────────────────────────────────
+/**
+ * One case's record: the status, a digest of the status and JSON body, the error text (to read a difference), and a
+ * digest of what the route did on the way: every database call with its arguments (the row it sends to the creation
+ * function included), in order, then every line it logged (console.warn / console.error).
+ */
 interface Answer { status: number; digest: string; error: string | null; calls: string }
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+const logged = () => [console.warn, console.error].flatMap((f, n) =>
+  vi.mocked(f).mock.calls.map((args) => `${n}:${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`))
 
 async function run(c: Case): Promise<Answer> {
   h.deps = c.deps as unknown as Record<string, unknown>
   h.tokenIn = String(c.body.tokenIn ?? '').toLowerCase()
   h.calls.length = 0
+  vi.mocked(console.warn).mockClear()
+  vi.mocked(console.error).mockClear()
   if (c.deps.supabase) {
     vi.stubEnv('SUPABASE_URL', 'https://db.example.invalid')
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-role-for-tests')
@@ -482,9 +496,9 @@ async function run(c: Case): Promise<Answer> {
   const answer = JSON.stringify({ status: res.status, body })
   return {
     status: res.status,
-    digest: createHash('sha256').update(answer).digest('hex'),
+    digest: sha(answer),
     error: typeof body.error === 'string' ? body.error : null,
-    calls: h.calls.join(','),
+    calls: sha(JSON.stringify({ calls: h.calls, logs: logged() })),
   }
 }
 
@@ -522,7 +536,7 @@ describe('POST /api/orders answers as on origin/main (goal 188 D)', () => {
   })
 
   for (let start = 0; start < MAX_CASES; start += CHUNK) {
-    it(`cases ${start} to ${start + CHUNK - 1}: same status and body`, async () => {
+    it(`cases ${start} to ${start + CHUNK - 1}: same status, body, database calls and log lines`, async () => {
       const golden = WRITE ? null : (JSON.parse(readFileSync(GOLDEN, 'utf8')) as { cases: number; answers: (Answer & { i: number })[] })
       if (golden) expect(golden.cases).toBe(cases.length)
       const differences: string[] = []
@@ -531,7 +545,8 @@ describe('POST /api/orders answers as on origin/main (goal 188 D)', () => {
         answers[i] = got
         const want = golden?.answers[i]
         if (want && (want.status !== got.status || want.digest !== got.digest || want.calls !== got.calls)) {
-          differences.push(`${cases[i].label}: main ${want.status} ${want.error ?? ''} [${want.calls}] / now ${got.status} ${got.error ?? ''} [${got.calls}]`)
+          const what = [want.status !== got.status && 'status', want.digest !== got.digest && 'body', want.calls !== got.calls && 'calls or logs'].filter(Boolean).join(', ')
+          differences.push(`${cases[i].label}: ${what} differ (main ${want.status} ${want.error ?? ''} / now ${got.status} ${got.error ?? ''})`)
         }
       }
       expect(differences).toEqual([])
