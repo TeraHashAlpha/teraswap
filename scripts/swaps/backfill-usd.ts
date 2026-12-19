@@ -3,6 +3,9 @@
  * [goal 183, commit 4] What would the OLD confirmed swaps be worth at the price of their own day? THE OWNER RUNS THIS, in
  * the owner's terminal, with the owner's environment. This repository's agents never call a production database.
  *
+ * [goal 189] A second pass then does the same for the order executions (DCA, limit, stop-loss fills) the page counts, with
+ * its own lines and totals. It needs the column of migration 20261219120000; without it that pass ends `kind: query`.
+ *
  *   npx --yes tsx --tsconfig tsconfig.json scripts/swaps/backfill-usd.ts               (dry run: reads, prints, writes nothing)
  *   APPLY=1 npx --yes tsx --tsconfig tsconfig.json scripts/swaps/backfill-usd.ts       (fills only EMPTY values)
  *
@@ -13,15 +16,16 @@
  * with `chain <id> could not be read (set RPC_URL_<id>)` and exit 1, with nothing priced or written.
  *
  * stdout: one line per row that has no USD value (date, ids shortened, symbols, raw amounts, what the page adds today, the
- * proposed value, which side counts and which source), then the totals. A wallet or a transaction hash is never read, so
- * never printed. Runbook: docs/Runbooks/BACKFILL-SWAP-USD.md.
+ * proposed value, which side counts and which source), then the totals. A wallet is never read, and neither a wallet nor a
+ * transaction hash is printed (the executions pass reads hashes only to count each transaction once, as the page does).
+ * Runbook: docs/Runbooks/BACKFILL-SWAP-USD.md.
  * It ends by setting process.exitCode, never by calling process.exit, so a long report is not cut short when stdout is a pipe.
  */
 import { createClient } from '@supabase/supabase-js'
 import { secondSourceUsdRead } from '@/lib/swap-log/second-price'
 import { getWrappedNative } from '@/lib/chains/registry'
 import { readErc20Decimals } from '@/lib/chainlink'
-import { chainUnreadableLine, priceFromRead, readFailureLine, run, supabaseBackfillDb, supabaseUrlProblem, type SwapsClient } from './backfill-usd-lib'
+import { chainUnreadableLine, priceFromRead, readFailureLine, run, runExecutions, supabaseBackfillDb, supabaseExecutionsDb, supabaseUrlProblem, type ExecutionsClient, type SwapsClient } from './backfill-usd-lib'
 
 /** Writes one line and waits for the stream when it asks to (a pipe that is read slowly). */
 function out(line: string): Promise<void> {
@@ -61,17 +65,11 @@ async function main(): Promise<number> {
     return 1
   }
   const apply = process.env.APPLY === '1'
-  const client = createClient(url, key, { auth: { persistSession: false } }) as unknown as SwapsClient
+  const client = createClient(url, key, { auth: { persistSession: false } }) as unknown as SwapsClient & ExecutionsClient
   // A failed read (price source or chain) is `read_failed`, never `no_price` (goal 186, commit 1).
   const price = priceFromRead((chainId, token, rawAmount, atSec) => secondSourceUsdRead(chainId, token, rawAmount, atSec))
-  const result = await run({
-    db: supabaseBackfillDb(client),
-    price,
-    apply,
-    out,
-    pause: () => new Promise((resolve) => setTimeout(resolve, PAUSE_MS)),
-    checkChain,
-  })
+  const shared = { price, apply, out, pause: () => new Promise<void>((resolve) => setTimeout(resolve, PAUSE_MS)), checkChain }
+  const result = await run({ db: supabaseBackfillDb(client), ...shared })
   if (result === 'read_error') {
     console.error(readFailureLine('query'))
     return 1
@@ -84,7 +82,16 @@ async function main(): Promise<number> {
     console.error(chainUnreadableLine(result.chainUnreadable))
     return 1
   }
-  return apply && result.writeFailed > 0 ? 1 : 0
+  const executions = await runExecutions({ db: supabaseExecutionsDb(client), ...shared })
+  if ('readError' in executions) {
+    console.error(readFailureLine(executions.readError))
+    return 1
+  }
+  if ('chainUnreadable' in executions) {
+    console.error(chainUnreadableLine(executions.chainUnreadable))
+    return 1
+  }
+  return apply && result.writeFailed + executions.writeFailed > 0 ? 1 : 0
 }
 
 void main().then(
