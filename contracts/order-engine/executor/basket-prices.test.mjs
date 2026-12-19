@@ -9,7 +9,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { getAddress } from "viem"
 
-import { CHAINLINK_USD_FEED_BY_CHAIN } from "./price-sources.js"
+import { CHAINLINK_USD_FEED_BY_CHAIN, FUTURE_SKEW_SEC, isFresh } from "./price-sources.js"
 import { CONTRACT_MAX_STALENESS_S, OWN_FEED_SOURCE, PEG_MAX_AGE_MARGIN_S, createBasketPriceResolver, readOwnFeed, readPegFeed } from "./basket-prices.js"
 import { BASE, BASE_FEEDS } from "./basket.fixture.mjs"
 
@@ -90,10 +90,21 @@ describe("readOwnFeed (SPEC §4a): the stable's own feed, up to its maxStaleness
   test("a fresh round: price and bandAdd = 0.003", async () => {
     assert.deepEqual(await read(usdtClient()), { price: 1.0002, bandAdd: 0.003 })
   })
-  test("accepted up to maxStaleness (90 000 s), not one second more; a round from the future is refused", async () => {
+  // [goal 187 §3] CHANGED EXPECTATION: A ROUND UP TO FUTURE_SKEW_SEC (300 s) AHEAD OF THE KEEPER'S CLOCK IS READ, AS THE
+  // ORDINARY PRICE PATH READS IT; ONE SECOND MORE IS REFUSED (WAS: A ROUND ONE SECOND AHEAD REFUSED).
+  test("accepted up to maxStaleness (90 000 s), not one second more; a round up to FUTURE_SKEW_SEC ahead is accepted, not one second more", async () => {
     assert.ok(await read(usdtClient({ updatedAt: NOW - 90_000 })))
     assert.equal(await read(usdtClient({ updatedAt: NOW - 90_001 })), null)
-    assert.equal(await read(usdtClient({ updatedAt: NOW + 1 })), null)
+    assert.equal(FUTURE_SKEW_SEC, 300, "control: the ordinary path's tolerance")
+    for (const ahead of [1, 60, FUTURE_SKEW_SEC]) assert.deepEqual(await read(usdtClient({ updatedAt: NOW + ahead })), { price: 1.0002, bandAdd: 0.003 }, `${ahead} s ahead`)
+    assert.equal(await read(usdtClient({ updatedAt: NOW + FUTURE_SKEW_SEC + 1 })), null)
+    assert.equal(await read(usdtClient({ updatedAt: NOW + 3_600 })), null)
+  })
+  test("[187 §3] the same rounds the ordinary path's freshness gate takes on the future side (price-sources.js isFresh)", async () => {
+    for (const ahead of [0, 1, 299, 300, 301, 302, 3_600]) {
+      const own = (await read(usdtClient({ updatedAt: NOW + ahead }))) !== null
+      assert.equal(own, isFresh(NOW + ahead, NOW, 90_000), `${ahead} s ahead`)
+    }
   })
   test("registered with maxStaleness 0: the contract's 300 s", async () => {
     assert.ok(await read(usdtClient({ updatedAt: NOW - 300 }, { maxStaleness: 0n })))
@@ -167,6 +178,7 @@ describe("[162 A] a pegged stable leg's answer is { price, bandAdd, peg }", () =
     assert.deepEqual(await ask(eurcClient({ own: { updatedAt: NOW - 90_001 } }), QUORUM), { price: 1.079, source: "quorum:chainlink+coingecko", bandAdd: 0.001, peg: 1.0785 })
   })
   test("the peg not usable, for any reason: NO price, with its own feed fine and a quorum there", async () => {
+    // [goal 187 §3] the peg's read is unchanged: a peg round one second ahead is still refused (§3 is the own feed's read)
     for (const [why, peg] of [["stale", { updatedAt: NOW - 7_201 }], ["no answer", null], ["an answer of 0", { answer: 0n }], ["a round not answered", { roundId: 6n }], ["from the future", { updatedAt: NOW + 1 }]]) {
       assert.deepEqual(await ask(eurcClient({ peg }), QUORUM), { price: null }, why)
     }
@@ -201,6 +213,22 @@ describe("createBasketPriceResolver: only a quorum decides", () => {
     const { resolve } = resolver({ [BASE.WETH]: [{ source: "chainlink", price: 3000 }], [BASE.CBBTC]: [{ source: "chainlink", price: 90_000 }, { source: "defillama", price: 99_000 }] })
     assert.deepEqual(await resolve(BASE.WETH, { stable: false, chainId: 8453 }), { price: null })
     assert.deepEqual(await resolve(BASE.CBBTC, { stable: false, chainId: 8453 }), { price: null })
+  })
+  // [goal 187 §3] The decision that changes: a stable leg whose own round is 1 to 300 s ahead of the keeper's clock is
+  // priced by its own feed with bandAdd = its deviation threshold, where it fell to the quorum with bandAdd 0. Past 300 s
+  // it still falls to the quorum. With no quorum either, such a leg is now priced by its own feed (as one at age 0
+  // already is: the own feed never needed the quorum), where it had no price.
+  test("[187 §3] the stable, its own round ahead of the keeper's clock: own feed up to 300 s, the quorum past it", async () => {
+    const Q = { [BASE.USDT]: [{ source: "chainlink", price: 1.001 }, { source: "coingecko", price: 1.0 }] }
+    for (const ahead of [1, 300]) {
+      const r = resolver(Q, usdtClient({ updatedAt: NOW + ahead }))
+      assert.deepEqual(await r.resolve(BASE.USDT, { stable: true, chainId: 8453 }), { price: 1.0002, source: OWN_FEED_SOURCE, bandAdd: 0.003 }, `${ahead} s ahead`)
+      assert.deepEqual(r.ctx.asked, [], "the quorum is not asked")
+    }
+    const past = resolver(Q, usdtClient({ updatedAt: NOW + 301 }))
+    assert.deepEqual(await past.resolve(BASE.USDT, { stable: true, chainId: 8453 }), { price: 1.0, source: "quorum:chainlink+coingecko", bandAdd: 0 })
+    const noQuorum = resolver({}, usdtClient({ updatedAt: NOW + 60 }))
+    assert.deepEqual(await noQuorum.resolve(BASE.USDT, { stable: true, chainId: 8453 }), { price: 1.0002, source: OWN_FEED_SOURCE, bandAdd: 0.003 })
   })
   test("the stable: own feed paired with bandAdd; own feed unusable: the quorum with bandAdd 0; neither: no price", async () => {
     const own = resolver({}, usdtClient())

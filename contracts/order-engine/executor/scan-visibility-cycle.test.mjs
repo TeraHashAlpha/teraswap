@@ -99,7 +99,11 @@ describe("the DCA freeze read fails CLOSED", () => {
 })
 
 describe("only the scan's reads carry the 10 s limit", () => {
-  test("page reads are limited; locks, status writes, the stale-lock release and the fill's record are not", async () => {
+  // CHANGED EXPECTATION [goal 187 §5]: THE WRITES (LOCKS, STATUS WRITES, THE STALE-LOCK RELEASE, THE FILL'S RECORD) AND THE
+  // READS MADE WHILE A FILL IS RECORDED NOW CARRY A TIME LIMIT, supabaseFetch's 15 s (DB_REQUEST_TIMEOUT_MS). Before, this
+  // test asserted they carried none. The scan's page reads keep their own 10 s; that they are the only requests limited
+  // at 10 s, and every other one at 15 s, is db-write-timeout.test.mjs's first test (it spies AbortSignal.timeout).
+  test("page reads are limited; locks, status writes, the stale-lock release and the fill's record are limited too (15 s, goal 187 §5)", async () => {
     const rows = Array.from({ length: 3 }, (_, i) => makeRow(i + 1))
     const world = await setup(rows)
     world.chain.set(rows[0], { ready: true })
@@ -108,9 +112,9 @@ describe("only the scan's reads carry the 10 s limit", () => {
     assert.ok(pages.length >= 1 && pages.every((r) => r.limited), "a scan read has no time limit")
     const writes = world.db.writes()
     assert.ok(writes.length >= 4)
-    assert.deepEqual(writes.filter((w) => w.limited).map((w) => `${w.method} ${w.table}${w.search}`), [], "a write carries a time limit")
+    assert.deepEqual(writes.filter((w) => !w.limited).map((w) => `${w.method} ${w.table}${w.search}`), [], "a write without a time limit")
     const executionReads = world.db.requests.filter((r) => r.method === "GET" && r.table === "order_executions")
-    assert.ok(executionReads.length >= 1 && executionReads.every((r) => !r.limited), "a read made while a fill is recorded carries a time limit")
+    assert.ok(executionReads.length >= 1 && executionReads.every((r) => r.limited), "a read made while a fill is recorded without a time limit")
   })
 
   test("a page that does not answer in time ends the read like any page error (the limit is 10 s; shortened here)", async () => {

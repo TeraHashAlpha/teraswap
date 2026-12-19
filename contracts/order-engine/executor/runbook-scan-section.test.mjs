@@ -83,3 +83,19 @@ test("§ 9 states the freeze precondition and that an RPC error is never a strik
   assert.ok(s.includes("SELECT id, frozen FROM circuit_breaker WHERE id = 'dca';"))
   assert.ok(s.includes("An RPC error is never a strike."))
 })
+
+// [goal 187 §6] The held-fill alerts' texts point at § 9 ("Runbook: docs/Runbooks/EXECUTOR-OPERATIONS.md § 9."): each has a
+// row there, and § 9 names the file. § 9's cancel row points at § 11's caveat on a Telegram that delivers but answers late
+// (audit A127b R2-2): such a Telegram gets the alert again, so "a machine never sends two for one order" needs that caveat.
+test("[187 §6] the held-fill alerts have a row in § 9; the cancel alert's row points at § 11's caveat on a late Telegram", () => {
+  const kinds = [...EXECUTOR.matchAll(/^const HELD_FILLS?_[A-Z_]+ = "([a-z-]+)"$/gm)].map((m) => m[1]).sort()
+  assert.deepEqual(kinds, ["held-fill-dropped", "held-fills-unreadable"])
+  const s = section9()
+  for (const kind of kinds) assert.ok(s.includes(`| \`${kind}\` |`), `§ 9 has no row for the alert ${kind}`)
+  assert.ok(s.includes("`~/.teraswap-keeper/held-fills-<chain>.json`"), "§ 9 does not name the held-fills file")
+  const cancelRow = s.split("\n").find((l) => l.startsWith("| `order-cancelled-on-chain` |"))
+  assert.ok(cancelRow, "§ 9 has no row for order-cancelled-on-chain")
+  assert.match(cancelRow, /A Telegram that delivers but answers late .* gets the alert again: § 11's caveat/)
+  const s11 = RUNBOOK.slice(RUNBOOK.indexOf("\n## 11. "))
+  assert.ok(s11.includes("which is also what a Telegram that delivers but answers late looks like"), "§ 11 holds the caveat it points at")
+})

@@ -172,7 +172,6 @@ function functionText(src, declaration) {
 
 describe("the functions the path calls are origin/main's, byte for byte", () => {
   const UNCHANGED = [
-    "async function supabaseFetch(path, options = {}) {",
     "async function fetchSwapRoute(tokenIn, tokenOut, amount, from, chainId, srcDecimals, dstDecimals, router) {",
     "async function fetchBestQuote(tokenIn, tokenOut, amount, chainId, srcDecimals, dstDecimals) {",
     "function classifyOrderUrgency(dbOrder, orderStruct) {",
@@ -188,6 +187,18 @@ describe("the functions the path calls are origin/main's, byte for byte", () => 
       assert.equal(functionText(NOW, declaration), functionText(MAIN, declaration))
     })
   }
+
+  // [goal 187 §5] CHANGED EXPECTATION: supabaseFetch WAS IN THE LIST ABOVE (BYTE FOR BYTE). IT NOW GIVES EVERY REQUEST A TIME
+  // LIMIT: ONE LINE, `signal: options.signal ?? AbortSignal.timeout(DB_REQUEST_TIMEOUT_MS)`, AFTER `...options` (A CALLER'S OWN
+  // SIGNAL IS KEPT) AND BEFORE THE HEADERS. Undoing exactly that line gives main's function, byte for byte.
+  test("async function supabaseFetch(path, options = {}): origin/main's, plus one line, the default time limit (goal 187 §5)", () => {
+    const declaration = "async function supabaseFetch(path, options = {}) {"
+    const now = functionText(NOW, declaration)
+    const added = now.split("\n").filter((line) => line.includes("[goal 187 §5]"))
+    assert.deepEqual(added, ["    signal: options.signal ?? AbortSignal.timeout(DB_REQUEST_TIMEOUT_MS), // [goal 187 §5]"])
+    assert.equal(now.split("\n").filter((line) => !line.includes("[goal 187 §5]")).join("\n"), functionText(MAIN, declaration))
+    assert.match(NOW, /^const DB_REQUEST_TIMEOUT_MS = 15_000$/m)
+  })
 
   // [goal 167 C] CHANGED EXPECTATION: patchOrderRow TAKES TWO OPTIONAL ARGUMENTS, `where` (A FURTHER CONDITION ON THE ROW)
   // AND `prefer` (WHAT THE ANSWER HOLDS), FOR patchFillRow. THEIR DEFAULTS ARE MAIN'S REQUEST ("" AND "return=minimal"), AND

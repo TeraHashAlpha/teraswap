@@ -137,7 +137,7 @@ async function rpcStub(chainId = "0x2105") {
  */
 async function supabaseStub({ status = ORDER.status, statusRead = ORDER.status } = {}) {
   const writes = []
-  const row = { status }
+  const row = { status, dca_executed: ORDER.dca_executed }
   const port = await listen((req, res) => {
     let body = ""
     req.on("data", (c) => (body += c))
@@ -148,8 +148,10 @@ async function supabaseStub({ status = ORDER.status, statusRead = ORDER.status }
         const patch = JSON.parse(body || "{}")
         writes.push({ method: req.method, path, body: patch })
         const cond = /&status=in\.\(([a-z_,]+)\)/.exec(path)
-        const hit = cond === null || cond[1].split(",").includes(row.status)
+        const eq = /&status=eq\.([a-z_]+)(?:&|$)/.exec(path) // [goal 187 §4] the status-free write's condition
+        const hit = cond !== null ? cond[1].split(",").includes(row.status) : eq !== null ? eq[1] === row.status : true
         if (hit) row.patched = true
+        if (hit && patch.dca_executed !== undefined) row.dca_executed = patch.dca_executed
         if (hit && patch.status !== undefined) row.status = patch.status
         if (String(req.headers.prefer ?? "").includes("return=representation")) return json(200, hit ? [{ id: ORDER.id }] : [])
         return json(204)
@@ -366,9 +368,6 @@ describe("[184b §4] the backfill's order patch is conditioned on the status", (
   for (const [name, statusRead, statusNow, kept] of [
     ["a cancel written between the read and the PATCH stays cancelled (on 943e2bac: active again)", "active", "cancelled", true],
     ["CONTROL: no write in between: the row is patched (one row changed)", "active", "active", false],
-    // CHANGED BEHAVIOUR (ROUND 2), NAMED IN FEEDBACK: A ROW READ ALREADY CANCELLED (ITS PATCH CARRIES NO STATUS, ONLY THE
-    // COUNT) IS NO LONGER WRITTEN: 943e2bac ADVANCED ITS dca_executed; THE EXECUTION ROW IS STILL RECORDED
-    ["a row read already cancelled: nothing written to it, \"status kept\" (on 943e2bac: its count advanced)", "cancelled", "cancelled", true],
   ]) {
     test(name, async () => {
       const rpc = await rpcStub()
@@ -394,6 +393,64 @@ describe("[184b §4] the backfill's order patch is conditioned on the status", (
       assert.deepEqual(sb.writes.filter((w) => w.method === "POST").map((w) => w.body.tx_hash), [TX_B], "the fill's execution row, once")
     })
   }
+})
+
+// [goal 187 §4, audit A127b, the S-4 note] A row read `cancelled`, `expired` or `failed` (the rows § 11 sends an operator
+// here for): round 2 conditioned the order patch on `active`/`executing`, so the execution row was recorded and the row's
+// count left behind. Now its count is written in a PATCH that carries NO status, conditioned on the status read
+// (`&status=eq.<it>`); "status kept: <status>" is printed; the status never moves.
+// CHANGED EXPECTATION: [184b §4]'s THIRD CASE ("A ROW READ ALREADY CANCELLED: NOTHING WRITTEN TO IT") IS MOVED HERE, ITS
+// EXPECTATION CHANGED: THE COUNT IS WRITTEN (dca_executed 1 -> 2), WITHOUT A STATUS, ON `status=eq.cancelled`.
+describe("[187 §4] a row read cancelled, expired or failed: its count advanced, its status never written", () => {
+  for (const statusRead of ["cancelled", "expired", "failed"]) {
+    test(`read ${statusRead}: dca_executed 1 -> 2 in a PATCH without status on status=eq.${statusRead}; "status kept: ${statusRead}"`, async () => {
+      const rpc = await rpcStub()
+      const sb = await supabaseStub({ status: statusRead, statusRead })
+      const dir = tempDir("bf-187-4-")
+      envFile(dir, "chain.env", { RPC_URL: rpc.url, CHAIN_ID: 8453, SUPABASE_URL: sb.url, SUPABASE_SERVICE_ROLE_KEY: "stub-key" })
+      const run = await sh(`BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=chain.env ${backfill(TX_B)}`, dir)
+      assert.equal(run.code, 0, run.all)
+      noOutside(run)
+      const patches = sb.writes.filter((w) => w.method === "PATCH")
+      assert.equal(patches.length, 1, "one patch")
+      assert.equal(patches[0].path, `/rest/v1/orders?id=eq.${ORDER.id}&status=eq.${statusRead}&select=id`)
+      assert.equal("status" in patches[0].body, false, "the patch carries no status")
+      assert.equal("executed_at" in patches[0].body, false)
+      assert.equal(patches[0].body.dca_executed, 2)
+      assert.equal(sb.row.dca_executed, 2, "the count advanced")
+      assert.equal(sb.row.status, statusRead, "the status kept")
+      assert.match(run.stdout, new RegExp(`^\\(the row is ${statusRead}: the patch is written without a status, only on a row still ${statusRead}\\)$`, "m"))
+      assert.match(run.stdout, /orders patch: ok=true status=200 rows=1/)
+      assert.match(run.stdout, new RegExp(`^status kept: ${statusRead} \\(the count is written without the status, on the status read\\)$`, "m"))
+      assert.deepEqual(sb.writes.filter((w) => w.method === "POST").map((w) => w.body.tx_hash), [TX_B], "the fill's execution row, once")
+    })
+  }
+  test("read cancelled, then made active by someone else before the PATCH: nothing written to it, \"status kept: active\" (read again)", async () => {
+    const rpc = await rpcStub()
+    const sb = await supabaseStub({ status: "active", statusRead: "cancelled" })
+    const dir = tempDir("bf-187-4b-")
+    envFile(dir, "chain.env", { RPC_URL: rpc.url, CHAIN_ID: 8453, SUPABASE_URL: sb.url, SUPABASE_SERVICE_ROLE_KEY: "stub-key" })
+    const run = await sh(`BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=chain.env ${backfill(TX_B)}`, dir)
+    assert.equal(run.code, 0, run.all)
+    const patches = sb.writes.filter((w) => w.method === "PATCH")
+    assert.equal(patches.length, 1, "one patch, nothing else written after it")
+    assert.equal(sb.row.patched === true, false, "the row is not written")
+    assert.equal(sb.row.dca_executed, ORDER.dca_executed)
+    assert.equal(sb.row.status, "active")
+    assert.match(run.stdout, /orders patch: ok=true status=200 rows=0/)
+    assert.match(run.stdout, /^status kept: active \(read again; the count is written only on a row still cancelled, as it was read; nothing else is written\)$/m)
+  })
+  test("CONTROL: read active: the patch with its status, on status=in.(active,executing), as round 2", async () => {
+    const rpc = await rpcStub()
+    const sb = await supabaseStub({ status: "active", statusRead: "active" })
+    const dir = tempDir("bf-187-4c-")
+    envFile(dir, "chain.env", { RPC_URL: rpc.url, CHAIN_ID: 8453, SUPABASE_URL: sb.url, SUPABASE_SERVICE_ROLE_KEY: "stub-key" })
+    const run = await sh(`BACKFILL_APPLY=1 EXECUTOR_ENV_FILE=chain.env ${backfill(TX_B)}`, dir)
+    assert.equal(run.code, 0, run.all)
+    const patches = sb.writes.filter((w) => w.method === "PATCH")
+    assert.deepEqual(patches.map((w) => [w.path, w.body.status, w.body.dca_executed]), [[`/rest/v1/orders?id=eq.${ORDER.id}&status=in.(active,executing)&select=id`, "active", 2]])
+    assert.doesNotMatch(run.stdout, /status kept|without a status/)
+  })
 })
 
 // [goal 168d R3-4, audit A123c] § 11 names what each recovery script prints when run from the repo root (where there is

@@ -42,6 +42,8 @@
 // status read or record write after a move that changed nothing) and the restarts stay.
 
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
 import { BASKET_EXPORTS, basketWorld } from "./basket-cycle.fixture.mjs"
 import { RACE_TEXTS, T, chainHashOf, contractGate, cycleAt, fillElsewhere, simulationRevert } from "./basket-leg-send.fixture.mjs"
@@ -315,6 +317,32 @@ export function forceS2(seed) {
   return { ...drawSeed(seed), point: "receipt-wait", variant: true, event: ["db-cancelled", "db-expired", "db-failed"][seed % 3], restart: false, died: true, early: true, dbRate: 0, rpcRate: 0 }
 }
 
+/**
+ * [goal 187 §1] What a run had observed when a keeper process stopped (a restart): the lengths of its request, RPC, log,
+ * alert and transaction lists, its tables, and the transactions the held-fills file of the machine held then (none on
+ * main, which keeps no such file). The differential compares two runs up to the restart at which this tree's new process
+ * loaded a hold, when after it the trees part ways (compareRuns).
+ */
+function cutAt(world, st) {
+  let held = []
+  try {
+    const file = JSON.parse(readFileSync(join(world.machine.home, ".teraswap-keeper", "held-fills-8453.json"), "utf8"))
+    held = Array.isArray(file?.holds) ? file.holds.map((h) => String(h.txHash).toLowerCase()) : []
+  } catch { /* no file: nothing held on disk */ }
+  return {
+    requests: world.db.requests.length,
+    rpc: st.rpc.length,
+    logs: st.logs.length,
+    alerts: world.telegram.length,
+    fills: world.chain.fills.length,
+    orders: structuredClone(world.db.tables.orders),
+    executions: structuredClone(world.db.tables.order_executions),
+    baskets: structuredClone(world.db.tables.baskets),
+    journal: world.db.tables.basket_ticks.map(({ created_at, ...rest }) => structuredClone(rest)),
+    held,
+  }
+}
+
 export async function runSeed(d, tree, { outside = true } = {}) {
   const loaded = await load(tree, START)
   const nowSec = Math.floor(START / 1000)
@@ -334,6 +362,7 @@ export async function runSeed(d, tree, { outside = true } = {}) {
     rpc: [],
     asks: [],
     restarts: [],
+    cuts: [], // [goal 187 §1] what the run had observed at each restart (cutAt)
     pathNonce: null,
     logs: [],
     faultsOn: false,
@@ -359,6 +388,8 @@ export async function runSeed(d, tree, { outside = true } = {}) {
   // from the future with no skew (basket-prices.js readRoundPrice): a second boundary between the two turned the stable
   // leg's own feed into the quorum price on one tree and not the other (seen: the differential differed on a seed that
   // was identical when run alone). A round 60 s old is inside the own feed's 300 s and the path's 600 s.
+  // [goal 187 §3] The own feed's read now takes a round up to FUTURE_SKEW_SEC (300 s) ahead, as the ordinary path does,
+  // which removes that boundary at its root (P-3, P-2); the 60 s age is kept (the fixture's clock is not changed).
   world.chain.priceAgeSec = ROUND_AGE_SEC
   contractGate(world)
   st.world = world
@@ -378,6 +409,7 @@ export async function runSeed(d, tree, { outside = true } = {}) {
   const restartNow = async () => {
     st.restarts.push(++st.seq)
     keepLogs()
+    st.cuts.push(cutAt(world, st)) // [goal 187 §1]
     const next = await basketWorld({ loaded: await load(tree, world.clock.now), from: world })
     contractGate(next)
     world = next
@@ -539,6 +571,7 @@ function measure(st, world) {
     chainCancelOpen,
     chainCancelNeverAsked,
     subjectStatus: world.db.row(st.subject.id).status,
+    cuts: st.cuts, // [goal 187 §1]
     observables: {
       requests: world.db.requests,
       rpc: st.rpc,
@@ -568,8 +601,42 @@ function requestText(r) {
  * lines reworded. Throws (assert) on any other difference.
  */
 export function compareRuns(head, main, what) {
-  const h = head.observables
-  const m = main.observables
+  // [goal 187 §1] CHANGED EXPECTATION: A HOLD THIS TREE LOADS FROM ITS HELD-FILLS FILE AT A RESTART (main keeps no such file
+  // and loses that fill, or records it later by another path: a Split DCA leg's catch-up). Such a seed is compared WHOLE
+  // with the load's line taken off when the boot reconcile's own path took the fill as on main (`heldSame`); else UP TO THAT
+  // RESTART, every observable as both runs had it then (`heldCut`), and every fill the file held then must be recorded here
+  // at the end (`heldRecorded`; `heldMainLost`: those main never records). Counted.
+  const k = heldLoadRestart(head)
+  const none = { heldSame: 0, heldCut: 0, heldRecorded: 0, heldMainLost: 0 }
+  if (k === null) return { ...compareObservables(head.observables, main.observables, what), ...none }
+  const loadLines = { ...head.observables, logs: head.observables.logs.filter((l) => !HELD_LOAD.test(l)) }
+  try {
+    return { ...compareObservables(loadLines, main.observables, what), ...none, heldSame: 1 }
+  } catch { /* the trees part ways after that restart: compared up to it */ }
+  const ch = head.cuts[k]
+  const cm = main.cuts[k]
+  assert.ok(cm, `${what}: main did not restart where this tree did`)
+  assert.deepEqual(cm.held, [], `${what}: main's machine has a held-fills file`)
+  const view = (o, c) => ({ requests: o.requests.slice(0, c.requests), rpc: o.rpc.slice(0, c.rpc), fills: o.fills.slice(0, c.fills), orders: c.orders, executions: c.executions, baskets: c.baskets, journal: c.journal, alerts: o.alerts.slice(0, c.alerts), logs: o.logs.slice(0, c.logs) })
+  const c = compareObservables(view(head.observables, ch), view(main.observables, cm), `${what} (up to restart ${k + 1}, where this tree loaded ${ch.held.length} held fill(s))`)
+  for (const tx of ch.held) assert.ok(!head.lostHashes.includes(tx), `${what}: a fill loaded from the held-fills file is not recorded (${tx.slice(0, 10)})`)
+  return { ...c, ...none, heldCut: 1, heldRecorded: ch.held.length, heldMainLost: ch.held.filter((tx) => main.lostHashes.includes(tx)).length }
+}
+
+/** [goal 187 §1] The line of a new process that loaded holds from its held-fills file (executor.js loadHeldFills). */
+const HELD_LOAD = / Held fills: \d+ fill\(s\) an earlier keeper process held when it stopped/
+/** The restart (index into `cuts`) whose new process loaded holds; null: none did. */
+function heldLoadRestart(run) {
+  const logs = run.observables.logs
+  for (let k = 0; k < run.cuts.length; k++) {
+    const end = k + 1 < run.cuts.length ? run.cuts[k + 1].logs : logs.length
+    if (logs.slice(run.cuts[k].logs, end).some((l) => HELD_LOAD.test(l))) return k
+  }
+  return null
+}
+
+/** Two runs' observables (whole, or as they were at a restart), compared: compareRuns' rules, round 1's and round 2's. */
+function compareObservables(h, m, what) {
   // database: goal 184 C4's basket read after each pick row read, taken off and counted
   const kept = []
   let basketReads = 0
@@ -597,7 +664,25 @@ export function compareRuns(head, main, what) {
   assert.equal(m.requests.filter(isBasketReread).length, 0, `${what}: main read a basket again`)
   const conditioned = kept.filter((r) => isStatusMove(r) && undoStatusCondition(r) !== r).length
   assert.equal(conditioned, m.requests.filter(isStatusMove).length, `${what}: every status move carries its condition`)
-  assert.deepEqual(kept.map(requestText), m.requests.map(requestText), `${what}: the database requests differ`)
+  // [goal 187 §2] CHANGED EXPECTATION: THE FILL WRITE OF A ROW MARKED AFTER A LOST RECEIPT CLEARS THE MARK
+  // (`last_infra_miss_reason` AND `last_infra_miss_at` NULL, reconcile.js) WHERE MAIN'S WRITE LEAVES IT: THOSE TWO KEYS TAKEN
+  // OFF THAT WRITE AND COUNTED (`markClears`), ONLY ON A ROW THIS RUN MARKED BEFORE; THE ROW THEN HOLDS NULL WHERE MAIN'S
+  // HOLDS THE MARK (`rowsCleared`, BELOW). Main 20e1d1a5 has no marked read, so nothing else follows from it in main.
+  let markClears = 0
+  const marked = new Set()
+  const cleared = new Set()
+  const unclear = (r) => {
+    const id = orderIdOf(r)
+    if (r.method === "PATCH" && r.table === "orders" && r.body?.last_infra_miss_reason === "receipt-unavailable") marked.add(id)
+    if (!isMarkClear(r)) return r
+    assert.ok(marked.has(id), `${what}: a fill write cleared a mark this run never wrote`)
+    markClears++
+    cleared.add(id)
+    const { last_infra_miss_reason: _r, last_infra_miss_at: _a, ...body } = r.body
+    return { ...r, body }
+  }
+  assert.equal(m.requests.filter(isMarkClear).length, 0, `${what}: main cleared a mark`)
+  assert.deepEqual(kept.map(unclear).map(requestText), m.requests.map(requestText), `${what}: the database requests differ`)
   // RPC: goal 184 C3's cancelledOrders read after a path canExecute refusal, taken off and counted
   // [goal 184b §3] CHANGED EXPECTATION (ROUND 2): AND THE getBlockNumber THAT GIVES THAT READ ITS BLOCK (THE CHAIN'S DEPTH
   // BELOW THE LATEST), ONCE A CYCLE: RIGHT AFTER A PATH canExecute, TAKEN OFF AND COUNTED (`cancelBlockReads`); THE
@@ -622,7 +707,14 @@ export function compareRuns(head, main, what) {
   }
   assert.deepEqual(rpc, m.rpc, `${what}: the RPC calls differ`)
   assert.deepEqual(h.fills, m.fills, `${what}: the transactions differ`)
-  assert.deepEqual(h.orders, m.orders, `${what}: the order rows differ`)
+  let rowsCleared = 0
+  const hOrders = h.orders.map((row) => {
+    const twin = m.orders.find((x) => x.id === row.id)
+    if (!cleared.has(row.id) || row.last_infra_miss_reason !== null || row.last_infra_miss_at !== null || twin?.last_infra_miss_reason !== "receipt-unavailable") return row
+    rowsCleared++
+    return { ...row, last_infra_miss_reason: twin.last_infra_miss_reason, last_infra_miss_at: twin.last_infra_miss_at }
+  })
+  assert.deepEqual(hOrders, m.orders, `${what}: the order rows differ`)
   assert.deepEqual(h.executions, m.executions, `${what}: the execution rows differ`)
   assert.deepEqual(h.baskets, m.baskets, `${what}: the baskets differ`)
   assert.deepEqual(h.journal, m.journal, `${what}: the journals differ`)
@@ -673,8 +765,12 @@ export function compareRuns(head, main, what) {
     logs.push(out)
   }
   assert.deepEqual(logs, m.logs, `${what}: the log lines differ`)
-  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, failedExecWording, failsNotMoved, failedExecNotSent, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
+  return { basketReads, markedReads, cancelReads, cancelBlockReads, conditioned, lockLines, unlockFailLines, failedExecWording, failsNotMoved, failedExecNotSent, markClears, rowsCleared, requestsHead: h.requests.length, requestsMain: m.requests.length, rpcHead: h.rpc.length, rpcMain: m.rpc.length }
 }
+
+/** [goal 187 §2] A fill write (it carries tx_hash) that clears the receipt-unavailable mark; the order a request names. */
+const isMarkClear = (r) => r.method === "PATCH" && r.table === "orders" && r.body !== null && typeof r.body === "object" && "tx_hash" in r.body && r.body.last_infra_miss_reason === null && r.body.last_infra_miss_at === null
+const orderIdOf = (r) => /[?&]id=eq\.([^&]+)/.exec(r.search ?? "")?.[1] ?? null
 
 /** [goal 184b §2] The boot reconcile's read of the executing rows, and its read of the rows marked after a lost receipt. */
 const isExecutingRead = (r) => r.method === "GET" && r.table === "orders" && r.search.startsWith("?status=eq.executing&")

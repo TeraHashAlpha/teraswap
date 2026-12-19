@@ -143,7 +143,11 @@ const POINTS = [
     name: "during the receipt wait (the receipt cannot be read: the infra-miss write, then the reconcile)",
     sends: 1,
     fills: 1,
-    record: { last_infra_miss_reason: "receipt-unavailable" },
+    // [goal 187 §2] CHANGED EXPECTATION: THE ATTEMPT'S MARK (`last_infra_miss_reason` receipt-unavailable) IS WRITTEN, AND THE
+    // FILL WRITE THAT RECORDS ITS FILL CLEARS IT: AT THE END THE ROW HOLDS NULL IN BOTH COLUMNS (WAS: THE MARK STILL THERE).
+    // The write is checked in the request log (`marked`), the clearing on the row (`cleared`).
+    marked: "receipt-unavailable",
+    cleared: ["last_infra_miss_reason", "last_infra_miss_at"],
     install(world, row, write) {
       world.chain.fail = (info) => {
         if (info.method === "waitForTransactionReceipt" && !write.done()) {
@@ -246,6 +250,11 @@ describe("[184 C2] a status written by another party during an ordinary order's 
           if (value === null) assert.ok(row[col] !== null && row[col] !== undefined, `the attempt's ${col} is recorded`)
           else assert.equal(row[col], value, `the attempt's ${col} is recorded`)
         }
+        if (point.marked) {
+          const marks = world.db.requests.filter((r) => r.method === "PATCH" && r.table === "orders" && r.search.includes(`id=eq.${dca.id}`) && r.body?.last_infra_miss_reason === point.marked)
+          assert.ok(marks.length > 0, `the attempt's mark (${point.marked}) was written`)
+        }
+        for (const col of point.cleared ?? []) assert.equal(row[col], null, `the fill write cleared ${col}`) // [goal 187 §2]
         for (const w of statusWrites(world, dca.id)) {
           assert.ok(w.search.includes("&status="), `every keeper move of the row names the status it replaces: ${w.search} ${JSON.stringify(w.body)}`)
         }
