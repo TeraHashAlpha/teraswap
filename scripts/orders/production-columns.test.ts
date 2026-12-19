@@ -41,6 +41,9 @@ const notInProduction = (sites: Site[], columns: readonly string[]): string[] =>
   sites.flatMap((s) => s.columns.filter((c) => !columns.includes(c)).map((c) => `${c} (${s.op}, ${s.file}:${s.line})`))
 
 const ALL_SITES = allSites()
+// [goal 187 round 1b] The keeper folder's own collection, also made ONCE per file run. Two tests below each made it inside
+// their own body, against the 5 s limit of a test ("Test timed out in 5000ms" in CI / full-suite on 529c7d05).
+const KEEPER_COLLECTED = collectOrdersColumns(KEEPER_SOURCES)
 
 describe('orders: the code names only columns production has', () => {
   const collected = ALL_SITES
@@ -176,8 +179,8 @@ describe('the not-in-production state is for the two Split DCA tables only', () 
   })
 
   it('the keeper never names orders.basket_id (owner answer 3: it reads it from select=* rows only)', () => {
-    // [goal 158b §6] only what it needs: the keeper folder's files (read once, above), parsed here
-    const keeper = collectOrdersColumns(KEEPER_SOURCES).sites
+    // [goal 158b §6] only what it needs: the keeper folder's files, read and collected once, above
+    const keeper = KEEPER_COLLECTED.sites
     expect(keeper.flatMap((s) => s.columns)).not.toContain('basket_id')
   })
 
@@ -187,7 +190,7 @@ describe('the not-in-production state is for the two Split DCA tables only', () 
     expect(KEEPER_SOURCES.every((f) => f.file.startsWith(KEEPER_PREFIX))).toBe(true)
     // the keeper folder alone gives exactly the keeper's sites of the whole collection (the keeper imports nothing
     // outside its folder), so the narrower input checks the same requests
-    const own = collectOrdersColumns(KEEPER_SOURCES)
+    const own = KEEPER_COLLECTED
     expect(own.unresolved).toEqual([])
     expect(own.sites).toEqual(ALL_SITES.sites.filter((s) => s.file.startsWith(KEEPER_PREFIX)))
     expect(own.sites.length).toBeGreaterThan(0)
