@@ -64,6 +64,38 @@ export function barTitle(d: DashboardData['dailyVolume'][number]): string {
   return `${d.date}: ${formatUsd(d.volumeUsd)} (${d.tradeCount} trades)`
 }
 
+/**
+ * [goal 186] What the All Time volume figure counts, from the API's own fields (no new request): of `allTime.tradeCount` trades,
+ * `estimatedTradeCount` are valued by the typed table and `unpricedTradeCount` add 0; the rest, `priced`, are counted at a real price.
+ * The server reports these over all time only, so any other period, an older answer without the fields, or no trade at all has no line
+ * (null): a figure for another period must not be described by all-time counts.
+ */
+export interface VolumeBasisCounts {
+  priced: number
+  total: number
+  estimated: number
+  unpriced: number
+}
+
+const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+
+export function volumeBasis(d: DashboardData, p: Period): VolumeBasisCounts | null {
+  if (p !== 'all') return null
+  const estimated = d.estimatedTradeCount
+  const unpriced = d.unpricedTradeCount
+  const total = d.allTime.tradeCount
+  if (!isCount(estimated) || !isCount(unpriced) || !isCount(total) || total === 0) return null
+  return { priced: Math.max(total - estimated - unpriced, 0), total, estimated, unpriced }
+}
+
+/** The one quiet line under the volume: the first part always, the other two only when above 0. Plain numbers, like the "N trades" above it. */
+export function volumeBasisText(b: VolumeBasisCounts): string {
+  const parts = [`${b.priced} of ${b.total} trades counted at a real price`]
+  if (b.estimated > 0) parts.push(`${b.estimated} estimated`)
+  if (b.unpriced > 0) parts.push(`${b.unpriced} without a price (count as a trade, add 0)`)
+  return parts.join(' · ')
+}
+
 // ── PersonalDashboard ("When you trade") ──
 export const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
