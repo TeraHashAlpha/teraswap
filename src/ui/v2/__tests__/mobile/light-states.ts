@@ -384,6 +384,8 @@ export const LIGHT_STATES: LightState[] = [
   page_('landing', '01-landing-full', 2, '/', DISCONNECTED),
   page_('portfolio', '05-portfolio', 2, '/portfolio', CONNECTED, /USDC/),
   page_('dca', '06-dca', 2, '/dca', CONNECTED),
+  // The live DCA form (Base). A build without the DCA addresses shows the gate here instead.
+  page_('dca-base', '06-dca', 2, '/dca', { chainId: 8453, connected: true }),
   page_('limit', '12-limit-sltp-soon', 2, '/limit', CONNECTED),
   page_('sltp', '12-limit-sltp-soon', 2, '/sltp', CONNECTED),
   page_('orders', '07-orders-history', 2, '/orders', CONNECTED),
