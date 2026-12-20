@@ -21,6 +21,9 @@ export const SIG = `0x${'11'.repeat(65)}`
 export interface Scenario {
   chainId: number
   connected: boolean
+  /** [light mode] What the stub says the wallet holds (ETH and every token) and has approved. Absent: the rig's own small balance, nothing approved. */
+  balanceWei?: bigint
+  allowance?: bigint
 }
 
 const hex = (n: number | bigint) => `0x${n.toString(16)}`
@@ -145,19 +148,20 @@ function quoteMeta(scale = 1) {
 }
 
 const MULTICALL = parseAbi(['function aggregate3((address target, bool allowFailure, bytes callData)[] calls) returns ((bool success, bytes returnData)[])'])
-const FEED = parseAbi(['function latestRoundData() view returns (uint80, int256, uint256, uint256, uint80)', 'function decimals() view returns (uint8)', 'function description() view returns (string)', 'function getEthBalance(address) view returns (uint256)', 'function balanceOf(address) view returns (uint256)'])
+const FEED = parseAbi(['function latestRoundData() view returns (uint80, int256, uint256, uint256, uint80)', 'function decimals() view returns (uint8)', 'function description() view returns (string)', 'function getEthBalance(address) view returns (uint256)', 'function balanceOf(address) view returns (uint256)', 'function allowance(address,address) view returns (uint256)'])
 /** The ETH/USD feeds (mainnet, Base, Arbitrum): $2 489.11. Every other feed the app reads is a stablecoin: $1.00. */
 const ETH_FEEDS = new Set(['0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419', '0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70', '0x639fe6ab55c921f74e7fac1ee960c0b6293ba612'])
 
 /** What a Chainlink feed answers: a fresh round at the price above, 8 decimals. Anything else is a zero word. */
-function feedCall(target: string, data: Hex): Hex {
+function feedCall(target: string, data: Hex, s: Scenario): Hex {
   const now = BigInt(Math.floor(Date.now() / 1000))
   const price = ETH_FEEDS.has(target.toLowerCase()) ? 248_911_000_000n : 100_000_000n
   try {
     const { functionName } = decodeFunctionData({ abi: FEED, data })
     if (functionName === 'latestRoundData') return encodeFunctionResult({ abi: FEED, functionName, result: [1n, price, now, now, 1n] })
-    if (functionName === 'getEthBalance') return encodeFunctionResult({ abi: FEED, functionName, result: 1_358_000_000_000_000n })
-    if (functionName === 'balanceOf') return encodeFunctionResult({ abi: FEED, functionName, result: 1_000_000_000_000_000_000_000n })
+    if (functionName === 'getEthBalance') return encodeFunctionResult({ abi: FEED, functionName, result: s.balanceWei ?? 1_358_000_000_000_000n })
+    if (functionName === 'balanceOf') return encodeFunctionResult({ abi: FEED, functionName, result: s.balanceWei ?? 1_000_000_000_000_000_000_000n })
+    if (functionName === 'allowance' && s.allowance !== undefined) return encodeFunctionResult({ abi: FEED, functionName, result: s.allowance })
     if (functionName === 'decimals') return encodeFunctionResult({ abi: FEED, functionName, result: 8 })
     if (functionName === 'description') return encodeFunctionResult({ abi: FEED, functionName, result: ETH_FEEDS.has(target.toLowerCase()) ? 'ETH / USD' : 'USDC / USD' })
   } catch {}
@@ -165,22 +169,22 @@ function feedCall(target: string, data: Hex): Hex {
 }
 
 /** `eth_call`: Multicall3.aggregate3 (wagmi batches reads through it) or a direct feed read. */
-function ethCall(call: { to?: string; data?: Hex }): Hex {
+function ethCall(call: { to?: string; data?: Hex }, s: Scenario): Hex {
   const data = call.data ?? '0x'
   try {
     const { functionName, args } = decodeFunctionData({ abi: MULTICALL, data })
     if (functionName === 'aggregate3') {
-      const results = (args[0] as ReadonlyArray<{ target: string; callData: Hex }>).map((c) => ({ success: true, returnData: feedCall(c.target, c.callData) }))
+      const results = (args[0] as ReadonlyArray<{ target: string; callData: Hex }>).map((c) => ({ success: true, returnData: feedCall(c.target, c.callData, s) }))
       return encodeFunctionResult({ abi: MULTICALL, functionName, result: results })
     }
   } catch {}
-  return feedCall(call.to ?? '0x', data)
+  return feedCall(call.to ?? '0x', data, s)
 }
 
 /** A JSON-RPC stub (`/api/rpc`): chain id, a block, a balance, and zeros for every `eth_call` (reads decode to "nothing here"). */
-function rpc(body: unknown, chainId: number): unknown {
+function rpc(body: unknown, chainId: number, s: Scenario): unknown {
   const one = (r: { id?: number; method?: string; params?: unknown }) => {
-    const result = r.method === 'eth_chainId' ? hex(chainId) : r.method === 'eth_blockNumber' ? hex(23_541_870) : r.method === 'eth_getBalance' ? hex(1_358_000_000_000_000n) : r.method === 'eth_call' ? ethCall((r as { params?: [{ to?: string; data?: Hex }] }).params?.[0] ?? {}) : r.method === 'eth_gasPrice' ? hex(100_000_000) : null
+    const result = r.method === 'eth_chainId' ? hex(chainId) : r.method === 'eth_blockNumber' ? hex(23_541_870) : r.method === 'eth_getBalance' ? hex(s.balanceWei ?? 1_358_000_000_000_000n) : r.method === 'eth_call' ? ethCall((r as { params?: [{ to?: string; data?: Hex }] }).params?.[0] ?? {}, s) : r.method === 'eth_gasPrice' ? hex(100_000_000) : null
     return { jsonrpc: '2.0', id: r.id ?? 1, result }
   }
   return Array.isArray(body) ? body.map(one) : one(body as { id?: number; method?: string })
@@ -189,6 +193,8 @@ function rpc(body: unknown, chainId: number): unknown {
 /** Network isolation + fixtures for one page: nothing leaves the machine, `/api/**` and `/api/rpc` are answered locally. */
 export async function installNetwork(page: Page, origin: string, s: Scenario) {
   const host = new URL(origin).host
+  // [light mode] `V2_THEME=light` runs any suite of this folder in the light theme (on a build with the toggle on).
+  if (process.env.V2_THEME === 'light') await page.context().addInitScript(() => localStorage.setItem('teraswap-theme', 'light'))
   /** The chain an off-origin RPC endpoint would answer for. [fix/user-ip-privacy] The app no longer dials one (every chain reads
    *  through `/api/rpc?chainId=`, answered below); kept so a stray direct JSON-RPC POST is still stubbed, never sent. */
   const chainOf = (url: URL) => (/base/i.test(url.host) ? 8453 : /arb/i.test(url.host) ? 42161 : 1)
@@ -201,7 +207,7 @@ export async function installNetwork(page: Page, origin: string, s: Scenario) {
       body = route.request().postDataJSON()
     } catch {}
     if (process.env.V2_DEBUG) console.log(`[rpc ${chainId}] ${JSON.stringify(Array.isArray(body) ? body.map((b: { method?: string }) => b.method) : (body as { method?: string }).method)}`)
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rpc(body, chainId)) })
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rpc(body, chainId, s)) })
   }
   await page.route('**/*', (route: Route) => {
     const url = new URL(route.request().url())
