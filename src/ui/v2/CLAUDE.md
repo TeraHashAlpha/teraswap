@@ -28,8 +28,12 @@ Scoped to `src/ui/v2/` and `src/app/v2/`. Root rules in `/CLAUDE.md` still apply
   that gates or signs may (`src/lib/order-engine/usd-scope-guard.test.ts:1-30`). `ui/v2/dca/positions-model.ts` is on that list
   (`usd-scope-guard.test.ts:78`) as a display-only importer. CI job `feed-resolution-guard` runs it (`ci.yml:440`).
 
-## Dark only
-- v2 has no light theme: `color-scheme: dark`, no `prefers-color-scheme`, no `.light` (`src/ui/v2/tokens.test.ts:123-126`).
+## Dark by default, light behind a flag
+- `tokens.css` is dark only (`src/ui/v2/tokens.test.ts`, "dark only"). The light values live in `tokens.light.css`, the rules tokens cannot
+  express in `light.css` and `photos/photo-light.css`; every selector asks for `html.light[data-theme='light']`.
+- `data-theme`, the toggle and the pre-paint script exist only with `NEXT_PUBLIC_THEME_TOGGLE=true` (`src/lib/theme-toggle.ts`). Off: dark
+  for every stored choice. Type no colour in a component: use a token, and give a new dark token a light value.
+- Light gates, on a toggle build: `__tests__/mobile/light-contrast.pw.ts` (4.5:1 and the 12 px floor on every state).
 
 ## Mobile
 - The 375 px suite runs against a production build with `UI_V2_ENABLED=true`: `npx playwright test --config

@@ -126,6 +126,7 @@ html.light[data-theme='light'] .ts-v2 {
   --red: var(--lm-red);
   --green: var(--lm-green);
   --amber: var(--lm-amber);
+  --c-accent-green: var(--lm-teal); /* notice rules; toasts hang outside `.ts-v2`, where tokens.css does not declare it */
   --hairline: var(--lm-line);
   --hairline-rule: var(--lm-line-strong);
   --hairline-ring: var(--lm-line-field);
@@ -140,7 +141,7 @@ html.light[data-theme='light'] .ts-v2 {
   --scrim-down: none;
   --scrim-down-features: none;
   --plate-bg: rgb(var(--lm-bg-rgb) / .92);
-  --nar-veil: transparent;
+  --nar-veil: rgb(var(--lm-bg-rgb) / .35); /* a paper wash where text sits on the open photo (landing, docs, legal) */
 
   /* ── Tailwind `v2` utilities (channels; the dark values are the fallbacks in tailwind.v2.config.ts) ── */
   --v2-bg-rgb: var(--lm-bg-rgb);

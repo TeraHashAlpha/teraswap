@@ -1,0 +1,76 @@
+/*
+ * [light mode] What tokens alone cannot say (component-spec 2, 4, 5, 6). Every rule asks for `html.light[data-theme='light']`, so
+ * none can match in dark or with the toggle off; colours are the tokens of tokens.light.css. No layout property is set here except
+ * the 12 px text floor.
+ */
+
+/* ── Primary: the one filled shape, inverted (ink block, paper text). Disabled: no fill, a bottom hairline. ── */
+html.light[data-theme='light'] :is([data-variant='primary'], .bg-v2-cream.text-v2-bg) { background-color: var(--lm-cta-bg); color: var(--lm-cta-text); }
+html.light[data-theme='light'] :is([data-variant='primary'], .bg-v2-cream.text-v2-bg):hover:not(:disabled):not([aria-disabled='true']) { background-color: var(--lm-cta-bg-hover); }
+html.light[data-theme='light'] :is([data-variant='primary'], .bg-v2-cream.text-v2-bg):active:not(:disabled):not([aria-disabled='true']) { background-color: var(--lm-cta-bg-active); }
+html.light[data-theme='light'] [data-variant='primary']:is(:disabled, [aria-disabled='true']) {
+  background-color: transparent; color: var(--lm-cta-disabled-text); box-shadow: inset 0 -1px 0 var(--lm-cta-disabled-line);
+}
+
+/* ── Header: the chosen tab reads in ink over its bronze bar; chain, wallet and the notice's Enable sit on a field-weight line. ── */
+html.light[data-theme='light'] .ts-v2 [role='tab'][aria-selected='true'] { color: var(--lm-text); }
+html.light[data-theme='light'] .ts-v2 header .ts-v2-underline { box-shadow: inset 0 -1px 0 var(--lm-line-field); }
+html.light[data-theme='light'] .ts-v2 header [data-connect][data-disconnected] { color: var(--lm-text); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-notice [data-variant='text'] { color: var(--lm-text); box-shadow: inset 0 -1px 0 var(--lm-line-underline); }
+html.light[data-theme='light'] .ts-v2 [data-theme-toggle]:hover { color: var(--lm-text); }
+
+/* ── The notice strip is type and hairlines on the photo, not a filled band. ── */
+html.light[data-theme='light'] .ts-v2 .ts-v2-notice { background-color: transparent; }
+/* On a phone the strip hangs below the header veil, over the photo's darker part: a faint paper wash keeps its label at 4.5 : 1. */
+@media (max-width: 639px) {
+  html.light[data-theme='light'] .ts-v2 .ts-v2-notice { background-color: rgb(var(--lm-bg-rgb) / .45); }
+}
+
+/* ── Fields: ink underline, teal on focus. ── */
+html.light[data-theme='light'] .ts-v2 .ts-swap-field { border-bottom-color: var(--lm-input-line); }
+html.light[data-theme='light'] .ts-v2 .ts-swap-field:focus-within { border-bottom-color: var(--lm-input-line-focus); box-shadow: 0 1px 0 var(--lm-input-line-focus); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-input:focus-visible { border-bottom-color: var(--lm-input-line-focus); }
+html.light[data-theme='light'] .ts-v2 .ts-swap-field .ts-v2-input:focus-visible { border-bottom: 0; }
+html.light[data-theme='light'] .ts-v2 [data-currency-switch] [aria-pressed='true'] { color: var(--lm-accent); box-shadow: inset 0 -1px 0 var(--lm-line-active); }
+
+/* ── Waiting and failing. ── */
+html.light[data-theme='light'] .ts-v2 .ts-v2-skeleton {
+  background-color: var(--lm-skeleton);
+  background-image: linear-gradient(90deg, transparent 0%, rgb(var(--lm-bg-rgb) / .6) 50%, transparent 100%);
+}
+html.light[data-theme='light'] .ts-v2 .ts-exec-node:not([data-node='done'], [data-node='failed'], [data-node='active']) { border-color: var(--lm-line-strong); }
+html.light[data-theme='light'] .ts-v2 [data-testid='exec-error'] { border-left-color: var(--lm-error); }
+html.light[data-theme='light'] .ts-v2 [data-testid='exec-error'] > .font-semibold { color: var(--lm-error); }
+html.light[data-theme='light'] .ts-v2 [data-cta='retry'] { box-shadow: inset 0 -1px 0 var(--lm-error-line); }
+
+/* ── Overlays: paper, a strong top hairline, one soft shadow. ── */
+html.light[data-theme='light'] .ts-v2 .ts-sheet { border-top-color: var(--lm-line-strong); box-shadow: var(--lm-menu-shadow); }
+html.light[data-theme='light'] .ts-v2 .ts-sheet-backdrop { -webkit-backdrop-filter: blur(3px) saturate(.9); backdrop-filter: blur(3px) saturate(.9); }
+html.light[data-theme='light'] .ts-v2 [data-surface='popover'] { border-color: var(--lm-line); border-top-color: var(--lm-line-strong); box-shadow: var(--lm-menu-shadow); }
+
+/* ── Menu and token rows: a tint under the pointer, a bronze rule on the chosen one. ── */
+html.light[data-theme='light'] .ts-v2 [role='listbox'] [role='option']:hover:not(:disabled) { background-color: var(--lm-hover-tint); }
+html.light[data-theme='light'] .ts-v2 [role='listbox'] [role='option'][aria-selected='true'] { box-shadow: inset 2px 0 0 var(--lm-line-active); }
+html.light[data-theme='light'] .ts-v2 [role='listbox'] [role='option'][aria-selected='true'] > span[aria-hidden='true']:last-child { color: var(--lm-accent); }
+html.light[data-theme='light'] .ts-v2 .ts-token-row:hover { background-color: var(--lm-hover-tint); }
+
+/* ── Text is at least 12 px in light; the footer keeps its 11 px line. ── */
+html.light[data-theme='light'] :is(.text-\[9px\], .text-\[10px\], .text-\[11px\]):not([data-ts-footer] *):not([data-ts-footer] > * > *) { font-size: 12px; }
+html.light[data-theme='light'] .ts-v2 :is(.ts-v2-badge, .ts-mark, .ts-v2-photo-credit, .ts-swap-check, .ts-exec-node, .ts-an-cap, .ts-an-rank-n, .ts-an-axis) { font-size: 12px; }
+html.light[data-theme='light'] .ts-v2 .ts-v2-nar-credit span { font-size: 12px; }
+html.light[data-theme='light'] .ts-v2 .ts-orders-tabs > button { font-size: 12px; }
+
+/* ── Floating buttons (component-spec 2.8) and the photo credit (2.7). ── */
+html.light[data-theme='light'] .ts-v2 [data-ts-fab] { color: var(--lm-muted); border-color: var(--lm-line-strong); }
+html.light[data-theme='light'] .ts-v2 [data-ts-fab]:hover { color: var(--lm-text); border-color: var(--lm-text); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-photo-credit { color: var(--lm-muted); }
+
+/* ── Pages of phase 2, only so they do not look broken. The not-live panes are a v1 component, so globals.css's old `html.light` text
+   colours reach them (50% ink, unreadable): v2 tokens here, and no filled card. ── */
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) > div { background: transparent; border-color: var(--lm-line); backdrop-filter: none; }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .text-cream { color: var(--lm-text) !important; }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .text-cream-50 { color: var(--lm-muted) !important; }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .text-amber-300 { color: var(--lm-accent) !important; background: transparent; border-color: var(--lm-line-strong); }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .bg-cream-gold { background: var(--lm-cta-bg) !important; color: var(--lm-cta-text) !important; }
+/* The docs print the not-live sections at half strength: in light that is under 2 : 1. Their "not available" banner stays. */
+html.light[data-theme='light'] .ts-v2 .ts-v2-prose-scrim .opacity-50 { opacity: 1; }

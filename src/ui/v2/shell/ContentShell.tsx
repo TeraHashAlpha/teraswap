@@ -29,8 +29,8 @@ import { V2ToastProvider } from './toasts'
  * for these three pages even before this change.
  */
 export function ContentShell({ page, children }: { page: V2DocsLegalPage; children: ReactNode }) {
-  const rkTheme = useMemo(() => createV2RainbowTheme(), [])
   const light = useIsLight()
+  const rkTheme = useMemo(() => createV2RainbowTheme(light), [light])
   const photo = light ? NARRATIVE_PHOTOS[LIGHT_DOCS_LEGAL_PHOTO[page]] : photoForDocsLegalPage(page)
 
   return (

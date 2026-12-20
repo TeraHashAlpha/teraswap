@@ -2,5 +2,6 @@
    tailwind.v2.config.ts). Imported by v2 routes only, so none of it reaches v1 pages. */
 @import './tokens.css';
 @import './tokens.light.css';
+@import './light.css';
 @config "../../../tailwind.v2.config.ts";
 @tailwind utilities;

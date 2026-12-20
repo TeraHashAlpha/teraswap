@@ -51,14 +51,16 @@ export function PhotoBackground({
       // [light mode] One composited file and the paper veils: no dark source exists in the DOM, so none is requested.
       return (
         <div aria-hidden="true" data-photo={baked.id} data-photo-light="" className={section ? 'ts-v2-photo ts-v2-photo--section' : 'ts-v2-photo'}>
-          <img
-            src={LIGHT_PHOTO_URL[baked.id]}
-            alt=""
-            loading={aboveFold ? 'eager' : 'lazy'}
-            fetchPriority={aboveFold ? 'high' : 'auto'}
-            decoding="async"
-            className="ts-v2-photo__img ts-v2-photo__img--baked"
-          />
+          <picture>
+            <img
+              src={LIGHT_PHOTO_URL[baked.id]}
+              alt=""
+              loading={aboveFold ? 'eager' : 'lazy'}
+              fetchPriority={aboveFold ? 'high' : 'auto'}
+              decoding="async"
+              className="ts-v2-photo__img ts-v2-photo__img--baked"
+            />
+          </picture>
           <div className={appScrim ? 'ts-v2-photo__paper ts-v2-photo__paper--app' : 'ts-v2-photo__paper'} />
         </div>
       )
