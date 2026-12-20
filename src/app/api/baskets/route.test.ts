@@ -414,6 +414,16 @@ describe('POST /api/baskets: every other signed field is the server\'s (goal 188
     const res = await refused((b) => change(orderOf(b, 1)))
     expect(res).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field }, written: { baskets: 0, orders: 0 } })
   })
+  // the same value on the three legs, so the range itself answers (not the "same as leg 0" rule): mutants M9 to M11 of
+  // the round 2 table (cap + 1, 0 allowed, fractions allowed) survived the one-leg tests above
+  it.each([
+    ['0, re-signed on the three legs', (b: BuiltBasket) => void b, { beforeSign: (o: Record<string, unknown>) => void (o.maxSlippageBps = 0) }],
+    ['501 (the v3 cap + 1), re-signed on the three legs', (b: BuiltBasket) => void b, { beforeSign: (o: Record<string, unknown>) => void (o.maxSlippageBps = 501) }],
+    ['2.5 on the three legs (changed after signing)', (b: BuiltBasket) => void [0, 1, 2].forEach((i) => (orderOf(b, i).maxSlippageBps = 2.5)), {}],
+  ] as [string, (b: BuiltBasket) => void, BasketOptions][])('maxSlippageBps %s: 400 naming it at leg 0, nothing written', async (_, change, opts) => {
+    const res = await refused(change, opts)
+    expect(res).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 0, field: 'maxSlippageBps' }, written: { baskets: 0, orders: 0 } })
+  })
   it('routerData beside the zero hash: 400 naming it; the same orderData without it is accepted (the control)', async () => {
     const withRoute = await refused((b) => {
       const o = orderOf(b, 1)
