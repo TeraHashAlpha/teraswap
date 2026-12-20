@@ -440,3 +440,190 @@ both before the container was stopped); the keeper test files that read the SPEC
 - supabase-js and PostgREST themselves: the rpc call, `abortSignal`, the max-rows cap and the error codes as
   production returns them (the code maps them from the documented codes).
 - CI: no CI was run or watched (no PR; the owner opens it as a Draft, Auditor required).
+
+---
+
+# Round 2 (goal 188b, audit A129: blocked 0C/1H)
+
+Specification: `teraswap-architect-pack/goals/188b-details.md` (BINDING), from `audits/A129-pr-baskets-round1-findings.md`.
+Start: branch head `5accf9f4`; origin/main `f689ad6d` merged first (signed merge commit `f10fd92f`, no conflict:
+PR #800 order executions, PR #801 light mode). Node v22.23.5 first on PATH, `npm ci` exit 0.
+
+## Round 2 task checklist
+
+- [x] Commit 1, S-1 (`6532c9b3`, tests completed in `e29adab4`): every signed field of a leg decided by the server
+      (routerDataHash and no routerData, priceFeed, targetPrice, condition, router, minAmountOut, maxSlippageBps); a
+      re-signed leg that differs is 400 with the field's name; one test per field, each failing on `5accf9f4`; the
+      property against the keeper's own pre-send checks
+- [x] Commit 2, the lows (`ebbd2798`): S-2 the differential's golden records the limiter's arguments (the x60 window
+      mutant now fails); S-3 the nonce range (400, never 500); the migration renamed `20261220120000_…`; the runbook's
+      `SET lock_timeout = '3s';` and the confirming read before as well as after
+- [x] Commit 3, this section: evidence 1 to 5, S-4 (the third changed expectation named)
+- [x] `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit, load gate checked first: run 1 on
+      `e29adab4` red (my comment text, one test), fixed in `df8a7604`; run 2 on `df8a7604` (Evidence 5)
+- [ ] Push with the literal branch name, compare link, no PR action
+
+## Owner answers (asked once, 2026-12-20; they supersede the goal text)
+
+- **minAmountOut.** The goal pins it to "the value a DCA order signs today". There is no single value: a v3 DCA on
+  Base signs `deriveSigningMinAmountOut` (`src/lib/order-engine/v3-min-derivation.ts:220`), the fair value of its
+  amountIn at the user's live prices (Chainlink first, DefiLlama fallback) times (1 − maxSlippageBps), or a fixed
+  10^(decimals − 4) without a live price; the server reads prices later and cannot reproduce that number. Asked with
+  three options (a cap at what the leg spends; the same derivation within a tolerance X; no new pin). **Answer: cap at
+  what the leg spends.** A leg whose signed floor is worth MORE than the USDC the leg spends (USDC counted at $1, as the
+  basket counts capital) is 400 `field: 'minAmountOut'`; the floor is valued by the reads the shared dust check already
+  makes (DefiLlama and Chainlink), the lower of the two; the existing dust minimum stays the lower bound; a leg the
+  server cannot price keeps the single-DCA rule of today (non-zero). No new number.
+
+## Feedback — Round 2 (6532c9b3, ebbd2798, e29adab4, df8a7604)
+
+### Evidence 1: the newly pinned fields (C.8, `src/lib/basket/create.ts`)
+
+A leg that differs: 400 `{ error: 'Order does not match the basket', leg, field }`, nothing written. Tests in
+`src/app/api/baskets/route.test.ts`, group "every other signed field is the server's (goal 188b S-1)".
+
+| Field | Pinned value | Where the value comes from | Test (re-signed by the owner's test key unless said) |
+|---|---|---|---|
+| routerDataHash | the zero hash, or absent (`create.ts:405`) | the DCA forms sign it (`useOrderEngine.ts:833`); a non-zero hash makes the keeper refuse every fill (executor.js routerData comparison) | "routerDataHash (a pinned route hash)"; "routerDataHash null" |
+| routerData | absent from `orderData` (`create.ts:406`) | the forms send it for a non-DCA only (`useOrderEngine.ts:1039`) | "routerData beside the zero hash" (+ the control without it: 201) |
+| priceFeed | the zero address, viem `zeroAddress` (`create.ts:400`) | `dca-model.ts:97` | "priceFeed (a price feed)" |
+| targetPrice | `'0'` or `0` (`create.ts:401`) | `dca-model.ts:96` | "targetPrice (a target price)"; "zero written another way" (`'0x0'`) |
+| condition (`priceCondition`) | `'above'` (`create.ts:199, :402`) | `dca-model.ts:95` `PriceCondition.ABOVE` | "priceCondition (the condition 'below')" |
+| router | `getDefaultRouter(chainId).address`, lower case; none for the chain: 503 (`create.ts:439, :399`) | `config.ts:376`, Base `augustusV6` (`config.ts:340`); the only router both DCA forms sign (`DCAPanel.tsx:819`, `use-dca-form.ts:319`): no route choice, so no STOP | "router (another of the chain's whitelisted routers)", taken from `getWhitelistedRouters(8453)`, never typed |
+| maxSlippageBps | a whole number 1 to `MAX_ORDER_SLIPPAGE_BPS` (500, `types.ts:60`), the same on the three legs (`create.ts:375, :396`) | POST /api/orders' v3 limits | "a slippage other than leg 0's"; "above the v3 cap (501)"; "not a whole number"; "0 / 501 / 2.5 on the three legs" |
+| minAmountOut | worth no more than the USDC the leg spends (`create.ts:490`), valued by the dust check's lower estimate (`order-create-checks.ts:669, :752`); unpriced: the shared non-zero rule | owner answer 2026-12-20 | "one unit above the spend (400) / exactly the spend (201)"; "the lower of the two estimates decides"; "a leg no source prices" (201) |
+| nonce (S-3) | a whole number 0 to 2^31 − 1, the three different (`create.ts:361, :397`) | `orders.nonce INTEGER` (`contracts/order-engine/schema.sql:50`) | "nonce 2^31 as a number / as text / 2^53 − 1 / a uint256 as text"; control "2^31 − 1 and 0 accepted" |
+
+**Each refusal test fails on `5accf9f4`** (a detached tree at that commit, the new `route.test.ts` and
+`basket-request.ts` copied in): S-1 15 failed (11 stored the leg, 201; 2 refused by the shared slippage check without
+the field's name; the 2 moved D cases gave the shared check's words); S-3 4 failed (all 201, as the memory store
+accepts what Postgres refused with a 500). The accepted-value controls passed there too. The three "on the three legs"
+tests (added in `e29adab4`) were not run on `5accf9f4`. **Mutant table** on the committed tree (19 mutants, one at a
+time; `create.ts`, the dust estimate in `order-create-checks.ts`, and the orders route's limiter arguments): on
+`ebbd2798` 16 killed, 3 survived (slippage cap + 1, 0 allowed, fractions allowed: the one-leg tests were refused first by
+"the same on the three legs"); with `e29adab4`'s tests, **19 of 19 killed**.
+
+### Evidence 2: the property, against the keeper's own pre-send checks
+
+`route.property.test.ts`, seed 188, 500 baskets over 48 combinations, at `e29adab4`, Node v22.23.5:
+
+| | accepted / stored | read by the coordinator, refused | legs picked by the keeper | picks through the pre-send checks, refused |
+|---|---|---|---|---|
+| memory store | 500 | 500, 0 | 1 500 (3 166 polls) | 1 500, **0** |
+| scratch postgres:15.19, the real function | 500 | 500, 0 | 1 500 | 1 500, **0** |
+
+**Keeper code that RAN** (`src/test-utils/keeper-presend.ts`): `coordinateBasket` and `basketTimeline`
+(basket-coordinator.js, tick by tick until each leg was picked once, each pick then filled), `legRefusal`,
+`createLegIndex`, `isV3Dca` (basket-legs.js), `createBasketTables` booted `present` (basket-wiring.js),
+`resolveExecutorRouting` and the `orderStruct` literal (sliced from executor.js, keeper-order-struct.ts),
+`computeNetChunkAmount`, `sourceForRouter`, `buildSwapRoutePayload` (swap-route.js), `resolvePinnedRouterData`
+(pinned-route.js), and **the routerData comparison near executor.js:4947, sliced from the shipped file and run** on a
+freshly built route. **Reproduced, not run**: the answer basket-wiring.js:609 builds from the picks; the decimals line
+executor.js:4866-4867. **Could not run** (a chain or the database): `canExecute` and the contract's checks,
+basketRefusal's re-reads (`readPickRowAgain`, `readPickBasketAgain`), `lockOrder`, fetchSwapRoute's HTTP call, the
+deviation gate, the keeper's REST reads (`createBasketStep`, basket-db.js). **Negative controls**: a signed route hash is
+refused by the sliced comparison (cause `routerDataMismatch`); a router with no source by `sourceForRouter`; `legRefusal`
+refuses no pick, another basket's pick, a stale pick; the walk reports a leg routed with the wrong decimals.
+
+### Evidence 3: POST /api/orders, differential still 0
+
+2 332 cases, 12 of 12, **0 differences** in status, body, the calls-and-logs digest and now the limiter's arguments,
+against the golden re-recorded on origin/main `f689ad6d`. The new golden against round 1's: 2 332 of 2 332 equal in
+status, body digest, error and calls digest. `src/app/api/orders/` is not touched; `checkNewOrder` hands back one more
+field (`minOutUsd`) that the orders route never reads. GET and PATCH: not touched.
+
+### Evidence 4: S-2, S-3, the migration
+
+- **S-2**: A129's mutant (`ORDER_CREATE_RATE_LIMIT.windowMs * 60` in the route): round 1's differential and golden
+  **12 of 12 passed** (A129 reproduced); round 2's **10 of 12 blocks fail**, e.g. `limiter arguments (main
+  [checkRateLimitWithin, orders:<32 hex>, 10, 60000] / now [..., 10, 3600000])`. `limit + 1` is killed the same way. The
+  key's hex is an HMAC under a per-process random salt, so it is recorded as its shape.
+- **S-3**: a nonce outside 0 to 2^31 − 1 is 400 field `nonce`, never a 500. On Postgres the top value is stored and 2^31
+  fails the insert with 22003 (`create-basket-within-ceilings.pg.test.ts`): the bound is the column's.
+- **Migration**: `supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql` (`git mv`; no other file
+  has the prefix, a test checks). Its first statement is `SET lock_timeout = '3s';`; the function body and its sha
+  (`bcd29bf0…ca76d`) are unchanged. Followed: the runbook (2 places), `SPEC-BASKET-DCA.md:153`, `store.ts:3`,
+  `scratch-pg.ts:17`, `orders-memory-db.ts:20`, the pg test's header. Left alone: `scripts/swaps/backfill-usd.ts:7`
+  (main's other `20261219120000`). Runbook: step 2 the read BEFORE (expect no row), 3 the file, 4 the read AFTER, 5 the
+  index (no `SET`: it must run alone, and CONCURRENTLY blocks no writer), 6 the flag; the rollback's `DROP` gets the
+  `SET` too. The pg test runs the runbook's own read text before (a database without the function: no row) and after.
+  Postgres: pg test **15 of 15**, scratch postgres:15.19. Keeper tests that read SPEC and the runbook, by hand (the
+  verify has no `--keeper`): 14 files, **1 005 of 1 005**; `backfill-chain-rpc.test.mjs` cannot run here (no keeper
+  `node_modules`).
+
+### Changed expectations (each named in CAPITALS in its test)
+
+- `route.test.ts` D: `price_condition` and `slippage` now answer C.8's mismatch with the field
+  (`priceCondition`, `maxSlippageBps`), not the shared check's words; same status, nothing written.
+- `route.create-differential.test.ts`: the golden re-recorded on `f689ad6d`, each case with `limiter`.
+- The pg test's title says "step 4" (it said "step 3": the runbook's steps moved); its expectation is unchanged.
+- **S-4 (A129)**: round 1's third changed expectation, not named in round 1's FEEDBACK:
+  `src/app/api/route-sweep.test.ts:122-123`, `'baskets/route.ts'` added to the routes that read their body through
+  `readJsonObject` ("EXPECTATION CHANGED IN GOAL 188" in the test).
+
+### Edge case
+
+- `routerDataHash: null` is refused (field `routerDataHash`); POST /api/orders takes null as zero
+  (`order-create-checks.ts:428`). The forms always send the zero hash. `targetPrice: '0x0'` is refused too: it signs the
+  same number as `'0'`, but the forms never send it.
+- Round 1's test helper signed a generated router tag (`0x4444…`), which the server never compared; it now signs config's
+  `getDefaultRouter(8453)`, and a floor from `deriveSigningMinAmountOut` at the client prices 1 (USDC) and 2 000 (each
+  leg, the route mocks' DefiLlama default).
+- The cap catches a floor no fill can ever clear, not one within the leg's slippage of the market (the owner's words).
+
+### Known (pre-existing, not changed)
+
+- POST /api/orders does not pin a DCA's router, routerDataHash or priceFeed either (A129, pre-existing); the goal keeps
+  its answers unchanged.
+
+### Further reads (beyond the goal's list)
+
+executor.js :3590-3640 (basketRefusal), :4108-4135 (fetchSwapRoute's source), :419 (OWN_REFUSAL); swap-route.js
+:80-180; basket-legs.js :20-147; basket-wiring.js :31-75, :113-124, :200-300, :371-500, :590-625; basket-coordinator.js
+:250-290, :670-690, :730-775; executor-routing.js; pinned-route.js; basket-step.test.mjs and executor-cycle.fixture.mjs
+(heads); SPEC-BASKET-DCA.md §3; useOrderEngine.ts (grep, :820-833, :1004-1053); DCAPanel.tsx :760-900;
+`src/ui/v2/dca/use-dca-form.ts`, `dca-model.ts:60-140`; `v3-min-derivation.ts`; `config.ts:300-420`; `types.ts`;
+`dca-custom.ts:82-89`; `src/lib/basket/numbers-guard.test.ts`, `params.ts`; `client-ip-key.ts`, `body-limit.ts:38`;
+`src/test-utils/keeper-order-struct.ts`; `scripts/orders/orders-columns.ts:38-70`; schema.sql:50.
+
+### Command guard, tooling, scratch
+
+- The command guard refused one command: `cd` into the session memory folder under the home `.claude` path and `cat`
+  (only pure readers may name it). Not a code-text refusal: that step was dropped and the memory files were read with
+  the Read tool. Every branch file was edited with Edit or Write, except the golden (805 512 bytes): the test's own
+  writer (`ORDERS_DIFFERENTIAL_WRITE=1`) wrote it in the detached tree at `f689ad6d`, and `cp` brought it in.
+- The first Postgres run used a URL DSN; `scratch-pg.ts` appends ` dbname=` to it, so it needs the keyword form
+  (`host=… port=… user=… dbname=…`). That run left one database in my container, gone with the container.
+- Scratch: my postgres:15.19 container (`--pull never`, 127.0.0.1:55432), stopped by its own ID `af41fb71df04`
+  (`--rm`); the three `w3pi-*` containers were left as found. Two detached scratch worktrees (at `5accf9f4`, later at
+  `ebbd2798` for the mutants; at `f689ad6d` for the golden), removed before the verify. Worktree listing 1 292 bytes.
+
+### Evidence 5: the verify runs
+
+Each `caffeinate -i scripts/agent-verify.sh --codeql`, Node first on PATH `/opt/homebrew/opt/node@22/bin/node`,
+`node -v` **v22.23.5**, base origin/main `f689ad6d` (fetched before each run, unchanged). The load gate
+(`LC_ALL=C sysctl -n vm.loadavg`, awk `$2+0 < 10`) was tested first on `{ 15.66 … }` (HOLD) and `{ 9.5 … }` (START)
+before each run; nothing else of mine ran beside it (my container stopped, the scratch worktrees removed).
+
+- **Run 1**, on `e29adab4` (load `{ 1.95 2.81 3.23 }`), 20:12:37Z to 20:23:17Z: **FAIL (2 failed)**. suite 14 129
+  passed, **1 failed** (671 files); v1v2-parity 125 passed, **1 failed**; lint-delta PASS (+0/+0), tsc PASS 0, build
+  PASS, v1-css PASS, rpc-budget PASS 36, codeql PASS (security-extended head 4, base 4, new 0; pack 2.5.0, CLI 2.27.5).
+  Both failures are ONE test, `src/ui/v2/isolation.test.ts` "no source outside the switch, admin route and v2 routes
+  references ui/v2": `expected [ 'lib/basket/create.ts' ] to deeply equal []`. My defect, not a flake: two S-1
+  comments in `create.ts` named files of the new interface by their path. Fixed in `df8a7604` (comments only; the
+  isolation test and the basket route tests pass by hand, 163 of 163). Fix attempt 1 of 3.
+- **Run 2**, on `df8a7604` (load `{ 1.74 2.50 3.13 }`), 20:24:05Z to 20:34:34Z: **RESULT: PASS**. suite PASS 14 130
+  passed, 0 failed (671 files); lint-delta PASS (+0 errors, +0 warnings; head and base 0/87); tsc PASS 0 errors;
+  build PASS; v1-css PASS; v1v2-parity PASS 126; rpc-budget PASS 36; codeql PASS (head 4, base 4, new 0; pack 2.5.0,
+  CLI 2.27.5); keeper SKIP (not requested).
+
+**SHAs**: start `5accf9f4`; merge of origin/main `f10fd92f`; S-1 `6532c9b3`; lows `ebbd2798`; tests `e29adab4`; comment
+fix `df8a7604` (the verified code commit); this FEEDBACK commit on top. All SSH-signed (`G`).
+
+**Not verified**: no chain, so `canExecute`, the contract's checks and a real fill of a basket leg; the keeper's REST reads
+of the stored rows (`createBasketStep`, basket-db.js) and basketRefusal's re-reads; the Postgres parts (pg test 15,
+the property's replay) ran by hand on my scratch postgres:15.19, not in the verify (no `ORDERS_SQL_TEST_DSN`), and not
+on Supabase's own Postgres; the keeper tests by hand on Node 22 only (CI runs them on 20 and 22), and
+`backfill-chain-rpc.test.mjs` not at all; the runbook's SQL in the Supabase SQL editor (its single-run behaviour with
+`SET lock_timeout` and the `CREATE INDEX CONCURRENTLY` step); the minAmountOut cap against live prices (mocked
+DefiLlama and Chainlink only); CI (no PR, not polled).
