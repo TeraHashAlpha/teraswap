@@ -312,9 +312,18 @@ compare('flag OFF: every reader is byte-identical to main', () => {
     // DATABASE (ONE FILTER AFTER THE WALLET'S), SO THEY ARE OUT OF THE PAGE AND OF `total`; ITS BODY STAYS MAIN'S BYTES
     // (ABOVE). EVERY OTHER READER SENDS MAIN'S QUERIES, UNCHANGED.
     const history = name === 'GET /api/history?wallet'
+    // CHANGED EXPECTATION (GOAL 189): /api/analytics READS `*` OF order_executions (BESIDE THE SAME orders EMBED) INSTEAD OF
+    // MAIN'S COLUMN LIST, SO THE STORED `amount_in_usd` IS READ ONCE IT EXISTS AND ITS ABSENCE CANNOT FAIL THE READ. THE
+    // SAME FILTERS AND THE SAME NUMBER OF QUERIES; THE BODY IS STILL MAIN'S BYTES (ABOVE).
+    const analytics = name === 'GET /api/analytics'
+    const executionReads = golden.ops.filter((op) => op.table === 'order_executions')
+    if (analytics) expect(executionReads).toHaveLength(1)
     const expected = history
       ? golden.ops.map((op) => (op.table === 'swaps' ? { ...op, filters: [op.filters[0], 'claimed_tx_hash=is.null', ...op.filters.slice(1)] } : op))
-      : golden.ops
+      : analytics
+        ? golden.ops.map((op) => (op.table === 'order_executions' ? { ...op, detail: String(op.detail).replace('id,created_at,tx_hash,amount_in,amount_out,status,order_id,', '*,') } : op))
+        : golden.ops
+    if (analytics) expect(expected).not.toEqual(golden.ops)
     if (history) expect(golden.ops.filter((op) => op.table === 'swaps')).toHaveLength(1)
     expect(now.ops).toEqual(expected)
   })

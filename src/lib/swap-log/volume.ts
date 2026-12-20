@@ -18,6 +18,7 @@
  * never from the caller, so the stored values are the ones to trust; the estimate is the one to remove.
  */
 import { NATIVE_ETH } from '@/lib/constants'
+import { USD_CAP } from '@/lib/swap-log/usd-rules'
 
 export type VolumeBasis = 'in' | 'estimate' | 'none'
 
@@ -41,7 +42,7 @@ export const TOKEN_DECIMALS: Record<string, number> = {
  * Approximate USD prices for volume estimation when a swap has no stored USD value on either side.
  * [CHORE-DCA-POSITIONS-DASHBOARD] Keys UPPERCASE to match the toUpperCase() lookup in
  * estimateUsdValue — mixed-case literals (stETH, cbETH, …) were dead keys that never resolved.
- * Order executions (order_executions) carry no stored USD value and are valued only by this table.
+ * [goal 189] An order execution with no stored USD value (order_executions.amount_in_usd) is still valued by this table.
  */
 export const APPROX_PRICES: Record<string, number> = {
   ETH: 3500, WETH: 3500, STETH: 3500, WSTETH: 4000, CBETH: 3600, RETH: 3800,
@@ -91,8 +92,59 @@ export function swapVolume(row: Record<string, unknown>): SwapVolume {
   return estimate > 0 ? { usd: estimate, basis: 'estimate' } : { usd: 0, basis: 'none' }
 }
 
-/** An order execution carries no stored USD value: the estimate of the sold chunk, else 0. */
-export function executionVolume(chunkRaw: string, tokenInSymbol: string): SwapVolume {
+/**
+ * [goal 189] An execution's stored USD, or null when there is none: a number (or the text of one, which a database may
+ * return for NUMERIC) that is finite, at least 0 and under USD_CAP (1e15). Unlike a swap's, a stored 0 IS a value. A
+ * column that does not exist yet reads as undefined, so it is "none" like null.
+ */
+function storedExecutionUsd(value: unknown): number | null {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim() !== '')) return null
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 && n < USD_CAP ? n : null
+}
+
+/**
+ * What an order execution (DCA, limit, stop-loss fill) adds to the volume: the stored USD of what the fill SOLD
+ * (written by scripts/swaps/backfill-usd.ts), counted as real; else the typed estimate of the sold chunk; else 0.
+ */
+export function executionVolume(chunkRaw: string, tokenInSymbol: string, storedAmountInUsd?: unknown): SwapVolume {
+  const stored = storedExecutionUsd(storedAmountInUsd)
+  if (stored !== null) return { usd: stored, basis: 'in' }
   const estimate = estimateUsdValue(chunkRaw, tokenInSymbol)
   return estimate > 0 ? { usd: estimate, basis: 'estimate' } : { usd: 0, basis: 'none' }
+}
+
+/**
+ * What one fill of an order SELLS, in raw token units: the signed order amount over its number of fills (dca_total; 1 for
+ * limit and stop-loss), BigInt floor division, string out. The execution row's own amount_in is not used: older keeper rows
+ * hold the whole order amount there. One definition for the page and for the backfill script.
+ */
+export function perChunkAmount(amountInRaw: unknown, dcaTotal: number): string {
+  try {
+    const total = BigInt(String(amountInRaw ?? '0').split('.')[0] || '0')
+    const n = BigInt(Math.max(Math.floor(dcaTotal) || 1, 1))
+    return (total / n).toString()
+  } catch {
+    // Non-numeric amount_in (DB stores it as free TEXT). Fall back to 0 — the
+    // execution still counts as a trade but contributes $0, the same as an
+    // instant swap with an unpriceable token. Warn so silent data corruption is
+    // visible in logs rather than vanishing into a zero-volume row.
+    console.warn('[analytics] perChunkAmount: invalid amount_in', { amountInRaw, dcaTotal })
+    return '0'
+  }
+}
+
+/**
+ * The page counts each transaction once: the FIRST item of each hash is kept, an item with no hash is always kept. The page
+ * puts swaps before executions, so a transaction in both tables resolves to the swap row.
+ */
+export function onePerTransaction<T>(items: readonly T[], txOf: (item: T) => string): T[] {
+  const seen = new Set<string>()
+  return items.filter((item) => {
+    const tx = txOf(item)
+    if (!tx) return true
+    if (seen.has(tx)) return false
+    seen.add(tx)
+    return true
+  })
 }

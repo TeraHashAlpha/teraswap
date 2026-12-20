@@ -30,8 +30,9 @@
 import { NATIVE_ETH } from '@/lib/constants'
 import { getWrappedNative } from '@/lib/chains/registry'
 import { forLog } from '@/lib/log-sanitize'
+import { publicSwaps } from '@/lib/swap-log/public-filter'
 import { SECOND_SOURCE_ONLY_MAX_USD, cleanUsd, soldValueUsd, type PricedSide } from '@/lib/swap-log/usd-rules'
-import { ethInUsdWithheld, swapVolume } from '@/lib/swap-log/volume'
+import { ethInUsdWithheld, executionVolume, onePerTransaction, perChunkAmount, swapVolume } from '@/lib/swap-log/volume'
 
 /** The columns read. No wallet, no transaction hash, no claim column. */
 export const BACKFILL_COLUMNS =
@@ -235,19 +236,52 @@ function usd(value: number): string {
   return value.toFixed(2)
 }
 
-function describe(d: Decision): string {
+/** One line. `execution` marks an order fill: no `verified` field, and the row's own amount when it differs from what is priced. */
+function describe(d: Decision, execution?: { recordedRaw: string | null }): string {
   const price = d.left === null ? `proposed=${usd(d.proposedUsd)} side=sold source=defillama${d.capped ? ' capped=yes' : ''}` : `left=${d.left}`
   return [
     `${forLog(d.at, 16).replace('T', ' ')} UTC`,
-    `id=${forLog(d.id, 8)}`,
+    `${execution ? 'execution ' : ''}id=${forLog(d.id, 8)}`,
     `chain=${d.chainId}`,
     `${forLog(d.sold, 20) || '?'} -> ${forLog(d.bought, 20) || '?'}`,
     `sold_raw=${forLog(d.rawIn, 80)}`,
     `bought_raw=${forLog(d.rawOut, 80)}`,
-    `verified=${d.verified ? 'yes' : 'no'}`,
+    ...(execution ? [] : [`verified=${d.verified ? 'yes' : 'no'}`]),
     `table_today=${usd(d.tableUsd)}`,
     price,
+    ...(execution?.recordedRaw ? [`recorded_amount_in=${forLog(execution.recordedRaw, 80)}`] : []),
   ].join(' | ')
+}
+
+/** The first chain (lowest id) of `chainIds` that does not answer, or null when all do. A check that throws does not answer. */
+async function firstUnreadableChain(chainIds: number[], checkChain: (chainId: number) => Promise<boolean>): Promise<number | null> {
+  for (const chainId of [...new Set(chainIds)].sort((a, b) => a - b)) {
+    let answers = false
+    try {
+      answers = await checkChain(chainId)
+    } catch {
+      answers = false
+    }
+    if (!answers) return chainId
+  }
+  return null
+}
+
+/** Writes every priced decision, APPLY_BATCH at a time, and counts what came of each. */
+async function writeInBatches(
+  decisions: Decision[],
+  fill: BackfillDb['fill'],
+  counts: { written: number; changedMeanwhile: number; writeFailed: number },
+): Promise<void> {
+  const toWrite = decisions.filter((d) => d.patch !== null)
+  for (let i = 0; i < toWrite.length; i += APPLY_BATCH) {
+    const results = await Promise.all(toWrite.slice(i, i + APPLY_BATCH).map((d) => fill(d.id, d.patch as Patch)))
+    for (const r of results) {
+      if (r === 'written') counts.written++
+      else if (r === 'unchanged') counts.changedMeanwhile++
+      else counts.writeFailed++
+    }
+  }
 }
 
 /** The whole run. Returns the totals; every line it prints goes through `options.out`. */
@@ -259,16 +293,8 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error' | 
   // [goal 186, commit 2] Every chain that has a candidate row must answer before the first row is priced: a chain that does not
   // would otherwise leave all its rows behind, one slow read at a time (the owner's run of 2026-12-18, chain 1).
   if (options.checkChain) {
-    const chains = [...new Set(rows.filter(isCandidate).map((row) => Number(row.chain_id) || 1))].sort((a, b) => a - b)
-    for (const chainId of chains) {
-      let answers = false
-      try {
-        answers = await options.checkChain(chainId)
-      } catch {
-        answers = false
-      }
-      if (!answers) return { chainUnreadable: chainId }
-    }
+    const down = await firstUnreadableChain(rows.filter(isCandidate).map((row) => Number(row.chain_id) || 1), options.checkChain)
+    if (down !== null) return { chainUnreadable: down }
   }
 
   const totals: Totals = {
@@ -310,18 +336,7 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error' | 
   }
   totals.difference = totals.proposedTotal - totals.pageTotalToday
 
-  if (options.apply) {
-    const toWrite = decisions.filter((d) => d.patch !== null)
-    for (let i = 0; i < toWrite.length; i += APPLY_BATCH) {
-      const batch = toWrite.slice(i, i + APPLY_BATCH)
-      const results = await Promise.all(batch.map((d) => options.db.fill(d.id, d.patch as Patch)))
-      for (const r of results) {
-        if (r === 'written') totals.written++
-        else if (r === 'unchanged') totals.changedMeanwhile++
-        else totals.writeFailed++
-      }
-    }
-  }
+  if (options.apply) await writeInBatches(decisions, (id, patch) => options.db.fill(id, patch), totals)
 
   await options.out('')
   await options.out(`mode: ${options.apply ? 'APPLY (wrote only empty values)' : 'DRY RUN (nothing written)'}`)
@@ -329,9 +344,186 @@ export async function run(options: RunOptions): Promise<Totals | 'read_error' | 
   await options.out(`rows with no sold-side USD value: ${totals.candidates}`)
   await options.out(`rows priced: ${totals.priced} (held to the ${SECOND_SOURCE_ONLY_MAX_USD} USD ceiling: ${totals.atCeiling})`)
   await options.out(`rows left unpriced: ${totals.left} (no price: ${totals.leftByReason.no_price}, sold priced but bought not: ${totals.leftByReason.bought_unpriced}, read failed: ${totals.leftByReason.read_failed}, ETH-in router rule: ${totals.leftByReason.eth_in_router_rule})`)
-  await options.out(`page total today (swaps only, order executions not read): ${usd(totals.pageTotalToday)}`)
+  await options.out(`page total today (swaps only; order executions are counted apart): ${usd(totals.pageTotalToday)}`)
   await options.out(`proposed total: ${usd(totals.proposedTotal)}`)
   await options.out(`difference: ${totals.difference >= 0 ? '+' : ''}${usd(totals.difference)}`)
+  if (options.apply) await options.out(`written: ${totals.written}, changed meanwhile (left): ${totals.changedMeanwhile}, write failed: ${totals.writeFailed}`)
+  return totals
+}
+
+// ── [goal 189] The second pass: order executions (DCA, limit, stop-loss fills) ──────────────────────────────────────
+//
+// The same rules as above (`decide`: both sides at the fill's time by the second source, soldValueUsd, the same column name,
+// dry run by default, one conditional write per row) on `order_executions`, for the fills the PAGE counts. What was sold is
+// one fill of the order (perChunkAmount, the page's own), not the row's amount_in; what was bought is the row's amount_out,
+// and a fill with none recorded ("0") is left: there is nothing to cross-check it against.
+
+/** The columns read. No wallet. `tx_hash` only to skip a transaction that is counted already; it is never printed. */
+export const EXECUTION_COLUMNS =
+  'id, created_at, status, tx_hash, amount_in, amount_out, amount_in_usd, orders(token_in, token_in_symbol, token_out, token_out_symbol, chain_id, dca_total, amount_in)'
+
+export interface ExecutionsDb {
+  /** The confirmed executions with their order, newest first (the page's query), at most `limit`. */
+  readExecutions(limit: number): Promise<Row[] | { readFailure: ReadFailure }>
+  /** The transaction hashes of the swaps the page counts: an execution of one of them is not counted again. */
+  readCountedSwapTransactions(limit: number): Promise<Row[] | { readFailure: ReadFailure }>
+  /** One conditional write: only while the row is confirmed and `amount_in_usd` is still empty. */
+  fill(id: string, patch: Patch): Promise<'written' | 'unchanged' | 'error'>
+}
+
+export interface CountedExecution {
+  row: Row
+  order: Row
+}
+
+/** The embedded parent order (an object, or a list of one), as the page reads it; null when there is none. */
+function parentOrder(row: Row): Row | null {
+  const order = Array.isArray(row.orders) ? row.orders[0] : row.orders
+  return typeof order === 'object' && order !== null ? (order as Row) : null
+}
+
+/** The executions the page counts: confirmed, with their order, one per transaction (a swaps row of it wins). */
+export function countedExecutions(executions: Row[], swaps: Row[]): CountedExecution[] {
+  const events = [
+    ...swaps.map((swap) => ({ tx: text(swap.tx_hash), fill: null as CountedExecution | null })),
+    ...executions.flatMap((row) => {
+      const order = row.status === 'confirmed' ? parentOrder(row) : null
+      return order ? [{ tx: text(row.tx_hash), fill: { row, order } }] : []
+    }),
+  ]
+  return onePerTransaction(events, (event) => event.tx).flatMap((event) => (event.fill ? [event.fill] : []))
+}
+
+/** A raw amount worth pricing: plain digits and not zero; else null. */
+function nonZeroRaw(value: unknown): string | null {
+  const raw = validRaw(value)
+  return raw === null || /^0+$/.test(raw) ? null : raw
+}
+
+/** What one fill of `order` sells, as the page values it; null when the order's amount is not a number or comes to nothing. */
+function soldByOneFill(order: Row): string | null {
+  const total = String(order.amount_in ?? '')
+  // Checked here so that perChunkAmount never logs a value the database holds that is not an amount.
+  if (!/^\d{1,78}(\.\d*)?$/.test(total)) return null
+  return nonZeroRaw(perChunkAmount(total, Number(order.dca_total) || 1))
+}
+
+/** One fill: priced by `decide`, with the page's execution rule for what it counts today and would count. Never throws. */
+export async function decideExecution({ row, order }: CountedExecution, price: PriceAt): Promise<Decision> {
+  const sold = soldByOneFill(order)
+  const symbol = text(order.token_in_symbol)
+  const priced = await decide(
+    {
+      id: row.id,
+      created_at: row.created_at,
+      chain_id: order.chain_id,
+      status: 'confirmed',
+      token_in: order.token_in,
+      token_in_symbol: symbol,
+      token_out: order.token_out,
+      token_out_symbol: order.token_out_symbol,
+      amount_in: sold,
+      amount_out: nonZeroRaw(row.amount_out),
+      amount_in_usd: null,
+    },
+    price,
+  )
+  const today = executionVolume(sold ?? '0', symbol, row.amount_in_usd)
+  const after = priced.patch ? executionVolume(sold ?? '0', symbol, priced.patch.amount_in_usd) : today
+  return { ...priced, tableUsd: today.usd, proposedUsd: after.usd, basis: after.basis }
+}
+
+export type ExecutionLeftReason = Exclude<LeftReason, 'eth_in_router_rule'>
+
+export interface ExecutionTotals {
+  read: number
+  counted: number
+  candidates: number
+  priced: number
+  /** Of `priced`, the rows the 10 000 USD ceiling held down. */
+  atCeiling: number
+  left: number
+  leftByReason: Record<ExecutionLeftReason, number>
+  /** What the counted executions add to the page today, and would after the fill. */
+  pageTotalToday: number
+  proposedTotal: number
+  difference: number
+  written: number
+  changedMeanwhile: number
+  writeFailed: number
+}
+
+export type ExecutionRunOptions = Omit<RunOptions, 'db'> & { db: ExecutionsDb }
+
+/** The executions pass. Returns its totals; every line it prints goes through `options.out`. */
+export async function runExecutions(options: ExecutionRunOptions): Promise<ExecutionTotals | { readError: ReadFailure } | { chainUnreadable: number }> {
+  const executions = await options.db.readExecutions(READ_LIMIT)
+  if (!Array.isArray(executions)) return { readError: executions.readFailure }
+  const swaps = await options.db.readCountedSwapTransactions(READ_LIMIT)
+  if (!Array.isArray(swaps)) return { readError: swaps.readFailure }
+
+  const counted = countedExecutions(executions, swaps)
+  const candidates = counted.filter(({ row }) => isEmpty(row.amount_in_usd))
+  if (options.checkChain) {
+    const down = await firstUnreadableChain(candidates.map(({ order }) => Number(order.chain_id) || 1), options.checkChain)
+    if (down !== null) return { chainUnreadable: down }
+  }
+
+  const totals: ExecutionTotals = {
+    read: executions.length,
+    counted: counted.length,
+    candidates: candidates.length,
+    priced: 0,
+    atCeiling: 0,
+    left: 0,
+    leftByReason: { no_price: 0, bought_unpriced: 0, read_failed: 0 },
+    pageTotalToday: 0,
+    proposedTotal: 0,
+    difference: 0,
+    written: 0,
+    changedMeanwhile: 0,
+    writeFailed: 0,
+  }
+  await options.out('')
+  await options.out('order executions (DCA, limit, stop-loss), counted apart from the swaps:')
+  const decisions: Decision[] = []
+  for (const execution of counted) {
+    const { row, order } = execution
+    if (!isEmpty(row.amount_in_usd)) {
+      const stored = executionVolume(soldByOneFill(order) ?? '0', text(order.token_in_symbol), row.amount_in_usd).usd
+      totals.pageTotalToday += stored
+      totals.proposedTotal += stored
+      continue
+    }
+    if (options.pause) await options.pause()
+    const d = await decideExecution(execution, options.price)
+    decisions.push(d)
+    const recorded = validRaw(row.amount_in)
+    await options.out(describe(d, { recordedRaw: recorded === d.rawIn ? null : recorded }))
+    totals.pageTotalToday += d.tableUsd
+    totals.proposedTotal += d.proposedUsd
+    if (d.left === null) {
+      totals.priced++
+      if (d.atCeiling) totals.atCeiling++
+    } else {
+      totals.left++
+      totals.leftByReason[d.left as ExecutionLeftReason]++
+    }
+  }
+  totals.difference = totals.proposedTotal - totals.pageTotalToday
+
+  if (options.apply) await writeInBatches(decisions, (id, patch) => options.db.fill(id, patch), totals)
+
+  await options.out('')
+  await options.out(`mode: ${options.apply ? 'APPLY (wrote only empty values)' : 'DRY RUN (nothing written)'}`)
+  await options.out(`confirmed order executions read: ${totals.read}`)
+  await options.out(`order executions the page counts: ${totals.counted}`)
+  await options.out(`order executions with no stored USD value: ${totals.candidates}`)
+  await options.out(`order executions priced: ${totals.priced} (held to the ${SECOND_SOURCE_ONLY_MAX_USD} USD ceiling: ${totals.atCeiling})`)
+  await options.out(`order executions left unpriced: ${totals.left} (no price: ${totals.leftByReason.no_price}, sold priced but bought not: ${totals.leftByReason.bought_unpriced}, read failed: ${totals.leftByReason.read_failed})`)
+  await options.out(`order executions total on the page today: ${usd(totals.pageTotalToday)}`)
+  await options.out(`proposed order executions total: ${usd(totals.proposedTotal)}`)
+  await options.out(`order executions difference: ${totals.difference >= 0 ? '+' : ''}${usd(totals.difference)}`)
   if (options.apply) await options.out(`written: ${totals.written}, changed meanwhile (left): ${totals.changedMeanwhile}, write failed: ${totals.writeFailed}`)
   return totals
 }
@@ -384,6 +576,7 @@ interface DbResult {
 }
 interface ReadBuilder {
   eq(column: string, value: unknown): ReadBuilder
+  not(column: string, operator: string, value: unknown): ReadBuilder
   order(column: string, options: { ascending: boolean }): ReadBuilder
   range(from: number, to: number): PromiseLike<DbResult>
 }
@@ -400,40 +593,54 @@ export interface SwapsClient {
   }
 }
 
+/** Reads `page(from, to)` until a short page or `limit` rows; a failed page is named by its kind. */
+async function readPages(page: (from: number, to: number) => PromiseLike<DbResult>, limit: number): Promise<Row[] | { readFailure: ReadFailure }> {
+  const rows: Row[] = []
+  for (let from = 0; from < limit; from += PAGE) {
+    let result: DbResult
+    try {
+      result = await page(from, Math.min(from + PAGE, limit) - 1)
+    } catch (thrown) {
+      return { readFailure: classifyReadFailure({ error: thrown }) }
+    }
+    const { data, error, status } = result
+    if (error || !data) return { readFailure: classifyReadFailure({ error, status }) }
+    rows.push(...(data as Row[]))
+    if (data.length < PAGE) break
+  }
+  return rows
+}
+
+/** Only while the row is confirmed and its sold-side USD is still empty: a value stored meanwhile is never overwritten. */
+async function fillIfEmpty(update: WriteBuilder, id: string): Promise<'written' | 'unchanged' | 'error'> {
+  const { data, error } = await update.eq('id', id).eq('status', 'confirmed').is('amount_in_usd', null).select('id')
+  if (error) return 'error'
+  return data !== null && data.length === 1 ? 'written' : 'unchanged'
+}
+
 export function supabaseBackfillDb(client: SwapsClient): BackfillDb {
   return {
-    async readConfirmed(limit) {
-      const rows: Row[] = []
-      for (let from = 0; from < limit; from += PAGE) {
-        let result: DbResult
-        try {
-          result = await client
-            .from('swaps')
-            .select(BACKFILL_COLUMNS)
-            .eq('status', 'confirmed')
-            .order('created_at', { ascending: false })
-            .range(from, Math.min(from + PAGE, limit) - 1)
-        } catch (thrown) {
-          return { readFailure: classifyReadFailure({ error: thrown }) }
-        }
-        const { data, error, status } = result
-        if (error || !data) return { readFailure: classifyReadFailure({ error, status }) }
-        rows.push(...(data as Row[]))
-        if (data.length < PAGE) break
-      }
-      return rows
-    },
-    async fill(id, patch) {
-      // Only while the row is confirmed and its sold-side USD is still empty: a value stored meanwhile is never overwritten.
-      const { data, error } = await client
-        .from('swaps')
-        .update(patch)
-        .eq('id', id)
-        .eq('status', 'confirmed')
-        .is('amount_in_usd', null)
-        .select('id')
-      if (error) return 'error'
-      return data !== null && data.length === 1 ? 'written' : 'unchanged'
-    },
+    readConfirmed: (limit) =>
+      readPages((from, to) => client.from('swaps').select(BACKFILL_COLUMNS).eq('status', 'confirmed').order('created_at', { ascending: false }).range(from, to), limit),
+    fill: (id, patch) => fillIfEmpty(client.from('swaps').update(patch), id),
+  }
+}
+
+/** The calls the executions pass makes on the Supabase client. */
+export interface ExecutionsClient {
+  from(table: 'swaps' | 'order_executions'): {
+    select(columns: string): ReadBuilder
+    update(value: Patch): WriteBuilder
+  }
+}
+
+export function supabaseExecutionsDb(client: ExecutionsClient): ExecutionsDb {
+  return {
+    readExecutions: (limit) =>
+      readPages((from, to) => client.from('order_executions').select(EXECUTION_COLUMNS).eq('status', 'confirmed').order('created_at', { ascending: false }).range(from, to), limit),
+    // publicSwaps: the page's own choice of which swaps it counts (SWAPS_PUBLIC_VERIFIED_ONLY).
+    readCountedSwapTransactions: (limit) =>
+      readPages((from, to) => publicSwaps(client.from('swaps').select('tx_hash').eq('status', 'confirmed')).order('created_at', { ascending: false }).range(from, to), limit),
+    fill: (id, patch) => fillIfEmpty(client.from('order_executions').update(patch), id),
   }
 }
