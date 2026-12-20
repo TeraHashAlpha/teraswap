@@ -177,6 +177,12 @@ export interface CheckedOrder {
   routerDataMatchesSigned: boolean
   floorTier: DcaFloorTier | null
   floorAckAt: string | null
+  /**
+   * [goal 188b S-1] The USD value of the signed minAmountOut as the v3 dust check below computed it (the lower of the
+   * DefiLlama and Chainlink estimates); null when that check did not value it (a v2 order, or a tokenOut neither source
+   * prices). POST /api/orders never reads it; POST /api/baskets caps a leg's floor with it (owner answer 2026-12-20).
+   */
+  minOutUsd: number | null
 }
 
 export interface OrderCheckOptions {
@@ -626,6 +632,8 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
     }
   }
 
+  // [goal 188b S-1] The value the dust check gives the signed floor, handed back to the caller (no answer depends on it).
+  let signedFloorUsd: number | null = null
   if (isV3Order) {
     const dustFloorUsd = getDcaMinChunkUsd()
     const llamaChain = (() => {
@@ -741,13 +749,14 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
         minimumUsd: dustFloorUsd,
       })
     }
+    signedFloorUsd = minOutUsd
   }
 
   return {
     ok: true,
     checked: {
       chainId, isV3Order, orderTypeLabel, priceConditionLabel, serverOrderHash: serverOrderHash!, signedData: signedData!,
-      storedRouterData, routerDataMatchesSigned, floorTier, floorAckAt,
+      storedRouterData, routerDataMatchesSigned, floorTier, floorAckAt, minOutUsd: signedFloorUsd,
     },
   }
 }

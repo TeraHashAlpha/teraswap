@@ -8,6 +8,11 @@
  *        EIP-55 checksum);
  *   C    what the server decides from the parameters (tokenIn, capital, split, cadence, cycles, legs, stable leg and band,
  *        t0, first buy) and the three orders it derives from them; each signed order must equal it field by field (C.8);
+ *        [goal 188b S-1] every OTHER signed field too, as a single-token DCA v3 order on the chain signs it today: the
+ *        zero routerDataHash and no routerData, the zero priceFeed, targetPrice 0, condition 'above', the chain's default
+ *        router (getDefaultRouter, the one the DCA forms sign), maxSlippageBps a whole number within the v3 limits and
+ *        the same on the three legs; and, after D, a signed floor (minAmountOut) worth no more than the USDC the leg
+ *        spends (owner answer 2026-12-20: there is no single signed value to pin, the site derives it from live prices);
  *   D    every check of an ordinary v3 DCA order, per leg, through the SAME functions POST /api/orders calls
  *        (order-create-checks.ts) with `basketLeg` (no 2-365 rule); the 20-active-orders limit for the three together;
  *        one signature lookup for the three; the client's orderHash must be the server's hash, in lower case;
@@ -16,9 +21,10 @@
  * Every refusal is fixed words with a field's NAME at most (BASKET_WORDS, LEG_CHECK_WORDS): no value the client sent,
  * no database or vendor text.
  */
-import { isAddress } from 'viem'
+import { isAddress, zeroAddress, zeroHash } from 'viem'
 import { getDcaFreezeState } from '@/lib/dca-freeze'
-import { getOrderExecutorV3 } from '@/lib/order-engine/config'
+import { getDefaultRouter, getOrderExecutorV3 } from '@/lib/order-engine/config'
+import { MAX_ORDER_SLIPPAGE_BPS } from '@/lib/order-engine/types'
 import {
   MAX_ORDER_EXPIRY_S,
   checkActiveOrderLimit,
@@ -185,6 +191,14 @@ const T0_PAST_S = 300
 const T0_FUTURE_S = 60
 const UINT256_LIMIT = 2n ** 256n
 const SERVER_HASH = /^0x[0-9a-f]{64}$/
+/**
+ * [goal 188b S-1] The price condition a DCA order signs: `PriceCondition.ABOVE` (src/ui/v2/dca/dca-model.ts buildDcaDraft,
+ * as DCAPanel.tsx builds it), sent as the label 'above' (src/hooks/useOrderEngine.ts). A DCA has no feed, so the
+ * contract never reads it; any other value is refused, not stored.
+ */
+const DCA_PRICE_CONDITION = 'above'
+/** [goal 188b S-1] The targetPrice a DCA order signs: '0' (buildDcaDraft); the number 0 signs the same uint256. */
+const isZeroTarget = (value: unknown) => value === '0' || value === 0
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isWhole = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
@@ -347,9 +361,16 @@ function nonceOf(value: unknown): bigint | null {
   return null
 }
 
-/** C.8: the first field of leg `i`'s order that is not what the basket derives, by name; null when all match. */
-function legMismatch(order: Record<string, unknown>, i: number, chainId: number, p: Parsed, d: Derived, tokens: BasketTokens): string | null {
+/** [goal 188b S-1] A whole number of basis points within the limits POST /api/orders applies to a v3 order (> 0, <= the cap). */
+const isLegSlippage = (value: unknown): value is number => isWhole(value) && value > 0 && value <= MAX_ORDER_SLIPPAGE_BPS
+
+/**
+ * C.8: the first field of leg `i`'s order that is not what the basket derives, by name; null when all match.
+ * [goal 188b S-1] `router` is the chain's default router (getDefaultRouter), lower case, decided by the caller.
+ */
+function legMismatch(order: Record<string, unknown>, i: number, chainId: number, p: Parsed, d: Derived, tokens: BasketTokens, router: string): string | null {
   const leg = d.legTokens[i]
+  const callerOrderData = order.orderData
   const fields: [string, boolean][] = [
     ['orderType', order.orderType === 'dca'],
     ['chainId', order.chainId === chainId],
@@ -360,11 +381,19 @@ function legMismatch(order: Record<string, unknown>, i: number, chainId: number,
     ['dcaInterval', order.dcaInterval === d.dcaInterval],
     ['dcaTotal', order.dcaTotal === d.n[i]],
     ['expiry', order.expiry === d.expiry],
-    // v3: the shared checks decide v3 by a numeric maxSlippageBps (its range is theirs)
-    ['maxSlippageBps', typeof order.maxSlippageBps === 'number'],
+    // [goal 188b S-1] the user's own choice, but one whole number within the v3 limits, the same on the three legs (a
+    // number also makes the shared checks decide v3)
+    ['maxSlippageBps', isLegSlippage(order.maxSlippageBps) && order.maxSlippageBps === p.orders[0].maxSlippageBps],
     ['nonce', nonceOf(order.nonce) !== null],
-    ['router', normalizeAddress(order.router) !== null],
-    ['priceFeed', normalizeAddress(order.priceFeed) !== null],
+    // [goal 188b S-1] what a single-token DCA v3 order on the chain signs today, field by field:
+    ['router', normalizeAddress(order.router) === router],
+    ['priceFeed', normalizeAddress(order.priceFeed) === zeroAddress],
+    ['targetPrice', isZeroTarget(order.targetPrice)],
+    ['priceCondition', order.priceCondition === DCA_PRICE_CONDITION],
+    // the zero hash (the keeper builds each fill's route afresh; a hash it cannot match refuses every pick), and no
+    // pinned calldata beside it
+    ['routerDataHash', order.routerDataHash === undefined || order.routerDataHash === zeroHash],
+    ['routerData', !(isRecord(callerOrderData) && Object.hasOwn(callerOrderData, 'routerData'))],
     // the stored symbols and decimals are the registry's; a client copy must agree
     ['tokenInSymbol', order.tokenInSymbol === undefined || order.tokenInSymbol === tokens.tokenIn.symbol],
     ['tokenOutSymbol', order.tokenOutSymbol === undefined || order.tokenOutSymbol === leg.symbol],
@@ -394,6 +423,12 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
     if (!capability.capable) return answer(503, { error: BASKET_WORDS.paused, reason: capability.reason })
     if ((await getDcaFreezeState()).frozen) return answer(403, { error: BASKET_WORDS.frozen, frozen: true })
     if (!getOrderExecutorV3(chainId)) return answer(503, { error: BASKET_WORDS.notAvailable })
+    // [goal 188b S-1] The router every leg signs: the chain's default, the one a DCA order is signed with today
+    // (src/lib/order-engine/config.ts getDefaultRouter, read by DCAPanel.tsx and src/ui/v2/dca/use-dca-form.ts). None for
+    // the chain: fail closed, as the forms do.
+    const defaultRouter = getDefaultRouter(chainId)
+    if (!defaultRouter) return answer(503, { error: BASKET_WORDS.notAvailable })
+    const router = defaultRouter.address.toLowerCase()
 
     // B
     const parsed = parseBody(body)
@@ -409,7 +444,7 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
     const d = derived.value
     const nonces = new Set<bigint>()
     for (const [i, order] of p.orders.entries()) {
-      const field = legMismatch(order, i, chainId, p, d, tokens)
+      const field = legMismatch(order, i, chainId, p, d, tokens, router)
       if (field) return answer(400, { error: BASKET_WORDS.mismatch, leg: i, field })
       const nonce = nonceOf(order.nonce) as bigint
       if (nonces.has(nonce)) return answer(400, { error: BASKET_WORDS.mismatch, leg: i, field: 'nonce' })
@@ -437,6 +472,12 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
       // E: the API refuses what the tables do not: a leg hash that is not the server's, lower case.
       if (!SERVER_HASH.test(result.checked.serverOrderHash)) throw new Error('the server order hash is not lower case hex')
       if (p.orders[i].orderHash !== result.checked.serverOrderHash) return answer(400, { error: BASKET_WORDS.mismatch, leg: i, field: 'orderHash' })
+      // [goal 188b S-1, owner answer 2026-12-20] The signed floor is worth no more than the USDC the leg spends (counted
+      // at $1, as C_usd is): the value is the dust check's own (the lower of DefiLlama and Chainlink). Above it no fill can
+      // ever clear the floor. A floor no source prices keeps the single-DCA rule (the shared checks: non-zero).
+      const floorUsd = result.checked.minOutUsd
+      const spendUsd = Number(d.amounts[i]) / Number(10n ** BigInt(tokens.tokenIn.decimals))
+      if (floorUsd !== null && floorUsd > spendUsd) return answer(400, { error: BASKET_WORDS.mismatch, leg: i, field: 'minAmountOut' })
       checked.push(result.checked)
     }
 

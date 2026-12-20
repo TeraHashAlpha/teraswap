@@ -30,8 +30,9 @@ vi.mock('@/lib/order-engine/trust-class', async (orig) => (await import('@/test-
 vi.mock('@/lib/defillama', async () => (await import('@/test-utils/basket-route-mocks')).defillamaMock())
 vi.mock('@/lib/chainlink', async () => (await import('@/test-utils/basket-route-mocks')).chainlinkMock())
 
-import { getAddress } from 'viem'
+import { getAddress, keccak256, toHex, zeroHash } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
+import { getWhitelistedRouters } from '@/lib/order-engine/config'
 import { GET, POST } from './route'
 import { POST as postOrder } from '../orders/route'
 import { BASKET_WORDS, LEG_CHECK_WORDS, createBasket } from '@/lib/basket/create'
@@ -40,7 +41,9 @@ import { ORDERS_READ_HEADER_ISSUED, ORDERS_READ_HEADER_SIGNATURE, buildOrdersRea
 import { TRUSTED_POOL_FULL_MESSAGE, UNTRUSTED_POOL_FULL_MESSAGE } from '@/lib/order-engine/order-ceilings'
 import { db } from '@/test-utils/orders-memory-db'
 import { basketRoute as h } from '@/test-utils/basket-route-mocks'
-import { BASKET_TOKENS, NOT_IN_REGISTRY, buildBasket, keyOf, signOrder, tokenTag, type BasketOptions, type BuiltBasket } from '@/test-utils/basket-request'
+import {
+  BASKET_TOKENS, CLIENT_PRICE_OUT_USD, DCA_ROUTER, NOT_IN_REGISTRY, buildBasket, keyOf, signOrder, tokenTag, v3MessageOf, type BasketOptions, type BuiltBasket,
+} from '@/test-utils/basket-request'
 
 const NOW_MS = Date.UTC(2026, 11, 19, 12, 0, 0)
 const NOW_S = Math.floor(NOW_MS / 1000)
@@ -379,6 +382,101 @@ describe('POST /api/baskets: what the server derives (C)', () => {
   })
 })
 
+// ── C.8, goal 188b S-1 ──────────────────────────────────────────────────────────────────────────────────────────────
+describe('POST /api/baskets: every other signed field is the server\'s (goal 188b S-1)', () => {
+  const resign = (change: (o: Record<string, unknown>) => void, leg = 1, opts: BasketOptions = {}): BasketOptions =>
+    ({ ...opts, beforeSign: (o, i) => void (i === leg && change(o)) })
+  const otherRouter = () => {
+    const other = Object.values(getWhitelistedRouters(8453)).find((r) => r.address.toLowerCase() !== DCA_ROUTER.toLowerCase())
+    if (!other) throw new Error('Base has one router only in config')
+    return other.address
+  }
+  // each field changed in leg 1 BEFORE signing: the owner's own key signs the changed order, the signature holds
+  const resigned: [string, string, (o: Record<string, unknown>) => void][] = [
+    ['routerDataHash', 'a pinned route hash', (o) => void (o.routerDataHash = keccak256(toHex('a route the keeper never builds')))],
+    ['priceFeed', 'a price feed', (o) => void (o.priceFeed = tokenTag(0x0f0f))],
+    ['targetPrice', 'a target price', (o) => void (o.targetPrice = '1')],
+    ['priceCondition', "the condition 'below'", (o) => void (o.priceCondition = 'below')],
+    ['router', "another of the chain's whitelisted routers", (o) => void (o.router = otherRouter())],
+    ['maxSlippageBps', 'a slippage other than leg 0\'s', (o) => void (o.maxSlippageBps = 200)],
+    ['maxSlippageBps', 'a slippage above the v3 cap (501)', (o) => void (o.maxSlippageBps = 501)],
+  ]
+  it.each(resigned)('%s (%s), re-signed by the owner: 400 naming it, nothing written', async (field, _, change) => {
+    const res = await refused(() => {}, resign(change))
+    expect(res).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field }, written: { baskets: 0, orders: 0 } })
+  })
+  const unsigned: [string, string, (o: Record<string, unknown>) => void][] = [
+    ['maxSlippageBps', 'not a whole number', (o) => void (o.maxSlippageBps = 2.5)],
+    ['targetPrice', 'zero written another way', (o) => void (o.targetPrice = '0x0')],
+    ['routerDataHash', 'null', (o) => void (o.routerDataHash = null)],
+  ]
+  it.each(unsigned)('%s %s (changed after signing): 400 naming it', async (field, _, change) => {
+    const res = await refused((b) => change(orderOf(b, 1)))
+    expect(res).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field }, written: { baskets: 0, orders: 0 } })
+  })
+  it('routerData beside the zero hash: 400 naming it; the same orderData without it is accepted (the control)', async () => {
+    const withRoute = await refused((b) => {
+      const o = orderOf(b, 1)
+      o.orderData = { ...v3MessageOf(o), routerData: '0x1234' }
+    })
+    expect(withRoute).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field: 'routerData' }, written: { baskets: 0, orders: 0 } })
+    const b = await buildBasket(NOW_S, { nonceBase: 7100 })
+    orderOf(b, 1).orderData = v3MessageOf(orderOf(b, 1))
+    expect((await answer(b.body)).status).toBe(201)
+  })
+  it("the user's slippage, the same on the three legs, is accepted at both ends of the range (1 and 500), with the zero hash sent", async () => {
+    for (const [k, bps] of [[1, 1], [2, 500]] as const) {
+      const b = await buildBasket(NOW_S, { key: k, nonceBase: 7100 + k * 10, beforeSign: (o) => void Object.assign(o, { maxSlippageBps: bps, routerDataHash: zeroHash }) })
+      const res = await answer(b.body)
+      expect(res.status, JSON.stringify(res.body)).toBe(201)
+    }
+    expect(db.rows.map((r) => (r.order_data as Record<string, unknown>).maxSlippageBps)).toEqual([1, 1, 1, 500, 500, 500])
+  })
+  it('every stored leg carries the pinned values (the router the DCA forms sign, lower case)', async () => {
+    expect((await answer((await buildBasket(NOW_S)).body)).status).toBe(201)
+    const router = DCA_ROUTER.toLowerCase()
+    expect(db.rows.map((r) => [r.router, r.price_feed, r.target_price, r.price_condition])).toEqual(Array(3).fill([router, ZERO_FEED, '0', 'above']))
+    for (const r of db.rows) {
+      expect(r.order_data).toMatchObject({ router, priceFeed: ZERO_FEED, targetPrice: '0', condition: 0, routerDataHash: zeroHash, maxSlippageBps: 300 })
+      expect(r.order_data).not.toHaveProperty('routerData')
+    }
+  })
+
+  // minAmountOut (owner answer 2026-12-20): worth no more than the USDC the leg spends, valued as the dust check values it
+  describe('minAmountOut: capped at what the leg spends', () => {
+    const cbBtc = BASKET_TOKENS.legs[1]
+    /** Leg 1's floor worth exactly its spend at the DefiLlama price `usd` (the default basket: leg 1 spends 250 USDC). */
+    async function floorAtSpend(usd = CLIENT_PRICE_OUT_USD) {
+      const { amounts } = await buildBasket(NOW_S)
+      db.reset()
+      return (amounts[1] * 10n ** BigInt(cbBtc.decimals)) / (10n ** BigInt(BASKET_TOKENS.tokenIn.decimals) * BigInt(usd))
+    }
+    it('one unit above the spend (only DefiLlama prices it), re-signed: 400 naming it; exactly the spend: accepted', async () => {
+      prices({}, { [cbBtc.address]: null })
+      const atSpend = await floorAtSpend()
+      const over = await refused(() => {}, resign((o) => void (o.minAmountOut = String(atSpend + 1n))))
+      expect(over).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field: 'minAmountOut' }, written: { baskets: 0, orders: 0 } })
+      const at = await answer((await buildBasket(NOW_S, resign((o) => void (o.minAmountOut = String(atSpend)), 1, { nonceBase: 7100 }))).body)
+      expect(at.status, JSON.stringify(at.body)).toBe(201)
+    })
+    it('the lower of the two estimates decides: DefiLlama above and Chainlink below is accepted; both above is refused', async () => {
+      const twice = 2n * (await floorAtSpend())
+      prices({}, { [cbBtc.address]: 100 })
+      const lower = await answer((await buildBasket(NOW_S, resign((o) => void (o.minAmountOut = String(twice))))).body)
+      expect(lower.status, JSON.stringify(lower.body)).toBe(201)
+      prices({}, { [cbBtc.address]: 300 })
+      const both = await refused(() => {}, resign((o) => void (o.minAmountOut = String(twice)), 1, { nonceBase: 7100 }))
+      expect(both).toMatchObject({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field: 'minAmountOut' } })
+    })
+    it('a leg no source prices keeps the single-DCA rule (a non-zero floor): a floor far above the spend is accepted', async () => {
+      const huge = 1_000n * (await floorAtSpend())
+      prices({ [cbBtc.address]: null, [USDC]: 1 }, { [cbBtc.address]: null })
+      const res = await answer((await buildBasket(NOW_S, resign((o) => void (o.minAmountOut = String(huge))))).body)
+      expect(res.status, JSON.stringify(res.body)).toBe(201)
+    })
+  })
+})
+
 // ── D ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 describe('POST /api/baskets: each leg passes the checks of an ordinary v3 DCA order (D)', () => {
   const tokenOut1 = LEG[1]
@@ -387,12 +485,10 @@ describe('POST /api/baskets: each leg passes the checks of an ordinary v3 DCA or
     for (const o of b.body.orders as Record<string, unknown>[]) o.floorAck = { tier: 'offchain-price', acknowledgedAt: new Date(at).toISOString() }
   }
   const cases: [string, number, Record<string, unknown>, (b: BuiltBasket) => void | Promise<void>, BasketOptions?][] = [
-    ['price_condition', 400, words('price_condition'), (b) => void (orderOf(b, 1).priceCondition = 'sideways')],
     ['signature_missing', 400, words('signature_missing'), (b) => void delete orderOf(b, 1).signature],
     ['signature_format', 400, words('signature_format'), (b) => void (orderOf(b, 1).signature = '0x1234')],
     ['signature_mismatch', 400, words('signature_mismatch'), (b) => signOrder(orderOf(b, 1), keyOf(9))],
     ['signature_failed', 400, words('signature_failed'), (b) => void (orderOf(b, 1).signature = `0x${'00'.repeat(64)}1b`)],
-    ['slippage', 400, words('slippage'), () => {}, { beforeSign: (o, i) => void (i === 1 && (o.maxSlippageBps = 0)) }],
     ['order_data_mismatch', 400, words('order_data_mismatch'), (b) => void (orderOf(b, 1).orderData = { owner: tokenTag(0x7777) })],
     ['floor_ack_required', 409, words('floor_ack_required', 0, { requiredTier: 'offchain-price' }), () => void (h.tier = 'offchain-price')],
     ['floor_ack_time', 400, words('floor_ack_time', 0, { requiredTier: 'offchain-price' }), (b) => {
@@ -418,6 +514,23 @@ describe('POST /api/baskets: each leg passes the checks of an ordinary v3 DCA or
     const res = await answer(b.body)
     expect(res.status, JSON.stringify(res.body)).toBe(status)
     expect(res.body).toEqual(body)
+    expect(db.baskets).toHaveLength(0)
+    expect(db.rows).toHaveLength(0)
+  })
+  // [GOAL 188b S-1] EXPECTATION CHANGED: THESE TWO CASES WERE ROWS OF THE TABLE ABOVE ('price_condition': priceCondition
+  // 'sideways'; 'slippage': maxSlippageBps 0, signed) AND EXPECTED THE SHARED CHECK'S WORDS (LEG_CHECK_WORDS.price_condition,
+  // LEG_CHECK_WORDS.slippage). C.8 NOW PINS BOTH FIELDS BEFORE THE SHARED CHECKS RUN (condition 'above'; a whole number of
+  // bps within 1 to 500, the same on the three legs), SO THE SAME LEGS ARE REFUSED THERE: 400, THE MISMATCH WORDS AND THE
+  // FIELD'S NAME. Same status, nothing written, as before.
+  it.each([
+    ['price_condition', 'priceCondition', (b: BuiltBasket) => void (orderOf(b, 1).priceCondition = 'sideways'), {}],
+    ['slippage', 'maxSlippageBps', () => {}, { beforeSign: (o: Record<string, unknown>, i: number) => void (i === 1 && (o.maxSlippageBps = 0)) }],
+  ] as [string, string, (b: BuiltBasket) => void, BasketOptions][])('%s: refused by C.8 before the shared check, naming %s', async (_, field, change, opts) => {
+    const b = await buildBasket(NOW_S, opts)
+    change(b)
+    const res = await answer(b.body)
+    expect(res.status, JSON.stringify(res.body)).toBe(400)
+    expect(res.body).toEqual({ error: BASKET_WORDS.mismatch, leg: 1, field })
     expect(db.baskets).toHaveLength(0)
     expect(db.rows).toHaveLength(0)
   })

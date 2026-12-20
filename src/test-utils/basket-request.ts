@@ -3,22 +3,45 @@
  * (src/lib/basket/params.ts: legAmounts, chooseN, dcaIntervalOf, legExpiry), three v3 DCA orders signed by one key
  * under the real EIP-712 domain of the chain's V3 executor, and each order's hash as the server computes it.
  *
- * Every address here is generated (`tokenTag`), never typed: the token registry the route reads is mocked with
+ * Every token address here is generated (`tokenTag`), never typed: the token registry the route reads is mocked with
  * BASKET_TOKENS. The V3 executor's address must be stubbed in the test (NEXT_PUBLIC_ORDER_EXECUTOR_V3_ADDRESS_BASE).
+ *
+ * [goal 188b S-1] Each leg signs what a single-token DCA v3 order on Base signs today: the router the DCA forms sign
+ * (getDefaultRouter, read from config, never typed), and a floor derived the way the forms derive it
+ * (deriveSigningMinAmountOut at the client's prices below, the default slippage).
  */
 import { keccak256, toHex, zeroHash, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import type { BasketTokens } from '@/lib/basket/legs'
 import { CADENCES_S, MIN_CYCLES, MIN_FILL_USD, SPLITS, chooseN, dcaIntervalOf, legAmounts, legExpiry, type FirstBuy } from '@/lib/basket/params'
-import { getOrderExecutorV3Domain } from '@/lib/order-engine/config'
+import { getDefaultRouter, getOrderExecutorV3Domain } from '@/lib/order-engine/config'
 import { computeOrderHash } from '@/lib/order-engine/order-hash'
-import { ORDER_V3_EIP712_TYPES } from '@/lib/order-engine/types'
+import { DEFAULT_MAX_SLIPPAGE_BPS, ORDER_V3_EIP712_TYPES } from '@/lib/order-engine/types'
+import { deriveSigningMinAmountOut } from '@/lib/order-engine/v3-min-derivation'
 
 export const BASE_CHAIN = 8453
 /** A generated address: the 4-hex tag ten times, lower case. */
 export const tokenTag = (tag: number) => `0x${tag.toString(16).padStart(4, '0').repeat(10)}`
 export const ZERO_ADDRESS = `0x${'0'.repeat(40)}`
-export const DCA_ROUTER = tokenTag(0x4444)
+/** [goal 188b S-1] The router a DCA order on Base signs (the forms read the same function), as config writes it. */
+export const DCA_ROUTER: string = (() => {
+  const router = getDefaultRouter(BASE_CHAIN)
+  if (!router) throw new Error('no default router for Base in config')
+  return router.address
+})()
+/**
+ * [goal 188b S-1] The USD prices the client signs its floors at: USDC at 1 (the basket counts capital at $1) and every
+ * leg at the route mocks' DefiLlama default (basket-route-mocks.ts), so the server values an honest floor below the spend.
+ */
+export const CLIENT_PRICE_IN_USD = 1
+export const CLIENT_PRICE_OUT_USD = 2_000
+/** [goal 188b S-1] The floor the DCA forms sign for `amountIn` of USDC into a token of `decimals` (deriveSigningMinAmountOut). */
+export function clientFloor(amountIn: bigint, decimals: number, maxSlippageBps = DEFAULT_MAX_SLIPPAGE_BPS): string {
+  return deriveSigningMinAmountOut({
+    amountIn, srcDecimals: BASKET_TOKENS.tokenIn.decimals, dstDecimals: decimals, maxSlippageBps,
+    chainlinkPriceIn: CLIENT_PRICE_IN_USD, chainlinkPriceOut: CLIENT_PRICE_OUT_USD, defiLlamaPriceIn: null, defiLlamaPriceOut: null,
+  }).minAmountOut.toString()
+}
 
 /** The registry the tests serve (readBasketTokens mocked): USDC sold; six legs, two of them stables. */
 export const BASKET_TOKENS: BasketTokens = {
@@ -107,7 +130,7 @@ export async function buildBasket(nowS: number, opts: BasketOptions = {}): Promi
   for (const [i, leg] of legs.entries()) {
     const o: Record<string, unknown> = {
       wallet: owner, chainId: BASE_CHAIN, orderType: 'dca', priceCondition: 'above', tokenIn: BASKET_TOKENS.tokenIn.address,
-      tokenOut: leg.address, amountIn: amounts[i].toString(), minAmountOut: '10000000000000000', maxSlippageBps: 300,
+      tokenOut: leg.address, amountIn: amounts[i].toString(), minAmountOut: clientFloor(amounts[i], leg.decimals), maxSlippageBps: DEFAULT_MAX_SLIPPAGE_BPS,
       targetPrice: '0', priceFeed: ZERO_ADDRESS, expiry, nonce: (opts.nonceBase ?? 7000) + i, router: DCA_ROUTER,
       dcaInterval: dcaIntervalOf(cadenceS), dcaTotal: n[i],
     }
