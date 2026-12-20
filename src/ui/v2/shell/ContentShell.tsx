@@ -7,6 +7,9 @@ import './shell.css'
 import { v2FontClassNames } from '../font-loader'
 import { PhotoBackground } from '../photos/PhotoBackground'
 import { photoForDocsLegalPage } from '../photos/tab-photos'
+import { LIGHT_DOCS_LEGAL_PHOTO } from '../photos/light'
+import { NARRATIVE_PHOTOS } from '../photos/narrative'
+import { useIsLight } from '../theme/use-is-light'
 import { createV2RainbowTheme } from './rainbowkit-theme'
 import type { V2DocsLegalPage } from './docs-legal-paths'
 import { Footer } from './Footer'
@@ -26,8 +29,9 @@ import { V2ToastProvider } from './toasts'
  * for these three pages even before this change.
  */
 export function ContentShell({ page, children }: { page: V2DocsLegalPage; children: ReactNode }) {
-  const rkTheme = useMemo(() => createV2RainbowTheme(), [])
-  const photo = photoForDocsLegalPage(page)
+  const light = useIsLight()
+  const rkTheme = useMemo(() => createV2RainbowTheme(light), [light])
+  const photo = light ? NARRATIVE_PHOTOS[LIGHT_DOCS_LEGAL_PHOTO[page]] : photoForDocsLegalPage(page)
 
   return (
     <RainbowKitProvider theme={rkTheme} locale="en">

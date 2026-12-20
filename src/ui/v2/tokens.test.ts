@@ -149,7 +149,13 @@ describe('Tailwind v2 scope (own pass: tailwind.v2.config.ts)', () => {
   }
 
   it('v2 config: the §4 palette only under the `v2` namespace; radius + families v2-prefixed → .ts-v2 variables', () => {
-    expect(v2.colors).toEqual({ v2: PACK_COLORS })
+    // CHANGED EXPECTATION [light mode, goal 190]: each colour was the pack's hex literal; it is now a CSS variable whose FALLBACK is
+    // the same pack value in channels, so dark computes the same colour and tokens.light.css can re-value it.
+    expect(v2.colors).toEqual({
+      v2: Object.fromEntries(
+        Object.entries(PACK_COLORS).map(([name, hex]) => [name, `rgb(var(--v2-${name}-rgb, ${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ')}) / <alpha-value>)`]),
+      ),
+    })
     expect(v2.borderRadius).toEqual({ 'v2-card': '16px', 'v2-control': '10px', 'v2-chip': '999px' })
     expect(v2.fontFamily).toEqual({
       'v2-display': ['var(--font-display)'],

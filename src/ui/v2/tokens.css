@@ -30,6 +30,9 @@
   --hairline:rgba(234,223,182,.16); --hairline-rule:rgba(234,223,182,.35);
   --hairline-ring:rgba(234,223,182,.47); --hairline-underline:rgba(234,223,182,.6);
   --radius-cta:0px;
+  /* Overlay scrims, the signing pulse and the race bar: tokens, so the light theme can give them its own values. */
+  --backdrop:rgba(0, 0, 0, 0.72); --backdrop-review:rgba(5, 6, 7, 0.58);
+  --pulse-ring:rgba(234, 223, 182, 0.18); --race-bar:rgba(107, 155, 148, 0.6);
   --scrim-left:linear-gradient(90deg,rgba(11,13,15,.8) 0%,rgba(11,13,15,.6) 45%,rgba(11,13,15,.3) 75%,rgba(11,13,15,.3) 100%);
   --scrim-left-race:linear-gradient(90deg,rgba(11,13,15,.8) 0%,rgba(11,13,15,.6) 40%,rgba(11,13,15,.2) 65%,rgba(11,13,15,.2) 100%);
   --scrim-left-features:linear-gradient(90deg,rgba(11,13,15,.82) 0%,rgba(11,13,15,.62) 38%,rgba(11,13,15,.25) 70%,rgba(11,13,15,.25) 100%);

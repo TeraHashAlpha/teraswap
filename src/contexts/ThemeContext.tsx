@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { LIGHT_THEME_COLOR, themeToggleEnabled } from '@/lib/theme-toggle'
 
 export type ThemeMode = 'dark' | 'light' | 'system'
 
@@ -25,9 +26,21 @@ function getSystemTheme(): 'dark' | 'light' {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
+function savedMode(): ThemeMode | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const saved = localStorage.getItem('teraswap-theme') as ThemeMode | null
+    return saved && ['dark', 'light', 'system'].includes(saved) ? saved : null
+  } catch {
+    return null
+  }
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [mode, setModeState] = useState<ThemeMode>('dark')
-  const [resolved, setResolved] = useState<'dark' | 'light'>('dark')
+  // [light mode] With the toggle on, the first render already holds the stored choice: the pre-paint script has put light on <html>,
+  // and starting from 'dark' would take it away for a frame. With it off, the start is 'dark' and the effect below loads it.
+  const [mode, setModeState] = useState<ThemeMode>(() => (themeToggleEnabled() ? (savedMode() ?? 'dark') : 'dark'))
+  const [resolved, setResolved] = useState<'dark' | 'light'>(() => (themeToggleEnabled() && mode !== 'dark' ? (mode === 'system' ? getSystemTheme() : mode) : 'dark'))
 
   // Load saved preference on mount
   useEffect(() => {
@@ -44,10 +57,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const root = document.documentElement
       root.classList.remove('dark', 'light')
       root.classList.add(resolvedTheme)
+      // [light mode] The light palette of UI v2 asks for this attribute, so it exists only with the toggle on.
+      if (themeToggleEnabled()) root.setAttribute('data-theme', resolvedTheme)
       // Update meta theme-color for mobile browsers
       const meta = document.querySelector('meta[name="theme-color"]')
       if (meta) {
-        meta.setAttribute('content', resolvedTheme === 'dark' ? '#080B10' : '#F5F0E8')
+        meta.setAttribute('content', resolvedTheme === 'dark' ? '#080B10' : themeToggleEnabled() ? LIGHT_THEME_COLOR : '#F5F0E8')
       }
     }
 

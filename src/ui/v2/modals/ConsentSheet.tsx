@@ -21,7 +21,7 @@ export function ConsentSheet({ values, onContinue, onCancel }: { values: Consent
         {unpricedConsentCopy(values)}
       </p>
       <label className="mt-4 flex min-h-[44px] cursor-pointer items-center gap-3 text-[14px] text-v2-text">
-        <input type="checkbox" data-testid="unpriced-consent-checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="h-4 w-4 accent-[#EADFB6]" />
+        <input type="checkbox" data-testid="unpriced-consent-checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="h-4 w-4 accent-v2-cream" />
         {UNPRICED_CONSENT_CHECKBOX}
       </label>
       <div className="mt-6 flex flex-col gap-1">

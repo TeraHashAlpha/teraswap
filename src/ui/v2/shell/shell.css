@@ -51,6 +51,18 @@ body:has([data-ts-ui="v2"]) button[data-v1-sound-toggle] { display: none; }
   .ts-v2 header > a, .ts-v2 [data-ts-footer] a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
 }
 
+/* ── [light mode] A phone header with the theme toggle (only in a build with the toggle on): the toggle's 44 px hit area stays, its empty
+   12 px a side reaches into the neighbouring gaps, and the wallet address keeps one line. Nothing is moved or removed. ───────────────── */
+@media (max-width: 639px) {
+  .ts-v2 header [data-theme-toggle] { margin-inline: -6px; }
+  .ts-v2 header:has([data-theme-toggle]) [data-connect] { letter-spacing: 0.25px; white-space: nowrap; }
+}
+/* Narrower than 390 px the logo would run under the toggle: it steps down a little. */
+@media (max-width: 389px) {
+  .ts-v2 header:has([data-theme-toggle]) { gap: 8px; }
+  .ts-v2 header:has([data-theme-toggle]) > a { font-size: 21px; letter-spacing: 1px; }
+}
+
 /* ── Reduced motion: the page body's colour transition belongs to v1's global stylesheet; under v2 it stops too. ─────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   body:has([data-ts-ui="v2"]) { transition: none; }
