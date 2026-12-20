@@ -3,6 +3,7 @@ import localFont from 'next/font/local'
 import ClientProviders from './client-providers'
 import ServiceWorkerRegistration from '@/components/ServiceWorkerRegistration'
 import { SITE_META_DESCRIPTION } from '@/config/product-claims'
+import { THEME_PREPAINT_SCRIPT, themeToggleEnabled } from '@/lib/theme-toggle'
 import './globals.css'
 
 // Self-hosted (src/fonts/README.md) — builds must not depend on a third-party font fetch.
@@ -95,6 +96,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
         <meta name="theme-color" content="#080B10" />
+        {/* [light mode] Only with the toggle on: a stored light theme is applied before the first paint. */}
+        {themeToggleEnabled() ? <script dangerouslySetInnerHTML={{ __html: THEME_PREPAINT_SCRIPT }} /> : null}
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

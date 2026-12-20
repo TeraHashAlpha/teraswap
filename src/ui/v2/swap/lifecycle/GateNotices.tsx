@@ -11,7 +11,7 @@ const Sub = ({ children }: { children: string }) => <span className="mt-1 block 
 function Consent({ id, checked, onChange, children }: { id: string; checked: boolean; onChange: (v: boolean) => void; children: string }) {
   return (
     <label className="mt-2 flex min-h-[44px] cursor-pointer items-center gap-3 text-[13px] text-v2-text">
-      <input type="checkbox" data-testid={id} checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-[#EADFB6]" />
+      <input type="checkbox" data-testid={id} checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-v2-cream" />
       {children}
     </label>
   )

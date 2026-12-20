@@ -2,10 +2,13 @@
 
 import Image from 'next/image'
 import './photo.css'
+import './photo-light.css'
 import { PHOTOS, type PhotoId } from './photos'
 import { photoForTab } from './tab-photos'
 import { NARRATIVE_PHOTOS, type NarrativePhotoId } from './narrative'
 import { photoScrim } from './photo-scrim'
+import { LIGHT_PHOTO_URL } from './light'
+import { useIsLight } from '../theme/use-is-light'
 import type { V2TabId } from '../shell/tab-paths'
 
 /**
@@ -41,8 +44,25 @@ export function PhotoBackground({
   /** Round 7: the app shell's uniform scrim (content sits on the photo with no box). The landing uses local scrims instead. */
   appScrim?: boolean
 }) {
+  const light = useIsLight()
   if (!photoId) {
     const baked = bakedId ? NARRATIVE_PHOTOS[bakedId] : photoForTab(tab ?? 'swap')
+    if (light) {
+      // [light mode] One composited file and the paper veils: no dark source exists in the DOM, so none is requested.
+      return (
+        <div aria-hidden="true" data-photo={baked.id} data-photo-light="" className={section ? 'ts-v2-photo ts-v2-photo--section' : 'ts-v2-photo'}>
+          <img
+            src={LIGHT_PHOTO_URL[baked.id]}
+            alt=""
+            loading={aboveFold ? 'eager' : 'lazy'}
+            fetchPriority={aboveFold ? 'high' : 'auto'}
+            decoding="async"
+            className="ts-v2-photo__img ts-v2-photo__img--baked"
+          />
+          <div className={appScrim ? 'ts-v2-photo__paper ts-v2-photo__paper--app' : 'ts-v2-photo__paper'} />
+        </div>
+      )
+    }
     return (
       <div aria-hidden="true" data-photo={baked.id} data-photo-baked="" className={section ? 'ts-v2-photo ts-v2-photo--section' : 'ts-v2-photo'}>
         <picture>

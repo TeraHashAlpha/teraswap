@@ -1,0 +1,158 @@
+/*
+ * [light mode] The pack's light-theme-tokens.css, for UI v2. It enters after the global stylesheet (v2.css imports it, and only v2
+ * routes load v2.css), and one thing differs from the pack file: every selector asks for `html.light[data-theme='light']`.
+ * `html.light` alone is what v1's ThemeContext has always set for a stored "light"; `data-theme` is set only when the toggle is on
+ * (NEXT_PUBLIC_THEME_TOGGLE), so with it off nothing here can match and UI v2 stays dark for every stored choice.
+ *
+ * One definition per token. A colour is typed once, as channels (`--lm-*-rgb`), so hairlines and veils can take an alpha of it and
+ * the Tailwind `v2` utilities (tailwind.v2.config.ts reads `--v2-*-rgb`) follow it. Nothing outside this block types a light colour.
+ */
+html.light[data-theme='light'],
+html.light[data-theme='light'] .ts-v2 {
+  color-scheme: light;
+
+  /* ── Core palette (pack, approved) ── */
+  --lm-bg-rgb: 244 241 234;            /* #F4F1EA warm paper */
+  --lm-bg-sunken-rgb: 237 233 224;     /* #EDE9E0 skeleton and track tints only */
+  --lm-text-rgb: 17 19 22;             /* #111316 */
+  --lm-muted-rgb: 90 87 79;            /* #5A574F */
+  --lm-dim-rgb: 95 91 83;              /* #5F5B53 */
+  --lm-accent-rgb: 117 89 31;          /* #75591F bronze */
+  --lm-accent-strong-rgb: 94 71 24;    /* #5E4718 */
+  --lm-teal-rgb: 47 111 103;           /* #2F6F67 */
+  --lm-green-rgb: 37 107 69;           /* #256B45 */
+  --lm-red-rgb: 168 50 74;             /* #A8324A */
+  --lm-amber-rgb: 122 90 12;           /* #7A5A0C */
+  --lm-photo-ink-rgb: 60 52 40;        /* #3C3428 */
+  --lm-bg: rgb(var(--lm-bg-rgb));
+  --lm-bg-raised: var(--lm-bg);
+  --lm-bg-sunken: rgb(var(--lm-bg-sunken-rgb));
+  --lm-text: rgb(var(--lm-text-rgb));
+  --lm-muted: rgb(var(--lm-muted-rgb));
+  --lm-dim: rgb(var(--lm-dim-rgb));
+  --lm-accent: rgb(var(--lm-accent-rgb));
+  --lm-accent-strong: rgb(var(--lm-accent-strong-rgb));
+  --lm-teal: rgb(var(--lm-teal-rgb));
+  --lm-green: rgb(var(--lm-green-rgb));
+  --lm-red: rgb(var(--lm-red-rgb));
+  --lm-amber: rgb(var(--lm-amber-rgb));
+
+  /* ── Hairlines (the only separators; no filled panels) ── */
+  --lm-line: rgb(var(--lm-text-rgb) / .14);
+  --lm-line-strong: rgb(var(--lm-text-rgb) / .28);
+  --lm-line-field: rgb(var(--lm-text-rgb) / .42);
+  --lm-line-underline: rgb(var(--lm-text-rgb) / .55);
+  --lm-line-active: var(--lm-accent);
+
+  /* ── Primary action (inverted), secondary, ghost, inputs ── */
+  --lm-cta-bg: var(--lm-text);
+  --lm-cta-bg-hover: #2A2D31;
+  --lm-cta-bg-active: #000000;
+  --lm-cta-text: var(--lm-bg);
+  --lm-cta-disabled-text: var(--lm-dim);
+  --lm-cta-disabled-line: var(--lm-line-strong);
+  --lm-secondary-text: var(--lm-text);
+  --lm-secondary-border: var(--lm-line-field);
+  --lm-secondary-hover-border: var(--lm-text);
+  --lm-ghost-text: var(--lm-muted);
+  --lm-ghost-text-hover: var(--lm-text);
+  --lm-input-text: var(--lm-text);
+  --lm-input-placeholder: var(--lm-dim);
+  --lm-input-line: var(--lm-line-underline);
+  --lm-input-line-focus: var(--lm-teal);
+
+  /* ── Focus, selection, hover, overlays, states ── */
+  --lm-focus: var(--lm-teal);
+  --lm-selection: rgb(var(--lm-accent-rgb) / .22);
+  --lm-hover-tint: rgb(var(--lm-text-rgb) / .04);
+  --lm-overlay: var(--lm-bg);
+  --lm-backdrop: rgb(var(--lm-text-rgb) / .32);
+  --lm-overlay-shadow: 0 24px 60px rgb(var(--lm-text-rgb) / .16);
+  --lm-menu-shadow: 0 18px 48px rgb(var(--lm-text-rgb) / .12);
+  --lm-skeleton: rgb(var(--lm-text-rgb) / .10);
+  --lm-soon: var(--lm-dim);
+  --lm-error: var(--lm-red);
+  --lm-error-line: rgb(var(--lm-red-rgb) / .55);
+  --lm-warning: var(--lm-amber);
+  --lm-success: var(--lm-green);
+
+  /* ── Charts (phase 2 draws with these) ── */
+  --lm-chart-1: var(--lm-teal);
+  --lm-chart-2: var(--lm-accent);
+  --lm-chart-3: var(--lm-text);
+  --lm-chart-track: rgb(var(--lm-text-rgb) / .10);
+  --lm-chart-axis: var(--lm-line-strong);
+  --lm-chart-grid: rgb(var(--lm-text-rgb) / .08);
+  --lm-chart-label: var(--lm-muted);
+
+  /* ── Background photo: the ink is in the light files; these are the paper veils over them (component-spec 2.1) ── */
+  --lm-photo-ink: rgb(var(--lm-photo-ink-rgb));
+  --lm-photo-strength: .16;
+  --lm-veil-top: rgb(var(--lm-bg-rgb) / .72);
+  --lm-veil-bottom: rgb(var(--lm-bg-rgb) / .86);
+  --lm-veil-center: rgb(var(--lm-bg-rgb) / .50);
+  --lm-scrollbar-thumb: rgb(var(--lm-text-rgb) / .22);
+  --lm-scrollbar-hover: rgb(var(--lm-text-rgb) / .36);
+
+  /* ── The existing production variables, re-pointed (pack), for the few v1 components UI v2 renders ── */
+  --bg-primary: var(--lm-bg);
+  --bg-secondary: var(--lm-bg-raised);
+  --bg-tertiary: var(--lm-bg-sunken);
+  --bg-hover: var(--lm-bg-sunken);
+  --text-primary: var(--lm-text);
+  --text-secondary: rgb(var(--lm-text-rgb) / .78);
+  --text-muted: var(--lm-muted);
+  --text-subtle: var(--lm-dim);
+  --border-default: var(--lm-line);
+  --border-hover: rgb(var(--lm-accent-rgb) / .45);
+  --border-card: var(--lm-line);
+  --focus-ring: rgb(var(--lm-teal-rgb) / .45);
+  --header-blur: rgb(var(--lm-bg-rgb) / .92);
+  --particle-color: 60, 52, 40;
+  --scrollbar-thumb: var(--lm-scrollbar-thumb);
+  --scrollbar-hover: var(--lm-scrollbar-hover);
+  --tap-highlight: rgb(var(--lm-accent-rgb) / .12);
+
+  /* ── UI v2's own tokens (tokens.css declares the dark values) ── */
+  --bg: var(--lm-bg);
+  --surface: var(--lm-bg);
+  --surface-2: var(--lm-bg-sunken);
+  --border: var(--lm-line-strong);
+  --cream: var(--lm-accent);
+  --teal: var(--lm-teal);
+  --text: var(--lm-text);
+  --muted: var(--lm-muted);
+  --dim: var(--lm-dim);
+  --red: var(--lm-red);
+  --green: var(--lm-green);
+  --amber: var(--lm-amber);
+  --hairline: var(--lm-line);
+  --hairline-rule: var(--lm-line-strong);
+  --hairline-ring: var(--lm-line-field);
+  --hairline-underline: var(--lm-line-underline);
+  --backdrop: var(--lm-backdrop);
+  --backdrop-review: var(--lm-backdrop);
+  --pulse-ring: rgb(var(--lm-accent-rgb) / .18);
+  --race-bar: rgb(var(--lm-teal-rgb) / .6);
+  --scrim-left: none;
+  --scrim-left-race: none;
+  --scrim-left-features: none;
+  --scrim-down: none;
+  --scrim-down-features: none;
+  --plate-bg: rgb(var(--lm-bg-rgb) / .92);
+  --nar-veil: transparent;
+
+  /* ── Tailwind `v2` utilities (channels; the dark values are the fallbacks in tailwind.v2.config.ts) ── */
+  --v2-bg-rgb: var(--lm-bg-rgb);
+  --v2-surface-rgb: var(--lm-bg-rgb);
+  --v2-surface2-rgb: var(--lm-bg-sunken-rgb);
+  --v2-border-rgb: 180 179 175;        /* --lm-line-strong flattened on paper: the utility carries no alpha of its own */
+  --v2-cream-rgb: var(--lm-accent-rgb);
+  --v2-teal-rgb: var(--lm-teal-rgb);
+  --v2-text-rgb: var(--lm-text-rgb);
+  --v2-muted-rgb: var(--lm-muted-rgb);
+  --v2-dim-rgb: var(--lm-dim-rgb);
+  --v2-red-rgb: var(--lm-red-rgb);
+  --v2-green-rgb: var(--lm-green-rgb);
+  --v2-amber-rgb: var(--lm-amber-rgb);
+}

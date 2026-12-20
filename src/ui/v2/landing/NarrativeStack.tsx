@@ -21,6 +21,9 @@ import {
   type NarrativeSectionId,
 } from './narrative'
 import './narrative.css'
+import '../photos/photo-light.css'
+import { LIGHT_LANDING_PHOTO } from '../photos/light'
+import { useIsLight } from '../theme/use-is-light'
 
 type Section = { id: NarrativeSectionId; el: HTMLElement }
 /** The photo on screen, and the ones still fading / drifting out (so they keep their transition for one settle). */
@@ -63,6 +66,7 @@ function imageVars(id: NarrativePhotoId): Record<'--nar-d' | '--nar-m', string> 
  * its `.ts-v2-rv` elements and underline play once. Without JS / IntersectionObserver nothing is hidden.
  */
 export function NarrativeStack() {
+  const light = useIsLight() // [light mode] the images are swapped by photo-light.css; only the name on the credit is chosen here
   const [mode, setMode] = useState<NarrativeMode>('stack')
   const [mobile, setMobile] = useState(false)
   // The page opens on the hero, whose photo used to be a server-rendered <img>: the stack starts on that photo (active, with
@@ -205,7 +209,7 @@ export function NarrativeStack() {
   }, [leaving])
 
   if (mode !== 'stack') return null
-  const creditName = credited ? NARRATIVE_PHOTOS[credited].photographer : ''
+  const creditName = credited ? NARRATIVE_PHOTOS[light ? LIGHT_LANDING_PHOTO : credited].photographer : ''
   return (
     <>
       <div className="ts-v2-nar" aria-hidden="true" data-ts-narrative-stack="">

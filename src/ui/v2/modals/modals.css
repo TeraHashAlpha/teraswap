@@ -1,7 +1,7 @@
 /* [ADR-025] Round 7 item 13: modals are full-bleed sheets. The page behind is dimmed; the content sits on a solid --bg surface with a
    top hairline only (Surface variant="sheet" supplies the fill + hairline) — no radius, no outline, no shadow. A phone gets a bottom sheet. */
 .ts-sheet-root { position: fixed; inset: 0; z-index: 80; display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; }
-.ts-sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72); }
+.ts-sheet-backdrop { position: absolute; inset: 0; background: var(--backdrop); }
 /* [fix/ui-v2-sheets-above-floating-buttons] The shell's content layer (`.ts-v2-layer`, `relative z-10`) is a stacking context, so a sheet inside it
    ranks 10 against the floating buttons' 50 (Fabs.tsx) and was drawn UNDER them: on a phone a tap on the sheet's left edge muted the sound. While a
    sheet is mounted the layer stops being a stacking context (z-index auto), so the sheet's own 80 competes with the buttons directly and its veil
@@ -29,7 +29,7 @@
 
 /* [goal 181, owner's mockup] The review sheet's header and surface: eyebrow, display title, heavier top hairline and, for this sheet
    only, a darker veil with a 3 px blur. Under 860 px of height the title steps down (one of the goal's two levers for the fit). */
-.ts-sheet-root:has(> [data-sheet='review']) > .ts-sheet-backdrop { background: rgba(5, 6, 7, 0.58); -webkit-backdrop-filter: blur(3px) saturate(0.85); backdrop-filter: blur(3px) saturate(0.85); }
+.ts-sheet-root:has(> [data-sheet='review']) > .ts-sheet-backdrop { background: var(--backdrop-review); -webkit-backdrop-filter: blur(3px) saturate(0.85); backdrop-filter: blur(3px) saturate(0.85); }
 .ts-sheet[data-sheet='review'] { border-top-color: var(--hairline-rule); }
 .ts-sheet[data-sheet='review'] .ts-review-eyebrow { font-size: 12px; }
 .ts-sheet[data-sheet='review'] .ts-sheet-title { margin-top: 12px; font-family: var(--font-display); font-weight: 700; font-size: 40px; line-height: 0.98; text-transform: uppercase; }

@@ -32,7 +32,7 @@
 
 /* Route race (D4): 8 bars by net output, winner cream, illustrative. The bars grow in from the left once the figure is within
    one viewport; before that (or with no JS / IntersectionObserver) they are full width — nothing is hidden by default. */
-.ts-v2-race__bar { display: block; height: 8px; border-radius: 4px; background: rgba(107, 155, 148, 0.6); transform-origin: left;
+.ts-v2-race__bar { display: block; height: 8px; border-radius: 4px; background: var(--race-bar); transform-origin: left;
   transition: transform var(--bar-dur) var(--bar-ease); }
 .ts-v2-race__row[data-win] .ts-v2-race__bar { background: var(--cream); }
 .ts-v2-race[data-race-js]:not([data-race-near]) .ts-v2-race__bar { transform: scaleX(0.05); }

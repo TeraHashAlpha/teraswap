@@ -5,7 +5,7 @@ Base: `origin/main` 3db4a653. Spec: `190-details.md` + the pack `teraswap-light-
 ## Tasks
 
 - [x] 0. Measure first (no change)
-- [ ] 1. Foundations: tokens, `data-theme`, `theme-color`, no flash, flag gate, the eight light photos
+- [x] 1. Foundations: tokens, `data-theme`, `theme-color`, no flash, flag gate, the eight light photos
 - [ ] 2. Toggle in the app and landing headers
 - [ ] 3. Shell, Swap, Review Transaction and overlays in light
 - [ ] 4. Proof: dark unchanged, light screenshots, contrast, fit, no new external request, tests

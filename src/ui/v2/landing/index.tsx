@@ -2,7 +2,9 @@
 
 import './landing.css'
 import { v2FontClassNames } from '../font-loader'
+import { LIGHT_LANDING_PHOTO } from '../photos/light'
 import { NARRATIVE_PHOTOS } from '../photos/narrative'
+import { useIsLight } from '../theme/use-is-light'
 import { HelpFab, MusicToggle } from '../shell/Fabs'
 import { Footer } from '../shell/Footer'
 import { V2ToastProvider } from '../shell/toasts'
@@ -17,6 +19,8 @@ import { BottomCtaSection, DifferentSection, DocsSection, ExperienceSection, Fea
 const LANDING_PHOTOS = [NARRATIVE_PHOTOS[STILL_PHOTO.hero], NARRATIVE_PHOTOS[STILL_PHOTO.performance], NARRATIVE_PHOTOS[STILL_PHOTO.why], NARRATIVE_PHOTOS[STILL_PHOTO.cta]] as const
 /** The narrative photos a ≤ 600 px viewport shows: the footer band is the only place their credit appears there. */
 const MOBILE_NARRATIVE_PHOTOS = photosFor(true).map((id) => NARRATIVE_PHOTOS[id])
+/** [light mode] One photograph at every section, so one name. */
+const LIGHT_LANDING_PHOTOS = [NARRATIVE_PHOTOS[LIGHT_LANDING_PHOTO]] as const
 
 /**
  * [ADR-025] The v2 landing (pack 10 / 10a / m01; landing-a hero, landing-b rhythm): ten sections — header, hero,
@@ -25,6 +29,7 @@ const MOBILE_NARRATIVE_PHOTOS = photosFor(true).map((id) => NARRATIVE_PHOTOS[id]
  * CTA calls `onLaunchApp`, v1's `handleLaunchApp`.
  */
 export function LandingV2({ onLaunchApp }: { onLaunchApp: () => void }) {
+  const light = useIsLight()
   return (
     <V2ToastProvider>
       <div data-ts-ui="v2" data-ts-landing="" className={`ts-v2 relative min-h-screen ${v2FontClassNames}`}>
@@ -42,7 +47,7 @@ export function LandingV2({ onLaunchApp }: { onLaunchApp: () => void }) {
           <DocsSection />
         </main>
         <div className="ts-v2-opaque">
-          <Footer photos={LANDING_PHOTOS} mobilePhotos={MOBILE_NARRATIVE_PHOTOS} />
+          <Footer photos={light ? LIGHT_LANDING_PHOTOS : LANDING_PHOTOS} mobilePhotos={light ? undefined : MOBILE_NARRATIVE_PHOTOS} />
         </div>
         <MusicToggle />
         <HelpFab />
