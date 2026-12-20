@@ -57,7 +57,9 @@ describe('the dry run on the twelve rows (the default: nothing is written)', () 
       // CHANGED (goal 183c, R2-2; was 'rows priced: 4'): the line also counts the rows the 10 000 USD ceiling held down.
       'rows priced: 4 (held to the 10000 USD ceiling: 0)',
       'rows left unpriced: 0 (no price: 0, sold priced but bought not: 0, read failed: 0, ETH-in router rule: 0)',
-      'page total today (swaps only, order executions not read): 530.93',
+      // CHANGED EXPECTATION (GOAL 189; WAS 'page total today (swaps only, order executions not read)'): THE SCRIPT NOW READS
+      // ORDER EXECUTIONS IN A SECOND PASS, SO THE SWAPS LINE SAYS THEY ARE COUNTED APART. SAME NUMBER.
+      'page total today (swaps only; order executions are counted apart): 530.93',
       'proposed total: 1867.95',
       'difference: +1337.02',
     ])
