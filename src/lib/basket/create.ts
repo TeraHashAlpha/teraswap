@@ -192,8 +192,8 @@ const T0_FUTURE_S = 60
 const UINT256_LIMIT = 2n ** 256n
 const SERVER_HASH = /^0x[0-9a-f]{64}$/
 /**
- * [goal 188b S-1] The price condition a DCA order signs: `PriceCondition.ABOVE` (src/ui/v2/dca/dca-model.ts buildDcaDraft,
- * as DCAPanel.tsx builds it), sent as the label 'above' (src/hooks/useOrderEngine.ts). A DCA has no feed, so the
+ * [goal 188b S-1] The price condition a DCA order signs: `PriceCondition.ABOVE` (the new interface's DCA draft,
+ * buildDcaDraft, and DCAPanel.tsx), sent as the label 'above' (src/hooks/useOrderEngine.ts). A DCA has no feed, so the
  * contract never reads it; any other value is refused, not stored.
  */
 const DCA_PRICE_CONDITION = 'above'
@@ -434,7 +434,7 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
     if ((await getDcaFreezeState()).frozen) return answer(403, { error: BASKET_WORDS.frozen, frozen: true })
     if (!getOrderExecutorV3(chainId)) return answer(503, { error: BASKET_WORDS.notAvailable })
     // [goal 188b S-1] The router every leg signs: the chain's default, the one a DCA order is signed with today
-    // (src/lib/order-engine/config.ts getDefaultRouter, read by DCAPanel.tsx and src/ui/v2/dca/use-dca-form.ts). None for
+    // (src/lib/order-engine/config.ts getDefaultRouter, read by DCAPanel.tsx and the new interface's DCA form). None for
     // the chain: fail closed, as the forms do.
     const defaultRouter = getDefaultRouter(chainId)
     if (!defaultRouter) return answer(503, { error: BASKET_WORDS.notAvailable })
