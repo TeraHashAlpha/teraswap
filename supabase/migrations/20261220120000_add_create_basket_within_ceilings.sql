@@ -42,7 +42,14 @@
 --  EXECUTOR-OPERATIONS.md § 11 "Split DCA: before the flag" (the SQL, the read that confirms it, and the separate
 --  CREATE INDEX CONCURRENTLY of idx_orders_basket_id). CI does not run migrations against production.
 --  Idempotent (CREATE OR REPLACE): safe to re-run. It creates no table, column, index or row.
+--
+--  [goal 188b, A130 S-2] Named 20261220120000 (it was 20261219120000, a prefix main's
+--  20261219120000_order_executions_amount_in_usd.sql also has); it had been applied nowhere. Its first statement sets
+--  lock_timeout for the session that runs this file: the CREATE OR REPLACE, REVOKE and GRANT below each take a lock, and
+--  wait for it 3 s at most (55P03, nothing changed: run the file again later), never behind a long transaction.
 -- ══════════════════════════════════════════════════════════
+
+SET lock_timeout = '3s';
 
 CREATE OR REPLACE FUNCTION public.create_basket_within_ceilings(
   p_basket  jsonb,

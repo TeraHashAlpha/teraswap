@@ -354,11 +354,21 @@ function derive(p: Parsed, tokens: BasketTokens, nowS: number, nowMs: number): S
   return { ok: true, value: { legTokens, stableLeg, bandBps, bandAckAt, amounts, n, dcaInterval: dcaIntervalOf(p.cadenceS), expiry } }
 }
 
-/** A nonce as the integer it signs (uint256): a whole number or a decimal text; anything else is null. */
+/**
+ * [goal 188b S-3] The largest nonce a leg row can hold: orders.nonce is a PostgreSQL INTEGER (contracts/order-engine/
+ * schema.sql), a signed 32-bit number. A larger one passed every check and then failed the insert (22003): a 500.
+ */
+const NONCE_MAX = 2n ** 31n - 1n
+
+/**
+ * A nonce as the integer it signs (uint256): a whole number or a decimal text, 0 to NONCE_MAX (the column's range);
+ * anything else is null (C.8: 400 field nonce, never a 500 at the insert).
+ */
 function nonceOf(value: unknown): bigint | null {
-  if (isWhole(value) && value >= 0) return BigInt(value)
-  if (typeof value === 'string' && /^[0-9]{1,78}$/.test(value)) return BigInt(value)
-  return null
+  let nonce: bigint | null = null
+  if (isWhole(value) && value >= 0) nonce = BigInt(value)
+  else if (typeof value === 'string' && /^[0-9]{1,78}$/.test(value)) nonce = BigInt(value)
+  return nonce !== null && nonce <= NONCE_MAX ? nonce : null
 }
 
 /** [goal 188b S-1] A whole number of basis points within the limits POST /api/orders applies to a v3 order (> 0, <= the cap). */

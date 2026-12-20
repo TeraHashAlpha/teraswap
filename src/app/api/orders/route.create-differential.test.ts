@@ -20,6 +20,11 @@
  * The golden file was written by running THIS file with ORDERS_DIFFERENTIAL_WRITE=1 on a tree whose route.ts was
  * origin/main 3db4a653's, byte for byte (the branch's first state; the feedback file has the check). Regenerate it the
  * same way, never from a changed route.
+ *
+ * [GOAL 188b S-2] EXPECTATION CHANGED: THE GOLDEN WAS RE-RECORDED, THE SAME WAY, ON origin/main f689ad6d (A DETACHED TREE AT
+ * THAT COMMIT, THIS FILE COPIED IN; its route.ts, kv-rate-limiter.ts, body-limit.ts and client-ip-key.ts are 3db4a653's,
+ * no change between the two). EACH CASE NOW ALSO KEEPS `limiter`: THE LIMITER CALLS WITH THEIR ARGUMENTS IN CLEAR, COMPARED
+ * ONE BY ONE. Status, body, the calls digest and the logs are recorded and compared as before.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -59,14 +64,21 @@ const DEFAULT_DEPS: Deps = {
   supabase: true, rate: true, frozen: null, onChain: true, tier: 'onchain-feed', decimalsOut: 18, decimalsIn: 6,
   llamaOut: 2_000, linkOut: 50, llamaIn: 1, linkIn: 1, canCreate: true, lookup: 'none', creation: 'created', trust: 'trusted',
 }
-const h = vi.hoisted(() => ({ deps: null as unknown as Record<string, unknown>, tokenIn: '', calls: [] as string[] }))
+const h = vi.hoisted(() => ({ deps: null as unknown as Record<string, unknown>, tokenIn: '', calls: [] as string[], limiter: [] as string[] }))
 
 vi.mock('@/lib/kv-rate-limiter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/kv-rate-limiter')>()
-  const answer = async () => ((h.deps as { rate: boolean }).rate
-    ? { allowed: true, remaining: 7, resetAt: 1_900_000_000_000 }
-    : { allowed: false, remaining: 0, resetAt: 1_900_000_060_000 })
-  return { ...actual, checkRateLimit: vi.fn(answer), checkRateLimitWithin: vi.fn(answer) }
+  // [goal 188b S-2] Every limiter call is recorded with its arguments, IN CLEAR in the golden (A129: a mock that ignored
+  // them let a 60 times longer window pass). The key's client part is an HMAC under a per-process random salt
+  // (client-ip-key.ts), so it is recorded as its shape: the bucket prefix, then the length of its hex.
+  const answer = (fn: string) => async (key: unknown, limit: unknown, windowMs: unknown) => {
+    const shape = String(key).replace(/^([a-z][a-z-]*:)([0-9a-f]+)$/, (_m, prefix: string, hex: string) => `${prefix}<${hex.length} hex>`)
+    h.limiter.push(JSON.stringify([fn, shape, limit, windowMs]))
+    return (h.deps as { rate: boolean }).rate
+      ? { allowed: true, remaining: 7, resetAt: 1_900_000_000_000 }
+      : { allowed: false, remaining: 0, resetAt: 1_900_000_060_000 }
+  }
+  return { ...actual, checkRateLimit: vi.fn(answer('checkRateLimit')), checkRateLimitWithin: vi.fn(answer('checkRateLimitWithin')) }
 })
 vi.mock('@/lib/dca-freeze', () => ({
   getDcaFreezeState: vi.fn(async () => {
@@ -460,7 +472,8 @@ async function buildCases(): Promise<Case[]> {
  * digest of what the route did on the way: every database call with its arguments (the row it sends to the creation
  * function included), in order, then every line it logged (console.warn / console.error).
  */
-interface Answer { status: number; digest: string; error: string | null; calls: string }
+/** [goal 188b S-2] `limiter`: each limiter call of the case, its arguments in clear (not only inside the `calls` digest). */
+interface Answer { status: number; digest: string; error: string | null; calls: string; limiter: string[] }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const logged = () => [console.warn, console.error].flatMap((f, n) =>
@@ -470,6 +483,7 @@ async function run(c: Case): Promise<Answer> {
   h.deps = c.deps as unknown as Record<string, unknown>
   h.tokenIn = String(c.body.tokenIn ?? '').toLowerCase()
   h.calls.length = 0
+  h.limiter.length = 0
   vi.mocked(console.warn).mockClear()
   vi.mocked(console.error).mockClear()
   if (c.deps.supabase) {
@@ -499,6 +513,7 @@ async function run(c: Case): Promise<Answer> {
     digest: sha(answer),
     error: typeof body.error === 'string' ? body.error : null,
     calls: sha(JSON.stringify({ calls: h.calls, logs: logged() })),
+    limiter: [...h.limiter],
   }
 }
 
@@ -522,7 +537,7 @@ beforeAll(async () => {
 afterAll(() => {
   vi.useRealTimers()
   if (WRITE) {
-    writeFileSync(GOLDEN, `${JSON.stringify({ base: 'origin/main 3db4a653', cases: answers.length, answers: answers.map((a, i) => ({ i, label: cases[i].label, ...a })) }, null, 0)}\n`)
+    writeFileSync(GOLDEN, `${JSON.stringify({ base: 'origin/main f689ad6d', cases: answers.length, answers: answers.map((a, i) => ({ i, label: cases[i].label, ...a })) }, null, 0)}\n`)
   }
 })
 
@@ -544,8 +559,12 @@ describe('POST /api/orders answers as on origin/main (goal 188 D)', () => {
         const got = await run(cases[i])
         answers[i] = got
         const want = golden?.answers[i]
-        if (want && (want.status !== got.status || want.digest !== got.digest || want.calls !== got.calls)) {
-          const what = [want.status !== got.status && 'status', want.digest !== got.digest && 'body', want.calls !== got.calls && 'calls or logs'].filter(Boolean).join(', ')
+        const limiterDiffers = want !== undefined && JSON.stringify(want.limiter) !== JSON.stringify(got.limiter)
+        if (want && (want.status !== got.status || want.digest !== got.digest || want.calls !== got.calls || limiterDiffers)) {
+          const what = [
+            want.status !== got.status && 'status', want.digest !== got.digest && 'body', want.calls !== got.calls && 'calls or logs',
+            limiterDiffers && `limiter arguments (main ${JSON.stringify(want.limiter)} / now ${JSON.stringify(got.limiter)})`,
+          ].filter(Boolean).join(', ')
           differences.push(`${cases[i].label}: ${what} differ (main ${want.status} ${want.error ?? ''} / now ${got.status} ${got.error ?? ''})`)
         }
       }
@@ -558,5 +577,9 @@ describe('POST /api/orders answers as on origin/main (goal 188 D)', () => {
     const statuses = new Set(answers.filter(Boolean).map((a) => a.status))
     for (const s of [201, 400, 403, 409, 413, 422, 429, 500, 503]) expect(statuses, String(s)).toContain(s)
     expect(answers.filter((a) => a?.status === 201).length).toBeGreaterThan(100)
+    // [goal 188b S-2] the limiter's arguments were recorded (and compared) for nearly every case, all on the route's bucket
+    const recorded = answers.flatMap((a) => a?.limiter ?? [])
+    expect(recorded.length).toBeGreaterThan(cases.length * 0.9)
+    expect(new Set(recorded.map((r) => String((JSON.parse(r) as unknown[])[1]).split(':')[0]))).toEqual(new Set(['orders']))
   })
 })

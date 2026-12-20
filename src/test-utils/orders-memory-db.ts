@@ -17,7 +17,7 @@
  *
  * [goal 188] Split DCA baskets, in the same `orders` table (so a leg's hash refuses a later POST /api/orders):
  *   rpc('create_basket_within_ceilings', { p_basket, p_orders, p_trust, p_trusted }).abortSignal(s)
- *       the function of supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql, modelled: its argument
+ *       the function of supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql, modelled: its argument
  *       checks (22023), the same ceilings with the three legs counted together (wallet live + 3 within 36; once live + 3
  *       is over 400, `class_needed` without classes, else the untrusted legs within 400 and the trusted within 2,000), a
  *       leg hash any order or basket holds (lower case) → { refused: 'exists' }, then the basket and its three orders

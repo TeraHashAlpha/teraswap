@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * [goal 188 E] create_basket_within_ceilings (supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql)
+ * [goal 188 E] create_basket_within_ceilings (supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql)
  * RUN on a real Postgres.
  *
  * Skipped unless ORDERS_SQL_TEST_DSN names a THROWAWAY local Postgres (the same variable and rules as
@@ -103,10 +103,42 @@ function fileBodySha256(): { sha: string; length: number } {
   return { sha: createHash('sha256').update(body[1], 'utf8').digest('hex'), length: body[1].length }
 }
 
+/** The runbook's "Split DCA: before the flag" section (to the next section). */
+function runbookSection(): string {
+  const runbook = readFileSync(new URL('../../../docs/Runbooks/EXECUTOR-OPERATIONS.md', import.meta.url), 'utf-8')
+  const from = runbook.indexOf('### Split DCA: before the flag')
+  return runbook.slice(from, runbook.indexOf('\n### ', from + 1))
+}
+/** [goal 188b] The confirming read as the runbook writes it (step 4's sql block), to be run as it is. */
+function runbookRead(): string {
+  const section = runbookSection()
+  const step = section.indexOf('4. **The read AFTER')
+  const open = section.indexOf('```sql\n', step)
+  const close = section.indexOf('```', open + 7)
+  if (step < 0 || open < 0 || close < 0) throw new Error('the runbook has no step 4 read')
+  return section.slice(open + 7, close).replace(/^ {3}/gm, '').trim()
+}
+
 describe('the runbook names the body of the migration on this branch (no database needed)', () => {
-  it('docs/Runbooks/EXECUTOR-OPERATIONS.md "Split DCA: before the flag" step 3 expects the file body sha256', () => {
-    const runbook = readFileSync(new URL('../../../docs/Runbooks/EXECUTOR-OPERATIONS.md', import.meta.url), 'utf-8')
-    const section = runbook.slice(runbook.indexOf('### Split DCA: before the flag'))
+  it('[goal 188b] the migration is 20261220120000 (no other migration has its prefix) and its first statement is SET lock_timeout = \'3s\'', async () => {
+    const { readdirSync } = await import('node:fs')
+    const prefixes = readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).map((f) => f.slice(0, 14))
+    expect(BASKET_FN.pathname.endsWith('/20261220120000_add_create_basket_within_ceilings.sql')).toBe(true)
+    expect(prefixes.filter((p) => p === '20261220120000')).toHaveLength(1)
+    expect(prefixes.filter((p, i) => prefixes.indexOf(p) !== i)).toEqual([]) // no prefix twice in the folder
+    const statements = readFileSync(BASKET_FN, 'utf-8').replace(/--[^\n]*/g, '').trim()
+    expect(statements.split('\n')[0]).toBe("SET lock_timeout = '3s';")
+    expect(statements.indexOf("SET lock_timeout = '3s';")).toBeLessThan(statements.indexOf('CREATE OR REPLACE FUNCTION'))
+    // the runbook says so, and asks for the read before as well as after
+    const section = runbookSection()
+    expect(section).toContain("Its first statement is `SET lock_timeout = '3s';`")
+    expect(section).toMatch(/2\. \*\*The read BEFORE\.\*\* Run the read of step 4 now, before anything is created, and expect \*\*no row\*\*/)
+    expect(section).toContain('`supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql`')
+    expect(section).not.toContain('20261219120000')
+  })
+
+  it('docs/Runbooks/EXECUTOR-OPERATIONS.md "Split DCA: before the flag" step 4 expects the file body sha256', () => {
+    const section = runbookSection()
     const expected = /expect exactly one row `f \| ([0-9a-f]{64}) \| f \| f \| t`/.exec(section)
     const { sha, length } = fileBodySha256()
     expect(length).toBeGreaterThan(1_000) // the length sentinel: a body cut short shows here
@@ -285,12 +317,32 @@ describe.skipIf(!RUN)('create_basket_within_ceilings on Postgres', () => {
     expect((await run(b)).orders).toHaveLength(3) // the control: the well-formed basket is written
   }, 60_000)
 
+  it('[goal 188b S-3] the nonce bound POST /api/baskets keeps (0 to 2^31 - 1) is the column\'s: the top value is stored, one more fails the insert (22003)', async () => {
+    await reset()
+    const top = built(wallet(31))
+    top.orders[0].nonce = 2 ** 31 - 1
+    expect((await run(top)).orders).toHaveLength(3) // the control: the top value is written
+    const over = built(wallet(32))
+    over.orders[0].nonce = 2 ** 31
+    expect(await failure(over)).toMatch(/22003/)
+    expect(await rows()).toEqual({ baskets: 1, legs: 3 })
+  })
+
   it("the browser's roles cannot call it; service_role can", async () => {
     const can = (role: string) => scalar(`SELECT has_function_privilege('${role}', 'create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb)', 'execute')`)
     expect(await can('anon')).toBe('f')
     expect(await can('authenticated')).toBe('f')
     expect(await can('service_role')).toBe('t')
     expect(await scalar("SELECT prosecdef FROM pg_proc WHERE proname = 'create_basket_within_ceilings'")).toBe('f') // SECURITY INVOKER
+  })
+
+  it("[goal 188b] the runbook's read, its own text: no row BEFORE the function (a database without it), the expected row AFTER", async () => {
+    const read = runbookRead()
+    expect(read).toMatch(/^SELECT p\.prosecdef AS security_definer,[\s\S]*to_regprocedure\('public\.create_basket_within_ceilings\(jsonb, jsonb, jsonb, jsonb\)'\);$/)
+    // before: the scratch server's own database, where the function was never created
+    expect((await psql(DSN, ['-c', read])).trim()).toBe('')
+    // after: this test's database, where beforeAll applied the file
+    expect((await sql(read)).trim()).toBe(`f|${fileBodySha256().sha}|f|f|t`)
   })
 
   it("the runbook's confirming read, run here, gives the row it expects (the body hash the database computes = the file's)", async () => {

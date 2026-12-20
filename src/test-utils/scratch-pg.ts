@@ -14,7 +14,7 @@ export const PG_RUN = SCRATCH_DSN !== '' && PSQL !== ''
 
 const SCHEMA = new URL('../../contracts/order-engine/schema.sql', import.meta.url)
 const ORDERS_FN = new URL('../../supabase/migrations/20261201180000_add_create_order_within_ceilings.sql', import.meta.url)
-export const BASKET_FN = new URL('../../supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql', import.meta.url)
+export const BASKET_FN = new URL('../../supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql', import.meta.url)
 
 export function psql(dsn: string, args: string[], stdin?: string): Promise<string> {
   return new Promise((resolve, reject) => {

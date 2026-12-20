@@ -1,6 +1,6 @@
 /**
  * [goal 188 E] The one write of POST /api/baskets: create_basket_within_ceilings
- * (supabase/migrations/20261219120000_add_create_basket_within_ceilings.sql), the basket and its three leg orders in one
+ * (supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql), the basket and its three leg orders in one
  * transaction under the ceilings of create_order_within_ceilings. Fail closed: a missing function, an error, a timeout
  * or an answer of an unknown shape is `unavailable` (503); nothing is ever written another way.
  */

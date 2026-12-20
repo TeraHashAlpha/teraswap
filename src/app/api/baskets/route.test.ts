@@ -442,6 +442,25 @@ describe('POST /api/baskets: every other signed field is the server\'s (goal 188
     }
   })
 
+  // [goal 188b S-3] orders.nonce is a PostgreSQL INTEGER: a larger nonce passed every check and failed the insert (500)
+  it.each([
+    ['2^31 as a number', 2 ** 31],
+    ['2^31 as text', String(2 ** 31)],
+    ['2^53 - 1 as a number', Number.MAX_SAFE_INTEGER],
+    ['a uint256 as text', String(2n ** 256n - 1n)],
+  ] as [string, number | string][])('nonce %s, re-signed by the owner: 400 naming it, never a 500, nothing written', async (_, nonce) => {
+    const res = await refused(() => {}, resign((o) => void (o.nonce = nonce)))
+    expect(res).toEqual({ status: 400, body: { error: BASKET_WORDS.mismatch, leg: 1, field: 'nonce' }, written: { baskets: 0, orders: 0 } })
+  })
+  it('nonce 2^31 - 1 (the column\'s top value) and 0 are accepted (the controls)', async () => {
+    for (const [k, nonce] of [[1, 2 ** 31 - 1], [2, 0]] as const) {
+      const b = await buildBasket(NOW_S, { key: k, nonceBase: 9_000 + k * 10, beforeSign: (o, i) => void (i === 1 && (o.nonce = nonce)) })
+      const res = await answer(b.body)
+      expect(res.status, JSON.stringify(res.body)).toBe(201)
+    }
+    expect(db.rows.map((r) => r.nonce)).toContain(2 ** 31 - 1)
+  })
+
   // minAmountOut (owner answer 2026-12-20): worth no more than the USDC the leg spends, valued as the dust check values it
   describe('minAmountOut: capped at what the leg spends', () => {
     const cbBtc = BASKET_TOKENS.legs[1]
