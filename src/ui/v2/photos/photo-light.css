@@ -1,0 +1,22 @@
+/* [light mode] The photo layer on paper (component-spec 2.1): the files are already composited, so there is no dark grade, scrim,
+   fade or footer band; only the paper veils over the top, the bottom and, behind the app's content, the centre. Colours are the
+   tokens of tokens.light.css. */
+.ts-v2-photo__paper {
+  position: absolute; inset: 0;
+  /* The content pages (docs, legal) set long text straight on the photo: one more even wash keeps it at 4.5 : 1. */
+  background:
+    linear-gradient(180deg, var(--lm-veil-top) 0, rgb(var(--lm-bg-rgb) / 0) 150px),
+    linear-gradient(0deg, var(--lm-veil-bottom) 0, rgb(var(--lm-bg-rgb) / .80) 100px, rgb(var(--lm-bg-rgb) / 0) 240px),
+    linear-gradient(var(--nar-veil), var(--nar-veil));
+}
+.ts-v2-photo__paper--app {
+  background:
+    linear-gradient(180deg, var(--lm-veil-top) 0, rgb(var(--lm-bg-rgb) / 0) 150px),
+    linear-gradient(0deg, var(--lm-veil-bottom) 0, rgb(var(--lm-bg-rgb) / .80) 100px, rgb(var(--lm-bg-rgb) / 0) 240px),
+    radial-gradient(ellipse 760px 520px at 50% 44%, var(--lm-veil-center) 0%, rgb(var(--lm-bg-rgb) / .30) 55%, rgb(var(--lm-bg-rgb) / 0) 100%);
+}
+
+/* The landing's scroll stack and its reduced-motion sections: the light overpass at every section, one file for both sizes. The
+   browser fetches only the image of the rule that wins, so the dark files are not asked for in light, nor this one in dark. */
+html.light[data-theme='light'] .ts-v2 .ts-v2-nar__layer[data-loaded] { background-image: url('./narrative/light-overpass.webp'); }
+html.light[data-theme='light'] .ts-v2 [data-ts-narrative][data-nar-static] { background: linear-gradient(var(--nar-veil), var(--nar-veil)), url('./narrative/light-overpass.webp') center / cover no-repeat; }

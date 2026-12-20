@@ -6,6 +6,7 @@ import { useAccount } from 'wagmi'
 import { playTouchMP3 } from '@/lib/sounds'
 import { Button } from '../primitives'
 import { cx } from '../primitives/cx'
+import { ThemeToggle } from '../shell/ThemeToggle'
 
 /** Same four anchors, in v1's order (src/components/Header.tsx NAV_LINKS); Docs and My Analytics are routes. */
 export const LANDING_NAV = [
@@ -56,6 +57,7 @@ export function LandingHeader({ onLaunchApp }: { onLaunchApp: () => void }) {
         {links}
       </nav>
       <div className="flex items-center gap-2">
+        <ThemeToggle />
         <Button
           variant="text"
           onClick={() => {

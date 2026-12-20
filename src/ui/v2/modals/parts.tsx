@@ -38,7 +38,7 @@ export function ConsentBlock({ values, checked, onChange, checkboxRef }: { value
         {unpricedConsentCopy(values)}
       </p>
       <label className="mt-3 flex min-h-[44px] cursor-pointer items-center gap-3 text-[14px] text-v2-text">
-        <input ref={checkboxRef} type="checkbox" data-testid="unpriced-consent-checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-[#EADFB6]" />
+        <input ref={checkboxRef} type="checkbox" data-testid="unpriced-consent-checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-v2-cream" />
         {UNPRICED_CONSENT_CHECKBOX}
       </label>
     </section>

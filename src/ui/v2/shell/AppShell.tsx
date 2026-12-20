@@ -12,6 +12,7 @@ import { v2FontClassNames } from '../font-loader'
 import { PhotoBackground } from '../photos/PhotoBackground'
 import { photoForTab } from '../photos/tab-photos'
 import { createV2RainbowTheme } from './rainbowkit-theme'
+import { useIsLight } from '../theme/use-is-light'
 import { DcaNetworkGate, shouldShowDcaGate } from './DcaNetworkGate'
 import { Footer } from './Footer'
 import { HelpFab, MusicToggle } from './Fabs'
@@ -40,7 +41,8 @@ export function AppShell({ tab, children, onLogoClick }: { tab?: V2TabId; childr
   const router = useRouter()
   const chainId = useQuoteChainId()
   const active = tab ?? tabIdFromPathname(pathname)
-  const rkTheme = useMemo(() => createV2RainbowTheme(), [])
+  const light = useIsLight()
+  const rkTheme = useMemo(() => createV2RainbowTheme(light), [light])
   const toSwap = () => router.push('/swap')
 
   // B3: the Swap tab is the real card; B6: DCA; B7: Orders (v1 OrderDashboard) and History (v1 WalletHistory); B8: Portfolio (v1 PortfolioTab); B9: Analytics (v1 AnalyticsDashboard + the /analytics page).

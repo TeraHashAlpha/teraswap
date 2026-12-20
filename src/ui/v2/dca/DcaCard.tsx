@@ -186,7 +186,7 @@ export function DcaCreate({ form, onReviewReady }: { form: DcaForm; onReviewRead
                   type="checkbox"
                   checked={form.depegAccepted}
                   onChange={(e) => form.setAcceptedDepeg(e.target.checked ? form.depegCheck.divergence : null)}
-                  className="h-5 w-5 accent-[#EADFB6]"
+                  className="h-5 w-5 accent-v2-cream"
                 />
                 I understand {form.depegCheck.symbol} may be depegged and want to proceed.
               </label>

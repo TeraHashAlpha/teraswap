@@ -3,9 +3,11 @@
 import Link from 'next/link'
 import { ConnectArea } from './ConnectArea'
 import { NetworkMenu } from './NetworkMenu'
+import { ThemeToggle } from './ThemeToggle'
 
 /**
- * [ADR-025] Shell header (pack 01): logo (no BETA, no theme toggle — dark only), network dropdown, connect.
+ * [ADR-025] Shell header (pack 01): logo (no BETA), network dropdown, connect. [light mode] The theme toggle sits left of the network
+ * dropdown, and only in a build with NEXT_PUBLIC_THEME_TOGGLE on.
  * Search is not part of the header. The v1 tagline ("Meta-Aggregator") has no place in pack 01 and is kept as
  * screen-reader text on the logo link so no v1 content is lost.
  */
@@ -25,6 +27,7 @@ export function Header({ onLogoClick }: { onLogoClick?: () => void }) {
         <span className="sr-only"> Meta-Aggregator</span>
       </Link>
       <div className="flex items-center gap-2 sm:gap-3">
+        <ThemeToggle />
         <NetworkMenu />
         <ConnectArea />
       </div>

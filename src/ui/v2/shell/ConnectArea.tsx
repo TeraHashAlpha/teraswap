@@ -26,7 +26,7 @@ export function ConnectArea() {
           const connected = Boolean(mounted && account && chain)
           return (
             <>
-              <button type="button" onClick={connected ? () => setOpen((o) => !o) : openConnectModal} className={PILL}>
+              <button type="button" data-connect="" data-disconnected={connected ? undefined : ''} onClick={connected ? () => setOpen((o) => !o) : openConnectModal} className={PILL}>
                 {connected && account ? (
                   <>
                     <span aria-hidden="true" className="h-2 w-2 rounded-full bg-v2-green" />
