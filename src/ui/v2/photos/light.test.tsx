@@ -3,7 +3,7 @@
  * [light mode] The photo per route (pack README §4), what `<PhotoBackground>` puts in the DOM in each theme, and the token rules of
  * the light stylesheets: one definition per token, and no colour typed outside the token file.
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -90,6 +90,14 @@ describe('<PhotoBackground> by theme', () => {
 })
 
 describe('light tokens', () => {
+  it('no v2 stylesheet declares the variable that marks the v1 stylesheet (scripts/check-v1-css.mjs)', async () => {
+    const { ANCHOR } = await import('../../../../scripts/check-v1-css.mjs')
+    const root = join(__dirname, '..')
+    const sheets = readdirSync(root, { recursive: true }).map(String).filter((f) => f.endsWith('.css'))
+    expect(sheets).toContain('tokens.light.css')
+    for (const file of sheets) expect(readFileSync(join(root, file), 'utf8'), file).not.toContain(ANCHOR)
+  })
+
   const tokens = withoutComments(read('../tokens.light.css'))
 
   it('one block, asking for the light class AND the attribute, and no token declared twice', () => {

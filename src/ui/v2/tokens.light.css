@@ -108,7 +108,6 @@ html.light[data-theme='light'] .ts-v2 {
   --border-card: var(--lm-line);
   --focus-ring: rgb(var(--lm-teal-rgb) / .45);
   --header-blur: rgb(var(--lm-bg-rgb) / .92);
-  --particle-color: 60, 52, 40;
   --scrollbar-thumb: var(--lm-scrollbar-thumb);
   --scrollbar-hover: var(--lm-scrollbar-hover);
   --tap-highlight: rgb(var(--lm-accent-rgb) / .12);
