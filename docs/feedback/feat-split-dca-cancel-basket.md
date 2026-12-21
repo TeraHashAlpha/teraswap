@@ -238,3 +238,59 @@ basket-db.js, basket-legs.js, record-execution.js, reconcile.js, retry-policy.js
 order-create-checks.ts, order-ceilings.ts, supabase.ts, order-eip712-types.ts; `src/test-utils/`; the tests of the two basket
 routes; route-sweep, route-limits.sweep, limiter-key.guard, numbers-guard, production-columns; ADR-027; the scoped CLAUDE.md
 files; `docs/feedback/feat-split-dca-create-and-read-baskets.md`; this agent's own memory notes on earlier goals.
+
+## Round 1b (goal 193b): the flag gates creation only
+
+Decision (Architect, 2026-12-21): `BASKET_DCA_ENABLED` gates `POST /api/baskets` only. It answers the first concern of P2
+above. Base: `b59e1687`; origin/main still `ce962804`, so nothing to merge.
+
+- [x] Commit 1: GET and the cancel no longer read the flag
+- [x] Commit 2: tests
+- [x] Commit 3: SPEC section 7, runbook, route comments
+- [ ] ONE verify on commit 3, push
+
+### Evidence
+
+1. **Route x flag** (off = unset, empty, `false`, `TRUE`, `1`; on = exactly `true`)
+
+| Route | on, before and after | off, before | off, after |
+|---|---|---|---|
+| `POST /api/baskets` | the basket (201) or its refusal | 503, 0 calls | **503, 0 calls (unchanged, first of its gates)** |
+| `GET /api/baskets` | 401 without the owner's proof; the owner's baskets with it | 503 | **as on** |
+| `POST /api/baskets/[id]/cancel` | 200, 400, 404, 409, 413, 429, 503 (table E2) | 503 | **as on** |
+| `GET /api/baskets/tokens` | `enabled: true` | `enabled: false` | `enabled: false` (unchanged; only its comment is edited) |
+
+   E2's row "503, the flag is not exactly `true`" no longer exists.
+2. **EXPECTATIONS CHANGED, the two named ones**, each marked in capitals in its test: `baskets/route.test.ts` GET "A.1 THE
+   FLAG: 503" and `[id]/cancel/route.test.ts` "THE FLAG: 503 WITH THE WORDS OF THE OTHER BASKET ROUTES". Commit 1 alone
+   turned exactly their 7 cases red and nothing else in the basket and sweep tests. In their place 28 cases (GET 5 flag
+   values x 2, cancel 6 x 3): **28 of 28 fail on b59e1687's two routes**, all pass now. The creation test keeps its
+   expectation and passes on both sides, as it must; it gained the values unset and `false`, "0 database calls" and "before
+   the body cap". `wasExecuting` on a repeated cancel: behaviour kept, one line in the SPEC, asserted with the flag off too.
+3. **What a visitor reaches in production with the flag off and nothing applied** (from the code and the tests, no request sent)
+
+| Route | Without proof | With a proof | |
+|---|---|---|---|
+| `POST /api/baskets` | 503 | 503 | nothing read |
+| `GET /api/baskets` | 401, no database read | 200 `{ baskets: [] }`, one read | the `baskets` table is in production (runbook § 10, read 2026-12-16); were it not: 503 |
+| cancel | 400, no database call | **503 "Could not cancel the basket right now..."** while `cancel_basket` is not applied; 404 "Basket not found" once it is | an id that is no UUID: 404 without a call |
+
+   The rate limits (60 and 20 a minute per client) run before each of these, except that a wrong chain (GET) and a body over
+   2 000 bytes (cancel) are refused first.
+4. **Verify**: see "Runs of round 1b" below.
+
+### Edge case
+- The goal says a cancel before launch answers 404. That holds once the owner has applied `cancel_basket`; until then a
+  valid signature over any UUID gets 503 and one server log line, at most 20 a minute per client. Nothing is written.
+
+### Concern
+- The keeper has no on/off variable for baskets. What the runbook has is `BASKET_CHAINS`: a list without the chain makes the
+  keeper decide no basket there and hold the legs. Read at boot, so it needs a restart, and an EMPTY value means the default
+  (8453), not "none". The runbook now says all of it. Confirmed by reading the code, not by running a keeper.
+- The runbook's rollback of `cancel_basket` now warns that dropping it stops every cancel through the API.
+
+### Tooling and further reads
+- Files were edited by small scripts written with the Write tool; the command guard refused nothing in this round.
+- Beyond the goal's list, for the switch: `contracts/order-engine/executor/` basket-capability.js, basket-wiring.js and
+  executor.js (the lines naming `BASKET_CHAINS`), runbook-basket-section.test.mjs (it pins runbook and SPEC phrases);
+  `src/test-utils/` orders-memory-db.ts (its header).

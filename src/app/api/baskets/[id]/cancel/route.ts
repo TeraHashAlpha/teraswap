@@ -4,12 +4,13 @@
  * `cancelled` in one database transaction and the keeper stops; the answer holds what the wallet needs for the three
  * optional on-chain cancels (src/lib/basket/cancel.ts). The server sends and prepares no transaction.
  *
- * Behind the server flag BASKET_DCA_ENABLED, as the other two basket routes: exactly 'true' turns it on; anything else
- * answers 503 before anything is read or counted. Base only, pinned here.
+ * NOT behind the server flag BASKET_DCA_ENABLED (goal 193b): the flag gates creation only, so an owner can always leave,
+ * flag on or off. Base only, pinned here.
  *
- * The gates, in the order they run: the flag; the body cap (a header-only check here, enforced while reading); this
+ * The gates, in the order they run: the body cap (a header-only check here, enforced while reading); this
  * route's own per-client rate limit, before any read; the body; the pinned chain (it is in the body, so it cannot be asked
- * earlier); then the signature and the write (cancel.ts). NOT a gate: the keeper's capability, `paused`, the DCA freeze flag.
+ * earlier); then the signature and the write (cancel.ts). NOT a gate: the flag, the keeper's capability, `paused`, the DCA
+ * freeze flag. A repeated cancel answers 200 again and writes nothing; only the FIRST answer can say `wasExecuting: true`.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard, clientIp, readJsonObject } from '@/lib/body-limit'

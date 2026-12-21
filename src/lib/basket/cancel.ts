@@ -1,6 +1,6 @@
 /**
- * [goal 193 A.2 to A.6] POST /api/baskets/[id]/cancel after its route's own gates (the flag, the body cap, the rate limit,
- * the pinned chain): the owner's ONE signature marks a Split DCA basket and its live leg orders cancelled in the database,
+ * [goal 193 A.2 to A.6] POST /api/baskets/[id]/cancel after its route's own gates (the body cap, the rate limit, the
+ * pinned chain): the owner's ONE signature marks a Split DCA basket and its live leg orders cancelled in the database,
  * so the keeper stops at its next look; no gas, nothing sent. The three on-chain `cancelOrder` transactions are the user's
  * own backstop afterwards (or revoking the USDC allowance): the answer holds what the wallet needs for them.
  *
@@ -11,8 +11,8 @@
  *   A.4  a basket already cancelled answers as the first time (the function writes nothing); completed or expired: 409;
  *   A.5  200: the basket, its three legs, and per leg `onChain`, the owner's own signed order fields.
  *
- * NOT asked, on purpose: the keeper's capability, `paused`, the DCA freeze flag. They stop baskets from being created; a
- * user must be able to cancel whatever they say.
+ * NOT asked, on purpose: BASKET_DCA_ENABLED, the keeper's capability, `paused`, the DCA freeze flag. They stop baskets
+ * from being created; a user must be able to cancel whatever they say.
  *
  * Every refusal is fixed words with a field's NAME at most (CANCEL_WORDS): no value the client sent, no database text.
  * Never a signature in an answer: the function does not return one, and `onChain` is built from sixteen named fields.

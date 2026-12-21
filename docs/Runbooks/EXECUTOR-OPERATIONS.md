@@ -603,8 +603,8 @@ editor of the live project; `BASKET_DCA_ENABLED` stays unset until all of them a
    decides to open baskets: `BASKET_DCA_ENABLED=true` in the server environment (never `NEXT_PUBLIC_`). The route also
    needs the chain capable by the readers' rule below.
 
-**Rollback.** Unset `BASKET_DCA_ENABLED` FIRST (the route answers 503 before it calls the function), then, if the
-function itself must go, in one run: `SET lock_timeout = '3s';` then
+**Rollback.** Unset `BASKET_DCA_ENABLED` FIRST (`POST /api/baskets` answers 503 before it calls the function; existing
+baskets stay readable and cancellable), then, if the function itself must go, in one run: `SET lock_timeout = '3s';` then
 `DROP FUNCTION IF EXISTS public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb);` (55P03: nothing dropped, run
 it again later), and the read of step 4: no row.
 Baskets and legs already written stay: they are ordinary rows the keeper serves. Never delete them by hand. The index
@@ -646,13 +646,14 @@ owner's, by hand, in the Supabase SQL editor of the live project, after steps 1 
    lock timeout). `anon` or `authenticated` `t`: stop, and run `SET lock_timeout = '3s';` then
    `REVOKE ALL ON FUNCTION public.cancel_basket(uuid, text, integer) FROM PUBLIC, anon, authenticated;`.
 
-The route also needs `BASKET_DCA_ENABLED=true`: turning the flag off stops cancels through the API too (503). It does NOT
-need the chain capable, the keeper running or the DCA freeze flag off: a cancel is accepted while creation is refused.
-With the flag off, a user can still cancel each leg (`PATCH /api/orders/[id]`), cancel on the chain, or revoke the USDC
-allowance.
+**The flag off stops NEW baskets; existing ones stay readable and cancellable.** `BASKET_DCA_ENABLED` gates
+`POST /api/baskets` only: this route and `GET /api/baskets` never read it. Nor does a cancel need the chain capable, the
+keeper running or the DCA freeze flag off: it is accepted while creation is refused. To stop the keeper acting on baskets
+use its own switch, `BASKET_CHAINS` ("Stopping or rolling back a keeper while baskets are alive" below, rule 1).
 
 **Rollback.** In one run: `SET lock_timeout = '3s';` then `DROP FUNCTION IF EXISTS public.cancel_basket(uuid, text, integer);`
 (55P03: nothing dropped, run it again later), and the read of step 3: no row. Baskets already cancelled stay cancelled.
+From then on every cancel through the API answers 503, whatever the flag: do not drop it while a basket is `active`.
 
 ### `basket_capable` is a live statement
 
@@ -700,7 +701,11 @@ knows they are one basket.
    `BASKET_DCA_ENABLED` (SPEC §6, the server flag of `POST /api/baskets`), when the API ships; until then no basket
    can be created and there is nothing to turn off. A stop or restart shorter than that needs nothing: the keeper writes
    `basket_capable=false` as it stops, and a keeper that crashed stops refreshing, so the API refuses new baskets on that
-   chain within 5 minutes by the readers' rule.
+   chain within 5 minutes by the readers' rule. **The flag off stops NEW baskets; existing ones stay readable and
+   cancellable; to stop the keeper acting on baskets use its own switch**: there is no on/off variable, the switch is
+   `BASKET_CHAINS` ("The chain list" below). Set to a list of chain ids WITHOUT this chain, then restart the keeper (it is
+   read at boot): it decides no basket there and holds their legs, and ordinary orders go on. Never leave it empty: an
+   empty value means the default, 8453. A keeper older than this wiring does not know the variable: rule 2 applies.
 2. **NEVER run a keeper version older than this wiring (built before PR #766) on a chain that has a basket with status
    `active` or a leg whose signed expiry is in the future**: that version runs the three legs as three independent DCA
    orders. Run this count first (read-only; set the chain id); both numbers must be 0:
