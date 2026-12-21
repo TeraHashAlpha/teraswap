@@ -44,9 +44,11 @@ function collect(): Item[] {
     for (let e: Element | null = el; e && e !== document.documentElement; e = e.parentElement) {
       const s = getComputedStyle(e)
       if (s.overflowX === 'visible' && s.overflowY === 'visible') continue
+      // The clip edge is the padding box: a border (a sheet's top hairline) is not part of what scrolls under it.
       const b = e.getBoundingClientRect()
-      if (s.overflowX !== 'visible') [x0, x1] = [Math.max(x0, b.left), Math.min(x1, b.right)]
-      if (s.overflowY !== 'visible' && e !== document.body) [y0, y1] = [Math.max(y0, b.top), Math.min(y1, b.bottom)]
+      const [left, top] = [b.left + e.clientLeft, b.top + e.clientTop]
+      if (s.overflowX !== 'visible') [x0, x1] = [Math.max(x0, left), Math.min(x1, left + e.clientWidth)]
+      if (s.overflowY !== 'visible' && e !== document.body) [y0, y1] = [Math.max(y0, top), Math.min(y1, top + e.clientHeight)]
     }
     ;[x0, y0, x1, y1] = [Math.max(x0, 0), Math.max(y0, 0), Math.min(x1, window.innerWidth), Math.min(y1, window.innerHeight)]
     if (x1 - x0 < 3 || y1 - y0 < 6) return null
@@ -202,7 +204,8 @@ test.beforeAll(async ({ browser }, info) => {
 })
 
 for (const [width, height] of VIEWPORTS) {
-  for (const state of [...LIGHT_STATES, ...ROUTES]) {
+  // A shot-only state (a landing section, a docs heading) is not measured again: the plain state's pass already reads the whole page.
+  for (const state of [...LIGHT_STATES, ...ROUTES].filter((x) => !x.shotOnly || process.env.V2_SHOTS_DIR)) {
     test(`light contrast: ${state.id} ${width}x${height}`, async ({ page }, info) => {
       test.skip(!toggleBuilt, 'built without NEXT_PUBLIC_THEME_TOGGLE=true')
       await page.setViewportSize({ width, height })
@@ -213,7 +216,17 @@ for (const [width, height] of VIEWPORTS) {
       await page.evaluate(() => document.fonts.ready)
       await page.waitForTimeout(700)
       expect(await page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe('light')
+      // A measuring aid: V2_EXTRA_CSS is added to the page before it is read (e.g. to take a wash off and see what the text would be without it).
+      if (process.env.V2_EXTRA_CSS) await page.addStyleTag({ content: process.env.V2_EXTRA_CSS })
 
+      const dir = process.env.V2_SHOTS_DIR
+      if (state.shotOnly) {
+        await page.screenshot({ path: `${dir}/${state.id}--${state.mockup}-${width}x${height}.png`, animations: 'disabled' })
+        return
+      }
+      // The shot is taken first, with the page as the state left it (measuring scrolls it, and a scroll spy moves with it). A long page's shot
+      // is the window (the photo is fixed); the others are the whole page.
+      if (dir) await page.screenshot({ path: `${dir}/${state.id}--${state.mockup}-${width}x${height}.png`, fullPage: !state.viewport, animations: 'disabled' })
       const found = await measure(page)
       const need = (i: { size: number; bold: boolean }) => (i.size >= 24 || (i.size >= 18.66 && i.bold) ? 3 : 4.5)
       const low = found.filter((i) => i.ratio < need(i)).map((i) => `${i.ratio.toFixed(2)}:1 (needs ${need(i)}) ${i.size}px "${i.text}" ${i.at}`)
@@ -223,8 +236,6 @@ for (const [width, height] of VIEWPORTS) {
 
       for (const line of new Set(low)) console.log(`LOW ${state.id} ${width} ${line}`)
       for (const line of new Set(small)) console.log(`SMALL ${state.id} ${width} ${line}`)
-      const dir = process.env.V2_SHOTS_DIR
-      if (dir) await page.screenshot({ path: `${dir}/${state.id}--${state.mockup}-${width}x${height}.png`, fullPage: true, animations: 'disabled' })
       expect([...new Set(low)]).toEqual([])
       expect([...new Set(small)]).toEqual([])
     })

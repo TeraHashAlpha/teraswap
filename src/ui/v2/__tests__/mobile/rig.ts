@@ -127,7 +127,7 @@ function answer(pathname: string, url: URL, s: Scenario): unknown {
     const rows = Array.from({ length: 6 }, (_, i) => ({ kind: i === 2 ? 'dca_fill' : 'swap', id: `h${i}`, tx_hash: `0x${(i + 1).toString(16).repeat(64).slice(0, 64)}`, source: i === 2 ? 'teraswap_order_engine' : 'velora', token_in_symbol: 'ETH', token_out_symbol: 'USDC', amount_in: '700000000000000', amount_out: '1718300', amount_in_usd: 1.72, status: 'confirmed', created_at: new Date(Date.now() - i * 3_600_000).toISOString(), chain_id: [1, 8453, 42161][i % 3] }))
     return { swaps: rows, total: 62 }
   }
-  if (pathname === '/api/analytics') return DASHBOARD
+  if (pathname === '/api/analytics') return { dashboard: DASHBOARD } // the route's envelope: useAnalytics reads `json.dashboard`
   if (pathname === '/api/analytics/personal') return PERSONAL
   if (pathname === '/api/stats') return STATS
   if (pathname === '/api/quote') {
