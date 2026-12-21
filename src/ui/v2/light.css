@@ -84,6 +84,15 @@ html.light[data-theme='light'] .ts-v2 [data-ts-narrative='hero'] dl dt { letter-
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__track { background: var(--lm-chart-track); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__bar { background: var(--lm-chart-1); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__row[data-win] .ts-v2-race__bar { background: var(--lm-chart-2); }
+html.light[data-theme='light'] .ts-v2 .ts-an-track { background: var(--lm-chart-track); }
+html.light[data-theme='light'] .ts-v2 .ts-an-fill { background: var(--lm-chart-1); }
+html.light[data-theme='light'] .ts-v2 .ts-an-fill[data-lead] { background: var(--lm-chart-2); }
+html.light[data-theme='light'] .ts-v2 [data-testid='best-routes'] .ts-an-rank:nth-of-type(3) .ts-an-fill { background: var(--lm-chart-3); }
+html.light[data-theme='light'] .ts-v2 .ts-an-bars { border-bottom: 1px solid var(--lm-chart-axis); }
+html.light[data-theme='light'] .ts-v2 .ts-an-bar { background: var(--lm-chart-1); opacity: 1; }
+html.light[data-theme='light'] .ts-v2 .ts-an-axis { color: var(--lm-chart-label); }
+html.light[data-theme='light'] .ts-v2 .ts-an-sub { color: var(--lm-dim); }
+html.light[data-theme='light'] .ts-v2 .ts-an-pairs + .ts-an-pairs { border-top: 1px solid var(--lm-line); }
 
 /* ── Orders, History: the empty message is muted type (component-spec 7). ── */
 html.light[data-theme='light'] .ts-v2 :is([data-testid='orders-disconnected'], [data-testid='history-disconnected']) p { color: var(--lm-muted); }
@@ -100,3 +109,7 @@ html.light[data-theme='light'] .ts-v2 [data-testid='dca-review-floor'] > span:la
 
 /* ── DCA positions: at 12 px the ring's label ("Buying now") is wider than the ring's chord at that height and ran onto the arc. ── */
 html.light[data-theme='light'] .ts-v2 [data-testid='next-buy-ring'] .font-v2-mono.text-\[10px\] { letter-spacing: .5px; }
+
+/* ── Analytics: the activity link's arrow sits on the darker part of the photo; the strong bronze keeps it at 4.5 : 1. ── */
+html.light[data-theme='light'] .ts-v2 .ts-an-act-link { color: var(--lm-accent-strong); }
+html.light[data-theme='light'] .ts-v2 .ts-an-act-link:hover { color: var(--lm-text); }
