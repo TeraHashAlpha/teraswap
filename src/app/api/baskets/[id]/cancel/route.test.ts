@@ -242,15 +242,6 @@ describe('an active basket, cancelled by its owner (A.3, A.5)', () => {
 })
 
 describe('the gates (A.1)', () => {
-  it.each([['unset', undefined], ['empty', ''], ['"1"', '1'], ['"TRUE"', 'TRUE'], ['"true "', 'true ']])('the flag %s: 503 with the words of the other basket routes, nothing counted or asked', async (_, value) => {
-    const s = await stored()
-    vi.stubEnv('BASKET_DCA_ENABLED', value as string)
-    if (value === undefined) delete process.env.BASKET_DCA_ENABLED
-    const res = await ownCancel(s.id)
-    expect([res.status, res.body]).toEqual([503, { error: 'Split DCA is not available' }])
-    expect([h.rateCalls, db.calls, statuses(s)[0]]).toEqual([[], [], 'active'])
-  })
-
   it.each([[1], [42161], ['8453'], [null], [undefined], [8453.5]])('chainId %s: 400, nothing asked', async (chainId) => {
     const s = await stored()
     const res = await cancel(s.id, { wallet: s.b.owner, chainId, signature: await sign(s.id) })
@@ -292,13 +283,61 @@ describe('the gates (A.1)', () => {
   })
 })
 
+/** What a new basket (another wallet's) is answered now. */
+async function creation(): Promise<number> {
+  const b = await buildBasket(NOW_S, { key: 3, nonceBase: 9_500 })
+  const text = JSON.stringify(b.body)
+  const res = await createPOST(new NextRequest('http://localhost/api/baskets', { method: 'POST', body: text, headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.7' } }))
+  return res.status
+}
+
+// [goal 193b] EXPECTATION CHANGED: A CANCEL WITH THE FLAG OFF ANSWERED 503; THE FLAG NOW GATES CREATION ONLY, SO THE OWNER CAN ALWAYS CANCEL.
+describe.each([['unset', undefined], ['empty', ''], ['"false"', 'false'], ['"1"', '1'], ['"TRUE"', 'TRUE'], ['"true "', 'true ']])('the flag %s does not gate a cancel', (_, value) => {
+  const flagOff = () => void vi.stubEnv('BASKET_DCA_ENABLED', value)
+
+  it("the owner's signature cancels, while a new basket is refused; asked again: 200, nothing written, `wasExecuting` false", async () => {
+    const s = await stored()
+    s.legs[1].status = 'executing'
+    flagOff()
+    const first = await ownCancel(s.id)
+    expect(first.status, JSON.stringify(first.body)).toBe(200)
+    expect(statuses(s)).toEqual(['cancelled', 'cancelled', 'cancelled', 'cancelled'])
+    expect([db.calls, h.rateCalls.map((c) => c.limit)]).toEqual([['rpc:cancel_basket'], [20]])
+    expect((first.body.legs as Row[]).map((l) => l.wasExecuting)).toEqual([false, true, false])
+    const before = snapshot()
+    const again = await ownCancel(s.id)
+    expect(again.status).toBe(200)
+    expect((again.body.legs as Row[]).map((l) => l.wasExecuting)).toEqual([false, false, false])
+    expect(snapshot()).toBe(before)
+    expect(await creation()).toBe(503)
+  })
+
+  it("another wallet and an unknown id: 404; the owner's name on another key: 400; the function missing: 503; the basket as it was", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const s = await stored()
+    flagOff()
+    const before = snapshot()
+    for (const res of [await ownCancel(s.id, 2), await ownCancel(UNKNOWN_ID)]) expect([res.status, res.body]).toEqual([404, { error: 'Basket not found' }])
+    const forged = await cancel(s.id, { wallet: s.b.owner, chainId: CHAIN, signature: await sign(s.id, 2) })
+    expect([forged.status, forged.body]).toEqual([400, { error: 'Signature verification failed' }])
+    db.cancelError = { code: 'PGRST202', message: 'Could not find the function public.cancel_basket in the schema cache' }
+    const missing = await ownCancel(s.id)
+    expect([missing.status, missing.body]).toEqual([503, { error: CANCEL_WORDS.unavailable }])
+    expect(snapshot()).toBe(before)
+  })
+
+  it('its other gates stay: the body cap 413, the limiter 429, the chain 400, nothing asked', async () => {
+    const s = await stored()
+    flagOff()
+    expect((await cancel(s.id, 'x'.repeat(2_001))).status).toBe(413)
+    expect((await cancel(s.id, { wallet: s.b.owner, chainId: 1, signature: await sign(s.id) })).status).toBe(400)
+    h.rate = false
+    expect((await ownCancel(s.id)).status).toBe(429)
+    expect([db.calls, statuses(s)[0]]).toEqual([[], 'active'])
+  })
+})
+
 describe('what does NOT gate a cancel (A.1): each state refuses a new basket and lets a cancel through', () => {
-  const creation = async () => {
-    const b = await buildBasket(NOW_S, { key: 3, nonceBase: 9_500 })
-    const text = JSON.stringify(b.body)
-    const res = await createPOST(new NextRequest('http://localhost/api/baskets', { method: 'POST', body: text, headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.7' } }))
-    return res.status
-  }
   const states: [string, () => void, number][] = [
     ["the keeper's capability false", () => void (h.capability = { capable: false, reason: 'not_capable' }), 503],
     ['the capability stale (the keeper stopped)', () => void (h.capability = { capable: false, reason: 'stale' }), 503],
