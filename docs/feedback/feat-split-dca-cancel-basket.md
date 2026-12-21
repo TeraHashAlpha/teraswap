@@ -247,7 +247,7 @@ above. Base: `b59e1687`; origin/main still `ce962804`, so nothing to merge.
 - [x] Commit 1: GET and the cancel no longer read the flag
 - [x] Commit 2: tests
 - [x] Commit 3: SPEC section 7, runbook, route comments
-- [ ] ONE verify on commit 3, push
+- [x] ONE verify on commit 3, push
 
 ### Evidence
 
@@ -277,7 +277,9 @@ above. Base: `b59e1687`; origin/main still `ce962804`, so nothing to merge.
 
    The rate limits (60 and 20 a minute per client) run before each of these, except that a wrong chain (GET) and a body over
    2 000 bytes (cancel) are refused first.
-4. **Verify**: see "Runs of round 1b" below.
+4. **Verify**: ONE run on `6c2aaf67`, node v22.23.5: **RESULT PASS**. Commits `53a1bd6d`, `1d7c151d`, `6c2aaf67`, then this
+   file. NOT verified: production (the flag's value, the tables, the function), a real wallet, a keeper started with another
+   `BASKET_CHAINS`, the SQL on Postgres again (its files are unchanged; its 31 tests are skipped without a database).
 
 ### Edge case
 - The goal says a cancel before launch answers 404. That holds once the owner has applied `cancel_basket`; until then a
@@ -294,3 +296,31 @@ above. Base: `b59e1687`; origin/main still `ce962804`, so nothing to merge.
 - Beyond the goal's list, for the switch: `contracts/order-engine/executor/` basket-capability.js, basket-wiring.js and
   executor.js (the lines naming `BASKET_CHAINS`), runbook-basket-section.test.mjs (it pins runbook and SPEC phrases);
   `src/test-utils/` orders-memory-db.ts (its header).
+
+### Runs of round 1b
+
+| Run | On | Result |
+|---|---|---|
+| `npm ci` (root), node v22.23.5 | `b59e1687` | exit 0 |
+| basket and sweep tests, the old tests on the new routes | `53a1bd6d` | 7 failed (the two named expectations), 240 passed |
+| the same, the new tests | the files of `1d7c151d` | 270 passed, 2 skipped |
+| the two route test files on b59e1687's routes | the same tests | 28 failed (every new case), 203 passed |
+| baskets, sweep, v2 isolation, production columns | the files of `6c2aaf67`, before two line wraps | 413 passed, 31 skipped |
+| the keeper's runbook and SPEC tests (4 files) | the same | 40 of 40 |
+| baskets again; the runbook section test | the files of `6c2aaf67` | 324 passed, 31 skipped; 25 of 25 |
+| load gate, awk `$2+0 < 10` | 15.66, 9.5, the machine | hold, start, hold (16.90), then start at 7.98 |
+| **ONE `caffeinate -i scripts/agent-verify.sh --codeql`** | `6c2aaf67` | **RESULT PASS**, exit 0, the first and only run |
+
+```
+branch: feat/split-dca-cancel-basket @ 6c2aaf67 (base origin/main @ ce962804)
+suite:       PASS 14211 tests passed, 0 failed, 674 files
+lint-delta:  PASS errors +0, warnings +0 (npm run lint: 1418 files; head 0 err/87 warn, base 0 err/87 warn)
+tsc:         PASS 0 errors
+build:       PASS next build ok
+v1-css:      PASS check-v1-css OK: chunks/0trsd7l20eda1.css (65903 bytes) has .bg-cream-15 .bg-surface-secondary/60 and none of .text-v2-text .font-v2-mono
+v1v2-parity: PASS 126 tests passed, 0 failed, 12 files
+rpc-budget:  PASS 36 tests passed, 0 failed, 3 files
+codeql:      PASS security-extended: head 4, base 4, new by rule+file+message 0 (pack 2.5.0, CLI 2.27.5)
+keeper:      SKIP not requested (--keeper)
+RESULT: PASS
+```
