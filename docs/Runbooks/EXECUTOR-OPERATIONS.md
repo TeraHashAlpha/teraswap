@@ -599,8 +599,9 @@ editor of the live project; `BASKET_DCA_ENABLED` stays unset until all of them a
 
    `f` (a concurrent build that failed leaves an invalid index behind): run
    `DROP INDEX CONCURRENTLY IF EXISTS public.idx_orders_basket_id;` alone, then the `CREATE` again.
-6. Only then, and only when the owner decides to open baskets: `BASKET_DCA_ENABLED=true` in the server environment
-   (never `NEXT_PUBLIC_`). The route also needs the chain capable by the readers' rule below.
+6. Only then, with the cancel function in place too ("Split DCA: the cancel function" below), and only when the owner
+   decides to open baskets: `BASKET_DCA_ENABLED=true` in the server environment (never `NEXT_PUBLIC_`). The route also
+   needs the chain capable by the readers' rule below.
 
 **Rollback.** Unset `BASKET_DCA_ENABLED` FIRST (the route answers 503 before it calls the function), then, if the
 function itself must go, in one run: `SET lock_timeout = '3s';` then
@@ -608,6 +609,50 @@ function itself must go, in one run: `SET lock_timeout = '3s';` then
 it again later), and the read of step 4: no row.
 Baskets and legs already written stay: they are ordinary rows the keeper serves. Never delete them by hand. The index
 can stay (it costs one small write per leg row).
+
+### Split DCA: the cancel function (goal 193)
+
+`POST /api/baskets/[id]/cancel` writes through ONE database function, `cancel_basket`
+(`supabase/migrations/20261221120000_add_cancel_basket.sql`): in one transaction, all or none, it marks the basket and
+each of its orders that is `active` or `executing` as `cancelled`, under the wallet lock the two creation functions take.
+Without the function the route answers 503 to every cancel and nothing is cancelled; it never cancels a basket any other
+way. The keeper stops at its next look (a cancelled basket is not decided, a cancelled leg is not sent). The steps are the
+owner's, by hand, in the Supabase SQL editor of the live project, after steps 1 to 5 of "Split DCA: before the flag" and
+**before** its step 6: a user must be able to cancel a basket from the first day one can be created.
+
+1. **The read BEFORE.** Run the read of step 3 now, before anything is created, and expect **no row**: the function is not
+   there yet. A row: it is already there (applied earlier). Its `body_sha256` equal to the value in step 3: skip step 2.
+   Another value: an older body, which step 2 replaces (`CREATE OR REPLACE`); go on.
+2. **The function.** Paste the whole file `supabase/migrations/20261221120000_add_cancel_basket.sql`, as it is on `main`,
+   into the editor and run it once. Its first statement is `SET lock_timeout = '3s';`: the `CREATE OR REPLACE`, `REVOKE`
+   and `GRANT` after it each take a lock and wait for it 3 s at most. An error 55P03 (`canceling statement due to lock
+   timeout`) changed nothing: run the file again later. It creates one function and nothing else (no table, column, index
+   or row); it is safe to run twice.
+3. **The read AFTER, that confirms it.** Run, and expect exactly one row `f | f2e23d4d97302cd62ce7029a192d150c040c2af3dba6238455a1e7955ab1f412 | f | f | t`:
+
+   ```sql
+   SELECT p.prosecdef AS security_definer,
+          encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') AS body_sha256,
+          has_function_privilege('anon', p.oid, 'execute') AS anon,
+          has_function_privilege('authenticated', p.oid, 'execute') AS authenticated,
+          has_function_privilege('service_role', p.oid, 'execute') AS service_role
+     FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.cancel_basket(uuid, text, integer)');
+   ```
+
+   `body_sha256` is the hash of the function body as the database stored it; the value above is the body of the file on
+   `main` (a test keeps this line and the file in step: `src/lib/basket/cancel-basket.pg.test.ts`). Another value: the
+   pasted text is not that file. Run step 2 again with the file from `main`. No row: step 2 did not run (or stopped at its
+   lock timeout). `anon` or `authenticated` `t`: stop, and run `SET lock_timeout = '3s';` then
+   `REVOKE ALL ON FUNCTION public.cancel_basket(uuid, text, integer) FROM PUBLIC, anon, authenticated;`.
+
+The route also needs `BASKET_DCA_ENABLED=true`: turning the flag off stops cancels through the API too (503). It does NOT
+need the chain capable, the keeper running or the DCA freeze flag off: a cancel is accepted while creation is refused.
+With the flag off, a user can still cancel each leg (`PATCH /api/orders/[id]`), cancel on the chain, or revoke the USDC
+allowance.
+
+**Rollback.** In one run: `SET lock_timeout = '3s';` then `DROP FUNCTION IF EXISTS public.cancel_basket(uuid, text, integer);`
+(55P03: nothing dropped, run it again later), and the read of step 3: no row. Baskets already cancelled stay cancelled.
 
 ### `basket_capable` is a live statement
 
