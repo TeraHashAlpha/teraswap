@@ -85,6 +85,11 @@ html.light[data-theme='light'] .ts-v2 .ts-v2-race__track { background: var(--lm-
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__bar { background: var(--lm-chart-1); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__row[data-win] .ts-v2-race__bar { background: var(--lm-chart-2); }
 
+/* ── Orders, History: the empty message is muted type (component-spec 7). ── */
+html.light[data-theme='light'] .ts-v2 :is([data-testid='orders-disconnected'], [data-testid='history-disconnected']) p { color: var(--lm-muted); }
+/* The empty list's emoji is a decorative mark; at 40% it is 2.5 : 1. */
+html.light[data-theme='light'] .ts-v2 .ts-orders-empty > span[aria-hidden='true'] { opacity: .75; }
+
 /* ── DCA: the network gate's second network is outlined, "Swap Now" is ghost (component-spec 2.5, mockup 06). ── */
 html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-secondary] { color: var(--lm-secondary-text); box-shadow: inset 0 0 0 1px var(--lm-secondary-border); padding-inline: 20px; }
 html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-secondary]:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--lm-secondary-hover-border); }
