@@ -73,3 +73,14 @@ html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pan
 html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .bg-cream-gold { background: var(--lm-cta-bg) !important; color: var(--lm-cta-text) !important; }
 /* The docs print the not-live sections at half strength: in light that is under 2 : 1. Their "not available" banner stays. */
 html.light[data-theme='light'] .ts-v2 .ts-v2-prose-scrim .opacity-50 { opacity: 1; }
+
+/* ═══ Phase 2: the remaining pages (component-spec 3, 7, 8; mockups 01, 05 to 09, 11, 12) ═══ */
+
+/* ── Landing: the header's launch link is ink on its underline (mockup 01); the hero's figure labels keep to one line at 12 px. ── */
+html.light[data-theme='light'] .ts-v2 [data-landing-launch] { color: var(--lm-text); box-shadow: inset 0 -1px 0 var(--lm-line-underline); }
+html.light[data-theme='light'] .ts-v2 [data-ts-narrative='hero'] dl dt { letter-spacing: .5px; }
+
+/* ── Charts: the series, the track, the axis and the labels are the --lm-chart-* tokens (README-ARCHITECT 5). No filled panel. ── */
+html.light[data-theme='light'] .ts-v2 .ts-v2-race__track { background: var(--lm-chart-track); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-race__bar { background: var(--lm-chart-1); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-race__row[data-win] .ts-v2-race__bar { background: var(--lm-chart-2); }
