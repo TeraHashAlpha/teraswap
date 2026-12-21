@@ -117,7 +117,7 @@ html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pan
   font-family: var(--font-display); font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: .5px; text-transform: uppercase; color: var(--lm-text);
 }
 html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) span.rounded-full {
-  border-radius: 0; border: 0; border-left: 2px solid var(--lm-line-active); padding: 0 0 0 10px; background: transparent;
+  border-radius: 0; border: 0; box-shadow: inset 2px 0 0 var(--lm-line-active); padding: 0 0 0 10px; background: transparent; /* a stroke by shadow: design-review-1 allows no border-left in another colour */
   font-family: var(--font-mono); font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--lm-accent) !important;
 }
 html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button {
