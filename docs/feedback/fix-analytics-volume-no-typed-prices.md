@@ -141,12 +141,29 @@ Its base was origin/main `ce962804` (main had moved since I branched from `f689a
   executions loop after commit 1 dropped its use). Fixed in a new commit after the run (no amend): `npx eslint` on the touched files and
   trees (`scripts/swaps`, `src/lib/swap-log`, `src/app/api/analytics`, `src/ui/v2/analytics`, the readers differential) exits 0 with no
   output, and the 303 tests of `scripts/swaps`, `src/lib/swap-log` and `src/app/api/analytics` pass.
-- **No second full run was made**: the goal says ONE verify. So `lint-delta` has not been shown green by `agent-verify.sh` itself, only by
-  the eslint run above, and the suite is red for the 4 tests above, which are red on origin/main too. A run 2 on the last commit is the
-  owner's call.
+- Run 1 was on a tree whose last code commit I then changed (the lint fix), so it is not a verify of the last code commit. The stop hook
+  of the goal said so; I made a second run for that reason alone (the goal says ONE; this deviation is mine, stated here).
+
+**Run 2**: started 2026-12-21 19:30:22, load `{ 3.00 4.64 6.85 }` (gate: under 10 as a number, and no other `agent-verify.sh` running: another
+session's verify in `split-dca-cancel-basket` was left to finish first), `node -v` v22.23.5, on `f5c52933` (last code commit `0519e2a8`; the one
+after it is this file), `caffeinate -i scripts/agent-verify.sh --codeql`, ended 19:41:29, exit 1, `RESULT: FAIL (1 failed)`. Base origin/main `ce962804`.
+
+| check | result |
+|---|---|
+| suite | FAIL: 13 947 passed, 4 failed, 668 files (the same 4 adapter tests as run 1, nothing else) |
+| lint-delta | PASS: errors +0, warnings +0 (head 87, base 87) |
+| tsc | PASS 0 errors |
+| build | PASS |
+| v1-css | PASS |
+| v1v2-parity | PASS 126 tests |
+| rpc-budget | PASS 36 tests |
+| codeql | PASS: head 4, base 4, new 0 |
+
+So the only red left is the 4 tests of `src/lib/adapters/shared.test.ts` and `uniswapv3.test.ts`, which also fail on origin/main `f689ad6d` on this
+machine (run 1 section above) and which this branch does not touch. Not rerun, skipped or worked around.
 
 Other runs: the mutant table (Evidence 4: one baseline run and 16 mutant runs of 7 test files), the one golden recording on main (1 test), and
-the two adapter files on main (above). Nothing ran beside run 1.
+the two adapter files on main (above). Nothing ran beside run 1 or run 2.
 
 ## Command guard
 
