@@ -84,3 +84,14 @@ html.light[data-theme='light'] .ts-v2 [data-ts-narrative='hero'] dl dt { letter-
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__track { background: var(--lm-chart-track); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__bar { background: var(--lm-chart-1); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-race__row[data-win] .ts-v2-race__bar { background: var(--lm-chart-2); }
+
+/* ── DCA: the network gate's second network is outlined, "Swap Now" is ghost (component-spec 2.5, mockup 06). ── */
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-secondary] { color: var(--lm-secondary-text); box-shadow: inset 0 0 0 1px var(--lm-secondary-border); padding-inline: 20px; }
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-secondary]:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--lm-secondary-hover-border); }
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-ghost] { color: var(--lm-ghost-text); box-shadow: none; }
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-ghost]:hover { color: var(--lm-ghost-text-hover); }
+/* The review sheet's signed-floor line is longer than the sheet is wide (in dark too: it runs out of the sheet). In light it wraps. */
+html.light[data-theme='light'] .ts-v2 [data-testid='dca-review-floor'] > span:last-child { flex-shrink: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+
+/* ── DCA positions: at 12 px the ring's label ("Buying now") is wider than the ring's chord at that height and ran onto the arc. ── */
+html.light[data-theme='light'] .ts-v2 [data-testid='next-buy-ring'] .font-v2-mono.text-\[10px\] { letter-spacing: .5px; }
