@@ -61,8 +61,6 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   const answer = (body: Record<string, unknown>, status: number) => withOrdersReadCacheControl(NextResponse.json(body, { status }))
-  // A.1 the flag: off, nothing else happens.
-  if (process.env.BASKET_DCA_ENABLED !== 'true') return answer({ error: BASKET_WORDS.notAvailable }, 503)
   const params = req.nextUrl.searchParams
   // A.2 the chain, exactly as written: '8453'.
   if (params.get('chainId') !== String(BASKET_CHAIN_ID)) return answer({ error: WRONG_CHAIN }, 400)

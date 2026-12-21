@@ -14,7 +14,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { bodySizeGuard, clientIp, readJsonObject } from '@/lib/body-limit'
 import { cancelBasket } from '@/lib/basket/cancel'
-import { BASKET_WORDS } from '@/lib/basket/create'
 import type { OrdersRpcDb } from '@/lib/order-engine/order-ceilings'
 import { checkRateLimitWithin } from '@/lib/kv-rate-limiter'
 import { getSupabase } from '@/lib/supabase'
@@ -28,7 +27,6 @@ const CANCEL_RATE_LIMIT = { limit: 20, windowMs: 60_000 }
 const CANCEL_MAX_BODY_BYTES = 2_000
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  if (process.env.BASKET_DCA_ENABLED !== 'true') return NextResponse.json({ error: BASKET_WORDS.notAvailable }, { status: 503 })
   const tooLarge = bodySizeGuard(req, CANCEL_MAX_BODY_BYTES)
   if (tooLarge) return tooLarge
   const rate = await checkRateLimitWithin(`baskets-cancel:${clientIp(req)}`, CANCEL_RATE_LIMIT.limit, CANCEL_RATE_LIMIT.windowMs)
