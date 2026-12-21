@@ -44,7 +44,8 @@ function collect(): Item[] {
     for (let e: Element | null = el; e && e !== document.documentElement; e = e.parentElement) {
       const s = getComputedStyle(e)
       if (s.overflowX === 'visible' && s.overflowY === 'visible') continue
-      // The clip edge is the padding box: a border (a sheet's top hairline) is not part of what scrolls under it.
+      // CHANGED IN PHASE 2 (goal 192): THE CLIP EDGE OF A SCROLLING ELEMENT IS NOW ITS PADDING BOX (it was its border box). A border (a sheet's
+      // top hairline) is not part of what scrolls under it, and the border box counted the hairline's text-coloured pixels as covered text.
       const b = e.getBoundingClientRect()
       const [left, top] = [b.left + e.clientLeft, b.top + e.clientTop]
       if (s.overflowX !== 'visible') [x0, x1] = [Math.max(x0, left), Math.min(x1, left + e.clientWidth)]
