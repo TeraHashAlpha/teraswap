@@ -94,6 +94,9 @@ html.light[data-theme='light'] .ts-v2 .ts-an-axis { color: var(--lm-chart-label)
 html.light[data-theme='light'] .ts-v2 .ts-an-sub { color: var(--lm-dim); }
 html.light[data-theme='light'] .ts-v2 .ts-an-pairs + .ts-an-pairs { border-top: 1px solid var(--lm-line); }
 
+/* ── Docs and legal: the section you are in has a bronze rule at the left of its entry (mockup 11). ── */
+html.light[data-theme='light'] .ts-v2 nav [aria-current='true'] { box-shadow: -2px 0 0 var(--lm-line-active); } /* outside the entry: it never sits under the glyph or the number */
+
 /* ── Orders, History: the empty message is muted type (component-spec 7). ── */
 html.light[data-theme='light'] .ts-v2 :is([data-testid='orders-disconnected'], [data-testid='history-disconnected']) p { color: var(--lm-muted); }
 /* The empty list's emoji is a decorative mark; at 40% it is 2.5 : 1. */
