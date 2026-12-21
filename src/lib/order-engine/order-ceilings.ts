@@ -74,7 +74,24 @@ export type CreateOrderOutcome =
   /** Missing function, any other error, a timeout, an answer of an unknown shape: 503. Nothing was inserted. */
   | { kind: 'unavailable' }
 
-const CEILINGS = new Set<string>(['wallet', 'untrusted', 'trusted'])
+export const CEILINGS = new Set<string>(['wallet', 'untrusted', 'trusted'])
+
+/**
+ * What a creation function's error means (create_order_within_ceilings, and [goal 188] create_basket_within_ceilings):
+ * a held order hash (23505), the insert refusing the row's own data, or anything else (unavailable: 503).
+ */
+export function creationErrorOutcome(error: { code?: string; message?: string }):
+  | { kind: 'duplicate' }
+  | { kind: 'insert_error'; message: string }
+  | { kind: 'unavailable' } {
+  const code = typeof error.code === 'string' ? error.code : ''
+  if (code === '23505') return { kind: 'duplicate' }
+  // An insert that refused the row's own data (a NOT NULL, a CHECK, a value of the wrong type): as before the
+  // function, a 500 with the database's message. Every other error (the function missing: PGRST202 / 42883,
+  // a lock or statement timeout, a connection error) is unavailable.
+  if (/^2[23][0-9A-Z]{3}$/.test(code) && code !== '22023') return { kind: 'insert_error', message: String(error.message ?? 'insert failed') }
+  return { kind: 'unavailable' }
+}
 
 /** The chain's trusted tokens as the function reads them: `[{ token, feed }]`, lower case, sorted. */
 export function trustedTokenList(registry: TrustRegistry): { token: string; feed: string }[] {
@@ -105,15 +122,7 @@ export async function createOrderWithinCeilings(
   }
   if (!answer || typeof answer !== 'object') return { kind: 'unavailable' }
   const { data, error } = answer
-  if (error) {
-    const code = typeof error.code === 'string' ? error.code : ''
-    if (code === '23505') return { kind: 'duplicate' }
-    // An insert that refused the row's own data (a NOT NULL, a CHECK, a value of the wrong type): as before the
-    // function, a 500 with the database's message. Every other error (the function missing: PGRST202 / 42883,
-    // a lock or statement timeout, a connection error) is unavailable.
-    if (/^2[23][0-9A-Z]{3}$/.test(code) && code !== '22023') return { kind: 'insert_error', message: String(error.message ?? 'insert failed') }
-    return { kind: 'unavailable' }
-  }
+  if (error) return creationErrorOutcome(error)
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { kind: 'unavailable' }
   const d = data as { order?: unknown; refused?: unknown }
   if (d.order && typeof d.order === 'object' && !Array.isArray(d.order)) return { kind: 'created', order: d.order as Record<string, unknown> }
