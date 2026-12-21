@@ -9,8 +9,8 @@ Spec: `~/Desktop/teraswap-architect-pack/goals/191-details.md` (binding). Audit 
 - [x] Commit 3: MEASURE ONLY, every other place under src/ that trusts an order's symbol from the request.
 - [x] Commit 4: runbook and product-claims words.
 - [x] Evidence 1 to 5 below.
-- [ ] ONE `caffeinate -i scripts/agent-verify.sh --codeql` on the last code commit (every run listed).
-- [ ] Push, compare link, stop (no PR action).
+- [x] ONE `caffeinate -i scripts/agent-verify.sh --codeql` (every run listed in Evidence 5; RESULT FAIL, for two reasons, both explained there).
+- [x] Branch pushed, compare link reported, stop (no PR action).
 
 ## Commit 3: where else an order's symbol is read as if it were trusted (measured from the code only, nothing changed)
 
@@ -111,4 +111,46 @@ against the seven test files; all killed, tree restored after each (`git status`
 | M15 an execution with no value is counted as priced | 11 tests |
 | M16 a stored 0 on an execution is "none" | stored-0 cases, differential (4) |
 
-**Evidence 5: the verification runs** (below, every run).
+**Evidence 5: every verification run**
+
+Load gate: `LC_ALL=C sysctl -n vm.loadavg`, second field read as a number with `awk '{ exit !(($2+0) < 10) }'`; tested first with
+`15.66` (exit 1, wait) and `9.5` (exit 0, start). The machine sat at 13 to 18 for about 50 minutes (Spotlight `mds_stores` and other
+sessions' Chromium, none mine) before the gate opened; nothing of mine ran meanwhile.
+
+**Run 1 (the only full run)**: started 2026-12-21 18:56:36, load `{ 9.57 11.09 13.85 }`, `node -v` v22.23.5, on `f8a11143` (the last CODE
+commit then was `03b3e793`; the commits after it only touched docs), `caffeinate -i scripts/agent-verify.sh --codeql`, ended 19:10:51, exit 1.
+Its base was origin/main `ce962804` (main had moved since I branched from `f689ad6d`; no merge done).
+
+| check | result |
+|---|---|
+| suite | FAIL: 13 947 passed, 4 failed, 668 files |
+| lint-delta | FAIL: errors +0, warnings +1 (head 88, base 87) |
+| tsc | PASS 0 errors |
+| build | PASS |
+| v1-css | PASS |
+| v1v2-parity | PASS 126 tests |
+| rpc-budget | PASS 36 tests |
+| codeql | PASS: head 4, base 4, new 0 (pack 2.5.0, CLI 2.27.5) |
+
+- **The 4 suite failures are not in this diff**: `src/lib/adapters/shared.test.ts` ("mainnet (chainId 1) returns getRpcUrl() exactly",
+  "omitted chainId defaults to mainnet") and `src/lib/adapters/uniswapv3.test.ts` (the same two for the Quoter): each expects
+  `https://eth.mainnet.test` and receives `https://ethereum-rpc.publicnode.com`. I ran those two files once on a checkout of origin/main
+  `f689ad6d` (the detached worktree, same Node 22, same machine): the same 4 fail there, 15 others pass. This branch touches no adapter, no
+  RPC code, no env. It looks like this machine's environment feeding `getRpcUrl()`; not investigated further, not touched.
+- **The lint warning was mine**: `@typescript-eslint/no-unused-vars` on `scripts/swaps/backfill-usd-lib.ts` (`order` unused in the
+  executions loop after commit 1 dropped its use). Fixed in a new commit after the run (no amend): `npx eslint` on the touched files and
+  trees (`scripts/swaps`, `src/lib/swap-log`, `src/app/api/analytics`, `src/ui/v2/analytics`, the readers differential) exits 0 with no
+  output, and the 303 tests of `scripts/swaps`, `src/lib/swap-log` and `src/app/api/analytics` pass.
+- **No second full run was made**: the goal says ONE verify. So `lint-delta` has not been shown green by `agent-verify.sh` itself, only by
+  the eslint run above, and the suite is red for the 4 tests above, which are red on origin/main too. A run 2 on the last commit is the
+  owner's call.
+
+Other runs: the mutant table (Evidence 4: one baseline run and 16 mutant runs of 7 test files), the one golden recording on main (1 test), and
+the two adapter files on main (above). Nothing ran beside run 1.
+
+## Command guard
+
+One refusal, about how a command was WRITTEN (layer 0 raw-text scan: the word "push" followed by a plus sign in the text of a shell
+heredoc, which was only prose for this file). Nothing had run. I committed the code fix with a short command and wrote this file with the
+Edit tool, as the goal allows. No other command was refused; the mutant script and the verify launcher are in the session scratchpad,
+outside the repo.
