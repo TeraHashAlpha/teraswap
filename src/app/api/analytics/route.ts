@@ -293,7 +293,7 @@ export function executionToEvent(row: Record<string, unknown>): TradeEvent | nul
   return executionToEventWithBasis(row)?.event ?? null
 }
 
-function executionToEventWithBasis(row: Record<string, unknown>): { event: TradeEvent; basis: VolumeBasis } | null {
+function executionToEventWithBasis(row: Record<string, unknown>): { event: TradeEvent; basis: VolumeBasis; aboveCeiling: boolean } | null {
   const order = embeddedOrder(row)
   if (!order) return null
 
@@ -306,7 +306,7 @@ function executionToEventWithBasis(row: Record<string, unknown>): { event: Trade
   const chunkRaw = perChunkAmount(order.amount_in, dcaTotal)
 
   // [goal 189 and 191] The stored USD of what this fill sold, else 0 (swap-log/volume.ts); the order's symbol is not a price.
-  const { usd: volumeUsd, basis } = executionVolume(row.amount_in_usd)
+  const { usd: volumeUsd, basis, aboveCeiling } = executionVolume(row.amount_in_usd)
   const humanIn = rawToHuman(chunkRaw, tokenInSymbol)
 
   const router = ((order.router as string) || '').toLowerCase()
@@ -334,7 +334,7 @@ function executionToEventWithBasis(row: Record<string, unknown>): { event: Trade
     txHash: (row.tx_hash as string) || '',
     chainId: Number(order.chain_id) || 1,
   }
-  return { event, basis }
+  return { event, basis, aboveCeiling }
 }
 
 function filterByPeriod(events: TradeEvent[], ms: number): TradeEvent[] {
@@ -371,18 +371,25 @@ export function computeDashboard(
   // [A97 S-2] Fills of orders that are not finished: counted below like every other event, never listed in recentTrades.
   const liveOrderFills = new Set<TradeEvent>()
   const execEvents: TradeEvent[] = []
+  // [goal 191, A130 S-1] Executions whose stored value is above the ceiling (counted at the ceiling).
+  const aboveCeilingEvents = new Set<TradeEvent>()
   for (const row of executions) {
     const converted = executionToEventWithBasis(row)
     if (!converted) continue
     const e = converted.event
     basisOf.set(e, converted.basis)
     if (!isFinishedOrderFill(row)) liveOrderFills.add(e)
+    if (converted.aboveCeiling) aboveCeilingEvents.add(e)
     execEvents.push(e)
   }
 
   // Swaps first so a tx present in both tables resolves to the swap row.
   const events = onePerTransaction([...swapEvents, ...execEvents], (e) => e.txHash)
   events.sort((a, b) => b.timestamp - a.timestamp)
+
+  // One fixed-word line per request, with the count of the counted events only; never an id, a wallet or a hash.
+  const aboveCeiling = events.filter((e) => aboveCeilingEvents.has(e)).length
+  if (aboveCeiling > 0) console.warn('[analytics] execution value above the ceiling', { count: aboveCeiling })
 
   return buildDashboard(events, liveOrderFills, basisOf)
 }

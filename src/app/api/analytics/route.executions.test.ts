@@ -1,8 +1,9 @@
 // @vitest-environment node
 /**
- * [goal 189, commit 2] What the Analytics page adds for an order execution (DCA, limit, stop-loss fill): the stored USD of
- * what the fill sold (`order_executions.amount_in_usd`) when it is finite, from 0 to under 1e15, and counted as real; else
- * 0, counted as unpriced (goal 191: no typed estimate). A column that does not exist yet behaves as null. Each case names its rule.
+ * [goal 189, commit 2; goal 191] What the Analytics page adds for an order execution (DCA, limit, stop-loss fill): the stored USD of
+ * what the fill sold (`order_executions.amount_in_usd`) when it is a JSON NUMBER, finite and from 0 to 10 000, counted as real; above
+ * 10 000 it counts 10 000 and one fixed-word warn line says how many (audit A130 S-1); else 0, counted as unpriced (no typed
+ * estimate). A column that does not exist yet behaves as null. Each case names its rule.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
@@ -40,9 +41,14 @@ const totals = (rows: Array<Record<string, unknown>>) => {
 }
 
 describe('rule 1: a stored value of what was sold is what the fill adds, counted as real', () => {
-  it('the stored value wins over the table, as a number or as the text a database may return for NUMERIC', () => {
+  it('the stored value is what the fill adds, as a JSON number', () => {
     expect(totals([fill({ amount_in_usd: 97.31 })])).toEqual({ usd: 97.31, trades: 1, estimated: 0, unpriced: 0 })
-    expect(totals([fill({ amount_in_usd: '97.31' })])).toEqual({ usd: 97.31, trades: 1, estimated: 0, unpriced: 0 })
+  })
+
+  it('CHANGED (GOAL 191, A130 S-1; was: the text of a number counted): text is not a JSON number, so it is unpriced, never the number it spells', () => {
+    for (const text of ['97.31', '0.00', ' 5 ', '1e3']) {
+      expect(totals([fill({ amount_in_usd: text })]), text).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 1 })
+    }
   })
 
   it('a token the table does not know counts its stored value: no longer unpriced', () => {
@@ -51,12 +57,56 @@ describe('rule 1: a stored value of what was sold is what the fill adds, counted
 
   it('a stored 0 is a value (unlike a swap\'s 0.00): adds 0, neither estimated nor unpriced', () => {
     expect(totals([fill({ amount_in_usd: 0 })])).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 0 })
-    expect(totals([fill({ amount_in_usd: '0.00' })])).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 0 })
   })
 
-  it('under 1e15 counts; 1e15 and above does not (boundary pair)', () => {
-    expect(totals([fill({ amount_in_usd: 999_999_999_999_999 })])).toMatchObject({ usd: 999_999_999_999_999, estimated: 0 })
-    expect(totals([fill({ amount_in_usd: 1e15 })])).toMatchObject({ usd: 0, estimated: 0, unpriced: 1 }) // CHANGED (GOAL 191): was 100 by the table
+  it('CHANGED (GOAL 191, A130 S-1; was: anything under 1e15 counted as stored): 10 000 counts as stored, above it counts 10 000 (boundary pair)', () => {
+    expect(totals([fill({ amount_in_usd: 10_000 })])).toMatchObject({ usd: 10_000, unpriced: 0 })
+    expect(totals([fill({ amount_in_usd: 10_000.01 })])).toMatchObject({ usd: 10_000, unpriced: 0 })
+    expect(totals([fill({ amount_in_usd: 999_999_999_999_999 })])).toMatchObject({ usd: 10_000, unpriced: 0 })
+    expect(totals([fill({ amount_in_usd: 1e15 })])).toMatchObject({ usd: 10_000, unpriced: 0 })
+  })
+})
+
+describe('rule 1b (A130 S-1): above the ceiling, ONE fixed-word warn line per request, with the count and never an id', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('3 fills above the ceiling and 2 at or under it: one line, count 3; the line carries no id, wallet or hash', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rows = [
+      fill({ id: 'a1', tx_hash: '0xa1', amount_in_usd: 10_000.01 }),
+      fill({ id: 'a2', tx_hash: '0xa2', amount_in_usd: 5e9 }),
+      fill({ id: 'a3', tx_hash: '0xa3', amount_in_usd: 10_000.5 }),
+      fill({ id: 'b1', tx_hash: '0xb1', amount_in_usd: 10_000 }),
+      fill({ id: 'b2', tx_hash: '0xb2', amount_in_usd: 12 }),
+    ]
+    expect(totals(rows)).toMatchObject({ usd: 10_000 * 4 + 12, trades: 5 })
+    const lines = warn.mock.calls.filter((c) => String(c[0]).includes('above the ceiling'))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toEqual(['[analytics] execution value above the ceiling', { count: 3 }])
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/a1|a2|a3|0x|bbbb/)
+  })
+
+  it('NEGATIVE CONTROL: at the ceiling, text, negative, null: no line', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    totals([fill({ amount_in_usd: 10_000 }), fill({ id: 'e2', tx_hash: '0xe2', amount_in_usd: '99999' }), fill({ id: 'e3', tx_hash: '0xe3', amount_in_usd: -5 }), fill({ id: 'e4', tx_hash: '0xe4', amount_in_usd: null })])
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes('above the ceiling'))).toHaveLength(0)
+  })
+
+  it('a swap above 10 000 is NOT clamped and logs nothing (a first-source swap can count above it, A126c)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const swap = { id: 's', created_at: '2026-12-01T10:00:00.000Z', wallet: WALLET, tx_hash: '0xs', chain_id: 1, status: 'confirmed', source: 'velora', token_in_symbol: 'ETH', token_out_symbol: 'USDC', amount_in: '1', amount_out: '1', amount_in_usd: 250_000, fee_collected: false }
+    expect(computeDashboard([swap], []).allTime.totalVolume).toBe(250_000)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('a clamped fill whose transaction a swap row already counts is not counted, so it is not in the line', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const swap = { id: 's', created_at: '2026-12-01T10:00:00.000Z', wallet: WALLET, tx_hash: '0xe1', chain_id: 1, status: 'confirmed', source: 'velora', token_in_symbol: 'ETH', token_out_symbol: 'USDC', amount_in: '1', amount_out: '1', amount_in_usd: 7, fee_collected: false }
+    const d = computeDashboard([swap], [fill({ amount_in_usd: 5e9 })])
+    expect(d.allTime).toMatchObject({ totalVolume: 7, tradeCount: 1 })
+    expect(warn).not.toHaveBeenCalled()
   })
 })
 

@@ -14,7 +14,7 @@
  * never from the caller.
  */
 import { NATIVE_ETH } from '@/lib/constants'
-import { USD_CAP } from '@/lib/swap-log/usd-rules'
+import { SECOND_SOURCE_ONLY_MAX_USD } from '@/lib/swap-log/usd-rules'
 
 export type VolumeBasis = 'in' | 'none'
 
@@ -64,25 +64,32 @@ export function swapVolume(row: Record<string, unknown>): SwapVolume {
   return usdIn > 0 ? { usd: usdIn, basis: 'in' } : { usd: 0, basis: 'none' }
 }
 
+/** An execution's volume: a SwapVolume that also says whether the stored value was above the ceiling (and was clamped to it). */
+export interface ExecutionVolume extends SwapVolume {
+  aboveCeiling: boolean
+}
+
 /**
- * [goal 189] An execution's stored USD, or null when there is none: a number (or the text of one, which a database may
- * return for NUMERIC) that is finite, at least 0 and under USD_CAP (1e15). Unlike a swap's, a stored 0 IS a value. A
- * column that does not exist yet reads as undefined, so it is "none" like null.
+ * [goal 191, audit A130 S-1] An execution's stored USD, or null when there is none: a JSON NUMBER (text is not one) that is
+ * finite and at least 0. Unlike a swap's, a stored 0 IS a value. A column that does not exist yet reads as undefined, so it
+ * is "none" like null. The only writer of this column is the second-source script (scripts/swaps/backfill-usd.ts), which never
+ * writes above SECOND_SOURCE_ONLY_MAX_USD: a larger number did not come from it.
  */
 function storedExecutionUsd(value: unknown): number | null {
-  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim() !== '')) return null
-  const n = Number(value)
-  return Number.isFinite(n) && n >= 0 && n < USD_CAP ? n : null
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
 /**
  * What an order execution (DCA, limit, stop-loss fill) adds to the volume: the stored USD of what the fill SOLD
- * (written by scripts/swaps/backfill-usd.ts), counted as real; else 0 and unpriced. Its symbol and its amount are not read:
+ * (written by scripts/swaps/backfill-usd.ts), counted as real and never above SECOND_SOURCE_ONLY_MAX_USD (10 000: a larger
+ * stored value counts as 10 000 and `aboveCeiling` says so); else 0 and unpriced. Its symbol and its amount are not read:
  * both come from the order the caller signed (goal 191, audit A130).
  */
-export function executionVolume(storedAmountInUsd?: unknown): SwapVolume {
+export function executionVolume(storedAmountInUsd?: unknown): ExecutionVolume {
   const stored = storedExecutionUsd(storedAmountInUsd)
-  return stored !== null ? { usd: stored, basis: 'in' } : { usd: 0, basis: 'none' }
+  if (stored === null) return { usd: 0, basis: 'none', aboveCeiling: false }
+  if (stored > SECOND_SOURCE_ONLY_MAX_USD) return { usd: SECOND_SOURCE_ONLY_MAX_USD, basis: 'in', aboveCeiling: true }
+  return { usd: stored, basis: 'in', aboveCeiling: false }
 }
 
 /**

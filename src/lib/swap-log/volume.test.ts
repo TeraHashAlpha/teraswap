@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { NATIVE_ETH } from '@/lib/constants'
+import { SECOND_SOURCE_ONLY_MAX_USD } from '@/lib/swap-log/usd-rules'
 import * as volumeModule from './volume'
 import { executionVolume, swapVolume } from './volume'
 
@@ -84,11 +85,28 @@ describe('swapVolume: the stored value of what was SOLD, else 0; what was bought
   })
 })
 
-describe('executionVolume: the stored USD of what the fill sold, else 0; the order\'s symbol and amount are not read', () => {
+describe('executionVolume: the stored USD of what the fill sold, as a JSON number from 0 to 10 000; else 0; the order\'s symbol and amount are not read', () => {
   it('a stored value counts; none (null, undefined) adds 0 and is unpriced', () => {
-    expect(executionVolume(97.31)).toEqual({ usd: 97.31, basis: 'in' })
-    expect(executionVolume(null)).toEqual({ usd: 0, basis: 'none' }) // CHANGED (GOAL 191): was 100 by the table for 100 USDC
-    expect(executionVolume(undefined)).toEqual({ usd: 0, basis: 'none' })
-    expect(executionVolume()).toEqual({ usd: 0, basis: 'none' })
+    expect(executionVolume(97.31)).toEqual({ usd: 97.31, basis: 'in', aboveCeiling: false })
+    expect(executionVolume(null)).toEqual({ usd: 0, basis: 'none', aboveCeiling: false }) // CHANGED (GOAL 191): was 100 by the table for 100 USDC
+    expect(executionVolume(undefined)).toEqual({ usd: 0, basis: 'none', aboveCeiling: false })
+    expect(executionVolume()).toEqual({ usd: 0, basis: 'none', aboveCeiling: false })
+  })
+
+  it('a stored 0 is a value', () => {
+    expect(executionVolume(0)).toEqual({ usd: 0, basis: 'in', aboveCeiling: false })
+  })
+
+  it('A130 S-1: only a JSON number counts: text, a boolean, an array, an object, NaN, Infinity and a negative are "none"', () => {
+    for (const bad of ['97.31', '0', '', ' ', 'NaN', true, false, [], [5], {}, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.01, -1]) {
+      expect(executionVolume(bad), JSON.stringify(bad) ?? String(bad)).toEqual({ usd: 0, basis: 'none', aboveCeiling: false })
+    }
+  })
+
+  it('A130 S-1: the ceiling is SECOND_SOURCE_ONLY_MAX_USD (imported, 10 000): at it counts as stored, above it counts the ceiling and says so', () => {
+    expect(SECOND_SOURCE_ONLY_MAX_USD).toBe(10_000)
+    expect(executionVolume(SECOND_SOURCE_ONLY_MAX_USD)).toEqual({ usd: 10_000, basis: 'in', aboveCeiling: false })
+    expect(executionVolume(SECOND_SOURCE_ONLY_MAX_USD + 0.01)).toEqual({ usd: 10_000, basis: 'in', aboveCeiling: true })
+    expect(executionVolume(Number.MAX_VALUE)).toEqual({ usd: 10_000, basis: 'in', aboveCeiling: true })
   })
 })
