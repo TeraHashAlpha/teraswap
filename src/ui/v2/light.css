@@ -107,6 +107,25 @@ html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-ghost]:hover { 
 /* The review sheet's signed-floor line is longer than the sheet is wide (in dark too: it runs out of the sheet). In light it wraps. */
 html.light[data-theme='light'] .ts-v2 [data-testid='dca-review-floor'] > span:last-child { flex-shrink: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
+/* ── Limit and SL/TP "Soon" (mockup 12). The pane is v1's ComingSoonPanel, which UI v2 does not own: only how it looks inside the
+   v2 shell changes, by CSS (its markup, copy and behaviour are v1's). Type and hairlines, square buttons, no pill. ── */
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) > div { border: 0; border-radius: 0; box-shadow: none; }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) h3 {
+  font-family: var(--font-display); font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: .5px; text-transform: uppercase; color: var(--lm-text);
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) span.rounded-full {
+  border-radius: 0; border: 0; border-left: 2px solid var(--lm-line-active); padding: 0 0 0 10px; background: transparent;
+  font-family: var(--font-mono); font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--lm-accent) !important;
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button {
+  border-radius: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase;
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button[data-testid^='switch-to-'] {
+  padding: 14px 20px; color: var(--lm-secondary-text); border: 0; box-shadow: inset 0 0 0 1px var(--lm-secondary-border);
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button[data-testid^='switch-to-']:hover { background: transparent; box-shadow: inset 0 0 0 1px var(--lm-secondary-hover-border); }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .bg-cream-gold { padding: 14px 24px; transform: none; }
+
 /* ── DCA positions: at 12 px the ring's label ("Buying now") is wider than the ring's chord at that height and ran onto the arc. ── */
 html.light[data-theme='light'] .ts-v2 [data-testid='next-buy-ring'] .font-v2-mono.text-\[10px\] { letter-spacing: .5px; }
 
