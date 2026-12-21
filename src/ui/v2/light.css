@@ -15,7 +15,6 @@ html.light[data-theme='light'] [data-variant='primary']:is(:disabled, [aria-disa
 /* ── Header: the chosen tab reads in ink over its bronze bar; chain, wallet and the notice's Enable sit on a field-weight line. ── */
 html.light[data-theme='light'] .ts-v2 [role='tab'][aria-selected='true'] { color: var(--lm-text); }
 html.light[data-theme='light'] .ts-v2 header .ts-v2-underline { box-shadow: inset 0 -1px 0 var(--lm-line-field); }
-html.light[data-theme='light'] .ts-v2 header [data-connect][data-disconnected] { color: var(--lm-text); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-notice [data-variant='text'] { color: var(--lm-text); box-shadow: inset 0 -1px 0 var(--lm-line-underline); }
 html.light[data-theme='light'] .ts-v2 [data-theme-toggle]:hover { color: var(--lm-text); }
 
