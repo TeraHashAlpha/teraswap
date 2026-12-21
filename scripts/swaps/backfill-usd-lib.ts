@@ -488,7 +488,7 @@ export async function runExecutions(options: ExecutionRunOptions): Promise<Execu
   await options.out('order executions (DCA, limit, stop-loss), counted apart from the swaps:')
   const decisions: Decision[] = []
   for (const execution of counted) {
-    const { row, order } = execution
+    const { row } = execution
     if (!isEmpty(row.amount_in_usd)) {
       const stored = executionVolume(row.amount_in_usd).usd
       totals.pageTotalToday += stored
