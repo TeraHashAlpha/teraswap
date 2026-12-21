@@ -2,7 +2,7 @@
 /**
  * [goal 189, commit 2] What the Analytics page adds for an order execution (DCA, limit, stop-loss fill): the stored USD of
  * what the fill sold (`order_executions.amount_in_usd`) when it is finite, from 0 to under 1e15, and counted as real; else
- * the typed estimate of the sold chunk. A column that does not exist yet behaves as null. Each case names its rule.
+ * 0, counted as unpriced (goal 191: no typed estimate). A column that does not exist yet behaves as null. Each case names its rule.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
@@ -22,7 +22,7 @@ import { computeDashboard, GET } from './route'
 
 const WALLET = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
 
-/** One fill of a 4-chunk DCA that sells 400 USDC: the chunk is 100 USDC, which the typed table values at 100. */
+/** One fill of a 4-chunk DCA that sells 400 USDC: the chunk is 100 USDC, the symbol is only a label (goal 191). */
 function fill(over: Record<string, unknown> = {}, order: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'e1', created_at: '2026-12-10T10:00:00.000Z', tx_hash: '0xe1', amount_in: '100000000', amount_out: '40000000000000000', status: 'confirmed', order_id: 'o1',
@@ -56,23 +56,23 @@ describe('rule 1: a stored value of what was sold is what the fill adds, counted
 
   it('under 1e15 counts; 1e15 and above does not (boundary pair)', () => {
     expect(totals([fill({ amount_in_usd: 999_999_999_999_999 })])).toMatchObject({ usd: 999_999_999_999_999, estimated: 0 })
-    expect(totals([fill({ amount_in_usd: 1e15 })])).toMatchObject({ usd: 100, estimated: 1 })
+    expect(totals([fill({ amount_in_usd: 1e15 })])).toMatchObject({ usd: 0, estimated: 0, unpriced: 1 }) // CHANGED (GOAL 191): was 100 by the table
   })
 })
 
-describe('rule 2: null, or anything that is not a usable value, counts by the typed estimate as before', () => {
+describe('rule 2: CHANGED (GOAL 191, was: the typed estimate, 100): null, or anything that is not a usable value, adds 0 and is unpriced', () => {
   it('null and undefined', () => {
-    expect(totals([fill({ amount_in_usd: null })])).toEqual({ usd: 100, trades: 1, estimated: 1, unpriced: 0 })
-    expect(totals([fill()])).toEqual({ usd: 100, trades: 1, estimated: 1, unpriced: 0 })
+    expect(totals([fill({ amount_in_usd: null })])).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 1 })
+    expect(totals([fill()])).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 1 })
   })
 
-  it('negative, NaN, Infinity, text, blank, a boolean, an array: the estimate, never that value and never 0', () => {
+  it('negative, NaN, Infinity, text, blank, a boolean, an array: unpriced, never that value', () => {
     for (const bad of [-1, -0.01, Number.NaN, 'NaN', Number.POSITIVE_INFINITY, 'abc', '', '  ', true, false, [], {}]) {
-      expect(totals([fill({ amount_in_usd: bad })]), JSON.stringify(bad) ?? String(bad)).toEqual({ usd: 100, trades: 1, estimated: 1, unpriced: 0 })
+      expect(totals([fill({ amount_in_usd: bad })]), JSON.stringify(bad) ?? String(bad)).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 1 })
     }
   })
 
-  it('a token the table does not know, with nothing stored, still adds 0 and is unpriced', () => {
+  it('whatever the symbol, with nothing stored: adds 0 and is unpriced', () => {
     expect(totals([fill({ amount_in_usd: null }, { token_in_symbol: 'SKY' })])).toEqual({ usd: 0, trades: 1, estimated: 0, unpriced: 1 })
   })
 })
@@ -93,13 +93,13 @@ describe('rule 3: the route reads the column when it is there, and does not fail
     vi.restoreAllMocks()
   })
 
-  it('THE COLUMN NOT IN PRODUCTION YET: a database whose order_executions has no amount_in_usd answers, with the fill counted by the estimate', async () => {
+  it('THE COLUMN NOT IN PRODUCTION YET: a database whose order_executions has no amount_in_usd answers, with the fill counted as unpriced (CHANGED (GOAL 191): was 100 by the estimate)', async () => {
     // The fake's order_executions has schema.sql's columns, so NAMING amount_in_usd in the select would be error 42703,
     // and the route's fail-soft branch would drop every execution from the page.
     state.client = makeOrdersDb({ orders: [ORDER], order_executions: [EXECUTION], swaps: [] }).client
     const d = await dashboard()
-    expect(d.allTime).toMatchObject({ totalVolume: 100, tradeCount: 1 })
-    expect(d.estimatedTradeCount).toBe(1)
+    expect(d.allTime).toMatchObject({ totalVolume: 0, tradeCount: 1 })
+    expect(d.estimatedTradeCount).toBe(0)
   })
 
   it('with the column there, the route reads the stored value and counts it as real', async () => {
