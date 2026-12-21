@@ -4,8 +4,8 @@
  *
  * Two kinds of request are read:
  *   - supabase-js chains (`.from(<table>)`): select lists, `orders(...)` embeds, filters (also those added later to a
- *     query kept in a variable or returned by a local function), insert / update / upsert bodies, and the row handed
- *     to createOrderWithinCeilings;
+ *     query kept in a variable or returned by a local function), insert / update / upsert bodies, the row handed
+ *     to createOrderWithinCeilings and [goal 188] the three leg rows handed to createBasketWithinCeilings;
  *   - the keeper's PostgREST paths (`supabaseFetch(path, options)`): every query-string column and every PATCH / POST
  *     body, followed through builder functions, parameters, spreads and later assignments.
  *
@@ -263,7 +263,11 @@ class Program {
       }
     }
     if (ts.isCallExpression(n)) {
-      const fn = this.functionOf(n.expression)
+      // [goal 188] `rows.map((x) => row(x))`: an element's keys are those of what the callback returns.
+      const mapped = ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'map' && n.arguments[0]
+        ? unwrap(n.arguments[0])
+        : null
+      const fn = mapped && (ts.isArrowFunction(mapped) || ts.isFunctionExpression(mapped)) ? mapped : this.functionOf(n.expression)
       if (!fn) throw new Unreadable(`call ${n.expression.getText()} at ${at(n)}`)
       for (const r of this.returnsOf(fn)) add(this.keys(r, seen))
       return out
@@ -532,7 +536,11 @@ function orColumns(program: Program, e: ts.Expression): string[] {
   return out
 }
 
-function chainSite(program: Program, from: ts.CallExpression): Site[] {
+/**
+ * One supabase-js chain, read for the columns it names on `target` (`orders` by default; [goal 188] also `baskets` and
+ * `basket_ticks`). On another table it gives only what names `target` (an embed, a `target.column` filter).
+ */
+function chainSite(program: Program, from: ts.CallExpression, target: string = TABLE): Site[] {
   const table = program.constantString(from.arguments[0])
   const calls = chainCalls(from)
   const method = (c: ts.CallExpression) => (c.expression as ts.PropertyAccessExpression).name.text
@@ -543,19 +551,19 @@ function chainSite(program: Program, from: ts.CallExpression): Site[] {
     if (calls.some((c) => Object.hasOwn(OPS, method(c)))) throw new Unreadable(`.from(${from.arguments[0].getText()}): the table cannot be told at ${at(from)}`)
     return []
   }
-  const ofOrders = table === TABLE
+  const ofOrders = table === target
   const columns: string[] = []
   for (const call of calls) {
     const name = method(call)
     const first = call.arguments[0] as ts.Expression | undefined
     if (name === 'select') {
-      if (!first || isReadListParameter(first)) continue
+      if (!first || (target === TABLE && isReadListParameter(first))) continue
       const list = literalList(program, first)
-      if (list !== null) columns.push(...selectColumns(list, ofOrders))
-      else if (ofOrders || table === CHILD_TABLE) throw new Unreadable(`select list that is not written out at ${at(call)}`)
+      if (list !== null) columns.push(...selectColumns(list, ofOrders, target))
+      else if (ofOrders || (target === TABLE && table === CHILD_TABLE)) throw new Unreadable(`select list that is not written out at ${at(call)}`)
     } else if (!ofOrders) {
       const column = first && FILTERS.has(name) ? program.constantString(first) : null
-      if (column?.startsWith(`${TABLE}.`)) columns.push(column.slice(TABLE.length + 1))
+      if (column?.startsWith(`${target}.`)) columns.push(column.slice(target.length + 1))
     } else if (name === 'insert' || name === 'upsert' || name === 'update' || name === 'match') {
       columns.push(...program.keys(first as ts.Expression))
     } else if (name === 'or') {
@@ -609,11 +617,10 @@ export function collectOrdersColumns(sources: SourceFile[]): { sites: Site[]; un
         })
       } else if (ts.isIdentifier(callee) && callee.text === 'createOrderWithinCeilings') {
         // The row the creation function inserts, as the route builds it.
-        guard(() => {
-          const rows = program.propertyValues(n.arguments[1], 'row', new Set())
-          const columns = [...new Set(rows.flatMap((r) => [...program.keys(r)]))]
-          sites.push({ file: ast.fileName, line: lineOf(n), op: 'insert', columns })
-        })
+        guard(() => sites.push(rowsHandedTo(program, n, 'row')))
+      } else if (ts.isIdentifier(callee) && callee.text === CREATE_BASKET_CALL) {
+        // [goal 188] The three leg rows the basket creation function inserts, as POST /api/baskets builds them.
+        guard(() => sites.push(rowsHandedTo(program, n, 'orders')))
       }
     })
   }
@@ -630,34 +637,53 @@ export function collectOrdersColumns(sources: SourceFile[]): { sites: Site[]; un
   return { sites, unresolved }
 }
 
+/** [goal 188] The keys of the rows handed to a creation function under `property`, as one insert site. */
+function rowsHandedTo(program: Program, call: ts.CallExpression, property: string): Site {
+  if (!call.arguments[1]) throw new Unreadable(`${call.expression.getText()} without its rows at ${at(call)}`)
+  const rows = program.propertyValues(call.arguments[1], property, new Set())
+  const columns = [...new Set(rows.flatMap((r) => [...program.keys(r)]))]
+  if (columns.length === 0) throw new Unreadable(`no column in the rows handed to ${call.expression.getText()} at ${at(call)}`)
+  return { file: call.getSourceFile().fileName, line: lineOf(call), op: 'insert', columns }
+}
+
+/** [goal 188] The site's call that hands POST /api/baskets' rows to create_basket_within_ceilings (src/lib/basket/store.ts). */
+const CREATE_BASKET_CALL = 'createBasketWithinCeilings'
+
 /**
- * [goal 158 details C.4] The columns the KEEPER names on one of the Split DCA tables (`baskets`, `basket_ticks`): its
- * PostgREST paths and bodies, read exactly as the `orders` ones are. Fail closed the same way: a request on that table
- * that cannot be read, a path on it not sent through supabaseFetch, a direct REST address, or a supabase-js
- * `.from('<table>')` anywhere (this guard does not read those for these tables yet: the API goal extends it) is
- * returned in `unresolved`.
+ * [goal 158 details C.4] The columns the code names on one of the Split DCA tables (`baskets`, `basket_ticks`): the
+ * KEEPER's PostgREST paths and bodies, read exactly as the `orders` ones are, and [goal 188] the SITE's supabase-js
+ * chains on that table (read as the `orders` chains are) and, for `baskets`, the row POST /api/baskets hands to the
+ * creation function. Fail closed the same way: a request on that table that cannot be read (a select list, a filter
+ * column or a body that is not written out, a method the collector does not know), a chain whose table cannot be told,
+ * a path on it not sent through supabaseFetch, or a direct REST address is returned in `unresolved`.
  */
 export function collectKeeperTableColumns(sources: SourceFile[], table: string): { sites: Site[]; unresolved: string[] } {
   if (!/^[a-z_]+$/.test(table) || table === TABLE || table === CHILD_TABLE) throw new Error(`collectKeeperTableColumns: not a basket table: ${table}`)
   const program = new Program(sources.map(parse))
   const sites: Site[] = []
   const unresolved: string[] = []
+  const guard = (read: () => void) => {
+    try {
+      read()
+    } catch (err) {
+      if (!(err instanceof Unreadable)) throw err
+      unresolved.push(err.message)
+    }
+  }
   const usedPaths = new Set<ts.Node>()
   for (const { ast } of program.files) {
     each(ast, (n) => {
       if (!ts.isCallExpression(n)) return
       const callee = n.expression
       if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'from' && n.arguments.length === 1) {
-        const arg = n.arguments[0]
-        if (isText(arg) && arg.text === table) unresolved.push(`.from('${table}') is not read by this guard yet at ${at(n)}`)
+        guard(() => sites.push(...chainSite(program, n, table)))
       } else if (ts.isIdentifier(callee) && callee.text === 'supabaseFetch') {
-        try {
+        guard(() => {
           const site = keeperRequest(program, n, usedPaths, table)
           if (site) sites.push(site)
-        } catch (err) {
-          if (!(err instanceof Unreadable)) throw err
-          unresolved.push(err.message)
-        }
+        })
+      } else if (ts.isIdentifier(callee) && callee.text === CREATE_BASKET_CALL && table === 'baskets') {
+        guard(() => sites.push(rowsHandedTo(program, n, 'basket')))
       }
     })
   }
@@ -671,6 +697,29 @@ export function collectKeeperTableColumns(sources: SourceFile[], table: string):
     })
   }
   return { sites, unresolved }
+}
+
+/**
+ * [goal 188] The column list of one INSERT (`INSERT INTO baskets` or `INSERT INTO orders`) in the newest migration that
+ * defines create_basket_within_ceilings: the columns production must have for POST /api/baskets to write.
+ */
+export function basketFunctionInsert(root: string, table: 'baskets' | 'orders'): Site {
+  const dir = 'supabase/migrations'
+  const defining = fs.readdirSync(path.join(root, dir)).sort()
+    .map((f) => ({ file: `${dir}/${f}`, sql: fs.readFileSync(path.join(root, dir, f), 'utf8').replace(/--[^\n]*/g, '') }))
+    .filter((m) => /FUNCTION\s+public\.create_basket_within_ceilings\s*\(/i.test(m.sql))
+  const newest = defining[defining.length - 1]
+  const inserts = newest ? [...newest.sql.matchAll(new RegExp(`INSERT\\s+INTO\\s+${table}\\s*\\(([^)]*)\\)`, 'gi'))] : []
+  if (inserts.length !== 1) {
+    throw new Error(`expected one INSERT INTO ${table} in the newest migration defining create_basket_within_ceilings, found ${inserts.length}`)
+  }
+  const insert = inserts[0]
+  return {
+    file: newest.file,
+    line: newest.sql.slice(0, insert.index).split('\n').length,
+    op: 'insert',
+    columns: insert[1].split(',').map((c) => c.trim()).filter(Boolean),
+  }
 }
 
 /** [goal 158 details C.4] The column names of one CREATE TABLE of a migration file, in order (comments removed). */

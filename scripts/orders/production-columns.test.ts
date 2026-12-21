@@ -14,7 +14,9 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ORDER_READ_COLUMNS } from '../../src/app/api/orders/order-read-columns'
-import { collectKeeperTableColumns, collectOrdersColumns, creationFunctionInsert, migrationTableColumns, repoSources, type Site, type SourceFile } from './orders-columns'
+import {
+  basketFunctionInsert, collectKeeperTableColumns, collectOrdersColumns, creationFunctionInsert, migrationTableColumns, repoSources, type Site, type SourceFile,
+} from './orders-columns'
 
 const ROOT = path.resolve(__dirname, '../..')
 // [goal 158b §6] The sources are read ONCE per file run and shared by every test of this file. Before, the file read
@@ -30,11 +32,14 @@ const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, 'supabase/production
   columns: string[]
 }
 
-/** Every place the repository names an `orders` column: the read list, the code's requests, the creation function. */
+/**
+ * Every place the repository names an `orders` column: the read list, the code's requests, the creation function, and
+ * [goal 188] the leg INSERT of the basket creation function.
+ */
 function allSites(): { sites: Site[]; unresolved: string[] } {
   const { sites, unresolved } = collectOrdersColumns(SOURCES)
   const readList: Site = { file: 'src/app/api/orders/order-read-columns.ts', line: 0, op: 'select', columns: [...ORDER_READ_COLUMNS] }
-  return { sites: [readList, creationFunctionInsert(ROOT), ...sites], unresolved }
+  return { sites: [readList, creationFunctionInsert(ROOT), basketFunctionInsert(ROOT, 'orders'), ...sites], unresolved }
 }
 
 const notInProduction = (sites: Site[], columns: readonly string[]): string[] =>
@@ -109,10 +114,17 @@ const NOT_IN_PRODUCTION = 'NOT in production yet (migration 20261116120000 not a
 const BASKETS_MIGRATION = 'supabase/migrations/20261116120000_baskets_split_dca.sql'
 type TableSnapshot = { table: string; inProduction?: boolean; status?: string; readOn: string | null; sql: string; columns: string[] }
 const readSnapshot = (file: string) => JSON.parse(fs.readFileSync(path.join(ROOT, 'supabase/production-columns', file), 'utf8')) as TableSnapshot
+// [goal 188] Made ONCE per table and file run: the keeper's requests, the site's chains (GET /api/baskets), the row
+// POST /api/baskets hands over, and the basket creation function's INSERT on that table.
+const BASKET_INSERT = basketFunctionInsert(ROOT, 'baskets')
+const BASKET_COLLECTED: Record<string, { sites: Site[]; unresolved: string[] }> = Object.fromEntries(BASKET_TABLES.map((table) => {
+  const found = collectKeeperTableColumns(SOURCES, table)
+  return [table, table === 'baskets' ? { ...found, sites: [BASKET_INSERT, ...found.sites] } : found]
+}))
 
-describe.each(BASKET_TABLES)('%s: the keeper names only columns its snapshot has', (table) => {
+describe.each(BASKET_TABLES)('%s: the keeper and the site name only columns its snapshot has', (table) => {
   const snap = readSnapshot(`${table}.json`)
-  const collected = collectKeeperTableColumns(SOURCES, table)
+  const collected = BASKET_COLLECTED[table]
 
   it('the snapshot is a dated read of production, or marked not in production with the migration\'s own columns', () => {
     expect(snap.table).toBe(table)
@@ -137,7 +149,11 @@ describe.each(BASKET_TABLES)('%s: the keeper names only columns its snapshot has
   })
 
   it('not vacuous: the keeper\'s reads and writes on it were reached', () => {
-    const columnsOf = (op: string) => new Set(collected.sites.filter((s) => s.op === op).flatMap((s) => s.columns))
+    // [GOAL 188] CHANGED: THIS TEST NOW LOOKS AT THE KEEPER'S SITES ONLY (THE COLLECTION ALSO HOLDS THE SITE'S READS AND
+    // THE CREATION INSERT SINCE GOAL 188, WHICH WOULD OTHERWISE SATISFY IT); ITS EXPECTED COLUMNS ARE UNCHANGED. THE
+    // SITE'S OWN REQUESTS ARE CHECKED IN THE GOAL 188 BLOCK BELOW.
+    const keeperSites = collected.sites.filter((s) => s.file.startsWith(KEEPER_PREFIX))
+    const columnsOf = (op: string) => new Set(keeperSites.filter((s) => s.op === op).flatMap((s) => s.columns))
     if (table === 'baskets') {
       for (const c of ['id', 'created_at', 'chain_id', 'status', 't0', 'cadence_s', 'stable_leg', 'leg0_order_hash', 'leg2_n']) expect(columnsOf('select'), c).toContain(c)
       expect([...columnsOf('update')].sort()).toEqual(['chain_id', 'id', 'status'])
@@ -204,9 +220,91 @@ describe('the not-in-production state is for the two Split DCA tables only', () 
     expect(collectKeeperTableColumns([keeperFile('supabaseFetch(`baskets?${filter}`)')], 'baskets').unresolved).toHaveLength(1)
     expect(collectKeeperTableColumns([keeperFile('send(`baskets?select=id`)')], 'baskets').unresolved).toHaveLength(1)
     expect(collectKeeperTableColumns([keeperFile('supabaseFetch("basket_ticks", { method: "POST", body: JSON.stringify(row) })')], 'basket_ticks').unresolved).toHaveLength(1)
-    expect(collectKeeperTableColumns([{ file: 'src/lib/x.ts', text: "db.from('baskets').select('id')" }], 'baskets').unresolved).toHaveLength(1)
+    // [GOAL 188] EXPECTATION CHANGED: A SUPABASE-JS CHAIN ON baskets WITH A WRITTEN-OUT SELECT LIST IS NOW READ (ITS
+    // COLUMNS ARE CHECKED AGAINST THE SNAPSHOT), NOT RETURNED AS "NOT READ BY THIS GUARD YET". THE CHAINS IT CANNOT READ
+    // ARE STILL REFUSED: THE GOAL 188 BLOCK BELOW.
+    const srcChain = collectKeeperTableColumns([{ file: 'src/lib/x.ts', text: "db.from('baskets').select('id')" }], 'baskets')
+    expect(srcChain).toEqual({ sites: [{ file: 'src/lib/x.ts', line: 1, op: 'select', columns: ['id'] }], unresolved: [] })
     const got = collectKeeperTableColumns([keeperFile('supabaseFetch(`baskets?aa=eq.1&and=(or(bb.eq.2,cc.gte.3))&select=dd,ee&order=ff.asc`)')], 'baskets')
     expect([...new Set(got.sites.flatMap((s) => s.columns))].sort()).toEqual(['aa', 'bb', 'cc', 'dd', 'ee', 'ff'])
+  })
+})
+
+// ── [goal 188] The site's requests on the Split DCA tables: GET /api/baskets' reads, POST /api/baskets' one write ──
+describe('[goal 188] the site on baskets, basket_ticks and orders', () => {
+  const READ_FILE = 'src/lib/basket/read.ts'
+  const CREATE_FILE = 'src/lib/basket/create.ts'
+  const ORDERS_INSERT = basketFunctionInsert(ROOT, 'orders')
+  const columnsAt = (sites: Site[], file: string, op: string) => new Set(sites.filter((s) => s.file === file && s.op === op).flatMap((s) => s.columns))
+  const srcFile = (text: string): SourceFile => ({ file: 'src/lib/x.ts', text })
+  const unread = (table: string, text: string) => collectKeeperTableColumns([srcFile(text)], table).unresolved
+
+  it('GET /api/baskets: its three reads were reached and every column they name is in production', () => {
+    const baskets = columnsAt(BASKET_COLLECTED.baskets.sites, READ_FILE, 'select')
+    for (const c of ['id', 'wallet', 'chain_id', 'created_at', 'status', 't0', 'cadence_s', 'cycles', 'first_buy', 'leg0_order_hash', 'leg2_n']) {
+      expect(baskets, c).toContain(c)
+    }
+    const ticks = columnsAt(BASKET_COLLECTED.basket_ticks.sites, READ_FILE, 'select')
+    for (const c of ['basket_id', 'tick', 'decided_at', 'leg0_price', 'leg2_price_source', 'picks', 'idle_reason']) expect(ticks, c).toContain(c)
+    const legs = columnsAt(ALL_SITES.sites, READ_FILE, 'select')
+    for (const c of ['basket_id', 'wallet', 'order_hash', 'status', 'dca_executed', 'dca_last_exec', 'last_infra_miss_reason', 'last_infra_miss_at']) {
+      expect(legs, c).toContain(c)
+    }
+    // never a signature or order_data
+    expect([...legs].filter((c) => c === 'signature' || c === 'order_data')).toEqual([])
+    expect(notInProduction(BASKET_COLLECTED.baskets.sites, readSnapshot('baskets.json').columns)).toEqual([])
+    expect(notInProduction(BASKET_COLLECTED.basket_ticks.sites, readSnapshot('basket_ticks.json').columns)).toEqual([])
+    expect(notInProduction(ALL_SITES.sites, snapshot.columns)).toEqual([])
+  })
+
+  it('POST /api/baskets: the rows the route hands over are exactly the columns the function inserts, all in production', () => {
+    // the basket row: every column of the INSERT but status (the function writes 'active'), and nothing else
+    const basketRow = columnsAt(BASKET_COLLECTED.baskets.sites, CREATE_FILE, 'insert')
+    expect([...basketRow].sort()).toEqual(BASKET_INSERT.columns.filter((c) => c !== 'status').sort())
+    // the leg rows: orderRow's columns (status 'active' included; the function writes 'active' itself) are every column
+    // of the INSERT but basket_id (the function writes the new basket's id), and nothing else
+    const legRows = columnsAt(ALL_SITES.sites, CREATE_FILE, 'insert')
+    expect([...legRows].sort()).toEqual(ORDERS_INSERT.columns.filter((c) => c !== 'basket_id').sort())
+    // the leg INSERT writes what POST /api/orders' creation function writes, plus basket_id
+    expect([...ORDERS_INSERT.columns].sort()).toEqual([...creationFunctionInsert(ROOT).columns, 'basket_id'].sort())
+    expect(BASKET_INSERT.columns.length).toBeGreaterThanOrEqual(25)
+    expect(notInProduction([BASKET_INSERT], readSnapshot('baskets.json').columns)).toEqual([])
+    expect(notInProduction([ORDERS_INSERT], snapshot.columns)).toEqual([])
+  })
+
+  it('the negative control: a column production lacks, in each new place, is reported', () => {
+    expect(notInProduction([BASKET_INSERT], readSnapshot('baskets.json').columns.filter((c) => c !== 'leg1_n'))).toEqual([
+      `leg1_n (insert, ${BASKET_INSERT.file}:${BASKET_INSERT.line})`,
+    ])
+    expect(notInProduction([ORDERS_INSERT], snapshot.columns.filter((c) => c !== 'basket_id'))).toEqual([
+      `basket_id (insert, ${ORDERS_INSERT.file}:${ORDERS_INSERT.line})`,
+    ])
+    const ticks = BASKET_COLLECTED.basket_ticks.sites.filter((s) => s.file === READ_FILE)
+    expect(notInProduction(ticks, readSnapshot('basket_ticks.json').columns.filter((c) => c !== 'idle_reason'))).toHaveLength(1)
+  })
+
+  it('reads a site chain on a basket table, and refuses one it cannot read', () => {
+    const got = collectKeeperTableColumns([srcFile(
+      "const T = 'basket_ticks'\n" +
+        "db.from(T).select('aa, bb').eq('cc', 1).order('dd', { ascending: false }).limit(2)\n" +
+        "db.from('orders').select('ee, basket_ticks(ff)').eq('basket_ticks.gg', 1)\n",
+    )], 'basket_ticks')
+    expect({ columns: [...new Set(got.sites.flatMap((s) => s.columns))].sort(), unresolved: got.unresolved }).toEqual({
+      columns: ['aa', 'bb', 'cc', 'dd', 'ff', 'gg'], unresolved: [],
+    })
+    expect(unread('baskets', "db.from('baskets').select(cols)")).toHaveLength(1)
+    expect(unread('baskets', "db.from('baskets').select('id').eq(col, 1)")).toHaveLength(1)
+    expect(unread('baskets', "db.from('baskets').update(body)")).toHaveLength(1)
+    expect(unread('baskets', "db.from('baskets').select('id').somethingNew('x')")).toHaveLength(1)
+    expect(unread('baskets', "db.from(tableFor(k)).select('id')")).toHaveLength(1)
+    // the row handed to the creation function: a computed key, or no row at all
+    expect(unread('baskets', "const basket = {}\nbasket[`leg${i}_n`] = 1\ncreateBasketWithinCeilings(db, { basket, orders })")).toHaveLength(1)
+    expect(unread('baskets', 'createBasketWithinCeilings(db)')).toHaveLength(1)
+    expect(unread('baskets', 'createBasketWithinCeilings(db, { basket: {}, orders })')).toHaveLength(1)
+    // the leg rows, through a .map callback, and refused when the callback cannot be read
+    const legs = collectOrdersColumns([srcFile('const orders = xs.map((x) => ({ aa: x, bb: 1 }))\ncreateBasketWithinCeilings(db, { basket: {}, orders })')])
+    expect(legs).toEqual({ sites: [{ file: 'src/lib/x.ts', line: 2, op: 'insert', columns: ['aa', 'bb'] }], unresolved: [] })
+    expect(collectOrdersColumns([srcFile('const orders = xs.map(build)\ncreateBasketWithinCeilings(db, { basket: {}, orders })')]).unresolved).toHaveLength(1)
   })
 })
 
