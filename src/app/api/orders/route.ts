@@ -91,8 +91,8 @@ export async function POST(req: NextRequest) {
     const { chainId } = checked
 
     // [goal 200] Only what the site can submit, read from the panels' own launch gates (site-orders.ts) and keyed on the
-    // verified order. Before any database call: a refused order writes no row and reaches no keeper.
-    const notOffered = siteOrderRefusal(checked)
+    // verified order; a DCA's signed fields are the ones the DCA panels sign. Before any database call: a refused order writes no row and reaches no keeper.
+    const notOffered = siteOrderRefusal(checked, body.targetPrice)
     if (notOffered) return NextResponse.json(notOffered.body, { status: notOffered.status })
 
     // Step 23: 20 active orders per wallet.

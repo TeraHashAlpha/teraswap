@@ -2,7 +2,7 @@
 
 - [x] R1 two grids (`orders-accept-grid.test.ts`), rows of legitimate orders recorded on main 4ab2dd3c
 - [x] R2 one accept table (`src/lib/order-engine/site-orders.ts`, asked by the route after recovery, before any database call)
-- [ ] R3 a DCA's signed fields
+- [x] R3 a DCA's signed fields (`orders-accept-dca-fields.test.ts`)
 - [ ] R4 unsigned fields the route stores
 - [ ] `scripts/agent-verify.sh --codeql`, once, on the last commit
 
