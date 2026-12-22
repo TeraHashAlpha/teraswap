@@ -183,7 +183,7 @@ export default function SwapBox() {
   // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut)
   const { meta, smartMevApplied } = useMemo(
-    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD),
+    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, failedSources),
     [matchedRawMeta, activeChainId, failedSources],
   )
 

@@ -88,6 +88,19 @@ describe('[goal 199 R2] a source that just failed', () => {
     expect(execute().mock.calls[0][0]).toBe('kyberswap')
   })
 
+  it.each([['v2', SwapCard, 'Review swap'], ['v1', SwapBox, 'Swap']] as const)('%s: a CoW route that just failed is not promoted back to the selected one', (ui, Card, cta) => {
+    const m = fixtureMeta()
+    const cow = { ...m.all[1], source: 'cowswap' as const, toAmount: String(BigInt(m.best.toAmount) - 1n) }
+    const gasless = { recommended: true, gasSavingsUsd: 1, reason: '' } as unknown as typeof m.gasless
+    h.quote = { ...h.quote, meta: taggedFixture({ ...m, gasless, all: [m.all[0], cow, ...m.all.slice(1)] }, '1') }
+    const { container } = render(<Card />)
+    typeAmount(container)
+    fail('cowswap')
+    fireEvent.click(screen.getByRole('button', { name: cta }))
+    if (ui === 'v2') fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm & Sign' }))
+    expect(execute().mock.calls[0][0]).toBe('velora')
+  })
+
   it('a split with a leg on the failed source is never run again', () => {
     const legs = [{ source: 'velora', percent: 60, outputAmount: '1', inputAmount: '1' }, { source: 'kyberswap', percent: 40, outputAmount: '1', inputAmount: '1' }]
     h.route = {
