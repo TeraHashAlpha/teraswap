@@ -3,7 +3,7 @@
 > **What this is.** The standard shape of every Architect prompt in `docs/Prompts/`, plus the TeraSwap invariants that
 > keep prompts accurate. This file is the *reference* — the **`/goal` paste itself always stays ≤ 4000 chars** and pulls
 > in **only the facts relevant to that task**. Purpose: minimum credit burn, right-sized model, correct guardrails.
-> PT-PT to the owner; **EN in every prompt/goal**. Updated 2026-09-23 per Anthropic's Opus 5.5 guidance (https://claude.dev/blog/getting-the-most-out-of-opus-5-5/).
+> PT-PT to the owner; **EN in every prompt/goal**. Updated 2026-09-23 per Anthropic's Opus 5.5 guidance (https://claude.dev/blog/getting-the-most-out-of-opus-5-5/); goal format revised 2026-12-22 (§1, §1a, §1b, §4).
 
 ---
 
@@ -21,7 +21,10 @@ Decide this **before** writing the `/goal`. Match the tier to the work; never de
 costs **funds or security**. Tier the **Auditor and recon** too (recon → Haiku; Auditor on docs → Sonnet; Auditor on
 fund-flow/contract → Opus).
 
-**Cost checklist on every `/goal`:** model+effort matched · `read ONLY <files>` (no repo scan) · `NO CI polling` ·
+The Architect names the model beside the goal when handing it to the owner; the owner sets it with `/model` before
+`/goal`. The CONTROL line of a Claude Code goal never names a model (a goal dispatched to Grok does: §7).
+
+**Cost checklist on every `/goal`:** model+effort matched · a short start list (§1a) · `NO CI polling` ·
 `FEEDBACK ≤ 1 screen` · batched with siblings, parallel only on disjoint files · parallel → own git worktree · fan-out
 only for broad tasks.
 
@@ -30,11 +33,54 @@ only for broad tasks.
 ## 1. The CONTROL header — first line of EVERY `/goal`
 
 ```
-CONTROL: model <Haiku|Sonnet|Opus> · effort <low|medium|high> · NO CI polling (push + report, don't watch) · read ONLY <the listed files> · FEEDBACK <= 1 screen.
-STOP only if blocked or before anything irreversible (force-push, delete, prod DB write, secrets); otherwise keep going and put status in the same message as your next action.
+CONTROL: NO CI polling (push + report, don't watch) · FEEDBACK <= 1 screen · Exit = <one testable sentence>.
 ```
 
-NEVER invoke credential helpers or read the keychain (git credential-*, security find-*) for any purpose; if an action needs auth the session lacks, report the manual step and stop.
+An audit adds `READ-ONLY` to that line and says that the report is the exit on `ANY verdict`.
+
+Do not repeat in a goal what every agent already reads in `CLAUDE.md`: the local-run rules ("Local runs on the owner's
+Mac"), when to stop (rule #15), credentials (rule #13), signing (rule #12), PRs, alerts and secrets.
+
+---
+
+## 1a. What a goal contains
+
+| Part | What it says |
+|---|---|
+| **Problem** | what is wrong or missing, with its evidence: PR number, finding id, `file:line`, measurement |
+| **Outcome** | what must be true afterwards |
+| **Proof** | what the agent must produce to show it: commands and output, named tests, a measurement |
+| **Must not change** | behaviour, files or rules that stay as they are |
+| **Start with** | the files to read first |
+| **Time budget** | see below |
+| **Exit** | §1b |
+
+A goal does not prescribe steps or commit boundaries. **One exception:** fund-flow, contract, keeper/signer and gate
+changes keep **numbered requirements and named tests**, one commit per requirement.
+
+- **Reading.** Start with the files the task lists. Read further when the task needs it, and list what you read beyond
+  them at the end of the report. Never read `.env*` files, keys or credential stores, listed or not.
+- **Plan.** Every goal says: "Before starting, write your plan in one or two sentences in the report."
+- **Time budget.** "Aim for about N minutes; if you pass it, report where you are and stop." The goal's own number wins:
+
+| Agent | Default N |
+|---|---|
+| recon | 20 |
+| implementer | 60 |
+| auditor | 90 |
+
+Example (an implementation goal; the PR, function and file names are placeholders):
+
+```
+CONTROL: NO CI polling (push + report, don't watch) · FEEDBACK <= 1 screen · Exit = branch fix/example pushed + compare link + report printed.
+
+PROBLEM. Since PR #NNN the Orders tab shows a cancelled order as active until reload (finding X-1, src/path/file.ts:NN).
+OUTCOME. A cancelled order leaves the active list within one poll, on Ethereum, Base and Arbitrum.
+PROOF. A test that fails on main and passes on the branch; scripts/agent-verify.sh once, on the last commit.
+MUST NOT CHANGE. The cancel transaction and the order status names.
+START WITH. src/path/file.ts and its test.
+Before starting, write your plan in one or two sentences in the report. Aim for about 60 minutes; if you pass it, report where you are and stop.
+```
 
 ---
 
@@ -42,11 +88,13 @@ NEVER invoke credential helpers or read the keychain (git credential-*, security
 
 Every goal states `Exit = <one testable sentence>` in the CONTROL line itself (e.g., `Exit = branch pushed + compare link reported`). Never use "PR open" or "CI green" as exit conditions — rule #14 forbids both. A testable exit condition is verifiable at the moment the agent completes work, not something that requires the owner to act first or wait for external systems.
 
+Exit is reached when the deliverable exists and the report is printed. Anything that departed from the goal (an extra read, a step that could not run, a check skipped and why) goes in the report under "Deviations". A disclosed deviation is a finished report, never a reason to keep working or to hold the goal open.
+
 ---
 
 ## 1c. What NOT to write in the `/goal` itself
 
-Never write "think carefully", "step by step", "explain your reasoning", or other prose that asks the agent to reproduce its reasoning. The `effort` setting on the `/goal` command is the tool that controls reasoning depth — `medium` or `high` handle that. In `/goal` text, ask for EVIDENCE: commands and their output, file:line citations, commit hashes, sha256 digests. Make the work verifiable.
+Never write "think carefully", "step by step", "explain your reasoning", or other prose that asks the agent to reproduce its reasoning. The session's effort setting (§0) controls reasoning depth. In `/goal` text, ask for EVIDENCE: commands and their output, file:line citations, commit hashes, sha256 digests. Make the work verifiable.
 
 ---
 
@@ -114,19 +162,22 @@ Never write "think carefully", "step by step", "explain your reasoning", or othe
 # <NAME> — <one-line what+why>
 
 > **Source:** <finding / PR / AZ review>. <fund-flow? → Auditor? / docs-only → no Auditor>. SSH-signed.
-> Branch off latest origin/main in a dedicated worktree. <N droppable commits>.
+> Branch off latest origin/main in a dedicated worktree.
 
-## Requirements            (numbered; per-commit if multi)
-## Do NOT                  (explicit guardrails — the "never" list)
-## Files affected (read ONLY these)   (the allow-list that scopes the agent)
-## Expected output         (branch name, SSH-signed, push+report-not-poll, tests, FEEDBACK <= 1 screen)
+## Problem                 (with its evidence: PR number, finding id, file:line, measurement)
+## Outcome                 (what must be true afterwards)
+## Requirements            (ONLY fund-flow, contract, keeper/signer and gate work: numbered, one commit each, named tests)
+## Proof                   (commands, tests and measurements the agent must produce)
+## Do NOT change           (what stays as it is, and the explicit "never" list)
+## Files affected (start here)   (where to start reading, one path per line; read further as needed and list it.
+                            Keep this heading in a spec for Grok: the dispatcher reads its safety checks from it, §7)
+## Expected output         (branch name, time budget, report with "Also read" and "Deviations", FEEDBACK <= 1 screen)
    `docs/feedback/<branch>.md` is always created, in the branch's first commit, with the goal's task checklist; "no empty sections" applies only to its per-prompt sections.
    Tick items and add findings as you go; the final FEEDBACK is the last edit of that file, not a report written at the end.
    Exit = branch pushed + compare link reported + local verification done. CI runs once the OWNER opens the
    PR and must be green before merge — PR creation is never the agent's job.
    **Why:** compaction kills interim feedback; session death before final report loses the evidence. A
    file updated as you go survives both.
-## Quality criteria        (the acceptance bar)
 
 ---
 
@@ -176,7 +227,16 @@ For any frontend or UI goal, list the visual habits you do NOT want: decorative 
 
 Grok Build (xAI's coding-agent CLI) is a second Code Agent alongside Claude Code. It reads `AGENTS.md`, not
 `CLAUDE.md`, so a spec's own `/goal` payload is the only thing carrying the rules to it — the `/goal` written
-under §1–§4 above **is** the Grok Build payload, unchanged.
+under §1–§4 above **is** the Grok Build payload, with one addition: the CONTROL line of a goal dispatched to Grok
+still carries `model` and `effort`, because the dispatcher refuses without them. It must be the spec's first line that
+starts with `CONTROL:`:
+
+```
+CONTROL: model <Haiku|Sonnet|Opus> · effort <low|medium|high> · NO CI polling (push + report, don't watch) · FEEDBACK <= 1 screen · Exit = <one testable sentence>.
+```
+
+The spec also keeps the `## Files affected` heading with one path per line: the dispatcher reads its `.env*` refusal and
+its forced interactive mode from that list, and a spec without it passes both checks unseen.
 
 - **`scripts/grok-dispatch.sh <spec> <branch> [--dry-run] [--execute]` is the only sanctioned entry point.**
   Never invoke `grok` directly against this repo's working tree.
