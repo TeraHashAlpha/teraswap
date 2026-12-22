@@ -68,7 +68,7 @@
       "brace-expansion": "1.1.21"
     },
     "js-yaml": "5.4.1",
-    "axios": "1.20.0",
+    "axios": "1.21.1",
     "nanoid": "^3.3.17",
     "next": {
       "postcss": ">=8.5.10"
@@ -92,6 +92,8 @@
     "decode-uri-component": "0.5.1",
     "follow-redirects": "1.16.2",
     "zod@^4": "4.6.6",
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "parse5": "8.1.1",
+    "es-toolkit": "1.53.1"
   }
 }
