@@ -72,7 +72,7 @@ vi.mock('@/lib/chainlink', async (importOriginal) => ({
   },
 }))
 
-import { POST } from './route'
+import { POST } from '@/app/api/orders/route'
 import { useOrderEngine } from '@/hooks/useOrderEngine'
 import { isDcaLive } from '@/lib/dca-launch'
 import {

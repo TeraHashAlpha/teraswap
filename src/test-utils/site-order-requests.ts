@@ -1,5 +1,5 @@
 /**
- * [goal 200] Requests to POST /api/orders for the accept-table suites (src/app/api/orders/orders-accept-*.test.ts):
+ * [goal 200] Requests to POST /api/orders for the accept-table suites (orders-accept-*.test.ts):
  *   signedOrder()   a correctly signed order of any (chain, executor version, kind), with every field open to change
  *                   BEFORE signing, in the body src/lib/order-engine/supabase.ts posts;
  *   dec22Orders()   the four orders of 2026-12-22 as the owner read them in production (three v2 LIMIT, one v2 DCA, Base);
@@ -127,7 +127,7 @@ export async function dec22Orders(): Promise<{ name: string; body: Body }[]> {
 export function orderRequest(body: Body) {
   return new NextRequest('http://localhost/api/orders', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.7' },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   })
 }

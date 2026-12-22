@@ -4,7 +4,7 @@
  *
  * THE ACCEPT TABLE is not written here: it is read from the functions the panels are mounted on, so the two cannot
  * disagree and a launch flag opens both at once.
- *   DCA                  isDcaLive(chain)     (src/app/page.tsx, src/app/swap/page.tsx, src/ui/v2/shell/AppShell.tsx)
+ *   DCA                  isDcaLive(chain)     (src/app/page.tsx, src/app/swap/page.tsx, the new interface's AppShell.tsx)
  *   Limit, Take-Profit   isLimitLive(chain)   (src/app/page.tsx, src/app/swap/page.tsx)
  *   Stop-Loss            never                (ConditionalOrderPanel.tsx refuses it; so do the checks before this one)
  *   executor version     v3 where getOrderExecutorV3(chain) resolves: the panels' own `v3Enabled`. Both gates need it, so

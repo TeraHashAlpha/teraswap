@@ -1,6 +1,6 @@
 # fix/orders-api-accepts-what-the-site-offers (goal 200). Auditor required
 
-- [x] R1 two grids (`orders-accept-grid.test.ts`), rows of legitimate orders recorded on main 4ab2dd3c
+- [x] R1 two grids (`src/ui/v2/dca/orders-accept-grid.test.ts`, there because it drives the v2 draft builder), rows of legitimate orders recorded on main 4ab2dd3c
 - [x] R2 one accept table (`src/lib/order-engine/site-orders.ts`, asked by the route after recovery, before any database call)
 - [x] R3 a DCA's signed fields (`orders-accept-dca-fields.test.ts`)
 - [x] R4 unsigned fields the route stores (table below, no code)
