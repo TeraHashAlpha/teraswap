@@ -30,6 +30,7 @@ import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 import { buildSimulationTx } from '@/lib/swap-simulation'
 import { simulateBeforeWallet, SIMULATION_STOPPED_MESSAGE } from '@/lib/swap-simulation-gate'
+import { WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { getChainConfig } from '@/lib/chains'
 import { safeBigInt } from '@/lib/utils'
 // [fix/unpriced-ack-paths L-3] ONE error class for the 409 consent shape — the single path's.
@@ -654,7 +655,7 @@ export function useSplitSwap(
         _errorCount++
         // If the user rejected, abort the remaining legs.
         if (isUserReject) {
-          setErrorMessage('Transaction rejected in wallet.')
+          setErrorMessage(WALLET_DECLINED_TEXT)
           break
         }
       }

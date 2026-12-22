@@ -25,6 +25,7 @@ import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
 import { approvalMissing, blamesSource, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
 import { safeBigInt } from '@/lib/utils'
+import { approvalNeededText, priceGuardText, WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 
 // ── Price Guard error (DefiLlama server-side block) ──────
@@ -891,7 +892,13 @@ export function useSwap(
       }
       markFailed()
       setStatus('error')
-      setErrorMessage(errMsg)
+      // [goal 199 R5] The text says the next step; the activity log below keeps the reason as it was thrown.
+      const needsApproval = err instanceof SwapBuildError ? false : errMsg.includes('Insufficient allowance')
+      setErrorMessage(
+        err instanceof PriceGuardError ? priceGuardText(err.deviation)
+          : needsApproval || ((sourceFailed || approvalWasMissing) && attempt.approvalMissing) ? approvalNeededText(tokenIn.symbol)
+            : errMsg,
+      )
       if (sourceFailed && !attempt.approvalMissing) {
         setNoOtherRoute(true)
         setFallbackNotice(null) // "Switched to…" would be the wrong last word
@@ -1113,7 +1120,7 @@ export function useSwap(
       if (err instanceof Error) {
         const msg = err.message.toLowerCase()
         if (msg.includes('user rejected') || msg.includes('user denied')) {
-          cowErrMsg = 'Signature rejected in wallet.'
+          cowErrMsg = WALLET_DECLINED_TEXT
           cowErrCode = 'user_rejected'
         } else if (msg.includes('funds worth at least') || msg.includes('insufficient balance')) {
           cowErrMsg = `Insufficient balance or allowance for this CoW swap. Ensure you have enough ${tokenIn?.symbol ?? 'tokens'} and have approved the CoW VaultRelayer.`
@@ -1126,7 +1133,7 @@ export function useSwap(
           cowErrCode = 'cow_error'
         }
       }
-      setErrorMessage(cowErrMsg)
+      setErrorMessage(err instanceof PriceGuardError ? priceGuardText(err.deviation) : cowErrMsg)
       trackWalletActivity(address!, {
         category: 'swap', action: 'swap_rejected', source: 'cowswap',
         token_in: tokenIn?.symbol, token_out: tokenOut?.symbol,
@@ -1245,7 +1252,7 @@ export function useSwap(
       if (err instanceof Error) {
         const msg = err.message.toLowerCase()
         if (msg.includes('user rejected') || msg.includes('user denied')) {
-          cowErrMsg = 'Signature rejected in wallet.'; cowErrCode = 'user_rejected'
+          cowErrMsg = WALLET_DECLINED_TEXT; cowErrCode = 'user_rejected'
         } else if (msg.includes('funds worth at least') || msg.includes('insufficient balance')) {
           cowErrMsg = `Insufficient balance or allowance for this CoW swap. Ensure you have enough ${p.tokenIn.symbol} and have approved the CoW VaultRelayer.`; cowErrCode = 'insufficient_balance'
         } else if (msg.includes('insufficient') && msg.includes('allowance')) {
@@ -1534,7 +1541,7 @@ export function useSwap(
 function parseWagmiError(error: Error): string {
   const msg = error.message.toLowerCase()
   if (msg.includes('user rejected') || msg.includes('user denied'))
-    return 'Transaction rejected in wallet.'
+    return WALLET_DECLINED_TEXT
   if (msg.includes('insufficient funds'))
     return 'Insufficient ETH for gas fees.'
   if (msg.includes('execution reverted'))
