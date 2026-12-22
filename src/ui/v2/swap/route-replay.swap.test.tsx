@@ -16,6 +16,7 @@ const h = vi.hoisted(() => {
     account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
     quote: {} as Record<string, unknown>,
     oraclePrice: null as number | null,
+    depeg: 'ok',
     sent: [] as Array<{ to: string; data: `0x${string}`; value: bigint }>,
     toasts: [] as string[],
   }
@@ -41,7 +42,7 @@ vi.mock('@/hooks/useChainlinkPrice', async () => {
 vi.mock('@/hooks/useEthGasCost', () => ({ useEthGasCost: () => ({ ethPrice: 2490, gasPriceGwei: 0.1, estimate: () => ({ eth: 0.000012, usd: 0.03 }) }) }))
 vi.mock('@/hooks/useApproval', () => ({ useApproval: () => ({ plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: 'ready', error: null, isReady: true, approve: vi.fn() }) }))
 vi.mock('@/hooks/useSwapPriceTier', () => ({ useSwapPriceTier: () => ({ data: null, loading: false }) }))
-vi.mock('@/hooks/useDepegCheck', () => ({ useDepegCheck: () => ({ mode: 'ok', divergence: 0, symbol: '', message: null }) }))
+vi.mock('@/hooks/useDepegCheck', () => ({ useDepegCheck: () => ({ mode: h.depeg, divergence: 0, symbol: '', message: null }) }))
 vi.mock('@/hooks/useSplitRoute', () => ({ useSplitRoute: () => ({ splitResult: null, analyzing: false, useSplit: false, toggleSplit: () => {}, fallBackToSingle: () => {} }) }))
 vi.mock('@/hooks/useSplitSwap', () => {
   const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => {}, confirmPlan: () => {}, reset: () => {} }
@@ -90,12 +91,15 @@ let broken: string[]
 let builds: string[]
 let kyberOut: string
 let now: number
+/** What the depeg check starts to say while the next route is being built. */
+let depegWhileBuilding: string | null
 
 async function answer(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const url = String(input instanceof Request ? input.url : input)
   if (url === '/api/swap') {
     const body = String(init?.body)
     builds = [...builds, JSON.parse(body).source]
+    if (depegWhileBuilding && builds.at(-1) === 'kyberswap') h.depeg = depegWhileBuilding
     return POST(new NextRequest('http://localhost/api/swap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }))
   }
   if (url.startsWith('/api/')) return json({})
@@ -127,6 +131,8 @@ beforeEach(() => {
   h.sent = []
   h.toasts = []
   h.oraclePrice = null
+  h.depeg = 'ok'
+  depegWhileBuilding = null
   broken = ['velora']
   builds = []
   kyberOut = '2470000000'
@@ -224,7 +230,18 @@ describe.each(['v2', 'v1'] as const)('[goal 199] %s: Velora quotes best on Base 
     await press()
     expect(screen.queryByText(QUESTION)).toBeNull()
     expect(h.sent).toHaveLength(0)
-    expect(document.body.textContent).toContain('This price is too far from the market price')
+    expect(document.body.textContent).toContain('The price check stopped this swap.')
+  })
+
+  it.each([['block', '2470000000'], ['block', '2486900000'], ['unverified', '2470000000'], ['unverified', '2486900000']])('the depeg check says %s while the new route is built (%s): neither asked nor sent', async (verdict, out) => {
+    kyberOut = out
+    h.quote = quoteOf(['velora', '2487000000'], ['kyberswap', kyberOut])
+    depegWhileBuilding = verdict
+    open()
+    await press()
+    expect(builds).toEqual(['velora', 'kyberswap'])
+    expect(screen.queryByText(QUESTION)).toBeNull()
+    expect(h.sent).toHaveLength(0)
   })
 
   it('REPLAY of 22:14:26, 22:15:56, 22:18:26 and 22:22:56: every try ends on another route at the wallet, and no try asks Velora twice', async () => {

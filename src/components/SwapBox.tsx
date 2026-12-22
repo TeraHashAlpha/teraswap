@@ -610,16 +610,6 @@ export default function SwapBox() {
   // Security-class block (Chainlink gate), as opposed to the oracle-unavailable gate.
   const priceGateBlocked = oracleIntegrityBlocked || priceImpactBlocking
 
-  // [goal 199 R4 / R6] The walk ended on another route: straight to the wallet, or one question first (the same rule as v2).
-  const newRoute = useRouteSwitch(singleSwap, (toAmount) => {
-    if (!tokenIn || !tokenOut) return true
-    const check = newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })
-    const gate = evaluatePriceGate(check)
-    const accepted = acceptedDeviation != null && check.deviation <= acceptedDeviation + PRICE_IMPACT_CONSENT_TOLERANCE
-    return gate.mode === 'block' || (gate.mode === 'consent' && !accepted)
-  })
-  const cancelNewRoute = useCallback(() => { stopWaitingSound(); resetSwap() }, [resetSwap])
-
   // [SPRINT-9W-oracle] cbETH depeg circuit-breaker — a SECOND, independent verdict. Mirrors the 9J
   // consent state machine: WARN..BLOCK band → informed consent (auto-revokes if divergence worsens
   // past accepted+tolerance); ≥BLOCK → hard block (no click-through). 'ok' adds no friction. The
@@ -674,6 +664,18 @@ export default function SwapBox() {
   const oracleWarnThreshold = oracleUnavailable && estimatedSwapUsd > UNVERIFIED_SWAP_WARN_USD
   const oracleBlocked = oracleUnavailable && estimatedSwapUsd > UNVERIFIED_SWAP_BLOCK_USD
   const anyBlocked = priceGateBlocked || oracleBlocked || depegBlocking
+
+  // [goal 199 R4 / R6] The walk ended on another route: straight to the wallet, or one question first (the same rule as v2).
+  const newRoute = useRouteSwitch(singleSwap, (toAmount) => {
+    if (!tokenIn || !tokenOut) return true
+    const check = newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })
+    const gate = evaluatePriceGate(check)
+    const accepted = acceptedDeviation != null && check.deviation <= acceptedDeviation + PRICE_IMPACT_CONSENT_TOLERANCE
+    // Every hard block of `anyBlocked`, with the price gate judged at the new amount: a verdict can change while the route is built.
+    return gate.mode === 'block' || (gate.mode === 'consent' && !accepted) || depegBlocking || oracleBlocked
+  })
+  const cancelNewRoute = useCallback(() => { stopWaitingSound(); resetSwap() }, [resetSwap])
+
   const unpricedPair = priceTier?.tier === 'unpriced'
   // [feat/swap-price-tiers D1] The server asked for consent (409) → the dialog is open even when the
   // client believed the pair was priced; the server's tier wins.

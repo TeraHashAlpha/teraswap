@@ -19,7 +19,7 @@ import type { AggregatorName } from '@/lib/constants'
 export const NO_OTHER_ROUTE_MESSAGE = 'No other route can do this trade right now. Try again in a few minutes or change the amount.'
 
 /** [goal 199] The price check refused this route: the swap stops, it is not taken to another source. */
-export const PRICE_GUARD_STOPPED_MESSAGE = 'This price is too far from the market price, so the swap was stopped. Try a smaller amount, or try again in a few minutes.'
+export const PRICE_GUARD_STOPPED_MESSAGE = 'The price check stopped this swap. Try a smaller amount, or try again in a few minutes.'
 
 /** [goal 199 R4, owner texts] The question asked when the route that replaces a failed one pays less than what was accepted. */
 export const NEW_ROUTE_TITLE = 'This route is no longer available'
