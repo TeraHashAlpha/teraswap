@@ -7,7 +7,7 @@ everything below is `src/app/api/rpc/route.ts`; its header (`:13-56`) says why e
 - A new route limits with `limitClient(req, name)` or one of its variants (`src/lib/route-limits.ts`, below); v1 routes use
   `verifyApiKeyLimited()`. Call `checkRateLimitWithin(key, limit, windowMs, cost?)` (`src/lib/kv-rate-limiter.ts`) directly only where those
   helpers do not fit (a per-call cost, a route's own buckets). The helpers go through it or its reserving form: it waits at
-  most `RATE_LIMIT_GATE_TIMEOUT_MS` = 1 s, then decides by the in-memory fallback: "degraded, never unlimited". Called directly by
+  most `RATE_LIMIT_GATE_TIMEOUT_MS` = 1 s, then decides by the in-memory fallback: "degraded, never unlimited". Called directly by, for example,
   `/api/quote`, `/api/rpc`, `/api/fiat/eur-usd`, `src/lib/cow-proxy.ts` and the four log routes (`log-event`, `log-quote`, `log-swap`, `log-activity`; `log-routes.limiter.test.ts`, `log-routes.hung-kv.test.ts`, `log-swap/route.slow-kv.test.ts`).
 - The fallback is per instance, not global. Every request that outlives the gate (Redis hung, slow or erroring) is charged to an in-memory counter that
   allows `ceil(limit / 2)` per key per window in that one process (`fallbackRateLimit`, `kv-rate-limiter.ts:144-182`); a late Redis answer or error is
