@@ -39,7 +39,10 @@ CONTROL: NO CI polling (push + report, don't watch) · FEEDBACK <= 1 screen · E
 An audit adds `READ-ONLY` to that line and says that the report is the exit on `ANY verdict`.
 
 Do not repeat in a goal what every agent already reads in `CLAUDE.md`: the local-run rules ("Local runs on the owner's
-Mac"), when to stop (rule #15), credentials (rule #13), signing (rule #12), PRs, alerts and secrets.
+Mac"), when to stop (rule #15), credentials (rule #13), signing (rule #12), PRs, alerts and secrets. They hold whether or
+not the goal says so:
+
+NEVER invoke credential helpers or read the keychain (git credential-*, security find-*) for any purpose; if an action needs auth the session lacks, report the manual step and stop.
 
 ---
 
@@ -233,6 +236,7 @@ starts with `CONTROL:`:
 
 ```
 CONTROL: model <Haiku|Sonnet|Opus> · effort <low|medium|high> · NO CI polling (push + report, don't watch) · FEEDBACK <= 1 screen · Exit = <one testable sentence>.
+STOP only if blocked or before anything irreversible (force-push, delete, prod DB write, secrets); otherwise keep going and put status in the same message as your next action.
 ```
 
 The spec also keeps the `## Files affected` heading with one path per line: the dispatcher reads its `.env*` refusal and
