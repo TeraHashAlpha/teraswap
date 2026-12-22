@@ -26,6 +26,9 @@ import { CREATE_ORDER_RPC, createOrderRpc } from '@/test-utils/order-create-rpc'
 
 // ── dca-freeze mock — getDcaFreezeState is fully controllable per-test ──
 const mockGetDcaFreezeState = vi.fn()
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('@/lib/dca-freeze', () => ({
   getDcaFreezeState: (...args: unknown[]) => mockGetDcaFreezeState(...args),
 }))

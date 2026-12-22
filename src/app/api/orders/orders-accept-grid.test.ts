@@ -217,22 +217,49 @@ describe('what the site can submit [goal 200 R1]', () => {
   })
 })
 
-describe('what POST /api/orders accepts [goal 200 R1]', () => {
-  const HOLE = [
-    '1 v2 limit', '1 v2 take-profit', '1 v2 dca', '8453 v2 limit', '8453 v2 take-profit', '8453 v2 dca',
-    '8453 v3 limit', '8453 v3 take-profit',
-  ]
+const KIND_REFUSED = { error: 'This kind of order is not available on this network.', code: 'order_kind_not_available' }
 
-  it('production configuration: the site grid plus the hole', async () => {
-    expect((await apiGrid()).sort()).toEqual([...SITE_PRODUCTION, ...HOLE].sort())
+/** R1 measured 8 more cells on main: v2 limit, take-profit and DCA on Ethereum and Base, v3 limit and take-profit on Base. */
+describe('what POST /api/orders accepts [goal 200 R2]', () => {
+  it('production configuration: the site grid, no more', async () => {
+    expect((await apiGrid()).sort()).toEqual([...SITE_PRODUCTION].sort())
   }, 30_000)
 
-  it('the four orders of 22 Dec 2026: all stored', async () => {
+  it('opens with NEXT_PUBLIC_LIMIT_ENABLED, as the site does', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LIMIT_ENABLED', 'true')
+    expect((await apiGrid()).sort()).toEqual([...SITE_LIMIT_ON].sort())
+  }, 30_000)
+
+  it('closes with NEXT_PUBLIC_DCA_ENABLED, as the site does', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DCA_ENABLED', '')
+    expect(await apiGrid()).toEqual([])
+  }, 30_000)
+
+  it('the four orders of 22 Dec 2026: refused by kind, no database call at all', async () => {
     for (const { name, body } of await dec22Orders()) {
       resetMemory()
       const res = await POST(orderRequest(body))
-      expect(`${name}: ${res.status}, ${memory.rows.length} stored`).toBe(`${name}: 201, 1 stored`)
+      expect({ name, status: res.status, body: await res.json(), calls: memory.calls }).toEqual({ name, status: 400, body: KIND_REFUSED, calls: [] })
     }
+  })
+
+  it('each kind the API took and the site does not offer: 400 with the code, nothing stored', async () => {
+    const hole = [
+      [1, 2, 'limit'], [1, 2, 'take-profit'], [1, 2, 'dca'], [8453, 2, 'limit'], [8453, 2, 'take-profit'], [8453, 2, 'dca'],
+      [8453, 3, 'limit'], [8453, 3, 'take-profit'],
+    ] as const
+    for (const [chainId, version, kind] of hole) {
+      resetMemory()
+      const res = await POST(orderRequest(await signedOrder(chainId, version, kind)))
+      expect({ kind, status: res.status, body: await res.json(), calls: memory.calls }).toEqual({ kind, status: 400, body: KIND_REFUSED, calls: [] })
+    }
+  }, 30_000)
+
+  it('the kind is the SIGNED one: an unsigned body never reaches the table', async () => {
+    const body = await signedOrder(8453, 2, 'limit')
+    const res = await POST(orderRequest({ ...body, orderType: 'dca', dcaInterval: 3600, dcaTotal: 2, maxSlippageBps: 300 }))
+    expect(await res.json()).toEqual({ error: 'Signature mismatch' })
+    expect(memory.calls).toEqual([])
   })
 })
 

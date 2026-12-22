@@ -14,6 +14,9 @@ import { NextRequest } from 'next/server'
 vi.hoisted(() => {
   vi.stubEnv('NEXT_PUBLIC_ORDER_EXECUTOR_V3_ADDRESS_BASE', `0x${'a3'.repeat(20)}`)
   vi.stubEnv('NEXT_PUBLIC_DCA_MIN_CHUNK_USD', '')
+  // [goal 200] DCA live on Base, as in production: POST /api/orders accepts only what the site offers
+  vi.stubEnv('NEXT_PUBLIC_DCA_ENABLED', 'true')
+  vi.stubEnv('NEXT_PUBLIC_BASE_FEE_COLLECTOR', `0x${'c3'.repeat(20)}`)
   vi.stubEnv('SUPABASE_URL', 'http://supabase.test')
   vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-role-key')
   vi.stubEnv('BASKET_DCA_ENABLED', 'true')
