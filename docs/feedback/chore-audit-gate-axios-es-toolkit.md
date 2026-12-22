@@ -6,7 +6,7 @@
 - [x] 2. Both pinned (rule 1), one dated `$comment` line each
 - [x] 3. `npm ls`, exposure (source, installed code, `next build` output)
 - [x] 4. Wallet tests, build, chunk sizes
-- [ ] 5. Verify and push (result in the report)
+- [x] 5. Verify (FAIL, one timeout) and push (owner approved on 2026-12-22)
 
 ## Versions (no allowlist entry; only these two lockfile entries changed, compared by script)
 
@@ -39,6 +39,10 @@ Before (exit 1): root 3 high, zod allowlisted, 2 blocking; keeper 0. After (exit
 - `CI=true npx vitest run` on connect-modal-qr, lazy-walletconnect, wagmiConfig (3 files), WalletSessionGuard,
   portfolio-wallet-switch, audit-gate (2 files): 9 files, 131 passed.
 - `npm run build` before and after: exit 0.
+- `scripts/agent-verify.sh`, one run, on `4c75ed7c`, Node v22.23.5, start load 9.61 (5-minute 14.60): **FAIL**, suite 14129 passed,
+  1 failed: `scripts/token-catalog/lib/growth-and-cap.test.ts`, chain 1, "WITH the breaker ...", seed `rng(1)`, timed out at 5000 ms
+  (5195 ms). lint +0/+0, tsc, build, v1-css, parity 126, rpc-budget 36 PASS. Not rerun. The owner chose "push now" on 2026-12-22.
+  The commit after `4c75ed7c` changes only this file.
 - **NOT verified:** a real wallet, CI, CodeQL, `npm ci` on Linux.
 
 ## Notes
