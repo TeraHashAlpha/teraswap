@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements a written spec/goal on a named branch in a dedicated worktree, one atomic SSH-signed commit per requirement, then pushes and reports. Use for code, tests, scripts and docs changes. Never audits its own work.
+description: Implements a written spec/goal on a named branch in a dedicated worktree, in atomic SSH-signed commits, then pushes and reports. Use for code, tests, scripts and docs changes. Never audits its own work.
 model: sonnet
 effort: medium
 tools: Read, Edit, Write, Bash, Grep, Glob
