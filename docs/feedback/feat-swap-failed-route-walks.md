@@ -2,34 +2,25 @@
 
 Auditor required (swap path). Base: origin/main 4ab2dd3c. Node 22.23.5.
 
-## Checklist
+- [x] R1 diagnosis, tests only · [x] R2 5-minute memory · [x] R3 open breaker · [x] R4 question or straight on · [x] R5 stop texts · [x] R6 v1
 
-- [x] R1. Diagnosis, tests only
-- [ ] Owner's answer: R1 meets the goal's first stop condition (the walk works, the cause is elsewhere)
-- [ ] R2. A source that just failed is not chosen again for 5 minutes
-- [ ] R3. The server does not offer what it cannot build
-- [ ] R4. The walk asks only when the person gets less
-- [ ] R5. The stops say the next step
-- [ ] R6. v1
-- [ ] Captures, stop table, verify, push
+**Owner's answers (2026-12-22), after R1 met the first stop condition.** (1) Build R2 to R6 here; the stuck DCA order is a separate goal;
+R3's "walk now" goes only to requests that say they have another source, so the keeper does not change. (2) The accepted figure is
+compared net of the 0.1% fee, so the question appears only when the new route really pays less.
 
 ## R1. Findings
 
-**The four logged requests fit the keeper, not a visitor.** A DCA order was stored at 22:13:23. The keeper polls every 30 s, asks
-`/api/swap` for the source of the router the order was signed for (Base: Velora, `swap-route.js`), never walks, and after a 502 waits
-30, 60, 120, 240 s. Its real retry functions, first polled at 22:13:26, give 22:14:26, 22:15:56, 22:18:26 and 22:22:56: the four logged
-times to the second (`velora-build-failure-cadence.test.mjs`). It also explains why each try has one request and why `swaps` has no row.
+**The four logged requests fit the keeper, not a visitor.** A DCA order was stored at 22:13:23. The keeper asks `/api/swap` for the
+source the order was signed for (Base: Velora), never walks, and waits 30, 60, 120, 240 s after a 502. Its real retry functions give
+22:14:26, 22:15:56, 22:18:26 and 22:22:56, the logged times (`velora-build-failure-cadence.test.mjs`). The site's walk works: with
+another source quoted, the logs would show a second build per try.
+To settle it: `quote_build_attempts.wallet` for Velora on 8453 after 22:13; the order's `last_infra_miss_reason`; a request at 22:31:26.
 
-**The site walks today** (`useSwap.build-failure-on-base.test.ts`, real hook, route and adapters; vendor HTTP and chain reads mocked).
-Velora's 400 reaches the browser as 502 `{"error":"Velora tx 400"}`; the hook builds the next source and stops at the review.
+## Concerns
 
-| Case | Code allows it | Fits the logs |
-|---|---|---|
-| (a) no other source quoted | yes: the person reads "Velora tx 400", no next step | one build per try, yes; the exact 90/150/270 s gaps, only by chance |
-| (b) the others failed too | yes | no: there would be a second build per try |
-| (c) the error text stops the walk | not for this error: "Velora tx 400" walks | no: a text that stops it is logged as UpstreamError, not HttpError 400 |
-| (d) the next press starts on Velora again | yes | no: the walk would show a second build per try |
-
-Not verified: production. Reads that settle it: `quote_build_attempts.wallet` for Velora on 8453 after 22:13 (the OrderExecutor = keeper,
-the FeeCollector = the site); the order's `last_infra_miss_reason` (`swap-api:502`); a request at 22:31:26 in the runtime log.
-Open: the third failure the breaker needed before 22:14:26 (22:10:42 is a candidate), and why Velora refuses this order's build.
+- R3: a good quote closes a breaker although the build may still fail, and the breaker is per server instance. Not changed (thresholds).
+- An error text from a vendor containing "Insufficient allowance" stops the walk as if the visitor's approval were missing. As on main.
+- CoW: an order still being built when the person closes the review opens the CoW review when it is ready. As on main; the CoW flow was
+  out of bounds. Nothing is signed without a press.
+- `/api/v1/quote` can still rank a source whose breaker is open. Not a path of this site.
+- The automated review found that v1 did not re-check the depeg block before the automatic send. Fixed in d9fa13a4, with tests.
