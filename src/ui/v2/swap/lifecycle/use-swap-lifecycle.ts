@@ -20,6 +20,7 @@ import { playCancelOrderMP3, playSwapConfirmMP3, startWaitingSound, stopWaitingS
 import { useV2Toast } from '../../shell/toasts'
 import type { SwapGateState } from './use-swap-gates'
 import type { SwapStatus } from '@/hooks/useSwap'
+import { NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { buildSuccessSummary, effectiveSwapStatus, TRACKED_STATUSES, type SuccessSummary } from './lifecycle-view'
 
 export interface LifecycleArgs {
@@ -72,7 +73,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
 
   const isSplitActive = !!(splitRoute.useSplit && splitRoute.splitResult?.bestSplit.isSplit)
   const status = effectiveSwapStatus({ isSplitActive, swapStatus: swap.status, splitStatus: split.status })
-  const error = isSplitActive ? split.errorMessage : swap.errorMessage
+  const error = isSplitActive ? split.errorMessage : swap.noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swap.errorMessage
   // v1: the 409 reopens the consent whichever hook raised it.
   const ackRequired = swap.unpricedAckRequired || split.unpricedAckRequired
 
@@ -90,7 +91,14 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   // success sheet describe what was signed even if a re-quote or a price tick lands while the wallet prompt is open or after it settles
   // (v1 reads the live quote at settle time — identical unless that happens).
   const [confirmed, setConfirmed] = useState<{ quote: MetaQuoteResult | null; tokenOutUsdPrice: number | null } | null>(null)
-  const confirmedQuote = confirmed?.quote ?? null
+  // [goal 199 R4] After a switch, what was signed is the new route at its own amount, not the quote on the review.
+  const switched = swap.routeSwitch
+  const confirmedQuote = useMemo<MetaQuoteResult | null>(() => {
+    const quote = confirmed?.quote ?? null
+    if (!quote || !switched) return quote
+    const its = quote.all.find((q) => q.source === switched.to) ?? quote.best
+    return { ...quote, best: { ...its, source: switched.to, toAmount: switched.toAmount } }
+  }, [confirmed, switched])
 
   const run = useCallback(
     (unpricedAck: boolean) => {
@@ -263,7 +271,8 @@ export function useSwapLifecycle(a: LifecycleArgs) {
       stopWaitingSound()
       playCancelOrderMP3()
       if (swapToastId.current) dismiss(swapToastId.current)
-      toast({ type: 'error', title: 'Swap failed', description: swap.errorMessage || 'Transaction was rejected or failed.' })
+      // [goal 199 R4] With no other route left, the sheet says so and what to do; a toast would say it twice.
+      if (!swap.noOtherRoute) toast({ type: 'error', title: 'Swap failed', description: swap.errorMessage || 'Transaction was rejected or failed.' })
       swapToastId.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- v1 keys this on the status alone

@@ -48,6 +48,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 let veloraError: unknown
 let kyberBuild: () => Response
+let kyberOut: string
 /** The source of every POST /api/swap, in order: what the server's request log would show. */
 let builds: string[]
 let answers: Array<{ status: number; body: Record<string, unknown> }>
@@ -63,7 +64,7 @@ async function answer(input: string | URL | Request, init?: RequestInit): Promis
   }
   if (url.includes('paraswap') && url.includes('/prices')) return json({ priceRoute: { destAmount: VELORA_OUT, gasCost: '1', gasCostUSD: '0.01', bestRoute: [] } })
   if (url.includes('paraswap') && url.includes('/transactions/8453')) return json(veloraError, 400)
-  if (url.includes('kyberswap') && url.includes('/routes?')) return json({ data: { routeSummary: { amountOut: KYBER_OUT, gasUsd: '0.01', gas: '200000', route: [] } } })
+  if (url.includes('kyberswap') && url.includes('/routes?')) return json({ data: { routeSummary: { amountOut: kyberOut, gasUsd: '0.01', gas: '200000', route: [] } } })
   if (url.includes('kyberswap') && url.includes('/route/build')) return kyberBuild()
   if (url.includes('llama.fi')) {
     const key = decodeURIComponent(url).match(/base:0x[0-9a-fA-F]{40}/)?.[0] ?? ''
@@ -78,6 +79,7 @@ beforeEach(() => {
   resetAllCircuitBreakers()
   veloraError = {}
   kyberBuild = () => json({ data: { routerAddress: ROUTER_WHITELIST_BY_CHAIN[8453].kyberswap, data: KYBER_CALLDATA, value: '0', gas: 200_000 } })
+  kyberOut = KYBER_OUT
   builds = []
   answers = []
   for (const m of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => {})
@@ -88,7 +90,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const swapHook = () => renderHook(() => useSwap(ETH, USDC, '1', 0.5, { velora: VELORA_OUT, kyberswap: KYBER_OUT })).result
+const swapHook = (kyber = KYBER_OUT) => renderHook(() => useSwap(ETH, USDC, '1', 0.5, { velora: VELORA_OUT, kyberswap: kyber })).result
 const press = (hook: ReturnType<typeof swapHook>, fallbacks: AggregatorName[]) => act(async () => { await hook.current.execute('velora', fallbacks) })
 const warnings = () => vi.mocked(console.warn).mock.calls.flat().join('\n')
 
@@ -147,6 +149,29 @@ describe('[goal 199 R1] Velora quotes best on Base and answers 400 to the build'
     await press(hook, ['kyberswap'])
     expect(builds).toEqual(['velora', 'kyberswap'])
     expect(hook.current.errorMessage).toBe('No other route can do this trade right now. Try again in a few minutes or change the amount.')
+  })
+
+  it('R4: with no other route the hook says so, and keeps the reason', async () => {
+    const hook = swapHook()
+    await press(hook, [])
+    expect(hook.current.noOtherRoute).toBe(true)
+    expect(hook.current.errorMessage).toBe('Velora tx 400')
+  })
+
+  it('R4: the built route is compared with the accepted one net of the same 0.1% fee', async () => {
+    // A build answers the amount after our 0.1% fee, a quote before it. Velora 2 487.00 quoted = 2 484.513 net.
+    const compare = async (kyber: string) => {
+      resetFailedSources()
+      kyberOut = kyber
+      const hook = swapHook(kyber)
+      await press(hook, ['kyberswap'])
+      expect(hook.current.routeSwitch).toMatchObject({ from: 'velora', to: 'kyberswap', toAmount: hook.current.pendingSwap?.swapToAmount })
+      return hook.current.routeSwitch?.lessPercent
+    }
+    expect(await compare('2484513000')).toBeNull() // the same
+    expect(await compare('2490000000')).toBeNull() // more
+    expect(await compare('2484400000')).toBeNull() // 0.0045% less: counts as the same
+    expect(await compare('2480000000')).toBe('0.18%')
   })
 
   it('R2: after 5 minutes Velora is asked again', async () => {

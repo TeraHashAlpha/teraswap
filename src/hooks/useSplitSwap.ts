@@ -295,7 +295,7 @@ export function useSplitSwap(
 
     const planned: PlannedLeg[] = []
     // [goal 199 R2] A leg that fails to build or simulate is that source's failure for this pair, as on the single route.
-    const markFailed = (source: AggregatorName) => markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }, source)
+    const markFailed = (source: AggregatorName) => markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }, source, parseUnits(amountIn, tokenIn.decimals).toString())
 
     for (let i = 0; i < splitRoute.legs.length; i++) {
       if (abortRef.current) return

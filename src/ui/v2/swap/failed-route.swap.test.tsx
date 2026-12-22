@@ -50,7 +50,7 @@ import { SwapCard } from './SwapCard'
 const trade = { chainId: 1, tokenIn: ETH.address, tokenOut: USDC.address }
 const execute = () => h.swap.execute as ReturnType<typeof vi.fn>
 const typeAmount = (c: HTMLElement) => fireEvent.change(c.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value: '1' } })
-const fail = (source: string) => act(() => markSourceFailed(trade, source))
+const fail = (source: string) => act(() => markSourceFailed(trade, source, '1000000000000000000'))
 
 beforeEach(() => {
   resetFailedSources()

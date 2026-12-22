@@ -23,15 +23,21 @@ export interface FailedTrade {
 
 export const NO_FAILED_SOURCES: ReadonlySet<string> = new Set()
 
-const marks = new Map<string, Map<string, number>>()
+interface Mark {
+  until: number
+  /** The sell amount (base units) it failed at: with no other route left, another amount is worth asking for. */
+  amount: string
+}
+
+const marks = new Map<string, Map<string, Mark>>()
 const snapshots = new Map<string, ReadonlySet<string>>()
 const listeners = new Set<() => void>()
 
 const keyOf = (t: FailedTrade) => `${t.chainId}:${t.tokenIn.toLowerCase()}:${t.tokenOut.toLowerCase()}`
 
-export function markSourceFailed(trade: FailedTrade, source: string): void {
+export function markSourceFailed(trade: FailedTrade, source: string, amount: string): void {
   const key = keyOf(trade)
-  marks.set(key, new Map(marks.get(key)).set(source, Date.now() + FAILED_SOURCE_TTL_MS))
+  marks.set(key, new Map(marks.get(key)).set(source, { until: Date.now() + FAILED_SOURCE_TTL_MS, amount }))
   listeners.forEach((notify) => notify())
 }
 
@@ -39,7 +45,7 @@ export function markSourceFailed(trade: FailedTrade, source: string): void {
 export function failedSources(trade: FailedTrade): ReadonlySet<string> {
   const key = keyOf(trade)
   const now = Date.now()
-  const live = [...(marks.get(key) ?? [])].filter(([, until]) => until > now).map(([source]) => source)
+  const live = [...(marks.get(key) ?? [])].filter(([, m]) => m.until > now).map(([source]) => source)
   if (live.length === 0) return NO_FAILED_SOURCES
   const last = snapshots.get(key)
   if (last && last.size === live.length && live.every((s) => last.has(s))) return last
@@ -51,8 +57,18 @@ export function failedSources(trade: FailedTrade): ReadonlySet<string> {
 /** When the next mark of this trade ends (epoch ms), or null. */
 export function nextFailedSourceExpiry(trade: FailedTrade): number | null {
   const now = Date.now()
-  const live = [...(marks.get(keyOf(trade))?.values() ?? [])].filter((until) => until > now)
+  const live = [...(marks.get(keyOf(trade))?.values() ?? [])].map((m) => m.until).filter((until) => until > now)
   return live.length > 0 ? Math.min(...live) : null
+}
+
+/**
+ * The sources of `ranked` a swap may ask, in order. A marked one is left out while another is left; when all are marked, only those
+ * that failed at a DIFFERENT amount come back, so "try again in a few minutes or change the amount" is true both ways.
+ */
+export function sourcesToAsk<S extends string>(trade: FailedTrade, amount: string, ranked: readonly S[]): S[] {
+  const failed = failedSources(trade)
+  const free = ranked.filter((s) => !failed.has(s))
+  return free.length > 0 ? free : ranked.filter((s) => marks.get(keyOf(trade))?.get(s)?.amount !== amount)
 }
 
 export function subscribeFailedSources(listener: () => void): () => void {

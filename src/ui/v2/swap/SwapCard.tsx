@@ -17,6 +17,9 @@ import { quoteMatchesSelection } from '@/lib/quote-identity'
 import { scopeToExecutable } from '@/lib/executable-sources'
 import { scopeToAvailable } from '@/lib/failed-sources'
 import { useFailedSources } from '@/hooks/useFailedSources'
+import { useRouteSwitch } from '@/hooks/useRouteSwitch'
+import { newRoutePairCheck } from '@/lib/new-route-price'
+import { NewRouteSheet, NoRouteSheet } from '../modals/NewRouteSheet'
 import { selectBestWithMevPreference } from '@/lib/mev-preference'
 import { shouldShowSourceToggle } from '@/lib/ui/source-toggle-visibility'
 import { evaluatePairOracle } from '@/lib/chainlink'
@@ -278,6 +281,12 @@ export function SwapCard() {
     },
   })
 
+  // [goal 199 R4] The walk ended on another route: straight to the wallet, or one question first.
+  const newRoute = useRouteSwitch(lc.swap, (toAmount) =>
+    !tokenIn || !tokenOut || gates.priceBlockedAt(newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })),
+  )
+  const noRouteOpen = !lc.isSplitActive && lc.swap.status === 'error' && lc.swap.noOtherRoute
+
   // v1 resets both swap hooks and drops any review whenever the trade changes under them (typed amount, 50% / MAX, ⇅, a token pick), and
   // the hooks reset themselves on a chain / account switch. One key covers all of them, so a sheet opened for one trade can never
   // confirm another: the review closes (v1's behaviour — no notice) and any state a hook holds for the old trade is reset.
@@ -398,6 +407,8 @@ export function SwapCard() {
   // The single-route review is on screen from the CTA until the signature is requested; a split has no such review (v1 goes straight to the plan).
   const singleReviewOpen =
     !lc.isSplitActive &&
+    !newRoute.pending &&
+    !noRouteOpen &&
     reviewOpen({ requested: reviewRequested, ackRequired: lc.swap.unpricedAckRequired }) &&
     !SIGNING_STATUSES.has(swapSt) &&
     swapSt !== 'success' &&
@@ -405,7 +416,7 @@ export function SwapCard() {
   const splitConsentOpen = lc.isSplitActive && (lc.consentRequested || lc.split.unpricedAckRequired)
   const splitReviewOpen = lc.isSplitActive && lc.split.status === 'awaiting-review' && !!address
   const cowReviewOpen = lc.swap.status === 'cow_awaiting_review' && !!lc.swap.pendingCowOrder && !!address
-  const anySheetOpen = showSlippage || tokenPicker !== null || singleReviewOpen || splitConsentOpen || splitReviewOpen || cowReviewOpen
+  const anySheetOpen = showSlippage || tokenPicker !== null || singleReviewOpen || splitConsentOpen || splitReviewOpen || cowReviewOpen || newRoute.question !== null || noRouteOpen
   const confirmBtn = confirmButtonState({ approvalStatus: approval.status, approvalReady: approval.isReady, swapStatus: swapSt })
   // [A69 L-1] Confirm is gated like the CTA behind it (v1's SwapButton order): a price-gate block lands, or the quote it would execute is gone. It says
   // the CTA's own words and is disabled — never a press that silently does nothing. A hook already working keeps its in-flight label, and a frozen
@@ -459,6 +470,16 @@ export function SwapCard() {
     setReviewRequested(false)
     setConfirmedModel(null)
     lc.cancel()
+  }
+  function onNewRouteContinue() {
+    playTouchMP3()
+    newRoute.accept()
+  }
+  /** Back to the Swap card with the trade as it was typed. */
+  function onNoRouteClose() {
+    setReviewRequested(false)
+    setConfirmedModel(null)
+    lc.resetAll()
   }
   function onCta() {
     playTouchMP3() // v1: SwapButton plays the touch sound on every click
@@ -584,7 +605,7 @@ export function SwapCard() {
             cowPending={lc.swap.status === 'cow_pending'}
             legs={lc.isSplitActive ? { rows: lc.split.legs, completed: lc.split.completedLegs, total: lc.split.totalLegs } : undefined}
             simulation={{ passed: lc.swap.simulationPassed, skipped: lc.swap.simulationSkipped, swapStatus: lc.swap.status }}
-            fallback={lc.swap.fallbackNotice}
+            fallback={newRoute.question ? null : lc.swap.fallbackNotice}
             sheetOpen={anySheetOpen}
             onNewSwap={onNewSwap}
           />
@@ -687,6 +708,8 @@ export function SwapCard() {
           onCancel={onReviewCancel}
         />
       )}
+      {newRoute.question && tokenOut && <NewRouteSheet route={newRoute.question} tokenOut={tokenOut} onContinue={onNewRouteContinue} onCancel={onReviewCancel} />}
+      {noRouteOpen && <NoRouteSheet onClose={onNoRouteClose} />}
       {splitConsentOpen && meta && tokenIn && tokenOut && (
         <ConsentSheet values={unpricedConsentValues(meta, tokenIn, tokenOut, slippage, quoteDecimalsOut ?? tokenOut.decimals)} onContinue={() => void lc.confirm({ unpricedAck: true })} onCancel={lc.cancel} />
       )}
