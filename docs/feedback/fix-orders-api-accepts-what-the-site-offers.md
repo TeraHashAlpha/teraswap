@@ -4,7 +4,8 @@
 - [x] R2 one accept table (`src/lib/order-engine/site-orders.ts`, asked by the route after recovery, before any database call)
 - [x] R3 a DCA's signed fields (`orders-accept-dca-fields.test.ts`)
 - [x] R4 unsigned fields the route stores (table below, no code)
-- [ ] `scripts/agent-verify.sh --codeql`, once, on the last commit
+- [x] `scripts/agent-verify.sh --codeql`: PASS on d099f389 (14189 tests, CodeQL 0 new). Run 1, on 10cbfa32, was red on two source guards, my files
+  (v2 path named outside v2, forwarding header in a test helper): files fixed, guards unchanged
 
 ## R1. Site against API, production configuration (DCA on, Limit off)
 
