@@ -69,6 +69,9 @@ async function fetchSwapViaApi(
   /** [feat/swap-price-tiers D3] The user's informed consent for a pair with no reference
    *  price; sent as the boolean `true` only, never as a default. */
   unpricedAck?: boolean,
+  /** [goal 199 R3] The walk has another source left: the server may then answer "walk now" instead of testing a broken one with
+   *  this swap. Sent as `true` only. */
+  hasAlternative?: boolean,
 ): Promise<NormalizedQuote> {
   const res = await fetch('/api/swap', {
     method: 'POST',
@@ -77,6 +80,7 @@ async function fetchSwapViaApi(
       source, src, dst, amount, from, slippage,
       srcDecimals, dstDecimals, quoteMeta, chainId, recipient,
       ...(unpricedAck === true ? { unpricedAck: true } : {}),
+      ...(hasAlternative === true ? { hasAlternative: true } : {}),
     }),
   })
   const data = await res.json()
@@ -447,6 +451,7 @@ export function useSwap(
         chainId, // [P219 review] thread active chain (CoW path already did this).
         apiArgs.recipient,
         unpricedAckRef.current, // [feat/swap-price-tiers D3] consent given to execute(), if any
+        fallbacks.length > 0,
       )
 
       if (!swapData.tx) {

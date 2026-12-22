@@ -16,6 +16,7 @@ describe('[goal 199 R2] which failures keep a source out of the next tries', () 
     ['its recipient failed the server check', new SwapBuildError('Swap calldata recipient does not match your wallet. Possible API compromise.', 400)],
     ['its selector failed the server check', new SwapBuildError('Unknown swap function selector', 400)],
     ['its quota is used up', new SwapBuildError('Quota', 429, 'ZEROX_QUOTE_CAP_EXCEEDED')],
+    ['its breaker is open and there is another source', new SwapBuildError('This route is not available right now.', 503, 'SOURCE_UNAVAILABLE')],
     ['its transaction reverts in simulation', new Error('Transaction simulation failed: swap would revert on-chain.')],
   ])('marks: %s', (_, err) => expect(blamesSource(err)).toBe(true))
 

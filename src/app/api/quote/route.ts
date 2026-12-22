@@ -13,6 +13,7 @@ import { DEFAULT_CHAIN_ID, getChainStatus } from '@/lib/chains'
 import { withTimeout } from '@/lib/adapters/shared'
 import { clientIpKey } from '@/lib/client-ip-key'
 import { getMetaQuoteCached } from '@/lib/meta-quote-cache'
+import { leaveOutOpenSources } from '@/lib/open-breaker'
 
 /**
  * [SPRINT-9X X2] Give the quote function the SAME 60s ceiling as /api/swap (9J/J2). Previously this
@@ -98,7 +99,7 @@ async function quoteSubAmounts(
           { src, dst, amount, srcDecimals, dstDecimals, chainId },
           () => fetchMetaQuote(src, dst, amount, srcDecimals, dstDecimals, undefined, chainId),
         )
-        return [amount, result.all]
+        return [amount, (await leaveOutOpenSources(result, chainId)).all]
       } catch {
         return [amount, []]
       }
@@ -279,7 +280,7 @@ async function handleQuoteGet(req: NextRequest): Promise<NextResponse> {
     ])
 
     // Serialize BigInt-safe (toAmount is already a string in NormalizedQuote)
-    const body = withQuoteEcho(result, { src, dst, amount, srcDecimals, dstDecimals, chainId })
+    const body = withQuoteEcho(await leaveOutOpenSources(result, chainId), { src, dst, amount, srcDecimals, dstDecimals, chainId })
     return NextResponse.json(split ? { ...body, split } : body, {
       headers: {
         'Cache-Control': 'no-store, max-age=0',
@@ -385,7 +386,7 @@ async function handleQuotePost(req: NextRequest): Promise<NextResponse> {
       () => fetchMetaQuote(src, dst, amount, srcDecimals, dstDecimals, undefined, chainId),
     )
 
-    return NextResponse.json(withQuoteEcho(result, { src, dst, amount, srcDecimals, dstDecimals, chainId }), {
+    return NextResponse.json(withQuoteEcho(await leaveOutOpenSources(result, chainId), { src, dst, amount, srcDecimals, dstDecimals, chainId }), {
       headers: {
         'Cache-Control': 'no-store, max-age=0',
         'X-Quote-Cache': cacheHeader,

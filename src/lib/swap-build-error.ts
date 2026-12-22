@@ -21,7 +21,7 @@ export class SwapBuildError extends Error {
 }
 
 /** Codes that say "this source, not now" on a status that otherwise means our own limits (429) or a pause (503). */
-const SOURCE_CODES: ReadonlySet<string> = new Set(['ZEROX_QUOTE_CAP_EXCEEDED'])
+const SOURCE_CODES: ReadonlySet<string> = new Set(['ZEROX_QUOTE_CAP_EXCEEDED', 'SOURCE_UNAVAILABLE'])
 
 const NOT_THE_SOURCE: ReadonlySet<string> = new Set([
   'PriceGuardError', 'UnpricedAckRequiredError', 'StaleOrTamperedSwapError', 'SimulationUnavailableError',
