@@ -4,7 +4,8 @@
  *
  * The real useSwap talks to the real POST /api/swap (in process), which runs the real adapters, breaker, selector / router /
  * recipient / price checks. Mocked: the vendors' HTTP answers, the chain reads (sequencer, allowance, pre-swap simulation), the
- * rate limiter and the wallet. No request leaves the machine. These tests describe main at 4ab2dd3c; they change nothing.
+ * rate limiter and the wallet. No request leaves the machine. Written against main at 4ab2dd3c (commit da3a3b1c changes no source);
+ * where a later commit of goal 199 changed the answer on purpose, the test says what it was.
  */
 import { act, renderHook } from '@testing-library/react'
 import { NextRequest } from 'next/server'
@@ -35,6 +36,7 @@ import { getChainTokenList } from '@/lib/chains/tokens'
 import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 import type { AggregatorName } from '@/lib/constants'
 import { findToken, type Token } from '@/lib/tokens'
+import { resetFailedSources } from '@/lib/failed-sources'
 import { useSwap } from './useSwap'
 
 const ETH = findToken('ETH') as Token
@@ -72,6 +74,7 @@ async function answer(input: string | URL | Request, init?: RequestInit): Promis
 }
 
 beforeEach(() => {
+  resetFailedSources() // each test is a new tab
   resetAllCircuitBreakers()
   veloraError = {}
   kyberBuild = () => json({ data: { routerAddress: ROUTER_WHITELIST_BY_CHAIN[8453].kyberswap, data: KYBER_CALLDATA, value: '0', gas: 200_000 } })
@@ -129,19 +132,59 @@ describe('[goal 199 R1] Velora quotes best on Base and answers 400 to the build'
     expect(warnings()).toContain('[CB] velora:8453: CLOSED → OPEN (3 consecutive failures) — UpstreamError')
   })
 
-  it('(d) possible: nothing remembers the failure, so the next press starts on Velora again', async () => {
+  it('(d) R2: the failure is remembered, so the next press starts on the next route (main asked Velora again)', async () => {
     const hook = swapHook()
     await press(hook, ['kyberswap'])
     act(() => hook.current.reset())
     await press(hook, ['kyberswap'])
+    expect(builds).toEqual(['velora', 'kyberswap', 'kyberswap'])
+  })
+
+  it('R2: a failure right before the press is remembered even when every route failed: nothing is asked twice', async () => {
+    kyberBuild = () => json({}, 400)
+    const hook = swapHook()
+    await press(hook, ['kyberswap'])
+    await press(hook, ['kyberswap'])
+    expect(builds).toEqual(['velora', 'kyberswap'])
+    expect(hook.current.errorMessage).toBe('No other route can do this trade right now. Try again in a few minutes or change the amount.')
+  })
+
+  it('R2: after 5 minutes Velora is asked again', async () => {
+    const hook = swapHook()
+    await press(hook, ['kyberswap'])
+    const later = Date.now() + 5 * 60_000 + 1
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    await press(hook, ['kyberswap'])
     expect(builds).toEqual(['velora', 'kyberswap', 'velora', 'kyberswap'])
+  })
+
+  it('R2: a review closed while the route is still being built shows nothing afterwards', async () => {
+    let release = () => {}
+    const held = new Promise<void>((r) => { release = r })
+    const build = kyberBuild
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const res = await answer(input, init)
+      if (String(input) === '/api/swap' && String(init?.body).includes('kyberswap')) await held
+      return res
+    })
+    kyberBuild = build
+    const hook = swapHook()
+    let pressed: Promise<void> = Promise.resolve()
+    act(() => { pressed = hook.current.execute('velora', ['kyberswap']) })
+    await vi.waitFor(() => expect(builds).toEqual(['velora', 'kyberswap']))
+    act(() => hook.current.reset())
+    release()
+    await act(async () => { await pressed })
+    expect(hook.current.status).toBe('idle')
+    expect(hook.current.pendingSwap).toBeNull()
   })
 
   it('the breaker line of 22:14:26 needs three failed builds in a row on one server instance', async () => {
     const hook = swapHook()
-    for (let i = 0; i < 2; i++) await press(hook, [])
+    const pressInANewTab = async () => { resetFailedSources(); await press(hook, []) } // one tab no longer asks a failed source twice (R2)
+    for (let i = 0; i < 2; i++) await pressInANewTab()
     expect(warnings()).not.toContain('[CB]') // two failures log nothing
-    await press(hook, [])
+    await pressInANewTab()
     expect(getCircuitBreaker('velora:8453').getState()).toBe('OPEN')
     expect(warnings()).toContain('[CB] velora:8453: CLOSED → OPEN (3 consecutive failures) — HttpError 400')
   })

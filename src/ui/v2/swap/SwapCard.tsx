@@ -15,6 +15,8 @@ import { useApproval } from '@/hooks/useApproval'
 import { useSwapPriceTier } from '@/hooks/useSwapPriceTier'
 import { quoteMatchesSelection } from '@/lib/quote-identity'
 import { scopeToExecutable } from '@/lib/executable-sources'
+import { scopeToAvailable } from '@/lib/failed-sources'
+import { useFailedSources } from '@/hooks/useFailedSources'
 import { selectBestWithMevPreference } from '@/lib/mev-preference'
 import { shouldShowSourceToggle } from '@/lib/ui/source-toggle-visibility'
 import { evaluatePairOracle } from '@/lib/chainlink'
@@ -159,9 +161,11 @@ export function SwapCard() {
     [rawMeta, activeChainId, tokenIn, tokenOut],
   )
   // The 2nd argument (the retired force toggle) is deprecated and ignored; `false` was its default.
+  // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
+  const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut)
   const { meta: pickedMeta, smartMevApplied } = useMemo(
-    () => selectBestWithMevPreference(scopeToExecutable(matchedRawMeta, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD),
-    [matchedRawMeta, activeChainId],
+    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD),
+    [matchedRawMeta, activeChainId, failedSources],
   )
   // …and, new in v2, only while it answers the amount that is in the field (see quoteIsForAmount).
   const quoteCurrent = !!pickedMeta && !!tokenIn && quoteIsForAmount(matchedRawMeta?.identity.amountRaw, amountIn, tokenIn.decimals)
@@ -265,6 +269,7 @@ export function SwapCard() {
     approval,
     tokenOutUsdPrice: tokenOutPriceCheck.chainlinkPrice,
     splitPoll,
+    failedSources,
     // [fix/quote-rate-limit-normal-use] A split too old to execute fell back to the single route: that route's review comes
     // next, as for any single swap, so nothing executes that the user has not seen.
     onSplitStale: () => {
@@ -342,7 +347,7 @@ export function SwapCard() {
   // (dollars) is what the review model is built from, so the euro conversion never reaches the review, consent or signing path.
   const panelView =
     view && meta && tokenIn && tokenOut
-      ? buildQuoteView({ meta, tokenIn, tokenOut, amountIn, slippage, chainId: activeChainId, tokenInUsdPrice: priceCheck.chainlinkPrice, tokenOutUsdPrice: tokenOutPriceCheck.chainlinkPrice, gasEstimate, ethUsdPrice, fiat: { currency: fiatDisplay.currency, usdPerEur: fiatDisplay.usdPerEur, tokenInApproxUsd, nativeApproxUsd } })
+      ? buildQuoteView({ meta, tokenIn, tokenOut, amountIn, slippage, chainId: activeChainId, tokenInUsdPrice: priceCheck.chainlinkPrice, tokenOutUsdPrice: tokenOutPriceCheck.chainlinkPrice, gasEstimate, ethUsdPrice, failedSources, fiat: { currency: fiatDisplay.currency, usdPerEur: fiatDisplay.usdPerEur, tokenInApproxUsd, nativeApproxUsd } })
       : null
 
   const outputDisplay =

@@ -24,6 +24,8 @@ import ChainIcon from './icons/ChainIcon'
 import { useChainlinkPrice } from '@/hooks/useChainlinkPrice'
 import { useSwapPriceTier } from '@/hooks/useSwapPriceTier'
 import SwapUnpricedConsentDialog from './SwapUnpricedConsentDialog'
+import { useFailedSources } from '@/hooks/useFailedSources'
+import { scopeToAvailable } from '@/lib/failed-sources'
 import { deriveMinimumOutput } from '@/lib/minimum-output'
 import type { SwapPriceLeg } from '@/lib/swap-price-tier'
 import { useDepegCheck } from '@/hooks/useDepegCheck'
@@ -178,9 +180,11 @@ export default function SwapBox() {
   // flipped) selected token — raw `toAmount` is only meaningful at its own scale.
   const quoteDecimalsOut = matchedRawMeta?.identity.decimalsOut ?? null
   // The 2nd argument (the retired force toggle) is deprecated and ignored; `false` was its default.
+  // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
+  const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut)
   const { meta, smartMevApplied } = useMemo(
-    () => selectBestWithMevPreference(scopeToExecutable(matchedRawMeta, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD),
-    [matchedRawMeta, activeChainId],
+    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD),
+    [matchedRawMeta, activeChainId, failedSources],
   )
 
   // [SPRINT-9E] Re-resolve the selected tokens to the ACTIVE chain's addresses
@@ -295,7 +299,7 @@ export default function SwapBox() {
   const { addRecord } = useSwapHistory()
   const { addApproval } = useActiveApprovals()
   const { splitResult, analyzing: splitAnalyzing, useSplit, toggleSplit, fallBackToSingle } =
-    useSplitRoute(meta, tokenIn, tokenOut, amountIn, isChainOkForQuote, activeChainId, splitPoll)
+    useSplitRoute(meta, tokenIn, tokenOut, amountIn, isChainOkForQuote, activeChainId, splitPoll, failedSources)
 
   const {
     status: splitSwapStatus,
@@ -663,11 +667,16 @@ export default function SwapBox() {
   // goes down the single best route, which has its own review, and the toast says so.
   const splitToExecute = useCallback(() => {
     if (!isSplitActive || !splitResult?.bestSplit) return null
+    // [goal 199 R2] A leg's source has just failed for this pair: the single best route, never that split again.
+    if (splitResult.bestSplit.legs.some((l) => failedSources.has(l.source))) {
+      fallBackToSingle()
+      return null
+    }
     if (!isSplitQuoteStale(splitResult)) return splitResult.bestSplit
     fallBackToSingle()
     toast({ type: 'warning', title: 'Split quotes out of date', description: 'Using the single best route for this swap.', duration: 8000, dedupKey: 'split-stale' })
     return null
-  }, [isSplitActive, splitResult, fallBackToSingle, toast])
+  }, [isSplitActive, splitResult, fallBackToSingle, toast, failedSources])
 
   const handleApproveAndSwap = useCallback(async () => {
     if (!chainActive) return // [P223] swaps disabled on coming-soon chains
@@ -851,7 +860,7 @@ export default function SwapBox() {
                   : '(gasless)'}
               </p>
             )}
-            <QuoteBreakdown meta={meta} chainId={activeChainId} tokenIn={tokenIn} tokenOut={tokenOut} amountIn={amountIn} slippage={slippage} countdown={countdown} priceCheck={pairCheck} priceTier={priceTier} tokenInUsdPrice={priceCheck.chainlinkPrice} tokenOutUsdPrice={tokenOutPriceCheck.chainlinkPrice} approvalPlan={approvalPlan} onEditSlippage={() => setShowSlippage(true)} gasEstimate={gasEstimateFn} smartMevApplied={smartMevApplied} onRefresh={refreshQuote} refreshing={quoteLoading} />
+            <QuoteBreakdown meta={meta} chainId={activeChainId} tokenIn={tokenIn} tokenOut={tokenOut} amountIn={amountIn} slippage={slippage} countdown={countdown} priceCheck={pairCheck} priceTier={priceTier} tokenInUsdPrice={priceCheck.chainlinkPrice} tokenOutUsdPrice={tokenOutPriceCheck.chainlinkPrice} approvalPlan={approvalPlan} onEditSlippage={() => setShowSlippage(true)} gasEstimate={gasEstimateFn} smartMevApplied={smartMevApplied} failedSources={failedSources} onRefresh={refreshQuote} refreshing={quoteLoading} />
           </div>
         )}
         {/* Quote loading skeleton */}

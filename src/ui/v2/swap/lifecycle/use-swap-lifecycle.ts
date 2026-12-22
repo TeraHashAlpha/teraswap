@@ -42,6 +42,8 @@ export interface LifecycleArgs {
   tokenOutUsdPrice: number | null
   /** useQuote's channel: the split refresh rides on the quote poll (v1 SwapBox hands useSplitRoute the same one). */
   splitPoll?: SplitPollChannel
+  /** [goal 199 R2] Sources that just failed for this pair. */
+  failedSources?: ReadonlySet<string>
   /** A split too old to execute has just fallen back to the single route: the card opens that route's review. */
   onSplitStale?: () => void
 }
@@ -65,7 +67,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   const bestNonCowGasUsd = meta?.all.find((q) => q.source !== 'cowswap')?.gasUsd
 
   const swap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
-  const splitRoute = useSplitRoute(meta, tokenIn, tokenOut, amountIn, a.isChainOkForQuote, activeChainId, a.splitPoll)
+  const splitRoute = useSplitRoute(meta, tokenIn, tokenOut, amountIn, a.isChainOkForQuote, activeChainId, a.splitPoll, a.failedSources)
   const split = useSplitSwap(tokenIn, tokenOut, amountIn, slippage)
 
   const isSplitActive = !!(splitRoute.useSplit && splitRoute.splitResult?.bestSplit.isSplit)
@@ -140,11 +142,19 @@ export function useSwapLifecycle(a: LifecycleArgs) {
         a.onSplitStale?.()
         return
       }
+      // [goal 199 R2] A leg's source has just failed for this pair: the single route's review, never that split again (as SwapBox).
+      if (isSplitActive && splitRoute.splitResult?.bestSplit?.legs.some((l) => a.failedSources?.has(l.source))) {
+        splitRoute.fallBackToSingle()
+        split.reset()
+        stopWaitingSound()
+        a.onSplitStale?.()
+        return
+      }
       onExecute?.()
       run(c.unpricedAck) // the ack is whatever THIS attempt's consent produced — also after a 409 the client tier did not predict
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `splitRoute` and `a` are fresh each render; the values read from them are listed
-    [a.chainActive, a.gates.anyBlocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, toast],
+    [a.chainActive, a.gates.anyBlocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, a.failedSources, split.reset, toast],
   )
 
   /** SwapBox's `cancelUnpricedSwap` + the review modals' `onCancel={resetSwap | resetSplitSwap}`. */

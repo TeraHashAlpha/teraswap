@@ -20,7 +20,9 @@ import type { CowOrderParams } from '@/lib/adapters/types'
 import { logSwapToSupabase, updateSwapStatus } from '@/lib/analytics'
 import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
-import { shouldFallbackToNextSource } from '@/lib/swap-fallback'
+import { NO_OTHER_ROUTE_MESSAGE, shouldFallbackToNextSource } from '@/lib/swap-fallback'
+import { failedSources, markSourceFailed, NO_FAILED_SOURCES } from '@/lib/failed-sources'
+import { approvalMissing, blamesSource, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 
@@ -90,9 +92,20 @@ async function fetchSwapViaApi(
     if (res.status === 409 && data.code === 'unpriced_ack_required') {
       throw new UnpricedAckRequiredError(data.error || 'No reference price for this pair: confirmation required.')
     }
-    throw new Error(data.error || `Swap API error ${res.status}`)
+    throw new SwapBuildError(data.error || `Swap API error ${res.status}`, res.status, data.code)
   }
   return data
+}
+
+/**
+ * [goal 199] One press of Swap, across every source it walks to. Its failed sources are marked when it ends, not as it walks: a
+ * mark changes the card's selected route (and its approval spender), which must not move under a review that is still working.
+ */
+interface SwapAttempt {
+  id: number
+  failed: AggregatorName[]
+  /** A source reverted only because its own spender was never approved: not its failure, and what to say if nothing else works. */
+  approvalMissing: boolean
 }
 
 export type SwapStatus =
@@ -347,14 +360,31 @@ export function useSwap(
   // ── Standard swap flow (1inch, 0x, Velora, Odos, KyberSwap) ──
   // [SPRINT-9O Part B] Ref so the fallback path can re-enter the flow with the
   // next source without listing executeStandardSwap in its own dependency array.
-  const executeStandardSwapRef = useRef<((source: AggregatorName, fallbacks?: AggregatorName[]) => Promise<void>) | null>(null)
-  const executeStandardSwap = useCallback(async (source: AggregatorName, fallbacks: AggregatorName[] = []) => {
+  const executeStandardSwapRef = useRef<((source: AggregatorName, fallbacks: AggregatorName[], attempt: SwapAttempt) => Promise<void>) | null>(null)
+  // [goal 199] The attempt in progress. A reset, a new press, a chain or account switch and an unmount all end it: a build that
+  // answers afterwards is for a trade nobody is looking at, so it changes nothing on screen and never reaches the wallet.
+  const attemptRef = useRef(0)
+  useEffect(() => () => { attemptRef.current++ }, [address, chainId])
+  const executeStandardSwap = useCallback(async (source: AggregatorName, fallbacks: AggregatorName[], attempt: SwapAttempt) => {
     if (!tokenIn || !tokenOut || !address || !amountIn) return
 
     setErrorMessage(null)
     setSimulationSkipped(false) // [P209] reset fail-open warning on each new swap
     setStatus('fetching_swap')
     const swapStartTime = Date.now()
+    const trade = { chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }
+    /** The attempt is over: from now on its failed sources are not selected for this trade. */
+    const markFailed = () => attempt.failed.forEach((s) => markSourceFailed(trade, s))
+    // Nothing before the request is the source's doing (a malformed amount, a chain without a FeeCollector).
+    let asked = false
+    let approvalWasMissing = false
+    let superseded = false
+    /** Called after every wait that would otherwise write to the screen: an attempt that has ended stops there. */
+    const stillWanted = () => {
+      if (attempt.id === attemptRef.current) return
+      superseded = true
+      throw new Error('This attempt has ended.')
+    }
 
     // [Wallet Activity] Track swap initiation
     trackWalletActivity(address, {
@@ -403,6 +433,7 @@ export function useSwap(
       // on the routeViaFeeCollector=true branch, where the throw above already
       // guarantees it's non-null — so no `?? FEE_COLLECTOR_ADDRESS` fallback.
       const apiArgs = buildFeeCollectorSwapArgs(routeViaFeeCollector, address, feeCollectorAddress!)
+      asked = true
       const swapData = await fetchSwapViaApi(
         source,
         tokenIn.address,
@@ -623,10 +654,12 @@ export function useSwap(
           chainId, // [P227 review] thread active chain so the sim targets the right FeeCollector + RPC (matches useSplitSwap)
         })
 
+        stillWanted()
         setStatus('simulating' as SwapStatus)
         // [goal 174] A direct route (no FeeCollector in the path) gets one retry on an inconclusive simulation, then stops
         // here, before the wallet prompt; a fee-routed one is simulated once, exactly as before (swap-simulation-gate.ts).
         const sim = await simulateBeforeWallet(simTx, routeViaFeeCollector)
+        stillWanted()
         if (sim.stopped) {
           setSimulationPassed(null) // it was not simulated: neither "passed" nor "caught a revert"
           throw new SimulationUnavailableError()
@@ -647,6 +680,10 @@ export function useSwap(
             token_in: tokenIn!.symbol, token_out: tokenOut!.symbol,
             success: false, error_msg: sim.error?.slice(0, 200),
             duration_ms: Date.now() - swapStartTime,
+          })
+          approvalWasMissing = !isNativeIn && await approvalMissing({
+            chainId, token: tokenIn!.address, owner: address,
+            spender: routeViaFeeCollector ? feeCollectorAddress! : swapData.tx.to, amount: rawAmountBn,
           })
           throw new Error(sim.error || 'Transaction simulation failed: swap would revert on-chain.')
         }
@@ -750,6 +787,9 @@ export function useSwap(
         pendingRouteType = 'direct'
       }
 
+      stillWanted()
+      markFailed()
+
       // Store prepared tx and show confirmation modal
       setPendingSwap({
         source,
@@ -773,6 +813,13 @@ export function useSwap(
       setStatus('confirming')
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Unknown error'
+      const sourceFailed = asked && !approvalWasMissing && !superseded && blamesSource(err)
+      if (sourceFailed) attempt.failed = [...attempt.failed, source]
+      if (approvalWasMissing) attempt.approvalMissing = true
+      if (attempt.id !== attemptRef.current) {
+        markFailed()
+        return
+      }
       // [feat/swap-price-tiers D3] Not a failed swap: the server wants informed consent first.
       // Park in idle (no error banner), raise the flag for SwapBox's consent dialog; Continue
       // re-runs execute(…, { unpricedAck: true }). Never walk to another source — every
@@ -796,18 +843,20 @@ export function useSwap(
       // anything is retried (copy: "please review and try again").
       // [goal 174] A direct route stopped for an unavailable simulation is not walked either (owner 2026-12-15): the
       // person sees why the swap stopped and tries again.
+      const known = failedSources(trade)
+      const [next, ...rest] = fallbacks.filter((s) => !known.has(s))
       if (
-        fallbacks.length > 0 &&
+        next &&
         !(err instanceof PriceGuardError) &&
         !(err instanceof StaleOrTamperedSwapError) &&
         !(err instanceof SimulationUnavailableError) &&
         shouldFallbackToNextSource(err)
       ) {
-        const [next, ...rest] = fallbacks
         console.warn(`[9O] ${source} can't execute (${errMsg.slice(0, 80)}) — falling back to ${next}`)
         setFallbackNotice({ from: source, to: next, reason: errMsg })
-        return executeStandardSwapRef.current?.(next, rest)
+        return executeStandardSwapRef.current?.(next, rest, attempt)
       }
+      markFailed()
       setStatus('error')
       setErrorMessage(errMsg)
       // Detect DefiLlama price guard block
@@ -1014,6 +1063,8 @@ export function useSwap(
         setUnpricedAckRequired(true)
         return
       }
+      // [goal 199 R2] CoW could not build this order: the next press starts on the next route. The CoW flow itself is unchanged.
+      if (err instanceof SwapBuildError && blamesSource(err)) markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }, 'cowswap')
       setStatus('error')
       // Detect DefiLlama price guard block in CoW flow too
       if (err instanceof PriceGuardError) {
@@ -1186,11 +1237,20 @@ export function useSwap(
     setFallbackNotice(null) // [SPRINT-9O] fresh swap — clear any prior auto-switch notice
     unpricedAckRef.current = opts?.unpricedAck === true
     setUnpricedAckRequired(false)
-    if (source === 'cowswap') {
+    const attempt: SwapAttempt = { id: ++attemptRef.current, failed: [], approvalMissing: false }
+    // [goal 199 R2] A source that just failed for this trade is not asked again, whatever the caller passed.
+    const known = tokenIn && tokenOut ? failedSources({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }) : NO_FAILED_SOURCES
+    const [first, ...rest] = [source, ...fallbacks].filter((s) => !known.has(s))
+    if (!first) {
+      setStatus('error')
+      setErrorMessage(NO_OTHER_ROUTE_MESSAGE)
+      return
+    }
+    if (first === 'cowswap') {
       return executeCowSwap()
     }
-    return executeStandardSwap(source, fallbacks)
-  }, [executeCowSwap, executeStandardSwap])
+    return executeStandardSwap(first, rest, attempt)
+  }, [executeCowSwap, executeStandardSwap, chainId, tokenIn, tokenOut])
 
   // ── Confirm swap after user reviews transaction preview ──
   const confirmSwap = useCallback(() => {
@@ -1391,6 +1451,7 @@ export function useSwap(
   const txChainId = sentChainId
 
   const reset = useCallback(() => {
+    attemptRef.current++
     setStatus('idle')
     setErrorMessage(null)
     setCowOrderUid(null)

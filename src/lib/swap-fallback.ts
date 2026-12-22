@@ -15,6 +15,9 @@
  */
 import type { AggregatorName } from '@/lib/constants'
 
+/** [goal 199 R4, owner text] The route failed and no other can take its place. */
+export const NO_OTHER_ROUTE_MESSAGE = 'No other route can do this trade right now. Try again in a few minutes or change the amount.'
+
 interface RankedMeta {
   /** Quotes ranked best→worst (api.ts sorts before returning). */
   all: ReadonlyArray<{ source: string }>

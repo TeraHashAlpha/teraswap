@@ -1,0 +1,61 @@
+/**
+ * [goal 199 R2] Whose failure was it? Only a failure of the SOURCE keeps it out of the next tries (failed-sources.ts): it could not
+ * build, its answer was unusable, or its transaction reverts in simulation. Not the source's: the wallet's refusal, a missing
+ * approval, the price guard, the unpriced-pair consent, a stale quote, an unavailable simulation, the visitor's own balance, our
+ * limits and pauses, and a lost connection. Marking those would empty the list of routes for a cause no route can fix.
+ */
+import { erc20Abi } from 'viem'
+import { getPublicClientForChain } from '@/lib/chains/clients'
+import { shouldFallbackToNextSource } from '@/lib/swap-fallback'
+
+/** /api/swap refused or failed. The message is the server's own text; `status` and `code` are for the client's decisions. */
+export class SwapBuildError extends Error {
+  readonly status: number
+  readonly code: string | undefined
+  constructor(message: string, status: number, code?: unknown) {
+    super(message)
+    this.name = 'SwapBuildError'
+    this.status = status
+    this.code = typeof code === 'string' ? code : undefined
+  }
+}
+
+/** Codes that say "this source, not now" on a status that otherwise means our own limits (429) or a pause (503). */
+const SOURCE_CODES: ReadonlySet<string> = new Set(['ZEROX_QUOTE_CAP_EXCEEDED'])
+
+const NOT_THE_SOURCE: ReadonlySet<string> = new Set([
+  'PriceGuardError', 'UnpricedAckRequiredError', 'StaleOrTamperedSwapError', 'SimulationUnavailableError',
+  'TypeError', // fetch: no connection
+  'SyntaxError', // an answer that is not JSON: the platform's page, not the route's
+])
+const UNSAFE_TRANSACTION = /calldata|selector|router/i
+const VISITOR_FUNDS = /insufficient (funds|balance)|exceeds balance/i
+
+export function blamesSource(err: unknown): boolean {
+  if (!(err instanceof Error) || !shouldFallbackToNextSource(err)) return false
+  if (err instanceof SwapBuildError) {
+    if (err.code && SOURCE_CODES.has(err.code)) return true
+    // 502: the vendor failed. NO_ROUTE: it has none. A 400 about its transaction: our router, selector or recipient check refused
+    // it. Any other 400 or 422 is about the request or the price, the same for every source.
+    return err.status === 502 || err.code === 'NO_ROUTE' || (err.status === 400 && err.code === undefined && UNSAFE_TRANSACTION.test(err.message))
+  }
+  return !NOT_THE_SOURCE.has(err.name) && !VISITOR_FUNDS.test(err.message)
+}
+
+/**
+ * After a simulated revert: is it only that this route's spender was never approved? (A walk can reach a source with another
+ * spender than the one approved, 0x above all.) An unreadable allowance answers false: the simulation did read the chain.
+ */
+export async function approvalMissing(i: { chainId: number; token: string; owner: string; spender: string; amount: bigint }): Promise<boolean> {
+  try {
+    const allowance = await getPublicClientForChain(i.chainId).readContract({
+      address: i.token as `0x${string}`,
+      abi: erc20Abi,
+      functionName: 'allowance',
+      args: [i.owner as `0x${string}`, i.spender as `0x${string}`],
+    })
+    return allowance < i.amount
+  } catch {
+    return false
+  }
+}
