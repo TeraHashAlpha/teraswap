@@ -24,6 +24,11 @@ import ChainIcon from './icons/ChainIcon'
 import { useChainlinkPrice } from '@/hooks/useChainlinkPrice'
 import { useSwapPriceTier } from '@/hooks/useSwapPriceTier'
 import SwapUnpricedConsentDialog from './SwapUnpricedConsentDialog'
+import NewRouteDialog from './NewRouteDialog'
+import { useRouteSwitch } from '@/hooks/useRouteSwitch'
+import { PRICE_NOT_CHECKED_TEXT } from '@/lib/swap-stop-texts'
+import { newRoutePairCheck } from '@/lib/new-route-price'
+import { NEW_ROUTE_TITLE, newRouteBody, NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { useFailedSources } from '@/hooks/useFailedSources'
 import { scopeToAvailable } from '@/lib/failed-sources'
 import { deriveMinimumOutput } from '@/lib/minimum-output'
@@ -259,8 +264,9 @@ export default function SwapBox() {
     () => Object.fromEntries((meta?.all ?? []).map((q) => [q.source, q.toAmount])),
     [meta],
   )
-  const { status: swapStatus, txHash, txChainId, errorMessage: swapError, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } =
-    useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
+  const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
+  const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
+  const swapError = noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swapReason // [goal 199 R4]
 
   // [SPRINT-9S S2] Direction-agnostic execution price. Derive the USD price of the NON-stable
   // side from the stable side (≈$1): tokenOut stable → price of tokenIn (out/in); tokenIn stable
@@ -372,8 +378,10 @@ export default function SwapBox() {
       // realised surplus AND the source was CoW; we don't display the
       // estimate alone post-swap to avoid implying we measured what we
       // didn't. Both values are still logged to analytics regardless.
+      // [goal 199 R4] After a switch, what was signed is the new route at its own amount.
+      const signed = routeSwitch ? { source: routeSwitch.to, toAmount: routeSwitch.toAmount } : meta.best
       const mevEstimate = estimateMevSavings(meta)
-      const isCowSuccess = meta.best.source === 'cowswap'
+      const isCowSuccess = signed.source === 'cowswap'
       const realisedSurplusWei = isCowSuccess && mevSurplusActualWei && mevSurplusActualWei > 0n
         ? mevSurplusActualWei
         : null
@@ -390,7 +398,7 @@ export default function SwapBox() {
       }
 
       // [11-L-01] safeBigInt: malformed toAmount → fall back to "—" in toast / "0" in history.
-      const successOutBig = safeBigInt(meta.best.toAmount)
+      const successOutBig = safeBigInt(signed.toAmount)
       const successOutNum = successOutBig !== null
         ? Number(formatUnits(successOutBig, tokenOut.decimals))
         : null
@@ -429,7 +437,7 @@ export default function SwapBox() {
       // Security tracking is handled server-side by /api/log-swap
 
       // Track approval for revoke — only if it leaves a residual allowance
-      const source = meta.best.source
+      const source = signed.source
       const isCow = source === 'cowswap'
 
       if (isCow && tokenIn && !isNativeETH(tokenIn)) {
@@ -460,7 +468,7 @@ export default function SwapBox() {
       stopWaitingSound()
       playCancelOrderMP3()
       if (swapToastId.current) { dismiss(swapToastId.current) }
-      toast({ type: 'error', title: 'Swap failed', description: swapError || 'Transaction was rejected or failed.' })
+      if (!noOtherRoute) toast({ type: 'error', title: 'Swap failed', description: swapError || 'Transaction was rejected or failed.' })
       swapToastId.current = null
     }
   }, [swapStatus])
@@ -601,6 +609,16 @@ export default function SwapBox() {
   const priceImpactBlocking = priceImpactConsentNeeded && !priceImpactAccepted
   // Security-class block (Chainlink gate), as opposed to the oracle-unavailable gate.
   const priceGateBlocked = oracleIntegrityBlocked || priceImpactBlocking
+
+  // [goal 199 R4 / R6] The walk ended on another route: straight to the wallet, or one question first (the same rule as v2).
+  const newRoute = useRouteSwitch(singleSwap, (toAmount) => {
+    if (!tokenIn || !tokenOut) return true
+    const check = newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })
+    const gate = evaluatePriceGate(check)
+    const accepted = acceptedDeviation != null && check.deviation <= acceptedDeviation + PRICE_IMPACT_CONSENT_TOLERANCE
+    return gate.mode === 'block' || (gate.mode === 'consent' && !accepted)
+  })
+  const cancelNewRoute = useCallback(() => { stopWaitingSound(); resetSwap() }, [resetSwap])
 
   // [SPRINT-9W-oracle] cbETH depeg circuit-breaker — a SECOND, independent verdict. Mirrors the 9J
   // consent state machine: WARN..BLOCK band → informed consent (auto-revokes if divergence worsens
@@ -932,7 +950,10 @@ export default function SwapBox() {
         {/* Errors */}
         {quoteError && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{quoteError}{quoteRetryIn != null && ` Retrying in ${quoteRetryIn}s.`}</div>}
         {/* DefiLlama Price Guard — server-side oracle blocked the swap */}
-        {priceGuardBlocked && (
+        {priceGuardBlocked && priceGuardDeviation === 0 && (
+          <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{PRICE_NOT_CHECKED_TEXT}</div>
+        )}
+        {priceGuardBlocked && priceGuardDeviation !== 0 && (
           <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
             <span className="font-semibold">&#128737; Swap blocked by server-side price protection.</span>{' '}
             The swap output is {priceGuardDeviation != null ? fmtPct(Math.abs(priceGuardDeviation) * 100, 1) : 'significantly'} below the fair market price
@@ -1122,9 +1143,9 @@ export default function SwapBox() {
         )}
         {/* [SPRINT-9O Part B] Best route couldn't execute its pre-swap sim
             (e.g. mainnet Velora) → we auto-switched to a working source. */}
-        {fallbackNotice && (
+        {fallbackNotice && !newRoute.question && (
           <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-warning/90">
-            <span aria-hidden="true">&#8635;</span> {fallbackNotice.from} couldn&apos;t execute this route: switched to {fallbackNotice.to}
+            <span aria-hidden="true">&#8635;</span> Switched to {AGGREGATOR_META[fallbackNotice.to]?.label ?? fallbackNotice.to}
           </div>
         )}
 
@@ -1186,7 +1207,7 @@ export default function SwapBox() {
       <ActiveApprovals />
 
       {/* Transaction preview confirmation modal */}
-      {swapStatus === 'confirming' && pendingSwap && address && (
+      {swapStatus === 'confirming' && pendingSwap && address && !newRoute.pending && (
         <TransactionPreview
           calldata={pendingSwap.routerCalldata}
           routerAddress={pendingSwap.routerAddress}
@@ -1207,6 +1228,23 @@ export default function SwapBox() {
           onConfirm={confirmSwap}
           onCancel={resetSwap}
         />
+      )}
+
+      {newRoute.question && tokenOut && (
+        <NewRouteDialog
+          title={NEW_ROUTE_TITLE}
+          body={newRouteBody({
+            source: AGGREGATOR_META[newRoute.question.to]?.label ?? newRoute.question.to,
+            amount: (() => { const v = safeBigInt(newRoute.question.toAmount); return v !== null ? fmtToken(v, tokenOut.decimals) : 'n/a' })(),
+            symbol: tokenOut.symbol,
+            lessPercent: newRoute.question.lessPercent,
+          })}
+          onContinue={newRoute.accept}
+          onClose={cancelNewRoute}
+        />
+      )}
+      {swapStatus === 'error' && noOtherRoute && !isSplitActive && (
+        <NewRouteDialog title={NO_OTHER_ROUTE_MESSAGE.split('. ')[0] + '.'} body={NO_OTHER_ROUTE_MESSAGE.split('. ')[1]} onClose={cancelNewRoute} />
       )}
 
       {/* [SPRINT-9U U1] CoW order review — the EIP-712 order is frozen and shown here before any

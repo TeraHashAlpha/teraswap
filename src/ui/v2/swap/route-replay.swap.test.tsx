@@ -150,7 +150,7 @@ const cards = {
   v1: { Card: SwapBox, press: async () => { await click(screen.getByRole('button', { name: /^Swap$|retry/i })) } },
 }
 
-describe.each(['v2'] as const)('[goal 199] %s: Velora quotes best on Base and cannot build', (ui) => {
+describe.each(['v2', 'v1'] as const)('[goal 199] %s: Velora quotes best on Base and cannot build', (ui) => {
   const { Card, press } = cards[ui]
   const open = () => {
     const { container } = render(<Card />)
@@ -184,6 +184,7 @@ describe.each(['v2'] as const)('[goal 199] %s: Velora quotes best on Base and ca
   it('Cancel goes back to the card with the amount kept, and nothing is sent', async () => {
     const input = open()
     await press()
+    expect(screen.getByText(QUESTION)).toBeTruthy()
     await click(dialogButton('Cancel'))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(input.value).toBe('1')
