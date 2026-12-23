@@ -4,13 +4,14 @@
  *   GET ?wallet=&chainId=: the wallet's 20 newest baskets with their legs, progress and journal (src/lib/basket/read.ts),
  *       only with the wallet's read signature, whatever the status (stricter than GET /api/orders).
  *
- * Behind the server flag BASKET_DCA_ENABLED: exactly 'true' turns it on; unset (the default) or any other value answers
- * 503 before anything else is read or counted. It is a server variable, never NEXT_PUBLIC_. Phase 1 is Base only: the
- * chain is pinned here, beside the flag, whatever the keeper's capability row says.
+ * The server flag BASKET_DCA_ENABLED gates CREATION only (goal 193b): exactly 'true' turns it on; unset (the default) or
+ * any other value answers POST 503 before anything else is read or counted. GET never reads it: an owner can always see
+ * their own baskets, and cancel them ([id]/cancel). It is a server variable, never NEXT_PUBLIC_. Phase 1 is Base only:
+ * the chain is pinned here, whatever the keeper's capability row says.
  *
  * The gates of POST, in the order they run: the flag; the body cap (a header-only check); the per-client rate limit,
  * before any read; the body; the pinned chain; then the capability, the freeze flag and the v3 executor (create.ts).
- * The gates of GET: the flag; the pinned chain (a query parameter); the per-client rate limit; the wallet; its read
+ * The gates of GET: the pinned chain (a query parameter); the per-client rate limit; the wallet; its read
  * signature; then the reads. Every GET answer is `private, no-store`, as the orders reads are.
  */
 import { NextRequest, NextResponse } from 'next/server'
@@ -27,7 +28,7 @@ import { getSupabase } from '@/lib/supabase'
 // The checks of three orders (on-chain reads, signature recovery, prices) and the one database call.
 export const maxDuration = 30
 
-/** A.2: the one chain baskets are created and read on, pinned beside the flag (BASKET_DCA_ENABLED). */
+/** A.2: the one chain baskets are created and read on. */
 const BASKET_CHAIN_ID = 8453
 const WRONG_CHAIN = 'Split DCA is available on Base only (chainId=8453)'
 /** A.4: POST, per client. */
@@ -61,8 +62,6 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   const answer = (body: Record<string, unknown>, status: number) => withOrdersReadCacheControl(NextResponse.json(body, { status }))
-  // A.1 the flag: off, nothing else happens.
-  if (process.env.BASKET_DCA_ENABLED !== 'true') return answer({ error: BASKET_WORDS.notAvailable }, 503)
   const params = req.nextUrl.searchParams
   // A.2 the chain, exactly as written: '8453'.
   if (params.get('chainId') !== String(BASKET_CHAIN_ID)) return answer({ error: WRONG_CHAIN }, 400)

@@ -15,7 +15,6 @@ html.light[data-theme='light'] [data-variant='primary']:is(:disabled, [aria-disa
 /* ── Header: the chosen tab reads in ink over its bronze bar; chain, wallet and the notice's Enable sit on a field-weight line. ── */
 html.light[data-theme='light'] .ts-v2 [role='tab'][aria-selected='true'] { color: var(--lm-text); }
 html.light[data-theme='light'] .ts-v2 header .ts-v2-underline { box-shadow: inset 0 -1px 0 var(--lm-line-field); }
-html.light[data-theme='light'] .ts-v2 header [data-connect][data-disconnected] { color: var(--lm-text); }
 html.light[data-theme='light'] .ts-v2 .ts-v2-notice [data-variant='text'] { color: var(--lm-text); box-shadow: inset 0 -1px 0 var(--lm-line-underline); }
 html.light[data-theme='light'] .ts-v2 [data-theme-toggle]:hover { color: var(--lm-text); }
 
@@ -74,3 +73,65 @@ html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pan
 html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .bg-cream-gold { background: var(--lm-cta-bg) !important; color: var(--lm-cta-text) !important; }
 /* The docs print the not-live sections at half strength: in light that is under 2 : 1. Their "not available" banner stays. */
 html.light[data-theme='light'] .ts-v2 .ts-v2-prose-scrim .opacity-50 { opacity: 1; }
+
+/* ═══ Phase 2: the remaining pages (component-spec 3, 7, 8; mockups 01, 05 to 09, 11, 12) ═══ */
+
+/* ── Landing: the header's launch link is ink on its underline (mockup 01); the hero's figure labels keep to one line at 12 px. ── */
+html.light[data-theme='light'] .ts-v2 [data-landing-launch] { color: var(--lm-text); box-shadow: inset 0 -1px 0 var(--lm-line-underline); }
+html.light[data-theme='light'] .ts-v2 [data-ts-narrative='hero'] dl dt { letter-spacing: .5px; }
+
+/* ── Charts: the series, the track, the axis and the labels are the --lm-chart-* tokens (README-ARCHITECT 5). No filled panel. ── */
+html.light[data-theme='light'] .ts-v2 .ts-v2-race__track { background: var(--lm-chart-track); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-race__bar { background: var(--lm-chart-1); }
+html.light[data-theme='light'] .ts-v2 .ts-v2-race__row[data-win] .ts-v2-race__bar { background: var(--lm-chart-2); }
+html.light[data-theme='light'] .ts-v2 .ts-an-track { background: var(--lm-chart-track); }
+html.light[data-theme='light'] .ts-v2 .ts-an-fill { background: var(--lm-chart-1); }
+html.light[data-theme='light'] .ts-v2 .ts-an-fill[data-lead] { background: var(--lm-chart-2); }
+html.light[data-theme='light'] .ts-v2 [data-testid='best-routes'] .ts-an-rank:nth-of-type(3) .ts-an-fill { background: var(--lm-chart-3); }
+html.light[data-theme='light'] .ts-v2 .ts-an-bars { border-bottom: 1px solid var(--lm-chart-axis); }
+html.light[data-theme='light'] .ts-v2 .ts-an-bar { background: var(--lm-chart-1); opacity: 1; }
+html.light[data-theme='light'] .ts-v2 .ts-an-axis { color: var(--lm-chart-label); }
+html.light[data-theme='light'] .ts-v2 .ts-an-sub { color: var(--lm-dim); }
+html.light[data-theme='light'] .ts-v2 .ts-an-pairs + .ts-an-pairs { border-top: 1px solid var(--lm-line); }
+
+/* ── Docs and legal: the section you are in has a bronze rule at the left of its entry (mockup 11). ── */
+html.light[data-theme='light'] .ts-v2 nav [aria-current='true'] { box-shadow: -2px 0 0 var(--lm-line-active); } /* outside the entry: it never sits under the glyph or the number */
+
+/* ── Orders, History: the empty message is muted type (component-spec 7). ── */
+html.light[data-theme='light'] .ts-v2 :is([data-testid='orders-disconnected'], [data-testid='history-disconnected']) p { color: var(--lm-muted); }
+/* The empty list's emoji is a decorative mark; at 40% it is 2.5 : 1. */
+html.light[data-theme='light'] .ts-v2 .ts-orders-empty > span.opacity-40 { opacity: .75; }
+
+/* ── DCA: the network gate's second network is outlined, "Swap Now" is ghost (component-spec 2.5, mockup 06). ── */
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-secondary] { color: var(--lm-secondary-text); box-shadow: inset 0 0 0 1px var(--lm-secondary-border); padding-inline: 20px; }
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-secondary]:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--lm-secondary-hover-border); }
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-ghost] { color: var(--lm-ghost-text); box-shadow: none; }
+html.light[data-theme='light'] .ts-v2 [data-dca-gate] [data-gate-ghost]:hover { color: var(--lm-ghost-text-hover); }
+/* The review sheet's signed-floor line is longer than the sheet is wide (in dark too: it runs out of the sheet). In light it wraps. */
+html.light[data-theme='light'] .ts-v2 [data-testid='dca-review-floor'] > span:last-child { flex-shrink: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+
+/* ── Limit and SL/TP "Soon" (mockup 12). The pane is v1's ComingSoonPanel, which UI v2 does not own: only how it looks inside the
+   v2 shell changes, by CSS (its markup, copy and behaviour are v1's). Type and hairlines, square buttons, no pill. ── */
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) > div { border: 0; border-radius: 0; box-shadow: none; }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) h3 {
+  font-family: var(--font-display); font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: .5px; text-transform: uppercase; color: var(--lm-text);
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) span.rounded-full {
+  border-radius: 0; border: 0; box-shadow: inset 2px 0 0 var(--lm-line-active); padding: 0 0 0 10px; background: transparent; /* a stroke by shadow: design-review-1 allows no border-left in another colour */
+  font-family: var(--font-mono); font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--lm-accent) !important;
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button {
+  border-radius: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase;
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button[data-testid^='switch-to-'] {
+  padding: 14px 20px; color: var(--lm-secondary-text); border: 0; box-shadow: inset 0 0 0 1px var(--lm-secondary-border);
+}
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) button[data-testid^='switch-to-']:hover { background: transparent; box-shadow: inset 0 0 0 1px var(--lm-secondary-hover-border); }
+html.light[data-theme='light'] .ts-v2 :is([data-tab-pane='limit'], [data-tab-pane='sltp'], [data-tab-pane='dca']) .bg-cream-gold { padding: 14px 24px; transform: none; }
+
+/* ── DCA positions: at 12 px the ring's label ("Buying now") is wider than the ring's chord at that height and ran onto the arc. ── */
+html.light[data-theme='light'] .ts-v2 [data-testid='next-buy-ring'] .font-v2-mono.text-\[10px\] { letter-spacing: .5px; }
+
+/* ── Analytics: the activity link's arrow sits on the darker part of the photo; the strong bronze keeps it at 4.5 : 1. ── */
+html.light[data-theme='light'] .ts-v2 .ts-an-act-link { color: var(--lm-accent-strong); }
+html.light[data-theme='light'] .ts-v2 .ts-an-act-link:hover { color: var(--lm-text); }

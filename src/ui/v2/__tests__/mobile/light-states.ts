@@ -14,6 +14,7 @@ import {
 import { getSourceRouters } from '../../../../lib/chains/source-routers'
 import { splitSubAmounts } from '../../../../lib/split-routing-types'
 import { installNetwork, installWallet, WALLET, type Scenario } from './rig'
+import { EMPTY_DASHBOARD } from '../../analytics/analytics-fixtures'
 
 export interface LightState {
   id: string
@@ -22,6 +23,10 @@ export interface LightState {
   /** 1: the screens this phase restyles. 2: pages that only get the palette, the photo and the shell. */
   phase: 1 | 2
   run: (page: Page, origin: string) => Promise<void>
+  /** [phase 2] The screenshot is the window as it stands (a long page is read a screen at a time; a fixed photo is only right that way). */
+  viewport?: boolean
+  /** [phase 2] Only for the screenshots: the contrast gate already reads the whole page in its plain state. */
+  shotOnly?: boolean
 }
 
 const CONNECTED: Scenario = { chainId: 1, connected: true }
@@ -31,7 +36,7 @@ const RICH: Scenario = { chainId: 1, connected: true, balanceWei: 10_000_000_000
 const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
 /** The same start for every state: intro already seen, the notification banner asking, the mocks, the page loaded. */
-export async function openState(page: Page, origin: string, path: string, s: Scenario) {
+export async function openState(page: Page, origin: string, path: string, s: Scenario, stub?: (page: Page) => Promise<void>) {
   await page.context().addInitScript(() => {
     try {
       sessionStorage.setItem('ts_v2_intro_seen', '1')
@@ -40,6 +45,7 @@ export async function openState(page: Page, origin: string, path: string, s: Sce
   })
   await installWallet(page.context(), s)
   await installNetwork(page, origin, s)
+  await stub?.(page)
   // The history fixture dates its rows from the clock of this process; dated from the page's own clock, two runs read the same.
   const now = await page.evaluate(() => Date.now())
   await page.route(/\/api\/history/, (route) => json(route, historyAt(now)))
@@ -423,18 +429,245 @@ export const LIGHT_STATES: LightState[] = [
     },
   },
 
-  // ── Phase 2 pages: palette, photo and shell only ──
-  page_('landing', '01-landing-full', 2, '/', DISCONNECTED),
+  // ── Phase 2: every page, every state (mockups 01, 05 to 09, 11, 12) ──
+  // Landing: the hero as a screen, then each narrative section in turn (the photo is fixed, so a whole-page shot would be wrong).
+  { id: 'landing', mockup: '01-landing-hero', phase: 2, viewport: true, run: landingAt(null) },
+  ...['performance', 'why-teraswap', 'security', 'experience', 'features', 'roadmap', 'cta', 'docs'].map(
+    (section): LightState => ({ id: `landing-${section}`, mockup: '01-landing-full', phase: 2, viewport: true, shotOnly: true, run: landingAt(section) }),
+  ),
+
+  // Portfolio (05)
+  page_('portfolio-disconnected', '05-portfolio', 2, '/portfolio', DISCONNECTED, /Connect your wallet to view your portfolio/),
   page_('portfolio', '05-portfolio', 2, '/portfolio', CONNECTED, /USDC/),
-  page_('dca', '06-dca', 2, '/dca', CONNECTED),
+  portfolioWith('portfolio-loading', async (page) => void (await page.route(/\/api\/portfolio\/tokens/, () => new Promise(() => {}))), /Total value/i),
+  {
+    id: 'portfolio-empty',
+    mockup: '05-portfolio',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/portfolio', { chainId: 1, connected: true, balanceWei: 0n }, async (p) => void (await p.route(/\/api\/portfolio\/tokens/, (route) => json(route, { tokens: [] }))))
+      await expect(page.getByTestId('portfolio-empty')).toBeVisible()
+    },
+  },
+  portfolioWith('portfolio-error', async (page) => void (await page.route(/\/api\/portfolio\/tokens/, (route) => json(route, { error: 'upstream' }, 500))), /Try again/),
+  portfolioWith('portfolio-rate-limited', async (page) => void (await page.route(/\/api\/portfolio\/tokens/, (route) => route.fulfill({ status: 429, headers: { 'retry-after': '45' }, contentType: 'application/json', body: JSON.stringify({ error: 'rate limited', retryAfter: 45 }) }))), /Try again/),
+  { id: 'portfolio-small-tokens', mockup: '05-portfolio', phase: 2, run: async (page, origin) => {
+      await openState(page, origin, '/portfolio', CONNECTED)
+      await expect(page.getByText(/USDC/).first()).toBeVisible()
+      const all = page.getByTestId('portfolio-show-all')
+      if (await all.count()) await all.click()
+    } },
+
+  // DCA (06): the gate on Ethereum (the mockup is disconnected), the live form on Base, its sheets, the positions
+  page_('dca-gate-disconnected', '06-dca', 2, '/dca', DISCONNECTED, /DCA runs on Base and Arbitrum One/),
+  page_('dca', '06-dca', 2, '/dca', CONNECTED, /DCA runs on Base and Arbitrum One/),
   // The live DCA form (Base). A build without the DCA addresses shows the gate here instead.
   page_('dca-base', '06-dca', 2, '/dca', { chainId: 8453, connected: true }),
-  page_('limit', '12-limit-sltp-soon', 2, '/limit', CONNECTED),
-  page_('sltp', '12-limit-sltp-soon', 2, '/sltp', CONNECTED),
-  page_('orders', '07-orders-history', 2, '/orders', CONNECTED),
-  page_('history', '07-orders-history', 2, '/history', CONNECTED),
-  page_('analytics', '08-analytics', 2, '/analytics', CONNECTED),
-  page_('docs', '11-docs', 2, '/docs', DISCONNECTED),
-  page_('privacy', '11-docs', 2, '/privacy', DISCONNECTED),
-  page_('terms', '11-docs', 2, '/terms', DISCONNECTED),
+  { id: 'dca-base-filled', mockup: '06-dca', phase: 2, run: dcaFilled('0.6') },
+  { id: 'dca-base-notice', mockup: '06-dca', phase: 2, run: dcaFilled('0.0006') },
+  {
+    id: 'dca-review',
+    mockup: '06-dca',
+    phase: 2,
+    run: async (page, origin) => {
+      await dcaFilled('0.6')(page, origin)
+      await page.locator('[data-cta="review"]').first().click()
+      await expect(page.getByTestId('dca-review-create')).toBeVisible()
+    },
+  },
+  {
+    id: 'dca-positions',
+    mockup: '06-dca',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/dca', { chainId: 8453, connected: true })
+      await page.getByRole('tab', { name: /^Positions/ }).click()
+      await expect(page.getByTestId('dca-order-row').first()).toBeVisible()
+    },
+  },
+  {
+    id: 'dca-cancel',
+    mockup: '06-dca',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/dca', { chainId: 8453, connected: true })
+      await page.getByRole('tab', { name: /^Positions/ }).click()
+      await page.getByTestId('order-cancel').first().click()
+      await expect(page.locator('.ts-sheet').first()).toBeVisible()
+    },
+  },
+  {
+    id: 'dca-receipt',
+    mockup: '06-dca',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/dca', { chainId: 8453, connected: true })
+      await page.getByRole('tab', { name: /^Positions/ }).click()
+      await page.getByTestId('view-receipt').first().click()
+      await expect(page.locator('.ts-sheet').first()).toBeVisible()
+    },
+  },
+
+  // Limit and SL/TP, the "Soon" panes (12): on Ethereum (the mockup) and on Base
+  page_('limit', '12-limit-sltp-soon', 2, '/limit', CONNECTED, /Limit Orders/),
+  page_('limit-disconnected', '12-limit-sltp-soon', 2, '/limit', DISCONNECTED, /Limit Orders/),
+  page_('limit-base', '12-limit-sltp-soon', 2, '/limit', { chainId: 8453, connected: true }),
+  page_('sltp', '12-limit-sltp-soon', 2, '/sltp', CONNECTED, /Take Profit/),
+  page_('sltp-disconnected', '12-limit-sltp-soon', 2, '/sltp', DISCONNECTED, /Take Profit/),
+  page_('sltp-base', '12-limit-sltp-soon', 2, '/sltp', { chainId: 8453, connected: true }),
+
+  // Orders and History (07)
+  page_('orders-disconnected', '07-orders-history', 2, '/orders', DISCONNECTED, /Connect your wallet to view orders/),
+  page_('history-disconnected', '07-orders-history', 2, '/history', DISCONNECTED, /Connect your wallet to see swap history/),
+  page_('orders', '07-orders-history', 2, '/orders', CONNECTED, /My Orders/),
+  {
+    id: 'orders-expanded',
+    mockup: '07-orders-history',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/orders', CONNECTED)
+      await page.locator('[data-order-toggle]').first().click()
+      await expect(page.getByTestId('order-detail')).toBeVisible()
+    },
+  },
+  {
+    id: 'orders-expanded-limit',
+    mockup: '07-orders-history',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/orders', CONNECTED)
+      await page.locator('[data-order-toggle]').nth(1).click()
+      await expect(page.getByTestId('order-detail')).toBeVisible()
+    },
+  },
+  {
+    id: 'orders-cancel',
+    mockup: '07-orders-history',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/orders', CONNECTED)
+      // An order of the chain the wallet is on: cancelling another chain's order asks the wallet to switch first.
+      await page.getByTestId('order-row').filter({ hasText: 'Ethereum' }).locator('[data-order-toggle]').first().click()
+      await page.getByTestId('order-cancel').first().click()
+      await expect(page.locator('.ts-sheet').first()).toBeVisible()
+    },
+  },
+  ...(['Completed', 'Cancelled'] as const).map(
+    (tab): LightState => ({
+      id: `orders-${tab.toLowerCase()}`,
+      mockup: '07-orders-history',
+      phase: 2,
+      run: async (page, origin) => {
+        await openState(page, origin, '/orders', CONNECTED)
+        await page.getByRole('tab', { name: new RegExp(`^${tab}`) }).click()
+        await expect(page.getByTestId('orders-list')).toBeVisible()
+      },
+    }),
+  ),
+  {
+    id: 'orders-empty',
+    mockup: '07-orders-history',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/orders', CONNECTED, async (p) => void (await p.route(/\/api\/orders(\?|$)/, (route) => json(route, { orders: [] }))))
+      await expect(page.getByTestId('orders-empty')).toBeVisible()
+    },
+  },
+  page_('history', '07-orders-history', 2, '/history', CONNECTED, /History/),
+  {
+    id: 'history-empty',
+    mockup: '07-orders-history',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/history', CONNECTED)
+      await page.route(/\/api\/history/, (route) => json(route, { swaps: [], total: 0 }))
+      await page.getByTestId('history-refresh').click()
+      await expect(page.getByTestId('history-empty')).toBeVisible()
+    },
+  },
+  {
+    id: 'history-error',
+    mockup: '07-orders-history',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/history', CONNECTED)
+      await page.route(/\/api\/history/, (route) => json(route, { error: 'down' }, 500))
+      await page.getByTestId('history-refresh').click()
+      await expect(page.getByTestId('history-error')).toBeVisible()
+    },
+  },
+
+  // Analytics (08): the dashboard (period, three figures, routes, pairs, volume trend, activity), then the two stat blocks
+  page_('analytics', '08-analytics', 2, '/analytics', CONNECTED, /Protocol Volume/i),
+  page_('analytics-disconnected', '08-analytics', 2, '/analytics', DISCONNECTED, /Protocol Volume/i),
+  {
+    id: 'analytics-24h',
+    mockup: '08-analytics',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/analytics', DISCONNECTED)
+      await page.getByRole('tab', { name: '24H' }).click()
+      await expect(page.getByTestId('analytics-kpis')).toContainText('4 trades')
+    },
+  },
+  {
+    id: 'analytics-empty',
+    mockup: '08-analytics',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/analytics', DISCONNECTED, async (p) => void (await p.route(/\/api\/analytics$/, (route) => json(route, { dashboard: EMPTY_DASHBOARD }))))
+      await expect(page.getByTestId('activity-empty')).toBeVisible()
+    },
+  },
+
+  // Docs, Privacy, Terms (11): the top of the page, and further down where tables, code and links are
+  { id: 'docs', mockup: '11-docs', phase: 2, viewport: true, run: docsAt('/docs', null) },
+  { id: 'docs-liquidity-sources', mockup: '11-docs', phase: 2, viewport: true, shotOnly: true, run: docsAt('/docs', 'liquidity-sources') },
+  { id: 'docs-privacy', mockup: '11-docs', phase: 2, viewport: true, shotOnly: true, run: docsAt('/docs', 'privacy') },
+  { id: 'docs-fee-structure', mockup: '11-docs', phase: 2, viewport: true, shotOnly: true, run: docsAt('/docs', 'fee-structure') },
+  { id: 'docs-roadmap', mockup: '11-docs', phase: 2, viewport: true, shotOnly: true, run: docsAt('/docs', 'roadmap') },
+  { id: 'privacy', mockup: '11-docs', phase: 2, viewport: true, run: docsAt('/privacy', null) },
+  { id: 'terms', mockup: '11-docs', phase: 2, viewport: true, run: docsAt('/terms', null) },
 ]
+
+/** The landing, the screen that holds `section` (null: the hero as it opens). */
+function landingAt(section: string | null) {
+  return async (page: Page, origin: string) => {
+    await openState(page, origin, '/', DISCONNECTED)
+    if (!section) return
+    await page.locator(`[data-ts-narrative="${section}"]`).evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
+    await page.waitForTimeout(2_300) // the photo's cross-fade and the section's entrance
+  }
+}
+
+/** A Docs or legal page, scrolled to the heading with this id (null: the top). */
+function docsAt(path: string, id: string | null) {
+  return async (page: Page, origin: string) => {
+    await openState(page, origin, path, DISCONNECTED)
+    if (id) {
+      await page.locator(`#${id}`).first().evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
+      await page.waitForTimeout(600)
+    }
+  }
+}
+
+function portfolioWith(id: string, stub: (page: Page) => Promise<void>, wait: RegExp): LightState {
+  return {
+    id,
+    mockup: '05-portfolio',
+    phase: 2,
+    run: async (page, origin) => {
+      await openState(page, origin, '/portfolio', CONNECTED, stub)
+      await expect(page.getByText(wait).first()).toBeVisible()
+    },
+  }
+}
+
+/** The live DCA form on Base with a total typed (the summary, the protection line and the review button fill in). */
+function dcaFilled(total: string) {
+  return async (page: Page, origin: string) => {
+    await openState(page, origin, '/dca', { chainId: 8453, connected: true })
+    await page.locator('input[inputmode="decimal"]').first().fill(total)
+    await expect(page.getByTestId('dca-sum-per-buy')).toBeVisible()
+  }
+}
