@@ -36,11 +36,13 @@ under `src/lib/adapters/`.
 
 ## Router & calldata safety
 
-- Routers are allow-listed per chain: `ROUTER_WHITELIST_BY_CHAIN` (`src/lib/chains/routers.ts`). A router valid on one
-  chain proves nothing on another.
-- Call only a router on the list of the quote's chain and reject any other `to` (`isWhitelistedRouter(to, chainId)`, same
-  file; the swap paths check it with `validateRouterAddress`, which on mainnet reads `ROUTER_WHITELIST` in
-  `src/lib/api.ts`).
+- Routers are allow-listed per source and chain. A router valid on one chain, or for one source, proves nothing for another.
+- A swap's `to` must be in the source's own set for the quote's chain; reject any other. The swap paths check it with
+  `validateRouterAddress(to, source, chainId)` (`src/lib/api.ts`), which reads `SOURCE_ROUTERS_BY_CHAIN`
+  (`src/lib/chains/source-routers.ts`). That table is built from `ROUTER_WHITELIST_BY_CHAIN[chainId][source]`
+  (`src/lib/chains/routers.ts`); adding an address that is not on today's list is the owner's decision.
+- `ROUTER_WHITELIST` (`src/lib/api.ts`) and `getRouterWhitelist(chainId)` / `isWhitelistedRouter` (`routers.ts`) are spender
+  lists: membership there does not allow a swap target.
 - Validate swap calldata before it is used: the selector with `isKnownSwapSelector` (`src/lib/swap-selectors.ts`), and
   the recipient (next line).
 - Verify the recipient encoded in calldata matches the user via `src/lib/calldata-recipient.ts` — never trust the

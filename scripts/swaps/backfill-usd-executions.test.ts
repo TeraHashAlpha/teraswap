@@ -93,16 +93,19 @@ describe('the dry run (the default): one line per execution with no value, and t
   it('prints the lines and the totals, prices nothing it should not, writes nothing', async () => {
     const db = freshDb()
     const { lines, totals } = await go(db)
+    // CHANGED EXPECTATION (GOAL 191): `table_today` AND THE THREE TOTALS BELOW. THE PAGE NO LONGER VALUES AN EXECUTION WITH NO STORED VALUE BY
+    // THE TYPED TABLE (WAS 100.00, 1000000.00, 80.00, 25.00 AND 40.00 FOR THE FIVE LINES THAT HAVE ONE; TOTALS 1000300.00, 10373.00, -989927.00),
+    // SO WHAT IT COUNTS TODAY FOR THEM IS 0.00. THE SCRIPT'S OWN RULES AND ITS `proposed=` VALUES ARE UNCHANGED.
     expect(lines).toEqual([
       '',
       'order executions (DCA, limit, stop-loss), counted apart from the swaps:',
-      '2026-12-18 10:00 UTC | execution id=x1-dca-c | chain=8453 | USDC -> WETH | sold_raw=100000000 | bought_raw=40000000000000000 | table_today=100.00 | proposed=100.00 side=sold source=defillama',
+      '2026-12-18 10:00 UTC | execution id=x1-dca-c | chain=8453 | USDC -> WETH | sold_raw=100000000 | bought_raw=40000000000000000 | table_today=0.00 | proposed=100.00 side=sold source=defillama',
       '2026-12-17 10:00 UTC | execution id=x2-unkno | chain=8453 | SKY -> USDC | sold_raw=1000000000000000000000 | bought_raw=28000000 | table_today=0.00 | proposed=70.00 side=sold source=defillama',
       '2026-12-16 10:00 UTC | execution id=x3-three | chain=8453 | SKY -> USDC | sold_raw=10000000000000000000000 | bought_raw=1000000 | table_today=0.00 | proposed=3.00 side=sold source=defillama capped=yes',
-      '2026-12-15 10:00 UTC | execution id=x4-ceili | chain=8453 | USDC -> WETH | sold_raw=1000000000000 | bought_raw=400000000000000000000 | table_today=1000000.00 | proposed=10000.00 side=sold source=defillama capped=yes',
-      '2026-12-14 10:00 UTC | execution id=x5-no-bo | chain=8453 | USDC -> WETH | sold_raw=80000000 | bought_raw=- | table_today=80.00 | left=bought_unpriced',
-      '2026-12-09 10:00 UTC | execution id=x10-olde | chain=8453 | USDC -> WETH | sold_raw=25000000 | bought_raw=10000000000000000 | table_today=25.00 | proposed=25.00 side=sold source=defillama | recorded_amount_in=100000000',
-      '2026-12-08 10:00 UTC | execution id=x11-newe | chain=8453 | USDC -> WETH | sold_raw=40000000 | bought_raw=16000000000000000 | table_today=40.00 | proposed=40.00 side=sold source=defillama',
+      '2026-12-15 10:00 UTC | execution id=x4-ceili | chain=8453 | USDC -> WETH | sold_raw=1000000000000 | bought_raw=400000000000000000000 | table_today=0.00 | proposed=10000.00 side=sold source=defillama capped=yes',
+      '2026-12-14 10:00 UTC | execution id=x5-no-bo | chain=8453 | USDC -> WETH | sold_raw=80000000 | bought_raw=- | table_today=0.00 | left=bought_unpriced',
+      '2026-12-09 10:00 UTC | execution id=x10-olde | chain=8453 | USDC -> WETH | sold_raw=25000000 | bought_raw=10000000000000000 | table_today=0.00 | proposed=25.00 side=sold source=defillama | recorded_amount_in=100000000',
+      '2026-12-08 10:00 UTC | execution id=x11-newe | chain=8453 | USDC -> WETH | sold_raw=40000000 | bought_raw=16000000000000000 | table_today=0.00 | proposed=40.00 side=sold source=defillama',
       '',
       'mode: DRY RUN (nothing written)',
       'confirmed order executions read: 11',
@@ -110,9 +113,9 @@ describe('the dry run (the default): one line per execution with no value, and t
       'order executions with no stored USD value: 7',
       'order executions priced: 6 (held to the 10000 USD ceiling: 1)',
       'order executions left unpriced: 1 (no price: 0, sold priced but bought not: 1, read failed: 0)',
-      'order executions total on the page today: 1000300.00',
-      'proposed order executions total: 10373.00',
-      'order executions difference: -989927.00',
+      'order executions total on the page today: 55.00',
+      'proposed order executions total: 10293.00',
+      'order executions difference: +10238.00',
     ])
     expect(totals).toMatchObject({ read: 11, counted: 8, candidates: 7, priced: 6, atCeiling: 1, left: 1, written: 0 })
     expect(updates(db)).toEqual([])

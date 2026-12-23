@@ -51,7 +51,8 @@ policies in `supabase/migrations/`.
 - Verify RLS:
   - `select * from {table}` as anon → 0 rows / permission denied.
   - Same query via service-role key → expected rows.
-- For destructive migrations, capture a pre-migration `pg_dump` in the sprint packet.
+- For destructive migrations, capture a pre-migration `pg_dump` (the owner runs it; keep the dump out of the repo, it holds real
+  rows) and record that it exists, and where, in the branch's feedback file and the PR.
 
 ## Rollback
 

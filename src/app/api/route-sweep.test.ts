@@ -119,6 +119,10 @@ describe('goal 143 §1 sweep: no route reads a request body outside readJsonBody
       'admin/dca-freeze/route.ts',
       'admin/kill-switch/route.ts',
       'admin/ui-version/route.ts',
+      // EXPECTATION CHANGED IN GOAL 193: THE NEW ROUTE POST /api/baskets/[id]/cancel READS ITS BODY THROUGH readJsonObject.
+      'baskets/[id]/cancel/route.ts',
+      // EXPECTATION CHANGED IN GOAL 188: THE NEW ROUTE POST /api/baskets READS ITS BODY THROUGH readJsonObject.
+      'baskets/route.ts',
       'log-activity/route.ts',
       'log-quote/route.ts',
       'log-swap/route.ts',

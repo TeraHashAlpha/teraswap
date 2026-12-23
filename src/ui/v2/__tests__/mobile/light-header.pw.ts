@@ -46,7 +46,7 @@ const header = (page: Page) =>
   })
 
 for (const [path, next] of [['/swap', /^Network:/], ['/', /^Launch app/]] as const) {
-  for (const width of [1440, 390, 360]) {
+  for (const width of [1440, 390, 375, 360]) {
     test(`header fits and is the same in both themes: ${path} at ${width}`, async ({ browser }, info) => {
       test.skip(!toggleBuilt, 'built without NEXT_PUBLIC_THEME_TOGGLE=true')
       const seen: Partial<Record<Theme, Awaited<ReturnType<typeof header>>>> = {}

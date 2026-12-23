@@ -47,10 +47,10 @@ describe('the twelve rows of the details file: what the page adds, before and af
     expect(round2(Object.values(before).reduce((a, b) => a + b, 0))).toBe(530.93)
   })
 
-  it('AFTER round 2: CHANGED from round 1 (which added 6.30 for row 3, the ETH it BOUGHT): every row adds what main added, 530.93 in all; what was bought is never a value', () => {
+  it('AFTER goal 191: CHANGED (GOAL 191, was 530.93 with row 3 valued at the table\'s 21.67): only the three rows with a stored sold value add, 509.26 in all; row 3 adds 0; what was bought is never a value', () => {
     const after = Object.fromEntries(TWELVE_CONFIRMED.map((r) => [r.id as string, round2(volumeOf(r))]))
-    expect(after).toEqual({ r2: 0, r3: 21.67, r4: 6.87, r5: 0, r9: 99.98, r10: 0, r12: 402.41 })
-    expect(round2(computeDashboard([...TWELVE_ROWS.filter((r) => r.status === 'confirmed')], []).allTime.totalVolume)).toBe(530.93)
+    expect(after).toEqual({ r2: 0, r3: 0, r4: 6.87, r5: 0, r9: 99.98, r10: 0, r12: 402.41 })
+    expect(round2(computeDashboard([...TWELVE_ROWS.filter((r) => r.status === 'confirmed')], []).allTime.totalVolume)).toBe(509.26)
   })
 
   it('row 5 (EURCV sold for USDC on mainnet) adds 0 even when its bought side holds 116.00: its sold token has no value and is not in the table', () => {
@@ -60,11 +60,11 @@ describe('the twelve rows of the details file: what the page adds, before and af
     expect(computeDashboard([{ ...row5, amount_out_usd: 116 }], []).unpricedTradeCount).toBe(1)
   })
 
-  it('the counters: 3 trades add nothing (rows 2, 5, 10), 1 is valued by the table (row 3), 7 are counted', () => {
+  it('the counters: CHANGED (GOAL 191, was 3 unpriced and 1 estimated): 4 trades add nothing (rows 2, 3, 5, 10), none is estimated, 7 are counted', () => {
     const d = computeDashboard([...TWELVE_CONFIRMED], [])
     expect(d.allTime.tradeCount).toBe(7)
-    expect(d.unpricedTradeCount).toBe(3)
-    expect(d.estimatedTradeCount).toBe(1)
+    expect(d.unpricedTradeCount).toBe(4)
+    expect(d.estimatedTradeCount).toBe(0)
   })
 
   it('AFTER the script: once the unpriced rows carry a stored value of what they SOLD, all 7 add a real value and none is unpriced or estimated', () => {
@@ -94,12 +94,13 @@ describe('A126 S-1 and S-2: what a swap bought never enters the volume, through 
     }
   })
 
-  it('a row written before ADR-029 with only amount_out_usd (1 000 000 000) adds what main added: the table\'s estimate of what it sold, else 0; never that value', () => {
+  it('a row written before ADR-029 with only amount_out_usd (1 000 000 000): CHANGED (GOAL 191, was 24 by the table for a known symbol): adds 0 whatever its symbol; never that value', () => {
     const old = (over: Record<string, unknown>) => swap({ verified_kind: null, fee_collected: false, amount_out_usd: 1_000_000_000, ...over })
-    expect(computeDashboard([old({})], []).allTime.totalVolume).toBe(0) // sold token not in the table
+    expect(computeDashboard([old({})], []).allTime.totalVolume).toBe(0)
     const known = computeDashboard([old({ token_in_symbol: 'UNI', amount_in: '2000000000000000000' })], [])
-    expect(known.allTime.totalVolume).toBe(24)
-    expect(known.estimatedTradeCount).toBe(1)
+    expect(known.allTime.totalVolume).toBe(0)
+    expect(known.estimatedTradeCount).toBe(0)
+    expect(known.unpricedTradeCount).toBe(1)
   })
 
   it('a stored sold value is counted as stored, with the bought side stored beside it ignored', () => {
@@ -114,30 +115,31 @@ describe('the two counters', () => {
     amount_in_usd: null, amount_out_usd: null, fee_collected: false, ...over,
   })
 
-  it('estimatedTradeCount counts the swaps the table still values; unpricedTradeCount those that add 0, a withheld ETH-in router row included', () => {
+  it('CHANGED (GOAL 191): estimatedTradeCount is always 0; unpricedTradeCount counts every swap that adds 0, a withheld ETH-in router row included', () => {
     const rows = [
       swap({ id: 'a', tx_hash: '0xa', amount_in_usd: 10 }), // stored in
-      swap({ id: 'b', tx_hash: '0xb', amount_out_usd: 5 }), // stored out only: the table values what was sold (UNI 12), 5 is not read
-      swap({ id: 'c', tx_hash: '0xc' }), // the table (UNI 12)
+      swap({ id: 'b', tx_hash: '0xb', amount_out_usd: 5 }), // stored out only: 5 is not read, so nothing
+      swap({ id: 'c', tx_hash: '0xc' }), // nothing (UNI is just a word)
       swap({ id: 'd', tx_hash: '0xd', token_in_symbol: 'SKY' }), // nothing
       swap({ id: 'e', tx_hash: '0xe', verified_kind: 'router', token_in: NATIVE_ETH, token_in_symbol: 'ETH', amount_in: '2000000000000000000' }), // withheld
     ]
     const d = computeDashboard(rows, [])
     expect(d.allTime.tradeCount).toBe(5)
-    // CHANGED (goal 183b): row b is now valued by the table (12), not by its stored bought side (5).
-    expect(d.estimatedTradeCount).toBe(2)
-    expect(d.unpricedTradeCount).toBe(2)
-    expect(d.allTime.totalVolume).toBe(10 + 12 + 12)
+    // CHANGED (GOAL 191): rows b and c were valued by the table (12 each); now only row a adds.
+    expect(d.estimatedTradeCount).toBe(0)
+    expect(d.unpricedTradeCount).toBe(4)
+    expect(d.allTime.totalVolume).toBe(10)
   })
 
-  it('an order execution is valued by the table only, and counts in the counters: priced symbol = estimated, unknown symbol = unpriced', () => {
+  it('CHANGED (GOAL 191, was: priced symbol = estimated, unknown = unpriced): an order execution with no stored value is unpriced whatever its symbol', () => {
     const execRow = (id: string, symbol: string): Record<string, unknown> => ({
       id, created_at: '2026-12-02T10:00:00.000Z', tx_hash: `0x${id}`, amount_in: '0', amount_out: '0', status: 'confirmed', order_id: 'o',
       orders: { wallet: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', order_type: 'dca', token_in: '0x1', token_in_symbol: symbol, token_out: '0x2', token_out_symbol: 'WETH', chain_id: 8453, router: '', dca_total: 2, amount_in: '200000000', status: 'executed' },
     })
     const d = computeDashboard([], [execRow('e1', 'USDC'), execRow('e2', 'SKY')])
-    expect(d.estimatedTradeCount).toBe(1)
-    expect(d.unpricedTradeCount).toBe(1)
+    expect(d.estimatedTradeCount).toBe(0)
+    expect(d.unpricedTradeCount).toBe(2)
+    expect(d.allTime.totalVolume).toBe(0)
   })
 
   it('a transaction in both tables is counted once, in the counters too (the swaps row wins)', () => {
@@ -160,12 +162,14 @@ describe('the two counters', () => {
 })
 
 describe('the fee keeps its rule, on the new value', () => {
-  it('0.1% of the volume of a swap that collected a fee, which is the sold side\'s value: row 3\'s bought 6.30 is not the base', () => {
-    const row = { ...TWELVE_CONFIRMED[1], fee_collected: true } // row 3: sold UNI (no stored value: the table's 21.67), bought ETH (6.30)
+  it('0.1% of the volume of a swap that collected a fee, which is the sold side\'s value: row 3\'s bought 6.30 is not the base (CHANGED (GOAL 191): row 3 has no sold value now, so its volume and fee are 0)', () => {
+    const row = { ...TWELVE_CONFIRMED[1], fee_collected: true } // row 3: sold UNI (no stored value), bought ETH (6.30)
     const d = computeDashboard([row], [])
-    expect(round2(d.allTime.totalVolume)).toBe(21.67)
-    expect(d.allTime.totalFees).toBeCloseTo(d.allTime.totalVolume * 0.001, 10)
-    expect(d.allTime.totalFees).not.toBeCloseTo(0.0063, 6)
+    expect(d.allTime.totalVolume).toBe(0)
+    expect(d.allTime.totalFees).toBe(0)
+    const withValue = computeDashboard([{ ...row, amount_in_usd: 21.67 }], [])
+    expect(withValue.allTime.totalFees).toBeCloseTo(21.67 * 0.001, 10)
+    expect(withValue.allTime.totalFees).not.toBeCloseTo(0.0063, 6)
   })
 
   it('a stored sold value of 402.41 gives 0.40241', () => {

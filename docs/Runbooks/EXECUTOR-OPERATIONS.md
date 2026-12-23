@@ -529,9 +529,131 @@ A pick shares the 5 executions per cycle with ordinary orders (`MAX_BATCH`).
 2. Restart the keeper of the chain. At boot it reads both tables and publishes `basket_capable` with its stamp
    `basket_capable_at`, then keeps the stamp fresh (below).
 3. Then the API (SPEC §6: `POST /api/baskets` refuses with 503 unless the chain is capable by the readers' rule below and
-   `BASKET_DCA_ENABLED` is set), then the interface. Phase 1 is Base only (SPEC §1).
+   `BASKET_DCA_ENABLED` is set), then the interface. Phase 1 is Base only (SPEC §1). The database steps the API needs
+   come first: "Split DCA: before the flag" below.
 
 Never the other way round: a keeper without this wiring would run the three legs as three independent DCA orders.
+
+### Split DCA: before the flag (goal 188)
+
+`POST /api/baskets` writes a basket and its three leg orders through ONE database function,
+`create_basket_within_ceilings` (`supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql`): one
+transaction, all or none, under the same advisory locks and ceilings as `create_order_within_ceilings` (§ 9; the three
+legs counted together), refusing a leg hash any order or basket already holds. Without the function the route answers
+503 to every basket; it never writes a basket or a leg any other way. `GET /api/baskets` reads the legs by
+`orders.basket_id`, which has no index until step 5. Every step below is the owner's, by hand, in the Supabase SQL
+editor of the live project; `BASKET_DCA_ENABLED` stays unset until all of them are done.
+
+1. **What must be there first.** Run, and expect one row `t | t | t`:
+
+   ```sql
+   SELECT to_regclass('public.baskets') IS NOT NULL AS baskets,
+          to_regprocedure('public.create_order_within_ceilings(jsonb, text, jsonb)') IS NOT NULL AS orders_function,
+          EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'basket_id') AS basket_id;
+   ```
+
+   An `f`: apply the missing migration first (`20261116120000_baskets_split_dca.sql` for the first and third,
+   `20261201180000_add_create_order_within_ceilings.sql` for the second; § 9).
+2. **The read BEFORE.** Run the read of step 4 now, before anything is created, and expect **no row**: the function is not
+   there yet. A row: it is already there (applied earlier). Its `body_sha256` equal to the value in step 4: skip step 3.
+   Another value: an older body, which step 3 replaces (`CREATE OR REPLACE`); go on.
+3. **The function.** Paste the whole file `supabase/migrations/20261220120000_add_create_basket_within_ceilings.sql`, as
+   it is on `main`, into the editor and run it once. Its first statement is `SET lock_timeout = '3s';`: the
+   `CREATE OR REPLACE`, `REVOKE` and `GRANT` after it each take a lock and wait for it 3 s at most. An error 55P03
+   (`canceling statement due to lock timeout`) changed nothing: run the file again later. It creates one function and
+   nothing else (no table, column, index or row); it is safe to run twice.
+4. **The read AFTER, that confirms it.** Run, and expect exactly one row `f | bcd29bf069550856020edc802d2d302abe4bef57c28044d6128bce486feca76d | f | f | t`:
+
+   ```sql
+   SELECT p.prosecdef AS security_definer,
+          encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') AS body_sha256,
+          has_function_privilege('anon', p.oid, 'execute') AS anon,
+          has_function_privilege('authenticated', p.oid, 'execute') AS authenticated,
+          has_function_privilege('service_role', p.oid, 'execute') AS service_role
+     FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb)');
+   ```
+
+   `body_sha256` is the hash of the function body as the database stored it; the value above is the body of the file on
+   `main` (a test keeps this line and the file in step: `src/lib/basket/create-basket-within-ceilings.pg.test.ts`).
+   Another value: the pasted text is not that file (a copy cut short, an older version). Run step 3 again with the
+   file from `main`. No row: step 3 did not run (or stopped at its lock timeout). `anon` or `authenticated` `t`: stop,
+   and run `SET lock_timeout = '3s';` then
+   `REVOKE ALL ON FUNCTION public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb) FROM PUBLIC, anon, authenticated;`.
+5. **The index on `orders.basket_id`, a separate step.** Run this statement ALONE (the only text in the editor):
+   `CONCURRENTLY` builds the index without blocking order creation and the keeper's writes, and it cannot run inside a
+   transaction (with other statements around it the editor answers error 25001 and builds nothing). That is also why it
+   has no `SET lock_timeout` in front of it: it takes no lock that blocks the orders' writes, it waits for the
+   transactions already running to end:
+
+   ```sql
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_basket_id ON public.orders (basket_id) WHERE basket_id IS NOT NULL;
+   ```
+
+   Then confirm, and expect one row `t`:
+
+   ```sql
+   SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass('public.idx_orders_basket_id');
+   ```
+
+   `f` (a concurrent build that failed leaves an invalid index behind): run
+   `DROP INDEX CONCURRENTLY IF EXISTS public.idx_orders_basket_id;` alone, then the `CREATE` again.
+6. Only then, with the cancel function in place too ("Split DCA: the cancel function" below), and only when the owner
+   decides to open baskets: `BASKET_DCA_ENABLED=true` in the server environment (never `NEXT_PUBLIC_`). The route also
+   needs the chain capable by the readers' rule below.
+
+**Rollback.** Unset `BASKET_DCA_ENABLED` FIRST (`POST /api/baskets` answers 503 before it calls the function; existing
+baskets stay readable and cancellable), then, if the function itself must go, in one run: `SET lock_timeout = '3s';` then
+`DROP FUNCTION IF EXISTS public.create_basket_within_ceilings(jsonb, jsonb, jsonb, jsonb);` (55P03: nothing dropped, run
+it again later), and the read of step 4: no row.
+Baskets and legs already written stay: they are ordinary rows the keeper serves. Never delete them by hand. The index
+can stay (it costs one small write per leg row).
+
+### Split DCA: the cancel function (goal 193)
+
+`POST /api/baskets/[id]/cancel` writes through ONE database function, `cancel_basket`
+(`supabase/migrations/20261221120000_add_cancel_basket.sql`): in one transaction, all or none, it marks the basket and
+each of its orders that is `active` or `executing` as `cancelled`, under the wallet lock the two creation functions take.
+Without the function the route answers 503 to every cancel and nothing is cancelled; it never cancels a basket any other
+way. The keeper stops at its next look (a cancelled basket is not decided, a cancelled leg is not sent). The steps are the
+owner's, by hand, in the Supabase SQL editor of the live project, after steps 1 to 5 of "Split DCA: before the flag" and
+**before** its step 6: a user must be able to cancel a basket from the first day one can be created.
+
+1. **The read BEFORE.** Run the read of step 3 now, before anything is created, and expect **no row**: the function is not
+   there yet. A row: it is already there (applied earlier). Its `body_sha256` equal to the value in step 3: skip step 2.
+   Another value: an older body, which step 2 replaces (`CREATE OR REPLACE`); go on.
+2. **The function.** Paste the whole file `supabase/migrations/20261221120000_add_cancel_basket.sql`, as it is on `main`,
+   into the editor and run it once. Its first statement is `SET lock_timeout = '3s';`: the `CREATE OR REPLACE`, `REVOKE`
+   and `GRANT` after it each take a lock and wait for it 3 s at most. An error 55P03 (`canceling statement due to lock
+   timeout`) changed nothing: run the file again later. It creates one function and nothing else (no table, column, index
+   or row); it is safe to run twice.
+3. **The read AFTER, that confirms it.** Run, and expect exactly one row `f | f2e23d4d97302cd62ce7029a192d150c040c2af3dba6238455a1e7955ab1f412 | f | f | t`:
+
+   ```sql
+   SELECT p.prosecdef AS security_definer,
+          encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') AS body_sha256,
+          has_function_privilege('anon', p.oid, 'execute') AS anon,
+          has_function_privilege('authenticated', p.oid, 'execute') AS authenticated,
+          has_function_privilege('service_role', p.oid, 'execute') AS service_role
+     FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.cancel_basket(uuid, text, integer)');
+   ```
+
+   `body_sha256` is the hash of the function body as the database stored it; the value above is the body of the file on
+   `main` (a test keeps this line and the file in step: `src/lib/basket/cancel-basket.pg.test.ts`). Another value: the
+   pasted text is not that file. Run step 2 again with the file from `main`. No row: step 2 did not run (or stopped at its
+   lock timeout). `anon` or `authenticated` `t`: stop, and run `SET lock_timeout = '3s';` then
+   `REVOKE ALL ON FUNCTION public.cancel_basket(uuid, text, integer) FROM PUBLIC, anon, authenticated;`.
+
+**The flag off stops NEW baskets; existing ones stay readable and cancellable.** `BASKET_DCA_ENABLED` gates
+`POST /api/baskets` only: this route and `GET /api/baskets` never read it. Nor does a cancel need the chain capable, the
+keeper running or the DCA freeze flag off: it is accepted while creation is refused. To stop the keeper acting on baskets
+use its own switch, `BASKET_CHAINS` ("Stopping or rolling back a keeper while baskets are alive" below, rule 1).
+
+**Rollback.** In one run: `SET lock_timeout = '3s';` then `DROP FUNCTION IF EXISTS public.cancel_basket(uuid, text, integer);`
+(55P03: nothing dropped, run it again later), and the read of step 3: no row. Baskets already cancelled stay cancelled.
+From then on every cancel through the API answers 503, whatever the flag: do not drop it while a basket is `active`.
 
 ### `basket_capable` is a live statement
 
@@ -579,7 +701,11 @@ knows they are one basket.
    `BASKET_DCA_ENABLED` (SPEC §6, the server flag of `POST /api/baskets`), when the API ships; until then no basket
    can be created and there is nothing to turn off. A stop or restart shorter than that needs nothing: the keeper writes
    `basket_capable=false` as it stops, and a keeper that crashed stops refreshing, so the API refuses new baskets on that
-   chain within 5 minutes by the readers' rule.
+   chain within 5 minutes by the readers' rule. **The flag off stops NEW baskets; existing ones stay readable and
+   cancellable; to stop the keeper acting on baskets use its own switch**: there is no on/off variable, the switch is
+   `BASKET_CHAINS` ("The chain list" below). Set to a list of chain ids WITHOUT this chain, then restart the keeper (it is
+   read at boot): it decides no basket there and holds their legs, and ordinary orders go on. Never leave it empty: an
+   empty value means the default, 8453. A keeper older than this wiring does not know the variable: rule 2 applies.
 2. **NEVER run a keeper version older than this wiring (built before PR #766) on a chain that has a basket with status
    `active` or a leg whose signed expiry is in the future**: that version runs the three legs as three independent DCA
    orders. Run this count first (read-only; set the chain id); both numbers must be 0:
