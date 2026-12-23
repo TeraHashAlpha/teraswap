@@ -42,6 +42,8 @@ function swapRow(overrides: Record<string, unknown> = {}): Record<string, unknow
 // The keeper records the FULL order amount on every execution row
 // (executor.js recordExecution → dbOrder.amount_in), so the per-chunk volume
 // MUST be derived from orders.amount_in / dca_total, never the raw row amount.
+// [goal 191] The USD of a fill is its STORED `amount_in_usd`, never the order's symbol: this fixture stores 3500, which the typed
+// table used to compute for 1 WETH, so the totals below keep their numbers (the cases that need no stored value override it).
 function execRow(overrides: Record<string, unknown> = {}, orderOverrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'exec-1',
@@ -49,6 +51,7 @@ function execRow(overrides: Record<string, unknown> = {}, orderOverrides: Record
     tx_hash: '0x4691b42a570290c84c63c23f702d258e2bc766f5078dc312eb32400d169d7fac',
     amount_in: tenWeth, // full order amount (keeper limitation) — must NOT be used directly
     amount_out: '0',
+    amount_in_usd: 3500,
     status: 'confirmed',
     order_id: 'order-4ed3d6de',
     orders: {
@@ -95,11 +98,14 @@ describe('computeDashboard — DCA/order executions in analytics', () => {
     expect(dca.tokenOut).toBe('UNI')
   })
 
-  it('values a chunk as orders.amount_in / dca_total (no overcount from the full-amount row)', () => {
+  it('CHANGED (GOAL 191, was: 10 WETH / 10 chunks at the typed 3500 = 3500): a fill adds its stored value, once, not the order\'s amount and not a symbol\'s price', () => {
     const d = computeDashboard([], [execRow()])
-    // 10 WETH / 10 chunks = 1 WETH → 1 * APPROX_PRICES.WETH (3500) = 3500, NOT 35000
     expect(d.allTime.totalVolume).toBe(3500)
     expect(d.recentTrades[0].volumeUsd).toBe(3500)
+    // The same fill with no stored value adds 0 (the full-amount row, 10 WETH, is never priced either) and is counted as unpriced.
+    const bare = computeDashboard([], [execRow({ amount_in_usd: null })])
+    expect(bare.allTime.totalVolume).toBe(0)
+    expect(bare.unpricedTradeCount).toBe(1)
   })
 
   it('includes executions in totals, Best Routes, Popular Pairs', () => {

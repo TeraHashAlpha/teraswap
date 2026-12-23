@@ -187,6 +187,9 @@ function seedOther(): Record<string, Row[]> {
     id: `e-${i}`,
     created_at: new Date(NOW - Math.floor(rand() * 20 * 24 * 3600_000)).toISOString(),
     tx_hash: hex(rand, 32), amount_in: '1000000', amount_out: '0', status: 'confirmed', order_id: `o-${i}`, execution_number: i,
+    // GOAL 191: main valued each fill by its typed table, one chunk of 400 USDC / 4 = 100 USDC at 1 USD = 100; the branch counts only a
+    // stored value, so the fill carries the very number main computed and the body can stay main's bytes.
+    amount_in_usd: 100,
     orders: {
       wallet: i % 3 === 0 ? WALLET : hex(rand, 20), order_type: 'dca', token_in: TOKENS[1].address, token_in_symbol: 'USDC', token_out: TOKENS[0].address,
       token_out_symbol: 'WETH', chain_id: 8453, router: '0x6a000f20005980200259b80c5102003040001068', dca_total: 4, amount_in: '400000000', status: i % 2 === 0 ? 'executed' : 'active',
@@ -280,12 +283,13 @@ const compare = WRITE_GOLDEN ? () => {} : describe
 const record = WRITE_GOLDEN ? describe : () => {}
 
 // CHANGED EXPECTATION (GOAL 183): /api/analytics' ANSWER GAINS TWO COUNTERS, `unpricedTradeCount` AND `estimatedTradeCount`
-// (INSIDE `dashboard`, AFTER `last30d`). THE SEED PRICES EVERY SWAP, SO THE COUNTERS ARE EXACTLY THE 12 ORDER EXECUTIONS
-// (VALUED ONLY BY THE ESTIMATE TABLE) AND 0; WITHOUT THOSE TWO KEYS THE BODY IS STILL MAIN'S BYTES. EVERY OTHER READER IS UNCHANGED.
+// (INSIDE `dashboard`, AFTER `last30d`). CHANGED EXPECTATION (GOAL 191): THE SEED PRICES EVERY SWAP AND NOW EVERY ORDER EXECUTION
+// CARRIES A STORED VALUE (THE NUMBER MAIN'S TABLE GAVE IT), SO BOTH COUNTERS ARE 0 (WAS: `estimatedTradeCount` 12, THE 12 EXECUTIONS
+// VALUED BY THE TABLE); WITHOUT THOSE TWO KEYS THE BODY IS STILL MAIN'S BYTES. EVERY OTHER READER IS UNCHANGED.
 function withoutGoal183Counters(name: string, body: string): string {
   if (name !== 'GET /api/analytics') return body
   const parsed = JSON.parse(body) as { dashboard: Record<string, unknown> }
-  expect(parsed.dashboard.estimatedTradeCount).toBe(12)
+  expect(parsed.dashboard.estimatedTradeCount).toBe(0)
   expect(parsed.dashboard.unpricedTradeCount).toBe(0)
   delete parsed.dashboard.estimatedTradeCount
   delete parsed.dashboard.unpricedTradeCount

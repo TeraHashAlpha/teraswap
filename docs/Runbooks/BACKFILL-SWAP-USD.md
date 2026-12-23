@@ -2,9 +2,10 @@
 
 Goal 183 and 183b, owner decision of 2026-12-18: every confirmed swap counts in the Analytics volume, at a real price, and a
 swap counts ONLY by what it sold: what it bought is never its value. New swaps are priced when they are confirmed (Chainlink
-first, DefiLlama second). Swaps confirmed before that have no value for what they sold, and the page has been adding a typed
-estimate for them. This script prices what those old rows sold, at the time of the swap, and writes it as `amount_in_usd`, the
-one column the page counts. It never writes `amount_out_usd`.
+first, DefiLlama second). Swaps confirmed before that have no value for what they sold. Until goal 191 the page added a typed
+estimate (a price table keyed by the token's symbol) for them; **it does not any more**: a row with no `amount_in_usd` adds 0 and is
+counted as a trade without a price. This script prices what those old rows sold, at the time of the swap, and writes it as
+`amount_in_usd`, the one column the page counts. It never writes `amount_out_usd`.
 
 Goal 189 adds a second pass for **order executions** (DCA, limit, stop-loss fills): the same rules, written to
 `order_executions.amount_in_usd`. Do the migration step below first.
@@ -27,8 +28,8 @@ select column_name, data_type, is_nullable, column_default from information_sche
 
 Expected: one row, `amount_in_usd | numeric | YES | (empty)`. No row means it is not applied. No default, no index.
 
-The order of the deploy and this step does not matter: without the column the page keeps counting executions by the typed
-estimate, and the script's executions pass ends with `the database could not be read (kind: query)` after the swaps report.
+The order of the deploy and this step does not matter: without the column every execution adds 0 and is counted as a trade
+without a price, and the script's executions pass ends with `the database could not be read (kind: query)` after the swaps report.
 
 **For the column snapshot** (`supabase/production-columns/`): `order_executions` has no snapshot there today (`orders`,
 `baskets`, `basket_ticks` do), and no check needs one for this change. If one is wanted, run this and send the one line it
@@ -112,11 +113,11 @@ stored meanwhile is never overwritten (it is counted as "changed meanwhile").
 One line per candidate row (an illustration with made-up numbers, not a real row):
 
 ```
-2026-12-16 12:16 UTC | id=1a2b3c4d | chain=8453 | UNI -> ETH | sold_raw=1806217274955688211 | bought_raw=5400000000000000 | verified=yes | table_today=21.67 | proposed=7.12 side=sold source=defillama
+2026-12-16 12:16 UTC | id=1a2b3c4d | chain=8453 | UNI -> ETH | sold_raw=1806217274955688211 | bought_raw=5400000000000000 | verified=yes | table_today=0.00 | proposed=7.12 side=sold source=defillama
 ```
 
 - `id` is the first 8 characters of the row id; `verified` is whether the server verified the row on-chain.
-- `table_today` is what the page adds for this row now (the typed estimate, or 0).
+- `table_today` is what the page adds for this row now: its stored value, or 0 (no row is valued by its symbol any more; the name is from before goal 191).
 - `proposed` is what the page would add after the fill (the page's own rule on the proposed value); `side=sold` says the value is that of what was sold, the only side that ever counts. A raw amount that is not plain digits is printed as `-`.
 - `left=...` instead of `proposed` means nothing would be written for that row, and why.
 
@@ -140,14 +141,14 @@ It follows the swaps report under `order executions (DCA, limit, stop-loss), cou
   values. Older rows hold the whole order's amount in their own `amount_in`; where the row differs, the line ends with
   `recorded_amount_in=` so you can see it.
 - **What was bought** (`bought_raw`): the row's `amount_out`. A row with none recorded (`0`) prints `-` and is
-  `left=bought_unpriced`: there is nothing to cross-check the sale against, and it stays estimated.
+  `left=bought_unpriced`: there is nothing to cross-check the sale against, and it stays without a value (the page adds 0 for it).
 - **Rules:** those of the swaps pass (price at the fill's time, the 3-times rule, at most 10 000 USD per row, `left=` reasons
   `no_price`, `bought_unpriced`, `read_failed`).
 
 A line (made-up numbers):
 
 ```
-2026-12-09 10:00 UTC | execution id=1a2b3c4d | chain=8453 | USDC -> WETH | sold_raw=25000000 | bought_raw=10000000000000000 | table_today=25.00 | proposed=25.00 side=sold source=defillama | recorded_amount_in=100000000
+2026-12-09 10:00 UTC | execution id=1a2b3c4d | chain=8453 | USDC -> WETH | sold_raw=25000000 | bought_raw=10000000000000000 | table_today=0.00 | proposed=25.00 side=sold source=defillama | recorded_amount_in=100000000
 ```
 
 **The totals** are apart from the swaps': executions read, counted by the page, without a value, priced (and held to the
@@ -158,7 +159,11 @@ Before you apply, look at: the `difference` line; every `capped=yes` line; how m
 
 ## After it has run
 
-A new fill has no stored value: it stays **estimated** until you run the script again, or until the keeper writes the value
-itself (a later, audited change). The API's `estimatedTradeCount` (counted trades still valued by the table, executions
-included) and `unpricedTradeCount` (counted trades that add 0) show how many are left. Do not remove the typed table from the
-page while that count includes executions: they would drop to 0.
+A new fill has no stored value: it adds **0**, and is counted as a trade without a price, until you run the script again, or until the
+keeper writes the value itself (a later, audited change). The API's `unpricedTradeCount` (counted trades that add 0, executions
+included) shows how many are left. `estimatedTradeCount` is still in the answer and is always 0: no trade is valued by a typed table
+any more (goal 191); the table `APPROX_PRICES` is gone from the volume path (the one in `src/lib/order-engine/usd.ts` only labels a
+fill's "~$" on the DCA screens).
+
+An execution's stored value counts only as a JSON number from 0 to 10 000 (the ceiling the script itself never exceeds): text is not
+a value, and above 10 000 the row counts 10 000 and the API logs one line, `[analytics] execution value above the ceiling`, with how many.

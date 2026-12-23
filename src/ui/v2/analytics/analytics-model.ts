@@ -66,7 +66,7 @@ export function barTitle(d: DashboardData['dailyVolume'][number]): string {
 
 /**
  * [goal 186] What the All Time volume figure counts, from the API's own fields (no new request): of `allTime.tradeCount` trades,
- * `estimatedTradeCount` are valued by the typed table and `unpricedTradeCount` add 0; the rest, `priced`, are counted at a real price.
+ * `estimatedTradeCount` (always 0 from the server since goal 191: no typed table) and `unpricedTradeCount` add 0 or are estimates; the rest, `priced`, are counted at a real price.
  * The server reports these over all time only, so any other period, an older answer without the fields, or no trade at all has no line
  * (null): a figure for another period must not be described by all-time counts.
  */
