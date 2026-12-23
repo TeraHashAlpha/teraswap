@@ -19,6 +19,7 @@ import { allButCow, cowRouteLeft } from '@/lib/cow-route'
 import { scopeToAvailable } from '@/lib/failed-sources'
 import { NEW_ROUTE_TITLE } from '@/lib/swap-fallback'
 import { useFailedSources } from '@/hooks/useFailedSources'
+import { useCowChoice, useEndCowChoice } from '@/hooks/useCowChoice'
 import { useRouteSwitch } from '@/hooks/useRouteSwitch'
 import { newRoutePairCheck } from '@/lib/new-route-price'
 import { CowRouteSheet, NewRouteSheet, NoRouteSheet } from '../modals/NewRouteSheet'
@@ -169,9 +170,9 @@ export function SwapCard() {
   // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
   const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
-  // [goal 199 R2-5] The trade the person chose CoW for on the last screen: CoW is the selected route until they cancel or change the trade.
-  const [cowChosenFor, setCowChosenFor] = useState<string | null>(null)
-  const passedOver = useMemo(() => (cowChosenFor === tradeKey ? allButCow(matchedRawMeta, failedSources) : failedSources), [cowChosenFor, tradeKey, matchedRawMeta, failedSources])
+  // [goal 199 R2-5] CoW, once chosen on the last screen, is the selected route until the trade changes or the swap ends.
+  const cow = useCowChoice({ chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
+  const passedOver = useMemo(() => (cow.chosen ? allButCow(matchedRawMeta, failedSources) : failedSources), [cow.chosen, matchedRawMeta, failedSources])
   const { meta: pickedMeta, smartMevApplied } = useMemo(
     () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
     [matchedRawMeta, activeChainId, passedOver],
@@ -286,6 +287,8 @@ export function SwapCard() {
       setReviewRequested(true)
     },
   })
+
+  useEndCowChoice(lc.swap.status, cow.clear)
 
   // [goal 199 R4] The walk ended on another route: straight to the wallet, or one question first.
   const priceRefuses = (toAmount: string) =>
@@ -480,7 +483,7 @@ export function SwapCard() {
     )
   }
   function onReviewCancel() {
-    setCowChosenFor(null)
+    cow.clear()
     setReviewRequested(false)
     setConfirmedModel(null)
     lc.cancel()
@@ -499,7 +502,7 @@ export function SwapCard() {
   function onUseCow() {
     playTouchMP3()
     lc.resetAll()
-    setCowChosenFor(tradeKey)
+    cow.choose()
     setConfirmedModel(null)
     setReviewRequested(true)
   }
