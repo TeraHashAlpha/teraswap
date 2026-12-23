@@ -52,6 +52,37 @@ const ROUTER_MINIMUM_SELECTORS: readonly string[] = [
   'TooMuchSlippage(address,uint256,uint256)', // 0x Settler
 ].map((signature) => toFunctionSelector(signature))
 
+/**
+ * [goal 199 R3-2] How a token says "you hold less than that", each copied from its published contract:
+ * - OpenZeppelin v4.9.6 ERC20.sol:229, and Circle stablecoin-evm v2.2.0 FiatTokenV1.sol:312 (USDC, EURC)
+ * - DAI: makerdao/dss src/dai.sol:81
+ * - UNI: Uniswap/governance contracts/Uni.sol:331
+ * - COMP: compound-protocol contracts/Governance/Comp.sol:237
+ */
+const TOKEN_BALANCE_REASONS: readonly string[] = [
+  'ERC20: transfer amount exceeds balance',
+  'Dai/insufficient-balance',
+  'Uni::_transferTokens: transfer amount exceeds balance',
+  'Comp::_transferTokens: transfer amount exceeds balance',
+]
+/** OpenZeppelin v5.0.2 interfaces/draft-IERC6093.sol:16, thrown at token/ERC20/ERC20.sol:195. */
+const TOKEN_BALANCE_SELECTOR = toFunctionSelector('ERC20InsufficientBalance(address,uint256,uint256)')
+
+/**
+ * Did the sold token refuse because the person holds too little of it? Only when that is the outermost revert: the same words inside
+ * SwapFailed(bytes) are about a balance of the router or a pool. Without data, the node's message is all there is to read.
+ */
+function tokenBalanceTooLow(data: Hex | null, message: string): boolean {
+  if (!data) return TOKEN_BALANCE_REASONS.some((reason) => message.includes(reason))
+  if (data.slice(0, 10).toLowerCase() === TOKEN_BALANCE_SELECTOR) return true
+  try {
+    const revert = decodeErrorResult({ abi: REVERT_ABI, data })
+    return revert.errorName === 'Error' && TOKEN_BALANCE_REASONS.includes(revert.args[0])
+  } catch {
+    return false
+  }
+}
+
 /** The revert's own data. viem keeps it on an inner error and does not put it in the message. */
 function revertData(error: unknown): Hex | null {
   if (!(error instanceof BaseError)) return null
@@ -107,7 +138,7 @@ export function parseSimulationError(error: unknown): ParsedSimulationResult {
   if (msg.includes('insufficient funds')) {
     return { success: false, error: SIMULATION_TEXT.noEthForGas }
   }
-  if (msg.includes('STF') || msg.includes('TRANSFER_FROM_FAILED')) {
+  if (msg.includes('STF') || msg.includes('TRANSFER_FROM_FAILED') || tokenBalanceTooLow(data, msg)) {
     return { success: false, error: SIMULATION_TEXT.tokenTransfer }
   }
   if (msg.includes('Too little received') || msg.includes('INSUFFICIENT_OUTPUT')) {

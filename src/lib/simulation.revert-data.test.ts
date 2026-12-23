@@ -8,19 +8,22 @@ import type { AddressInfo } from 'node:net'
 import { createPublicClient, encodeErrorResult, http, parseAbi, type Hex } from 'viem'
 import { afterEach, expect, it } from 'vitest'
 import { parseSimulationError, SIMULATION_TEXT } from './simulation'
+import { blamesSource } from './swap-build-error'
 
 const abi = parseAbi([
   'error RouterNotWhitelisted()', 'error InsufficientOutput(uint256 actual, uint256 minimum)', 'error SwapFailed(bytes reason)', 'error ZeroAmount()',
   'error Error(string)', 'error ReturnAmountIsNotEnough(uint256 result, uint256 minReturn)', 'error InsufficientReturnAmount()',
+  'error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)',
 ])
 const why = (reason: string) => encodeErrorResult({ abi, errorName: 'Error', args: [reason] })
 const failed = (reason: Hex) => encodeErrorResult({ abi, errorName: 'SwapFailed', args: [reason] })
 const oneInch = encodeErrorResult({ abi, errorName: 'ReturnAmountIsNotEnough', args: [1n, 2n] })
+const tooLittle = encodeErrorResult({ abi, errorName: 'ERC20InsufficientBalance', args: ['0x000000000000000000000000000000000000dEaD', 1n, 2n] })
 let server: Server | undefined
 afterEach(() => { server?.close() })
 
 /** What the real client throws when the node answers eth_call with this revert. */
-async function thrown(data: Hex, message = 'execution reverted'): Promise<unknown> {
+async function thrown(data: Hex | undefined, message = 'execution reverted'): Promise<unknown> {
   server = createServer((req, res) => {
     let body = ''
     req.on('data', (chunk) => { body += chunk })
@@ -45,4 +48,27 @@ it.each<[string, Hex, string]>([
   ['a direct route, another reason', why('EXPIRED'), SIMULATION_TEXT.reverted],
 ])('%s', async (_, data, text) => {
   expect(parseSimulationError(await thrown(data))).toEqual({ success: false, error: text })
+})
+
+/** [R3-2] The sold token refuses to move more than the person holds. Topping up is the cure, so no source is kept out of the next try. */
+it.each<[string, Hex | undefined, string?]>([
+  ['OpenZeppelin 4, USDC', why('ERC20: transfer amount exceeds balance')],
+  ['OpenZeppelin 5', tooLittle],
+  ['DAI', why('Dai/insufficient-balance')],
+  ['UNI', why('Uni::_transferTokens: transfer amount exceeds balance')],
+  ['COMP', why('Comp::_transferTokens: transfer amount exceeds balance')],
+  ['a node that sends the words without the data', undefined, 'execution reverted: ERC20: transfer amount exceeds balance'],
+])('[R3-2] the token itself, more than the balance: %s', async (_, data, message) => {
+  const result = parseSimulationError(await thrown(data, message))
+  expect(result).toEqual({ success: false, error: SIMULATION_TEXT.tokenTransfer })
+  expect(blamesSource(new Error(result.error))).toBe(false)
+})
+
+it.each<[string, Hex]>([
+  ['the same words inside the router: a balance that is not the person\'s', failed(why('ERC20: transfer amount exceeds balance'))],
+  ['the same error inside the router', failed(tooLittle)],
+  ['words we have no source for', why('BEP20: transfer amount exceeds balance')],
+])('[R3-2] still the route\'s failure: %s', async (_, data) => {
+  const result = parseSimulationError(await thrown(data))
+  expect(blamesSource(new Error(result.error))).toBe(true)
 })
