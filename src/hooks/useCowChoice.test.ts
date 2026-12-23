@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** [goal 199 R3-3] When "Use CoW Swap" stops being the person's choice. The cards' own tests: src/ui/v2/swap/after-cow.swap.test.tsx. */
+/** [goal 199 R3-3] When "Use CoW Swap" stops being the person's choice. The cards' own tests: after-cow.swap.test.tsx. */
 import { act, renderHook } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { getChainTokenList } from '@/lib/chains/tokens'
