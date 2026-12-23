@@ -45,12 +45,14 @@ vi.mock('@/lib/sounds', () => ({ playQuoteReceived: () => {}, playTouchMP3: () =
 
 import SwapBox from '@/components/SwapBox'
 import { markSourceFailed, resetFailedSources } from '@/lib/failed-sources'
+import { calculateAutoSlippage } from '@/components/SlippageModal'
 import { SwapCard } from './SwapCard'
 
-const trade = { chainId: 1, tokenIn: ETH.address, tokenOut: USDC.address }
+// ETH → USDC on mainnet: the Auto slippage both cards start with (calculateAutoSlippage).
+const trade = { chainId: 1, tokenIn: ETH.address, tokenOut: USDC.address, amount: '1000000000000000000', slippage: calculateAutoSlippage('ETH', 'USDC', 1) }
 const execute = () => h.swap.execute as ReturnType<typeof vi.fn>
 const typeAmount = (c: HTMLElement) => fireEvent.change(c.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value: '1' } })
-const fail = (source: string) => act(() => markSourceFailed(trade, source, '1000000000000000000'))
+const fail = (source: string) => act(() => markSourceFailed(trade, source))
 
 beforeEach(() => {
   resetFailedSources()

@@ -22,7 +22,7 @@ import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { lessPercent, NO_OTHER_ROUTE_MESSAGE, PRICE_GUARD_STOPPED_MESSAGE, shouldFallbackToNextSource } from '@/lib/swap-fallback'
 import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
-import { approvalMissing, blamesSource, SwapBuildError } from '@/lib/swap-build-error'
+import { approvalMissing, blamesSource, personCanFix, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
 import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
 import { safeBigInt } from '@/lib/utils'
@@ -111,6 +111,8 @@ async function fetchSwapViaApi(
 interface SwapAttempt {
   id: number
   failed: AggregatorName[]
+  /** [R2-2] The first reason in this attempt that the person can cure themselves (slippage, balance, amount), in its own words. */
+  personCanFix: string | null
   /** The route this press asked for. Its own build is shown on the review again; only another one is a switch. */
   requested: AggregatorName
   /** [R2-1] The figure on screen at the press, net of our fee when the route it was shown for pays it (the amount a build answers is
@@ -402,9 +404,9 @@ export function useSwap(
     setSimulationSkipped(false) // [P209] reset fail-open warning on each new swap
     setStatus('fetching_swap')
     const swapStartTime = Date.now()
-    const trade = { chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }
+    const trade = { chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, slippage }
     /** The attempt is over: from now on its failed sources are not selected for this trade. */
-    const markFailed = () => attempt.failed.forEach((s) => markSourceFailed(trade, s, parseUnits(amountIn, tokenIn.decimals).toString()))
+    const markFailed = () => attempt.failed.forEach((s) => markSourceFailed({ ...trade, amount: parseUnits(amountIn, tokenIn.decimals).toString() }, s))
     // Nothing before the request is the source's doing (a malformed amount, a chain without a FeeCollector).
     let asked = false
     let approvalWasMissing = false
@@ -855,6 +857,7 @@ export function useSwap(
       const sourceFailed = asked && !approvalWasMissing && !superseded && blamesSource(err)
       if (sourceFailed) attempt.failed = [...attempt.failed, source]
       if (approvalWasMissing) attempt.approvalMissing = true
+      else if (asked && !superseded && personCanFix(err)) attempt.personCanFix ??= errMsg
       if (attempt.id !== attemptRef.current) {
         markFailed()
         return
@@ -901,10 +904,10 @@ export function useSwap(
       setErrorMessage(
         err instanceof PriceGuardError ? priceGuardText(err.deviation)
           : needsApproval || ((sourceFailed || approvalWasMissing) && attempt.approvalMissing) ? approvalNeededText(tokenIn.symbol)
-            : errMsg,
+            : (sourceFailed && attempt.personCanFix) || errMsg, // [R2-2] what they can change beats the last route's own trouble
       )
       if (sourceFailed && !attempt.approvalMissing) {
-        setNoOtherRoute(true)
+        setNoOtherRoute(attempt.personCanFix === null)
         setFallbackNotice(null) // "Switched to…" would be the wrong last word
       }
       // Detect DefiLlama price guard block
@@ -1112,7 +1115,7 @@ export function useSwap(
         return
       }
       // [goal 199 R2] CoW could not build this order: the next press starts on the next route. The CoW flow itself is unchanged.
-      if (err instanceof SwapBuildError && blamesSource(err)) markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }, 'cowswap', parseUnits(amountIn, tokenIn.decimals).toString())
+      if (err instanceof SwapBuildError && blamesSource(err)) markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount: parseUnits(amountIn, tokenIn.decimals).toString(), slippage }, 'cowswap')
       setStatus('error')
       // Detect DefiLlama price guard block in CoW flow too
       if (err instanceof PriceGuardError) {
@@ -1290,7 +1293,7 @@ export function useSwap(
     setNoOtherRoute(false)
     const shown = onScreen && tokenOut ? shownAmount(onScreen.receive, tokenOut.decimals) : null
     const attempt: SwapAttempt = {
-      id: ++attemptRef.current, failed: [], approvalMissing: false, requested: source,
+      id: ++attemptRef.current, failed: [], approvalMissing: false, personCanFix: null, requested: source,
       accepted: onScreen && shown !== null ? feeAdjustedQuoteBasis(shown, usesFeeCollector(onScreen.source, chainId)) : null,
     }
     if (!tokenIn || !tokenOut) return
@@ -1298,7 +1301,7 @@ export function useSwap(
     const ranked = [source, ...fallbacks]
     let amount: string | null = null
     try { amount = parseUnits(amountIn, tokenIn.decimals).toString() } catch { /* a malformed amount: the flow below reports it as it always did */ }
-    const [first, ...rest] = amount === null ? ranked : sourcesToAsk({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address }, amount, ranked)
+    const [first, ...rest] = amount === null ? ranked : sourcesToAsk({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount, slippage }, ranked)
     if (!first) {
       setStatus('error')
       setErrorMessage(NO_OTHER_ROUTE_MESSAGE)
@@ -1310,7 +1313,7 @@ export function useSwap(
       return executeCowSwap()
     }
     return executeStandardSwap(first, rest, attempt)
-  }, [executeCowSwap, executeStandardSwap, chainId, tokenIn, tokenOut, amountIn])
+  }, [executeCowSwap, executeStandardSwap, chainId, tokenIn, tokenOut, amountIn, slippage])
 
   /** [goal 199 R4] The card's price check, run on the new route's own amount, refuses it. The card then shows its own notice for it. */
   const refuseNewRoute = useCallback(() => {

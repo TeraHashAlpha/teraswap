@@ -35,7 +35,7 @@ const press = async () => {
   await act(async () => { await result.current.execute('kyberswap', ['velora']) })
   expect(result.current.status).toBe('error')
   expect(result.current.noOtherRoute).toBe(false)
-  expect([...failedSources({ chainId: 8453, tokenIn: USDC.address, tokenOut: ETH.address })]).toEqual([])
+  expect([...failedSources({ chainId: 8453, tokenIn: USDC.address, tokenOut: ETH.address, amount: '1000000000', slippage: 0.5 })]).toEqual([])
   return result.current
 }
 

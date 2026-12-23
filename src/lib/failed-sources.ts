@@ -1,5 +1,6 @@
 /**
- * [goal 199 R2] Sources that just failed to build or simulate a swap, for one chain and one sell → buy pair.
+ * [goal 199 R2] Sources that just failed to build or simulate a swap, for one trade: chain, sell → buy pair, amount and slippage.
+ * [R2-2] Another amount or another slippage is another trade and starts clean: both can be the cure for what made it fail.
  *
  * Owner's rule (2026-12-22): "If a user tried and got an error, the second time the route is already the next one, even without
  * the best price." A marked source is not selected and not walked to for FAILED_SOURCE_TTL_MS; it stays in the Compare list, flagged.
@@ -19,25 +20,24 @@ export interface FailedTrade {
   chainId: number
   tokenIn: string
   tokenOut: string
+  /** The sell amount in base units. For a split, the whole trade's, as on the card. */
+  amount: string
+  /** The slippage in percent, as the card passes it to /api/swap. */
+  slippage: number
 }
 
 export const NO_FAILED_SOURCES: ReadonlySet<string> = new Set()
 
-interface Mark {
-  until: number
-  /** The sell amount (base units) it failed at: with no other route left, another amount is worth asking for. */
-  amount: string
-}
-
-const marks = new Map<string, Map<string, Mark>>()
+/** Trade → source → when the mark ends (epoch ms). */
+const marks = new Map<string, Map<string, number>>()
 const snapshots = new Map<string, ReadonlySet<string>>()
 const listeners = new Set<() => void>()
 
-const keyOf = (t: FailedTrade) => `${t.chainId}:${t.tokenIn.toLowerCase()}:${t.tokenOut.toLowerCase()}`
+const keyOf = (t: FailedTrade) => `${t.chainId}:${t.tokenIn.toLowerCase()}:${t.tokenOut.toLowerCase()}:${t.amount}:${t.slippage}`
 
-export function markSourceFailed(trade: FailedTrade, source: string, amount: string): void {
+export function markSourceFailed(trade: FailedTrade, source: string): void {
   const key = keyOf(trade)
-  marks.set(key, new Map(marks.get(key)).set(source, { until: Date.now() + FAILED_SOURCE_TTL_MS, amount }))
+  marks.set(key, new Map(marks.get(key)).set(source, Date.now() + FAILED_SOURCE_TTL_MS))
   listeners.forEach((notify) => notify())
 }
 
@@ -45,7 +45,7 @@ export function markSourceFailed(trade: FailedTrade, source: string, amount: str
 export function failedSources(trade: FailedTrade): ReadonlySet<string> {
   const key = keyOf(trade)
   const now = Date.now()
-  const live = [...(marks.get(key) ?? [])].filter(([, m]) => m.until > now).map(([source]) => source)
+  const live = [...(marks.get(key) ?? [])].filter(([, until]) => until > now).map(([source]) => source)
   if (live.length === 0) return NO_FAILED_SOURCES
   const last = snapshots.get(key)
   if (last && last.size === live.length && live.every((s) => last.has(s))) return last
@@ -57,18 +57,14 @@ export function failedSources(trade: FailedTrade): ReadonlySet<string> {
 /** When the next mark of this trade ends (epoch ms), or null. */
 export function nextFailedSourceExpiry(trade: FailedTrade): number | null {
   const now = Date.now()
-  const live = [...(marks.get(keyOf(trade))?.values() ?? [])].map((m) => m.until).filter((until) => until > now)
+  const live = [...(marks.get(keyOf(trade))?.values() ?? [])].filter((until) => until > now)
   return live.length > 0 ? Math.min(...live) : null
 }
 
-/**
- * The sources of `ranked` a swap may ask, in order. A marked one is left out while another is left; when all are marked, only those
- * that failed at a DIFFERENT amount come back, so "try again in a few minutes or change the amount" is true both ways.
- */
-export function sourcesToAsk<S extends string>(trade: FailedTrade, amount: string, ranked: readonly S[]): S[] {
+/** The sources of `ranked` a swap may ask, in order: the ones not marked for this trade. */
+export function sourcesToAsk<S extends string>(trade: FailedTrade, ranked: readonly S[]): S[] {
   const failed = failedSources(trade)
-  const free = ranked.filter((s) => !failed.has(s))
-  return free.length > 0 ? free : ranked.filter((s) => marks.get(keyOf(trade))?.get(s)?.amount !== amount)
+  return ranked.filter((s) => !failed.has(s))
 }
 
 export function subscribeFailedSources(listener: () => void): () => void {

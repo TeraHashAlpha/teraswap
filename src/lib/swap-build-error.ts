@@ -1,11 +1,12 @@
 /**
  * [goal 199 R2] Whose failure was it? Only a failure of the SOURCE keeps it out of the next tries (failed-sources.ts): it could not
  * build, its answer was unusable, or its transaction reverts in simulation. Not the source's: the wallet's refusal, a missing
- * approval, the price guard, the unpriced-pair consent, a stale quote, an unavailable simulation, the visitor's own balance, our
- * limits and pauses, and a lost connection. Marking those would empty the list of routes for a cause no route can fix.
+ * approval, the price guard, the unpriced-pair consent, a stale quote, an unavailable simulation, too low a slippage, balance or
+ * amount (`personCanFix`), our limits and pauses, and a lost connection. Marking those would empty the list of routes for a cause no route can fix.
  */
 import { erc20Abi } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
+import { PERSON_CAN_FIX } from '@/lib/simulation'
 import { shouldFallbackToNextSource } from '@/lib/swap-fallback'
 
 /** /api/swap refused or failed. The message is the server's own text; `status` and `code` are for the client's decisions. */
@@ -31,6 +32,15 @@ const NOT_THE_SOURCE: ReadonlySet<string> = new Set([
 const UNSAFE_TRANSACTION = /calldata|selector|router/i
 const VISITOR_FUNDS = /insufficient (funds|balance)|exceeds balance/i
 
+/**
+ * [R2-2] The person can cure it themselves: more slippage, more balance, another amount. Decided by our own simulation's exact
+ * sentences and by the node's words for a balance; never for an answer of /api/swap, where a vendor's "insufficient balance" can be
+ * about the FeeCollector it was asked to build for.
+ */
+export function personCanFix(err: unknown): boolean {
+  return err instanceof Error && !(err instanceof SwapBuildError) && (PERSON_CAN_FIX.has(err.message) || VISITOR_FUNDS.test(err.message))
+}
+
 export function blamesSource(err: unknown): boolean {
   if (!(err instanceof Error) || !shouldFallbackToNextSource(err)) return false
   if (err instanceof SwapBuildError) {
@@ -39,7 +49,7 @@ export function blamesSource(err: unknown): boolean {
     // it. Any other 400 or 422 is about the request or the price, the same for every source.
     return err.status === 502 || err.code === 'NO_ROUTE' || (err.status === 400 && err.code === undefined && UNSAFE_TRANSACTION.test(err.message))
   }
-  return !NOT_THE_SOURCE.has(err.name) && !VISITOR_FUNDS.test(err.message)
+  return !NOT_THE_SOURCE.has(err.name) && !personCanFix(err)
 }
 
 /**

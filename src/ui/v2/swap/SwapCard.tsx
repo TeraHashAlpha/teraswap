@@ -165,7 +165,7 @@ export function SwapCard() {
   )
   // The 2nd argument (the retired force toggle) is deprecated and ignored; `false` was its default.
   // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
-  const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut)
+  const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
   const { meta: pickedMeta, smartMevApplied } = useMemo(
     () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, failedSources),
     [matchedRawMeta, activeChainId, failedSources],
