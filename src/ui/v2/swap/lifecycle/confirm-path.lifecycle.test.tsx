@@ -161,11 +161,12 @@ const openReview = () => fireEvent.click(screen.getByRole('button', { name: 'Rev
 const confirmBtn = (name: string | RegExp = 'Confirm & Sign') => within(screen.getByRole('dialog')).getByRole('button', { name })
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
-describe('standard route (1inch/0x/Velora/Kyber/…): the same execute(source, fallbacks), and no third argument', () => {
+describe('standard route (1inch/0x/Velora/Kyber/…): the same execute(source, fallbacks), and no consent', () => {
   it('approval ready → v1 Swap = v2 Review swap → Confirm & Sign', async () => {
     const one = v1Run(() => v1Click('Swap'))
     expect(one.execute).toHaveLength(1)
-    expect(one.execute[0]).toHaveLength(2) // (source, fallbacks) — v1 passes no options object when there is no consent
+    // v1 passes no options when there is no consent; [goal 199 R2-1] the fourth argument is the figure that was on screen at the press.
+    expect(one.execute[0].slice(2)).toEqual([undefined, { source: 'velora', receive: expect.stringMatching(/^2\s487\.6842$/) }])
     v2Render()
     openReview()
     expect(swapExecute()).not.toHaveBeenCalled() // opening the review executes nothing
@@ -265,7 +266,7 @@ describe('unpriced pair (#608 / #613): consent gates execute; the ack rides exec
     openReview()
     fireEvent.click(confirmBtn())
     await flush()
-    expect(calls(h.swap.execute)[0]).toHaveLength(2)
+    expect(calls(h.swap.execute)[0][2]).toBeUndefined()
   })
 })
 

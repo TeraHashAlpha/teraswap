@@ -462,9 +462,14 @@ export function SwapCard() {
     if (liveModel && !confirmedModel) setConfirmedModel(liveModel)
     // [A69 M-1] …and the press that actually executes re-freezes it from the quote it hands the hook, so the sheet, the hook's arguments and the
     // success summary all describe one quote. v1 freezes at `execute` too (useSwap.ts:733), not at the click that only approves.
-    await lc.confirm(c, () => {
-      if (liveModel) setConfirmedModel(liveModel)
-    })
+    // [goal 199 R2-1] What was pressed on is the sheet as it stood, not that re-frozen one.
+    await lc.confirm(
+      c,
+      () => {
+        if (liveModel) setConfirmedModel(liveModel)
+      },
+      sheetModel ? { source: sheetModel.source, receive: sheetModel.receive } : undefined,
+    )
   }
   function onReviewCancel() {
     setReviewRequested(false)

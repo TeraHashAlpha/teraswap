@@ -16,6 +16,7 @@ import { estimateMevSavings } from '@/lib/mev-savings'
 import { updateSwapStatus } from '@/lib/analytics'
 import { COW_VAULT_RELAYER } from '@/lib/constants'
 import { isNativeETH, type Token } from '@/lib/tokens'
+import type { FigureOnScreen } from '@/lib/figure-on-screen'
 import { playCancelOrderMP3, playSwapConfirmMP3, startWaitingSound, stopWaitingSound } from '@/lib/sounds'
 import { useV2Toast } from '../../shell/toasts'
 import type { SwapGateState } from './use-swap-gates'
@@ -101,7 +102,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   }, [confirmed, switched])
 
   const run = useCallback(
-    (unpricedAck: boolean) => {
+    (unpricedAck: boolean, onScreen?: FigureOnScreen) => {
       setConfirmed({ quote: meta, tokenOutUsdPrice: a.tokenOutUsdPrice })
       if (isSplitActive && splitRoute.splitResult?.bestSplit) {
         if (unpricedAck) split.execute(splitRoute.splitResult.bestSplit, { unpricedAck: true })
@@ -109,8 +110,8 @@ export function useSwapLifecycle(a: LifecycleArgs) {
       } else if (meta?.best.source) {
         // [SPRINT-9O Part B] ranked fallbacks so a best route that reverts its pre-swap simulation auto-switches to the next working source.
         const fallbacks = orderExecutableFallbacks(meta, meta.best.source, activeChainId)
-        if (unpricedAck) swap.execute(meta.best.source, fallbacks, { unpricedAck: true })
-        else swap.execute(meta.best.source, fallbacks)
+        if (unpricedAck) swap.execute(meta.best.source, fallbacks, { unpricedAck: true }, onScreen)
+        else swap.execute(meta.best.source, fallbacks, undefined, onScreen)
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- swap/split are fresh objects each render; their `execute` callbacks are what matter
@@ -123,9 +124,10 @@ export function useSwapLifecycle(a: LifecycleArgs) {
    * [A69 M-1] `onExecute` runs synchronously, in the same tick and from the same render's quote, immediately before the hook is called:
    * only the press that actually executes (not the approval press, not the consent-gated one) reaches it — v1 freezes its preview at the
    * same point (`useSwap.execute` → `setPendingSwap`, useSwap.ts:733).
+   * [goal 199 R2-1] `onScreen` is the review's own figure at the press, which may be older than `meta`: the hook compares with it.
    */
   const confirm = useCallback(
-    async (c: { unpricedAck: boolean } = { unpricedAck: false }, onExecute?: () => void) => {
+    async (c: { unpricedAck: boolean } = { unpricedAck: false }, onExecute?: () => void, onScreen?: FigureOnScreen) => {
       if (!a.chainActive) return // [P223]
       if (a.gates.anyBlocked) return // hard block — never execute above the deviation threshold or an unverified large swap
       if (!meta) return // [A69 L-1] nothing to execute: the waiting loop below would start and never get its settle
@@ -159,7 +161,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
         return
       }
       onExecute?.()
-      run(c.unpricedAck) // the ack is whatever THIS attempt's consent produced — also after a 409 the client tier did not predict
+      run(c.unpricedAck, onScreen) // the ack is whatever THIS attempt's consent produced — also after a 409 the client tier did not predict
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `splitRoute` and `a` are fresh each render; the values read from them are listed
     [a.chainActive, a.gates.anyBlocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, a.failedSources, split.reset, toast],

@@ -24,6 +24,7 @@ import { lessPercent, NO_OTHER_ROUTE_MESSAGE, PRICE_GUARD_STOPPED_MESSAGE, shoul
 import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
 import { approvalMissing, blamesSource, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
+import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
 import { safeBigInt } from '@/lib/utils'
 import { approvalNeededText, priceGuardText, WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
@@ -110,9 +111,11 @@ async function fetchSwapViaApi(
 interface SwapAttempt {
   id: number
   failed: AggregatorName[]
-  /** What the person accepted: the source on the review and its quoted amount, net of our fee when that source pays it (the amount
-   *  a build answers is net too, so the two compare). null when no usable quote was accepted. */
-  accepted: { source: AggregatorName; toAmount: bigint | null }
+  /** The route this press asked for. Its own build is shown on the review again; only another one is a switch. */
+  requested: AggregatorName
+  /** [R2-1] The figure on screen at the press, net of our fee when the route it was shown for pays it (the amount a build answers is
+   *  net too, so the two compare). null when the screen showed none: then any route is shown on the review again, never sent straight. */
+  accepted: bigint | null
   /** A source reverted only because its own spender was never approved: not its failure, and what to say if nothing else works. */
   approvalMissing: boolean
 }
@@ -252,7 +255,8 @@ interface UseSwapResult {
    *  improvement). Null on error, on non-CoW swaps, or when the trades
    *  endpoint didn't return an executedBuyAmount. */
   mevSurplusActualWei: bigint | null
-  execute: (source: AggregatorName, fallbacks?: AggregatorName[], opts?: { unpricedAck?: boolean }) => Promise<void>
+  /** `onScreen`: what the person was looking at when they pressed. Without it a switched route is always reviewed again. */
+  execute: (source: AggregatorName, fallbacks?: AggregatorName[], opts?: { unpricedAck?: boolean }, onScreen?: FigureOnScreen) => Promise<void>
   /** Confirm the pending swap after reviewing the transaction preview */
   confirmSwap: () => void
   /** [SPRINT-9U U1] Phase B: sign the frozen CoW order + submit. Only runs from 'cow_awaiting_review'. */
@@ -819,10 +823,10 @@ export function useSwap(
 
       // [goal 199 R4] Another route than the accepted one: the UI sends this frozen transaction to the wallet at once when it pays
       // the same or more, and asks first when it pays less (useRouteSwitch). A UI that knows nothing of it shows the usual review.
-      const { accepted } = attempt
+      const { requested, accepted } = attempt
       const builtAmount = safeBigInt(swapData.toAmount)
-      if (source !== accepted.source && accepted.toAmount !== null && builtAmount !== null) {
-        setRouteSwitch({ from: accepted.source, to: source, toAmount: swapData.toAmount, lessPercent: lessPercent(accepted.toAmount, builtAmount) })
+      if (source !== requested && accepted !== null && builtAmount !== null) {
+        setRouteSwitch({ from: requested, to: source, toAmount: swapData.toAmount, lessPercent: lessPercent(accepted, builtAmount) })
       }
 
       // Store prepared tx and show confirmation modal
@@ -1277,16 +1281,17 @@ export function useSwap(
     fallbacks: AggregatorName[] = [],
     /** [feat/swap-price-tiers D3] `{ unpricedAck: true }` after the consent dialog; per attempt, never remembered. */
     opts?: { unpricedAck?: boolean },
+    onScreen?: FigureOnScreen,
   ) => {
     setFallbackNotice(null) // [SPRINT-9O] fresh swap — clear any prior auto-switch notice
     unpricedAckRef.current = opts?.unpricedAck === true
     setUnpricedAckRequired(false)
     setRouteSwitch(null)
     setNoOtherRoute(false)
-    const quoted = safeBigInt(quoteToAmountBySource?.[source])
+    const shown = onScreen && tokenOut ? shownAmount(onScreen.receive, tokenOut.decimals) : null
     const attempt: SwapAttempt = {
-      id: ++attemptRef.current, failed: [], approvalMissing: false,
-      accepted: { source, toAmount: quoted !== null && quoted > 0n ? feeAdjustedQuoteBasis(quoted, usesFeeCollector(source, chainId)) : null },
+      id: ++attemptRef.current, failed: [], approvalMissing: false, requested: source,
+      accepted: onScreen && shown !== null ? feeAdjustedQuoteBasis(shown, usesFeeCollector(onScreen.source, chainId)) : null,
     }
     if (!tokenIn || !tokenOut) return
     // [goal 199 R2] A source that just failed for this trade is not asked again, whatever the caller passed.
@@ -1305,7 +1310,7 @@ export function useSwap(
       return executeCowSwap()
     }
     return executeStandardSwap(first, rest, attempt)
-  }, [executeCowSwap, executeStandardSwap, chainId, tokenIn, tokenOut, amountIn, quoteToAmountBySource])
+  }, [executeCowSwap, executeStandardSwap, chainId, tokenIn, tokenOut, amountIn])
 
   /** [goal 199 R4] The card's price check, run on the new route's own amount, refuses it. The card then shows its own notice for it. */
   const refuseNewRoute = useCallback(() => {

@@ -728,9 +728,9 @@ export default function SwapBox() {
     } else if (meta?.best.source) {
       // [SPRINT-9O Part B] Pass ranked fallbacks so a best route that reverts
       // pre-swap simulation auto-switches to the next working source.
-      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId))
+      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [approvalReady, approve, meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair])
+  }, [approvalReady, approve, meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
 
   const handleSwap = useCallback(() => {
     if (!chainActive) return // [P223] swaps disabled on coming-soon chains
@@ -758,9 +758,9 @@ export default function SwapBox() {
     } else if (meta?.best.source) {
       // [SPRINT-9O Part B] Pass ranked fallbacks so a best route that reverts
       // pre-swap simulation auto-switches to the next working source.
-      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId))
+      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair])
+  }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
 
   // [feat/swap-price-tiers D3] Consent given → the same execution path, with the ack.
   // [fix/unpriced-ack-paths] The ack is decided HERE, once, and rides every /api/swap call — the
@@ -772,9 +772,9 @@ export default function SwapBox() {
     if (split) {
       executeSplitSwap(split, { unpricedAck: true })
     } else if (meta?.best.source) {
-      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), { unpricedAck: true })
+      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), { unpricedAck: true }, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [meta, executeSwap, splitToExecute, executeSplitSwap, activeChainId])
+  }, [meta, executeSwap, splitToExecute, executeSplitSwap, activeChainId, outputDisplay])
   const cancelUnpricedSwap = useCallback(() => {
     setUnpricedConsentRequested(false)
     stopWaitingSound()

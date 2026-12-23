@@ -91,7 +91,7 @@ afterEach(() => {
 })
 
 const swapHook = (kyber = KYBER_OUT) => renderHook(() => useSwap(ETH, USDC, '1', 0.5, { velora: VELORA_OUT, kyberswap: kyber })).result
-const press = (hook: ReturnType<typeof swapHook>, fallbacks: AggregatorName[]) => act(async () => { await hook.current.execute('velora', fallbacks) })
+const press = (hook: ReturnType<typeof swapHook>, fallbacks: AggregatorName[]) => act(async () => { await hook.current.execute('velora', fallbacks, undefined, { source: 'velora', receive: '2 487.0000' }) })
 const warnings = () => vi.mocked(console.warn).mock.calls.flat().join('\n')
 
 describe('[goal 199 R1] Velora quotes best on Base and answers 400 to the build', () => {
