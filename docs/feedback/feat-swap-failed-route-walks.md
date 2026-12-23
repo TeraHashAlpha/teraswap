@@ -55,3 +55,25 @@ To settle it: `quote_build_attempts.wallet` for Velora on 8453 after 22:13; the 
 ### Concern
 - The Review rounds to nearest, so under 1 token it can show up to 0.05% more than the quote. Not changed: the Review was out of bounds.
 - `NoFeedConsentModal` (v1) has the same dark-on-dark colours. Not touched.
+
+## Round 3 (goal 199c, re-check A134b: 0C / 1H). Auditor re-check required
+
+- [x] R3-1 CoW that just failed (a9c688af, test only) · [x] R3-2 balance revert (dd9c2abd) · [x] R3-3 end of the CoW choice (f1f1e323, b2f06d82)
+- [x] R3-4 four guards, a test each, none removed (6120cb1c) · [x] R3-5 one order per press (446dd109)
+
+Each test was red first: R3-2, R3-3 and R3-5 on the code before the fix, R3-1 and R3-4 on the auditor's mutants. The tests press real
+buttons on both cards: `src/ui/v2/swap/after-cow.swap.test.tsx`.
+
+**R3-2.** Recognised, each read in its published contract (file and line in simulation.ts): OpenZeppelin 4 and Circle (USDC, EURC),
+OpenZeppelin 5, DAI, UNI, COMP. Only as the outermost revert: inside `SwapFailed` the balance is a router's or a pool's, and still marks.
+
+### Edge case
+- R3-3, "sent": the choice ends when the success screen is left, not when it opens. The Share button there computes "saved X%" from the
+  selected route, so ending it earlier would put another route's figure in the text. The swap button is disabled until then.
+- R3-3: v1 also kept the choice after Cancel on the consent dialog and on the ordinary review. Both now clear it, as v2 did.
+- R3-4: the missing-figure check matters for dust. The card shows `<0.00000001`, there is no accepted amount to compare with, and
+  without the check a switched route goes to the wallet with no review.
+
+### Concern
+- A direct route (0x) whose own contract runs out of the token with one of those exact sentences reads as the person's balance, so it
+  would not be marked. The revert does not say whose balance it was.
