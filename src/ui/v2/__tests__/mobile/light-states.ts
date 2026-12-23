@@ -306,6 +306,23 @@ export const LIGHT_STATES: LightState[] = [
       await expect(page.getByTestId('no-route-ok')).toBeVisible()
     },
   },
+  {
+    // [R2-5] No route left to walk to, and CoW still quotes: 5 USDC for ETH, as CoW does not settle native ETH.
+    id: 'swap-cow-can-still',
+    mockup: '04-review-modal',
+    phase: 1,
+    run: async (page, origin) => {
+      await openState(page, origin, '/swap', RICH)
+      await stubQuote(page, [['velora', 2_000_000_000_000_000], ['uniswapv3', 1_995_000_000_000_000], ['cowswap', 1_970_000_000_000_000]])
+      await page.route('**/api/swap', (route) => json(route, { error: 'tx 400' }, 502))
+      await page.getByRole('button', { name: 'Swap sell and receive tokens' }).click()
+      await amount(page).fill('5')
+      await page.locator('[data-cta="review"]').first().click()
+      await page.getByTestId('review-confirm').click()
+      await expect(page.getByTestId('cow-route-use')).toBeVisible()
+      await expect(page.getByTestId('new-route-body')).toContainText('less')
+    },
+  },
   { id: 'swap-warning-unvalidated-token', mockup: '02-swap-active', phase: 1, run: (page, origin) => unverifiedToken(page, origin, '1', 'gate-no-oracle-warn') },
   { id: 'swap-blocked-no-oracle', mockup: '02-swap-active', phase: 1, run: (page, origin) => unverifiedToken(page, origin, '6', 'gate-no-oracle-block') },
   {
