@@ -28,15 +28,15 @@ export default function NewRouteDialog({ title, body, onContinue, onClose }: { t
         aria-labelledby="new-route-heading"
         aria-describedby="new-route-body"
         data-testid="new-route-dialog"
-        className="w-full max-w-md rounded-2xl border border-cream-08 bg-[#0F1318] p-5 shadow-2xl"
+        className="w-full max-w-md rounded-2xl border border-cream-08 bg-surface-secondary p-5 shadow-2xl"
       >
         <h2 id="new-route-heading" className="mb-2 text-sm font-semibold text-cream">{title}</h2>
-        <p id="new-route-body" data-testid="new-route-body" className="mb-4 text-[13px] leading-relaxed text-cream-70">{body}</p>
+        <p id="new-route-body" data-testid="new-route-body" className="mb-4 text-[13px] leading-relaxed text-cream-75">{body}</p>
         <div className="flex gap-3">
           <button
             ref={closeRef}
             onClick={onClose}
-            className="flex-1 rounded-xl border border-cream-08 py-2.5 text-xs font-semibold text-cream-50 transition hover:bg-cream-08 hover:text-cream"
+            className="flex-1 rounded-xl border border-cream-08 py-2.5 text-xs font-semibold text-cream-65 transition hover:bg-cream-08 hover:text-cream"
           >
             {onContinue ? 'Cancel' : 'OK'}
           </button>
