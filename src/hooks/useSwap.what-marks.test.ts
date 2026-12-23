@@ -118,3 +118,22 @@ describe('[R2-2] what is the source\'s doing', () => {
     expect(await press(r)).toEqual(['velora', 'kyberswap'])
   })
 })
+
+describe('[R2-4] what the audit could break with every test green', () => {
+  it('the build request says there is another route while there is one, and never on the last', async () => {
+    cannotBuild = ['velora', 'kyberswap']
+    await press(hook())
+    expect(asked.map((b) => [b.source, b.hasAlternative])).toEqual([['velora', true], ['kyberswap', undefined]])
+  })
+
+  it('a route that only lacks an approval is not marked, whatever its revert says; the one beside it is', async () => {
+    const WETH = getChainTokenList(8453).find((t) => t.symbol === 'WETH') as Token
+    h.allowance = 0n
+    h.sim = { kyberswap: SIMULATION_TEXT.reverted }
+    cannotBuild = ['velora']
+    const r = hook({ amount: '1', slippage: 0.5, sell: WETH })
+    expect(await press(r)).toEqual(['velora', 'kyberswap'])
+    expect(marked(undefined, WETH.address)).toEqual(['velora'])
+    expect(r.result.current).toMatchObject({ noOtherRoute: false, errorMessage: 'WETH still needs your approval for this route. Approve it, then swap again.' })
+  })
+})
