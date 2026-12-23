@@ -3,8 +3,9 @@
  * read-only: no wallet in or out, nothing written. Phase 1 is Base.
  *
  * `legs` are the config's enabled rows the chain confirms (src/lib/basket/legs.ts); `capability` is the keeper's live
- * statement (src/lib/basket/capability.ts); `enabled` is the server flag BASKET_DCA_ENABLED; `params` are the shared
- * numbers, so both interfaces read them from here. 503 when the registry cannot be read. Cached 60 s.
+ * statement (src/lib/basket/capability.ts); `enabled` is the server flag BASKET_DCA_ENABLED, which gates creation only:
+ * an interface hides CREATION by it, never the list of baskets or the cancel; `params` are the shared numbers, so both
+ * interfaces read them from here. 503 when the registry cannot be read. Cached 60 s.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { checkRateLimitWithin, QUOTE_RATE_LIMIT } from '@/lib/kv-rate-limiter'

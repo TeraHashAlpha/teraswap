@@ -47,7 +47,7 @@ describe('the dry run on the twelve rows (the default: nothing is written)', () 
     const { lines, totals } = await go(db, { apply: false, price })
     expect(lines).toEqual([
       '2026-12-18 09:53 UTC | id=r2 | chain=1 | SKY -> 0x5086...0c72 | sold_raw=15618951006835366823986 | bought_raw=437000000000000000000 | verified=yes | table_today=0.00 | proposed=1093.33 side=sold source=defillama',
-      '2026-12-16 12:16 UTC | id=r3 | chain=8453 | UNI -> ETH | sold_raw=1806217274955688211 | bought_raw=4500000000000000 | verified=yes | table_today=21.67 | proposed=11.74 side=sold source=defillama',
+      '2026-12-16 12:16 UTC | id=r3 | chain=8453 | UNI -> ETH | sold_raw=1806217274955688211 | bought_raw=4500000000000000 | verified=yes | table_today=0.00 | proposed=11.74 side=sold source=defillama',
       '2026-12-12 20:42 UTC | id=r5 | chain=1 | EURCV -> USDC | sold_raw=100000000000000000000 | bought_raw=116000000 | verified=yes | table_today=0.00 | proposed=110.00 side=sold source=defillama',
       '2026-12-10 09:04 UTC | id=r10 | chain=1 | 0x5086...0c72 -> SKY | sold_raw=57449825963825288394 | bought_raw=2000000000000000000000 | verified=yes | table_today=0.00 | proposed=143.62 side=sold source=defillama',
       '',
@@ -59,9 +59,10 @@ describe('the dry run on the twelve rows (the default: nothing is written)', () 
       'rows left unpriced: 0 (no price: 0, sold priced but bought not: 0, read failed: 0, ETH-in router rule: 0)',
       // CHANGED EXPECTATION (GOAL 189; WAS 'page total today (swaps only, order executions not read)'): THE SCRIPT NOW READS
       // ORDER EXECUTIONS IN A SECOND PASS, SO THE SWAPS LINE SAYS THEY ARE COUNTED APART. SAME NUMBER.
-      'page total today (swaps only; order executions are counted apart): 530.93',
+      // CHANGED EXPECTATION (GOAL 191): ROW 3 (`table_today` 21.67 BEFORE) NO LONGER COUNTS BY THE TYPED TABLE, SO THE PAGE TOTAL TODAY IS 509.26 (WAS 530.93) AND THE DIFFERENCE +1358.69 (WAS +1337.02).
+      'page total today (swaps only; order executions are counted apart): 509.26',
       'proposed total: 1867.95',
-      'difference: +1337.02',
+      'difference: +1358.69',
     ])
     expect(totals).toMatchObject({ confirmedRows: 7, candidates: 4, priced: 4, left: 0 })
     // Each side was priced at the row's own time (seconds), not now.

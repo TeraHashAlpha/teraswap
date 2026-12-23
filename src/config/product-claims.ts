@@ -183,6 +183,10 @@ export const PRIVACY_PROVIDERS_NOTE =
 // lines (a verified ETH-in row with no USD enters no volume) and history/route.ts 1 line (round 2's import) and, below :97, 3
 // (round 3 leaves claim rows out of the History tab); no sentence changed. [goal 133d] history/route.ts again: the swaps read
 // is now :90-97 and the fills below it moved down 4 (A106 R3-3: the query leaves claim rows out); no sentence changed.
+// [goal 191] Re-checked at the change that removed the typed price table from the Analytics volume: analytics/route.ts now has the
+// unfinished-order test at :287-290 and :371-381 and the feed (`recentTrades`, wallet cut to 6 + 4) at :457-462, the blocks the line
+// numbers above (:343-346, :505, :503-508) name at their earlier lines. No sentence changed: none of this file's sentences says that
+// the page estimates a volume or cites a price table (searched for "estimat", "typed", "approx").
 // [S-13, A87 S-1, A97 S-6] The last sentence, clause by clause (line numbers re-checked at the head of PR #719, A97 round 2):
 //  - "swap history" = /api/history swaps: wallet param only (history/route.ts:51), swaps read with no proof (:90-97); the proof
 //    gates only the fills (:113-122).

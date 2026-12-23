@@ -230,6 +230,19 @@ export const CANCEL_ORDER_TYPES = {
   ],
 } as const
 
+/**
+ * [goal 193 A.2] The proof of ownership of POST /api/baskets/[id]/cancel: one signature that cancels a Split DCA basket
+ * and its live legs in the database. Signed and recovered under getCancelOrderDomain(chainId), the domain rule of a single
+ * order's cancel. Its primary type is its own, so a CancelOrder signature over the same id is not one of these, nor the
+ * other way round. `id` is the basket's id exactly as it stands in the URL.
+ */
+export const CANCEL_BASKET_TYPES = {
+  CancelBasket: [
+    { name: 'id', type: 'string' },     // baskets.id
+    { name: 'action', type: 'string' }, // Always "cancel"
+  ],
+} as const
+
 // ── Default whitelisted routers ──────────────────────────
 // These are the DEX routers whitelisted in the OrderExecutor CONTRACT
 // (0xeFC31ADb5d10c51Ac4383bB770E2fdC65780f130) — verified on-chain via

@@ -31,7 +31,7 @@ Multi-chain meta-aggregator on Ethereum Mainnet (1), Base (8453) and Arbitrum On
 - **Bash compatibility:** every `.sh` in this repo must run on macOS stock bash 3.2.57 — no `${var,,}` / `${var^^}`, no `declare -A`, no `mapfile` / `readarray`, no `globstar`. Lowercase via `tr '[:upper:]' '[:lower:]'`.
 - **Grok Build launch:** in this repo Grok is launched ONLY via `scripts/grok-dispatch.sh` or from a shell that sourced `scripts/grok-guard.sh`. A bare `grok` here has no credential guard. Their `--deny` flags (`Read(.env*)`, `Bash(security*)`, `Bash(git credential-*)`) do NOT protect `.env*` — measured (`docs/security/GROK-DENY-CANARY-2026-08-28.md`): Grok routes around a denied read by choosing a different command, because a `Bash(...)` deny rule matches the invoked command name, not its arguments, so `Bash(*.env*)` cannot match `cat .env.canary`. Only `--deny "Bash(*)"` actually refuses, and that blocks the whole shell — unusable for real work, so there is no usable middle. Treat those three flags as speed bumps and intent signals only, never as enforcement. What actually holds: (a) `--deny "Bash(*)"`, when acceptable to run unusable-for-real-work; (b) running in a git worktree that does not contain `.env*` at all — `scripts/grok-dispatch.sh` creates its worktree outside this repo (`${TS_WORKTREE_BASE:-$HOME/ts-worktrees}`, never under `.claude/worktrees/`, which is still inside the repo and reachable via `../../../`).
 - **Marketing:** all marketing content goes to `dex-aggregator 2.marketing/`, NEVER in this repo.
-- **Git references:** outside feedback files and reports, cite a change by its PR number (`PR #675`) and nothing else — branch names get recreated and commit hashes change under squash/rebase.
+- **Git references:** outside feedback files and reports, cite a change by its PR number (`PR #675`) and nothing else — branch names get recreated and commit hashes change under squash/rebase. Before a PR exists, a report or feedback file cites the branch name and commit.
 - **PRs:** the owner opens and merges every PR; an agent never opens, merges, approves or closes one. A PR that needs an Auditor pass is opened as Draft — say "Auditor required" in the report.
 - **Branches:** never force-push a branch that has an open PR (it rewrites history under review); any other force-push needs the owner's explicit word (rule 15).
 - **Alerts:** never dismiss, close or suppress a security alert (CodeQL, Dependabot, gitleaks). Fix it, or report it to the owner with the evidence.
@@ -104,7 +104,7 @@ Major versions below; exact pins live only in `package.json` (Dependabot moves t
 5. **Never ignore open findings** — check `docs/security/AUDIT-TOTAL.md` and the latest sprint packet before starting work.
 6. **Never create ADRs or incidents outside conventions** — use the naming, format, and location defined above.
 7. **NEVER hardcode secrets or API keys** — all via env vars, no `NEXT_PUBLIC_` for server-only secrets.
-8. **Never re-enable disabled sources** without fulfilling reactivation criteria in the incident report (e.g., §4.3 of INC-2026-04-14-001).
+8. **Never re-enable disabled sources** without fulfilling the entry's written criterion in `DISABLED_SOURCES` and the reactivation criteria of any incident report (e.g., §4.3 of INC-2026-04-14-001).
 9. **Never trust single-source price data** — Chainlink validation is mandatory for all swaps. DefiLlama blocks swaps >$10k when unavailable.
 10. **Never put marketing files in this repo** — use `dex-aggregator 2.marketing/` to avoid leaking strategy via git.
 11. **Never merge without CI green** (the owner merges) — lint, typecheck, test, audit must pass. An agent never pushes without `scripts/agent-verify.sh` passing on its last code commit. Admin bypass only for documented emergencies.
@@ -137,7 +137,7 @@ When implementing a prompt, if you encounter any of the following, document it i
 Format:
 
 ```
-## Feedback — P{number} ({commit hash})
+## Feedback — goal {number} ({branch} @ {commit}, or PR #{n} once it exists)
 
 ### Edge case
 - {description}
@@ -205,7 +205,7 @@ always qualify by chain. Operational status and the checks behind each row are i
   user's order — only `order` misses advance the 8-miss ladder (`retry-policy.js:50-67`, ADR-026 Decision 2); ADR-024 (Accepted): DCA floor price quorum,
   skip the cycle, never the order; per-chain gas tiers (`gas-tier.js:1-17`); one instance per chain, verified against the chain at
   boot (`executor.js:46-60`). Scoped rules: `contracts/order-engine/CLAUDE.md`.
-- **Supply chain:** the CI `audit` job runs `scripts/audit-gate.mjs` (`ci.yml:75-89`). Every `audit-allowlist.json`
+- **Supply chain:** the CI `audit` job (`ci.yml`) runs `scripts/audit-gate.mjs`. Every `audit-allowlist.json`
   entry is dated: `expires`, or, when no patched release exists, `noPatch: true` with a `reviewDate`. An expired or undated
   entry blocks (`audit-allowlist.json` `$comment`; `scripts/audit-gate-lib.mjs:4-11`). The file holds
   1 entry, zod `GHSA-mrhx-c7xc-m3w5` (no 3.x patch; the only fix is wagmi 3, forbidden), `expires` 2027-01-21, so the gate turns red
