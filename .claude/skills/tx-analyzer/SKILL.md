@@ -35,7 +35,8 @@ Or in natural language:
 ## Prerequisites
 
 - **Foundry (`cast`)** must be available in PATH — used for RPC calls and calldata decoding
-- **RPC URL** — uses `$RPC_URL` env var, falls back to `https://eth.llamarpc.com`
+- **RPC URL** — uses `$RPC_URL` env var; it must serve the transaction's chain. The fallback `https://eth.llamarpc.com` serves Ethereum
+  Mainnet only: for Base or Arbitrum One, ask for that chain's RPC URL
 - No external APIs, databases, or private keys required
 
 ## Analysis procedure
@@ -82,12 +83,18 @@ curl -s $RPC_URL -X POST -H "Content-Type: application/json" \
 2. **Decode calldata** using the ABI files in `.claude/skills/tx-analyzer/abis/`:
 
 ```bash
-# If target is OrderExecutor
+# Target is an "OrderExecutor" row of docs/DEPLOYMENTS.md (struct of TeraSwapOrderExecutor.sol)
 cast calldata-decode "executeOrder((address,address,address,uint256,uint256,uint8,uint8,uint256,address,uint256,uint256,address,bytes32,uint256,uint256),bytes,bytes)" $CALLDATA
 
-# Or decode the 4-byte selector first
-cast sig $SELECTOR
+# Target is an "OrderExecutor V3" row (Base, Arbitrum One; struct of TeraSwapOrderExecutorV3.sol: uint16 maxSlippageBps after minAmountOut)
+cast calldata-decode "executeOrder((address,address,address,uint256,uint256,uint16,uint8,uint8,uint256,address,uint256,uint256,address,bytes32,uint256,uint256),bytes,bytes)" $CALLDATA
+
+# Unknown selector: look it up (queries a public signature database). `cast sig "name(types)"` goes the other way: it builds a selector.
+cast 4byte $SELECTOR
 ```
+
+The two signatures have different selectors, so the wrong one fails to decode. Base has both kinds of executor: choose by `to`.
+`abis/TeraSwapOrderExecutor.json` has no V3 struct; use the line above for V3.
 
 3. **Decode all event logs** — match `topics[0]` against known event signatures. The common ones:
    - `0xddf252ad...` = ERC-20 `Transfer(address,address,uint256)`

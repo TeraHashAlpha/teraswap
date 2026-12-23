@@ -12,14 +12,16 @@ code paths.
 ## Before you start
 
 - Read `docs/security/AUDIT-TOTAL.md` for the finding's full context (severity, scope, blast radius).
-- Check the latest sprint packet in `docs/Prompts/SPRINT-*.md` — the prompt may have already constrained the fix shape.
-- Cross-check related findings: if the same root cause appears in multiple places, fix them together unless the prompt explicitly scopes you to one.
+- Read the goal, and any spec it names in `docs/Prompts/`: it may have already constrained the fix shape.
+- Cross-check related findings: look for the same root cause elsewhere. Fix every place the goal covers; list every other one,
+  with `path:line`, at the end of the report (CLAUDE.md "Scope").
 
 ## Commit message
 
 - Format: `fix({scope}): {description} [{finding-id}]` — finding id in brackets, lowercase scope.
 - Body: explain *why* the vulnerability matters, *what* you changed, and *which* tests pin the new behaviour.
-- One atomic commit per prompt. No drive-by changes.
+- Atomic commits, hashes recorded in the branch's feedback file; fund-flow, contract, keeper/signer and gate goals: one commit per
+  numbered requirement. No drive-by changes.
 
 ## Regression test (mandatory)
 
@@ -41,12 +43,13 @@ code paths.
 
 ## CodeQL annotations
 
-- For confirmed false positives, add an inline `// CodeQL: <query-id> — FALSE POSITIVE: <reason>` comment, as in `src/app/api/v1/swap/route.ts:140`.
+- For confirmed false positives, add an inline `// CodeQL: <query-id> — FALSE POSITIVE: <reason>` comment, as the `CodeQL:` comments in `src/app/api/v1/swap/route.ts` do.
 - For accepted risks, use `// CodeQL: <query-id> — ACCEPTED RISK: <reason>` and link the rationale.
 - Never use `// eslint-disable` or `// @ts-ignore` to silence CodeQL.
 
 ## Cross-references
 
-- Update `docs/security/AUDIT-TOTAL.md` to mark the finding closed: status + branch name; add the PR number when it
-  exists. Never leave a bare commit hash as the only reference.
+- Update `docs/security/AUDIT-TOTAL.md` to mark the finding closed: status + PR number; before the PR exists, the branch name,
+  and add the number when it does. Never leave a bare commit hash as the only reference. The report and the feedback file cite
+  the branch name and commit until a PR exists.
 - If the fix changes auth or rate-limiting *behaviour* (not just shape), update the entire relevant test suite, not just the new test.
