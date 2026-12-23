@@ -7,7 +7,7 @@ import './swap-cards-mocks'
 import { cleanup, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFailedSources } from '@/lib/failed-sources'
-import { S, click, dialog, goButton, inDialog, mount, openReview, resetRig, rigFetch, setQuoteSellingUsdc, settle, type Ui } from './swap-cards-rig'
+import { S, bodyText, click, dialog, goButton, inDialog, mount, openReview, question, resetRig, rigFetch, setQuoteSellingUsdc, settle, type Ui } from './swap-cards-rig'
 
 beforeEach(() => {
   resetRig()
@@ -104,5 +104,55 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     const before = asked().length
     await press(ui)
     expect(asked().slice(before)).toEqual(['1inch'])
+  })
+
+  it('[R3-4] CoW still needs its approval: its order is not built before the person has approved', async () => {
+    const card = await cowOffered()
+    S().approved = false
+    S().script = { cowswap: { out: COW } }
+    await card.again()
+    await click(inDialog('Use CoW Swap') as HTMLElement)
+    expect(asked()).not.toContain('cowswap')
+    expect(title()).not.toBe('Review CoW Protocol Order')
+    expect(goButton(ui)?.textContent).toMatch(/Approve/)
+  })
+
+  it('[R3-4] a vendor speaks of an "insufficient balance", its own: CoW is still offered, and those words are not shown', async () => {
+    S().script = { velora: { status: 502, body: { error: 'Velora tx 400: insufficient balance' } } }
+    await cowOffered()
+    expect(bodyText()).toMatch(/^CoW Swap can still do this trade/)
+    expect(document.body.textContent).not.toContain('insufficient balance')
+  })
+
+  it('[R3-4] the question about another route is cancelled after CoW\'s quote went: when it returns, the best route stays selected', async () => {
+    const card = await cowOffered()
+    setQuoteSellingUsdc(['1inch', '401000000000000000'], ['uniswapv3', '400900000000000000'], ...FAILED, ['cowswap', COW])
+    await card.again()
+    await click(inDialog('Use CoW Swap') as HTMLElement)
+    setQuoteSellingUsdc(['1inch', '401000000000000000'], ['uniswapv3', '400900000000000000'], ...FAILED)
+    await card.again()
+    S().script = { uniswapv3: { out: '396900000000000000' }, cowswap: { out: COW } }
+    await press(ui) // 1inch cannot build, Uniswap pays 1% less than the figure
+    expect(question()).toMatch(/^New route: Uniswap V3/)
+    await click(inDialog('Cancel') as HTMLElement)
+    setQuoteSellingUsdc(['1inch', '401000000000000000'], ['uniswapv3', '400900000000000000'], ...FAILED, ['cowswap', COW])
+    await card.again()
+    const before = asked().length
+    await press(ui)
+    expect(asked().slice(before)).toEqual(['uniswapv3'])
+  })
+
+  it('[R3-4] a dust amount shows no readable figure: another route is reviewed first, never sent straight to the wallet', async () => {
+    setQuoteSellingUsdc(['velora', '402000000'], ['kyberswap', '401500000']) // 0.000000000402 ETH
+    const { meta } = S().quote as { meta: { identity: object } }
+    S().quote = { ...S().quote, meta: { ...meta, identity: { ...meta.identity, amountRaw: '1' } } }
+    S().script = { kyberswap: { out: '401500000' } }
+    mount(ui, 'USDC')
+    await typeAmount('0.000001')
+    expect(document.querySelector('[aria-label^="~"]')?.getAttribute('aria-label')).toContain('<0.00000001')
+    await press(ui)
+    expect(asked()).toEqual(['velora', 'kyberswap'])
+    expect(S().sent).toHaveLength(0)
+    expect(dialog()).not.toBeNull()
   })
 })
