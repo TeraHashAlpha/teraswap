@@ -24,3 +24,34 @@ To settle it: `quote_build_attempts.wallet` for Velora on 8453 after 22:13; the 
   out of bounds. Nothing is signed without a press.
 - `/api/v1/quote` can still rank a source whose breaker is open. Not a path of this site.
 - The automated review found that v1 did not re-check the depeg block before the automatic send. Fixed in d9fa13a4, with tests.
+
+## Round 2 (goal 199b, audit A134: 1C / 3H). Auditor re-check required
+
+- [x] R2-1 figure on screen (a987fd02) · [x] R2-2 what marks (94ac99a3) · [x] R2-3 v1 light (f05a2fdc; unpriced dialog c46059bb)
+- [x] R2-4 five tests, each red on its mutant (f025ccf7) · [x] R2-5 CoW offer (b7f5c591) · [x] R2-6 rounding, focus (735fd96c)
+
+**R2-1.** 400 generated sequences per interface, 1 561 wallet requests: the lowest was 0.0004% under the figure on screen (rounding).
+
+**R2-2, which stops mark.** Decided by exact sentences, `SIMULATION_TEXT` in simulation.ts, or by our own status and code.
+
+| Stop | Marks | Decided by |
+|---|---|---|
+| Vendor cannot build | yes | 502 |
+| No route · quota used · breaker open | yes | `NO_ROUTE` · `ZEROX_QUOTE_CAP_EXCEEDED` · `SOURCE_UNAVAILABLE` |
+| Its transaction fails our router, selector or recipient check | yes | 400, no code, those words |
+| Its router fails or its transaction reverts, no reason we can name | yes | `routerFailed` · `reverted` · `routerNotWhitelisted` |
+| Slippage | **no (was yes)** | `belowMinimum` · `slippage` |
+| Balance, gas money, amount | **no (was yes)** | `noEthForGas` · `tokenTransfer` · `zeroAmount` · "exceeds balance" from the node |
+| Approval missing | no | the allowance, read on chain |
+| Price guard, consent, stale quote, no simulation, 429, pause, connection, wallet refusal | no | error class or status, as in round 1 |
+
+### Edge case
+- viem keeps a revert's data out of the message, so the FeeCollector's `InsufficientOutput` was read as "Simulation reverted" and would
+  still have marked. The parser now reads the data, and the router's reason inside `SwapFailed`. The 1inch, Velora, SushiSwap and 0x
+  error names come from their public contracts and were not replayed from chain: an unknown one marks, for this slippage only.
+- CoW is not offered for native ETH (it cannot settle it) nor when the price check refuses its amount.
+- v1 has no review before CoW's order is built: with an approval missing, "Use CoW Swap" selects CoW and the card shows "Approve & Swap".
+
+### Concern
+- The Review rounds to nearest, so under 1 token it can show up to 0.05% more than the quote. Not changed: the Review was out of bounds.
+- `NoFeedConsentModal` (v1) has the same dark-on-dark colours. Not touched.
