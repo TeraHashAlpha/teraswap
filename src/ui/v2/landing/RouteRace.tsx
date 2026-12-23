@@ -72,7 +72,7 @@ export function RouteRace() {
             <span className={`font-v2-mono text-[11px] tracking-[1px] sm:text-[12px] sm:tracking-[1.5px] ${i === 0 ? 'text-v2-cream' : 'text-v2-muted'}`}>
               {i === 0 ? `BEST · ROUTE ${letter(i)}` : `ROUTE ${letter(i)}`}
             </span>
-            <span className="block">
+            <span className="ts-v2-race__track block">
               <i className="ts-v2-race__bar" style={{ width: `${w}%` }} />
             </span>
           </li>
