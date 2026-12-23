@@ -66,6 +66,9 @@ const DEFAULT_DEPS: Deps = {
 }
 const h = vi.hoisted(() => ({ deps: null as unknown as Record<string, unknown>, tokenIn: '', calls: [] as string[], limiter: [] as string[] }))
 
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('@/lib/kv-rate-limiter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/kv-rate-limiter')>()
   // [goal 188b S-2] Every limiter call is recorded with its arguments, IN CLEAR in the golden (A129: a mock that ignored

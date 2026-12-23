@@ -41,6 +41,9 @@ afterEach(() => { process.env = { ...ENV0 } })
 // work. Stub the limiter as "allowed" — the 429/413 paths are pinned by
 // route.hardening.test.ts; the real KV client stalls on its unconfigured
 // endpoint in tests (and the in-memory fallback would 429 multi-POST suites).
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
   const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })

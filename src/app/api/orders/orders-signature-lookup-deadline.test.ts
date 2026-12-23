@@ -14,6 +14,9 @@ import { privateKeyToAccount } from 'viem/accounts'
 vi.hoisted(() => {
   vi.stubEnv('NEXT_PUBLIC_ORDER_EXECUTOR_V3_ADDRESS_BASE', '0x686b4f812291F4De238E59ED00BA6dD6129e60a0')
 })
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('@/lib/kv-rate-limiter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/kv-rate-limiter')>('@/lib/kv-rate-limiter')
   const allow = async () => ({ allowed: true, remaining: 99, resetAt: Date.now() + 60_000 })

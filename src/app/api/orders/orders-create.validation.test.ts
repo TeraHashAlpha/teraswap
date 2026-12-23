@@ -20,6 +20,9 @@ import { CREATE_ORDER_RPC, createOrderRpc } from '@/test-utils/order-create-rpc'
 
 // ── viem mock — keep everything real except recoverTypedDataAddress ──
 const mockRecover = vi.fn()
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('viem', async () => {
   const actual = await vi.importActual<typeof import('viem')>('viem')
   return {

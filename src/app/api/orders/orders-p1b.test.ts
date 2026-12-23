@@ -26,6 +26,9 @@ import { CREATE_ORDER_RPC, createOrderRpc } from '@/test-utils/order-create-rpc'
 const mockRecover = vi.fn()
 // [fix/dca-chain-switch] This suite's fixture tokens are arbitrary hex with no bytecode; token
 // presence on the order's chain is covered by token-on-chain.test.ts / orders-token-on-chain.test.ts.
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('@/lib/order-engine/token-on-chain', () => ({
   checkTokenOnChain: vi.fn(async () => ({ onChain: true })),
   _clearTokenOnChainCache: vi.fn(),

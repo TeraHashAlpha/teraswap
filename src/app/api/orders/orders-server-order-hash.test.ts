@@ -57,6 +57,9 @@ const fakeInsert = (row: Record<string, unknown>) => ({
     },
   }),
 })
+// [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
+// orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
+vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
     // [goal 150b R2] The insert goes through the creation function (order-create-rpc.ts), answered by the same insert
