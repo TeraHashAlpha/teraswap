@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef } from 'react'
-import { fmtToken } from '@/lib/format'
+import { fmtTokenDown } from '@/lib/format'
 import { AGGREGATOR_META } from '@/lib/constants'
 import { NEW_ROUTE_TITLE, newRouteBody, NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { safeBigInt } from '@/lib/utils'
@@ -20,7 +20,7 @@ export function NewRouteSheet({ route, tokenOut, onContinue, onCancel }: { route
   return (
     <Sheet name="new-route" size="md" title={NEW_ROUTE_TITLE} onClose={onCancel} initialFocusRef={cancelRef} dismissOnBackdrop={false}>
       <p data-testid="new-route-body" className="mt-3 text-[15px] leading-relaxed text-v2-text">
-        {newRouteBody({ source: AGGREGATOR_META[route.to]?.label ?? route.to, amount: amount === null ? 'n/a' : fmtToken(amount, tokenOut.decimals), symbol: tokenOut.symbol, lessPercent: route.lessPercent })}
+        {newRouteBody({ source: AGGREGATOR_META[route.to]?.label ?? route.to, amount: amount === null ? 'n/a' : fmtTokenDown(amount, tokenOut.decimals), symbol: tokenOut.symbol, lessPercent: route.lessPercent })}
       </p>
       <div className="mt-6 flex flex-col gap-1">
         <Button variant="primary" className="w-full" onClick={onContinue} data-testid="new-route-continue">

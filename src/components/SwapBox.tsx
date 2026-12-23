@@ -56,7 +56,7 @@ import { estimateSwapUsd } from '@/lib/swap-usd-estimate'
 import { estimateMevSavings } from '@/lib/mev-savings'
 import { selectBestWithMevPreference } from '@/lib/mev-preference'
 import { updateSwapStatus } from '@/lib/analytics'
-import { formatWithSeparator, stripSeparator, fmtToken, fmtUsd, fmtPct, fmtInt } from '@/lib/format'
+import { formatWithSeparator, stripSeparator, fmtToken, fmtTokenDown, fmtUsd, fmtPct, fmtInt } from '@/lib/format'
 import { safeBigInt } from '@/lib/utils'
 import { INTEGRATED_DEX_SOURCE_COUNT } from '@/config/product-claims'
 import { playSwapConfirmMP3, playCancelOrderMP3, playQuoteReceived, startWaitingSound, stopWaitingSound } from '@/lib/sounds'
@@ -1237,7 +1237,7 @@ export default function SwapBox() {
           title={NEW_ROUTE_TITLE}
           body={newRouteBody({
             source: AGGREGATOR_META[newRoute.question.to]?.label ?? newRoute.question.to,
-            amount: (() => { const v = safeBigInt(newRoute.question.toAmount); return v !== null ? fmtToken(v, tokenOut.decimals) : 'n/a' })(),
+            amount: (() => { const v = safeBigInt(newRoute.question.toAmount); return v !== null ? fmtTokenDown(v, tokenOut.decimals) : 'n/a' })(),
             symbol: tokenOut.symbol,
             lessPercent: newRoute.question.lessPercent,
           })}
