@@ -159,9 +159,9 @@ interface DashboardResponse {
   last24h: PeriodMetrics
   last7d: PeriodMetrics
   last30d: PeriodMetrics
-  /** [goal 183] Counted trades that add 0 USD: no honest price on either side. Not shown on the page yet. */
+  /** [goal 183] Counted trades that add 0 USD: no stored value (no honest price). */
   unpricedTradeCount: number
-  /** [goal 183] Counted trades still valued by the typed estimate table. Not shown on the page yet. */
+  /** [goal 191] Always 0: no trade is valued by a typed table any more. Kept in the answer for a consumer that reads it. */
   estimatedTradeCount: number
   bySource: SourceMetrics[]
   byHour: Array<{ hour: number; volumeUsd: number; tradeCount: number }>
@@ -204,8 +204,8 @@ function swapToEvent(row: Record<string, unknown>): { event: TradeEvent; basis: 
   const rawAmountIn = (row.amount_in as string) || '0'
   const rawAmountOut = (row.amount_out as string) || '0'
 
-  // [goal 183 and 183b] The stored value of what was SOLD, else (until the owner has run the backfill script) the typed
-  // estimate of it, else 0; the value of what was bought is never read here; see swap-log/volume.ts.
+  // [goal 183, 183b and 191] The stored value of what was SOLD, else 0; the value of what was bought and the symbol are never
+  // read here; see swap-log/volume.ts.
   const { usd: volumeUsd, basis } = swapVolume(row)
 
   // Fee: 0.1% of volume
@@ -271,8 +271,7 @@ const ORDER_TYPE_EVENT: Record<string, string> = {
 /**
  * Convert an order_executions row (with its `orders` parent embedded) into a
  * TradeEvent. Returns null when the parent order didn't embed (can't value or
- * attribute it). USD volume is the execution's rule in swap-log/volume.ts: the stored value of what was sold, else
- * the same estimate swaps fall back to. No fabrication.
+ * attribute it). USD volume is the execution's rule in swap-log/volume.ts: the stored value of what was sold, else 0. No fabrication.
  */
 function embeddedOrder(row: Record<string, unknown>): Record<string, unknown> | null | undefined {
   const orderRaw = (row as { orders?: unknown }).orders
@@ -294,7 +293,7 @@ export function executionToEvent(row: Record<string, unknown>): TradeEvent | nul
   return executionToEventWithBasis(row)?.event ?? null
 }
 
-function executionToEventWithBasis(row: Record<string, unknown>): { event: TradeEvent; basis: VolumeBasis } | null {
+function executionToEventWithBasis(row: Record<string, unknown>): { event: TradeEvent; basis: VolumeBasis; aboveCeiling: boolean } | null {
   const order = embeddedOrder(row)
   if (!order) return null
 
@@ -306,8 +305,8 @@ function executionToEventWithBasis(row: Record<string, unknown>): { event: Trade
   const dcaTotal = Math.max(Number(order.dca_total) || 1, 1)
   const chunkRaw = perChunkAmount(order.amount_in, dcaTotal)
 
-  // [goal 189] The stored USD of what this fill sold, else the typed estimate of the chunk (swap-log/volume.ts).
-  const { usd: volumeUsd, basis } = executionVolume(chunkRaw, tokenInSymbol, row.amount_in_usd)
+  // [goal 189 and 191] The stored USD of what this fill sold, else 0 (swap-log/volume.ts); the order's symbol is not a price.
+  const { usd: volumeUsd, basis, aboveCeiling } = executionVolume(row.amount_in_usd)
   const humanIn = rawToHuman(chunkRaw, tokenInSymbol)
 
   const router = ((order.router as string) || '').toLowerCase()
@@ -335,7 +334,7 @@ function executionToEventWithBasis(row: Record<string, unknown>): { event: Trade
     txHash: (row.tx_hash as string) || '',
     chainId: Number(order.chain_id) || 1,
   }
-  return { event, basis }
+  return { event, basis, aboveCeiling }
 }
 
 function filterByPeriod(events: TradeEvent[], ms: number): TradeEvent[] {
@@ -367,23 +366,30 @@ export function computeDashboard(
 ): DashboardResponse {
   const swapRows = swaps.map(swapToEvent)
   const swapEvents = swapRows.map((r) => r.event)
-  // [goal 183] Where each event's USD came from, for estimatedTradeCount and unpricedTradeCount.
+  // [goal 183] Where each event's USD came from, for unpricedTradeCount.
   const basisOf = new Map<TradeEvent, VolumeBasis>(swapRows.map((r) => [r.event, r.basis]))
   // [A97 S-2] Fills of orders that are not finished: counted below like every other event, never listed in recentTrades.
   const liveOrderFills = new Set<TradeEvent>()
   const execEvents: TradeEvent[] = []
+  // [goal 191, A130 S-1] Executions whose stored value is above the ceiling (counted at the ceiling).
+  const aboveCeilingEvents = new Set<TradeEvent>()
   for (const row of executions) {
     const converted = executionToEventWithBasis(row)
     if (!converted) continue
     const e = converted.event
     basisOf.set(e, converted.basis)
     if (!isFinishedOrderFill(row)) liveOrderFills.add(e)
+    if (converted.aboveCeiling) aboveCeilingEvents.add(e)
     execEvents.push(e)
   }
 
   // Swaps first so a tx present in both tables resolves to the swap row.
   const events = onePerTransaction([...swapEvents, ...execEvents], (e) => e.txHash)
   events.sort((a, b) => b.timestamp - a.timestamp)
+
+  // One fixed-word line per request, with the count of the counted events only; never an id, a wallet or a hash.
+  const aboveCeiling = events.filter((e) => aboveCeilingEvents.has(e)).length
+  if (aboveCeiling > 0) console.warn('[analytics] execution value above the ceiling', { count: aboveCeiling })
 
   return buildDashboard(events, liveOrderFills, basisOf)
 }
@@ -474,14 +480,12 @@ function buildDashboard(events: TradeEvent[], liveOrderFills: ReadonlySet<TradeE
     .sort(([, a], [, b]) => a.firstTs - b.firstTs)
     .map(([date, data]) => ({ date, volumeUsd: data.volume, tradeCount: data.count }))
 
-  // [goal 183] Events that add 0 (a trade nobody could price, or an ETH-in router row whose USD was withheld) and events still
-  // valued by the typed table. The page does not show them yet.
+  // [goal 191] Events that add 0 (no stored USD: a trade nobody could price, or an ETH-in router row whose USD was withheld).
+  // No event is valued by a typed table any more, so `estimatedTradeCount` is the constant 0.
   let unpricedTradeCount = 0
-  let estimatedTradeCount = 0
   for (const e of events) {
     const basis = basisOf.get(e)
     if (basis === 'none') unpricedTradeCount++
-    else if (basis === 'estimate') estimatedTradeCount++
   }
 
   return {
@@ -490,7 +494,7 @@ function buildDashboard(events: TradeEvent[], liveOrderFills: ReadonlySet<TradeE
     last7d,
     last30d,
     unpricedTradeCount,
-    estimatedTradeCount,
+    estimatedTradeCount: 0,
     bySource,
     byHour,
     topPairs,

@@ -1,7 +1,10 @@
 // @vitest-environment node
 /**
- * [goal 189] Differential over GET /api/analytics on 500 generated execution rows with NO stored USD value: the answer is
- * origin/main's, byte for byte, both with `amount_in_usd: null` and with a table that has no such column. The reference is
+ * [goal 189] Differential over GET /api/analytics on 500 generated execution rows with NO stored USD value: the answer was
+ * origin/main's, byte for byte, both with `amount_in_usd: null` and with a table that has no such column.
+ * CHANGED (GOAL 191): with no stored value an execution is no longer valued by the typed table, so the answer is main's in
+ * everything that is not USD (counts, wallets, the listed trades) and the USD of a row without a value is 0; see `expectedAgainstMain`.
+ * The reference is
  * ./__goldens__/executions.main.json, recorded by running THIS file on origin/main's route and volume (3db4a653):
  *   EXECUTIONS_DIFF_WRITE_GOLDEN=/abs/path/executions.main.json npx vitest run src/app/api/analytics/executions.differential.test.ts
  */
@@ -128,7 +131,56 @@ afterAll(() => {
 const compare = WRITE_GOLDEN ? () => {} : describe
 const record = WRITE_GOLDEN ? describe : () => {}
 
-compare('500 generated executions with no stored value: origin/main\'s answer', () => {
+interface Body {
+  dashboard: {
+    allTime: { totalVolume: number; totalFees: number; tradeCount: number; uniqueWallets: number }
+    last24h: { tradeCount: number; uniqueWallets: number }
+    last7d: { tradeCount: number; uniqueWallets: number }
+    last30d: { tradeCount: number; uniqueWallets: number }
+    estimatedTradeCount: number
+    unpricedTradeCount: number
+    totalWallets: number
+    recentTrades: Array<{ id: string; type: string; volumeUsd: number; tokenIn: string; source: string; txHash: string; wallet: string; timestamp: number }>
+  }
+}
+
+/**
+ * CHANGED EXPECTATION (GOAL 191). What the branch answers on main's data once no row is valued by a symbol: main's counts
+ * (trades and wallets in every period, the listed trades) unchanged; every row that main counted by the table (`estimatedTradeCount`)
+ * is now unpriced, so unpriced = main's estimated + main's unpriced; estimated 0; the volume of an execution 0, and the all-time volume
+ * only what the seed's swaps store (the execution rows carry no value in these two tests).
+ */
+function expectedAgainstMain(now: Body, main: Body, storedSwapVolume: number): void {
+  const n = now.dashboard
+  const m = main.dashboard
+  for (const k of ['allTime', 'last24h', 'last7d', 'last30d'] as const) {
+    expect(n[k].tradeCount, k).toBe(m[k].tradeCount)
+    expect(n[k].uniqueWallets, k).toBe(m[k].uniqueWallets)
+  }
+  expect(n.totalWallets).toBe(m.totalWallets)
+  expect(n.estimatedTradeCount).toBe(0)
+  expect(n.unpricedTradeCount).toBe(m.estimatedTradeCount + m.unpricedTradeCount)
+  expect(n.recentTrades.map((t) => [t.id, t.type, t.tokenIn, t.source, t.txHash, t.wallet, t.timestamp])).toEqual(
+    m.recentTrades.map((t) => [t.id, t.type, t.tokenIn, t.source, t.txHash, t.wallet, t.timestamp]),
+  )
+  for (const t of n.recentTrades) if (t.type !== 'swap') expect(t.volumeUsd, t.id).toBe(0)
+  expect(n.allTime.totalVolume).toBeCloseTo(storedSwapVolume, 6)
+}
+
+/** The sum of the stored sold values of the seed's swaps, each transaction once (the first swap wins), as the page counts them. */
+function storedSwapVolumeOf(swaps: Row[]): number {
+  const seen = new Set<string>()
+  let sum = 0
+  for (const r of swaps) {
+    const tx = String(r.tx_hash ?? '')
+    if (tx && seen.has(tx)) continue
+    if (tx) seen.add(tx)
+    sum += Number(r.amount_in_usd) > 0 ? Number(r.amount_in_usd) : 0
+  }
+  return sum
+}
+
+compare('500 generated executions with no stored value: origin/main\'s answer in everything that is not USD', () => {
   const golden = () => JSON.parse(readFileSync(GOLDEN, 'utf8')) as { main: string; seed: number; status: number; body: string }
 
   it('the data is not trivial: estimated, unpriced, duplicate transactions and rows with no order are all in it', () => {
@@ -147,17 +199,20 @@ compare('500 generated executions with no stored value: origin/main\'s answer', 
     expect(golden().seed).toBe(SEED)
   })
 
-  it('`amount_in_usd` null everywhere: byte for byte origin/main', async () => {
+  it('`amount_in_usd` null everywhere: main\'s counts and trades, every execution at 0 and unpriced (CHANGED (GOAL 191): was byte for byte main)', async () => {
     const { executions, swaps } = seed()
     const now = await answer(executions.map((r) => ({ ...r, amount_in_usd: null })), swaps)
     expect(now.status).toBe(golden().status)
-    expect(now.body).toBe(golden().body)
+    expect(now.body).not.toBe(golden().body)
+    expectedAgainstMain(JSON.parse(now.body) as Body, JSON.parse(golden().body) as Body, storedSwapVolumeOf(swaps))
   })
 
-  it('THE COLUMN NOT IN PRODUCTION YET (no `amount_in_usd` key at all): byte for byte origin/main', async () => {
+  it('THE COLUMN NOT IN PRODUCTION YET (no `amount_in_usd` key at all): the same answer as with null (CHANGED (GOAL 191): was byte for byte main)', async () => {
     const { executions, swaps } = seed()
     const now = await answer(executions, swaps)
-    expect(now.body).toBe(golden().body)
+    const withNull = await answer(executions.map((r) => ({ ...r, amount_in_usd: null })), swaps)
+    expect(now.body).toBe(withNull.body)
+    expectedAgainstMain(JSON.parse(now.body) as Body, JSON.parse(golden().body) as Body, storedSwapVolumeOf(swaps))
   })
 })
 

@@ -135,10 +135,10 @@ No visitor data beyond what the orders already hold. Row-level security as for `
 
 ## 7. API
 
-> **Corrected by goal 188** (built: `src/app/api/baskets/route.ts`, `src/lib/basket/create.ts`, `src/lib/basket/read.ts`). Where the goal's binding specification (Architect, 2026-12-19) differed from this section, it decided; the lines below say what was built. Cancel is a later goal.
+> **Corrected by goal 188** (built: `src/app/api/baskets/route.ts`, `src/lib/basket/create.ts`, `src/lib/basket/read.ts`). Where the goal's binding specification (Architect, 2026-12-19) differed from this section, it decided; the lines below say what was built. Cancel was built by goal 193 (`src/app/api/baskets/[id]/cancel/route.ts`, `src/lib/basket/cancel.ts`, `src/lib/basket/cancel-store.ts`), whose binding specification (Architect, 2026-12-21) replaced the earlier order "chain first, then database".
 
-- **Gates of both routes, in this order.**
-  1. Behind a server flag `BASKET_DCA_ENABLED` (503 otherwise). It must be exactly `'true'`, otherwise 503 "Split DCA is not available". It is off by default and is never `NEXT_PUBLIC`.
+- **Gates of the create and the read, in this order** (the cancel has its own, below).
+  1. Behind a server flag `BASKET_DCA_ENABLED` (503 otherwise). It must be exactly `'true'`, otherwise 503 "Split DCA is not available". It is off by default and is never `NEXT_PUBLIC`. **It gates CREATION only** (goal 193b): `GET /api/baskets` and the cancel never read it, so an owner can always read and cancel their own baskets. `GET /api/baskets/tokens` reports it as `enabled`; an interface hides creation by it, never the list or the cancel.
   2. The chain is **pinned in the route** to Base (8453), whatever the capability row says. Another chain gets 400.
   3. Rate limits use `checkRateLimitWithin`, in their own per-client buckets: POST 5 per minute, GET 60 per minute. A POST body is at most 30 000 bytes (413).
 - **POST also needs**, in this order:
@@ -164,7 +164,17 @@ No visitor data beyond what the orders already hold. Row-level security as for `
     - `journal`: the last 200 `basket_ticks` rows, oldest first.
   - **Never** a signature or `order_data`. A read failure answers 503, and every answer is `private, no-store`.
 - **Refusals** are fixed words with a field's name at most: no value the client sent, no database or vendor text.
-- Cancel: marks the basket and its three orders cancelled in the database at once (the keeper stops), and returns the three orders for the on-chain `cancelOrder` calls. The interface says plainly that on-chain cancellation is three transactions, and offers revoking the USDC approval as the one-transaction alternative, with its side effect on other open orders.
+- **`POST /api/baskets/[id]/cancel`** with `{ wallet, chainId, signature }`: the database first, with ONE signature and no gas; the keeper stops at its next look. The on-chain cancels come afterwards and are the user's own backstop, never required by the API.
+  - **Gates, in the order they run:** a body of at most 2 000 bytes (413); its own per-client bucket, 20 per minute (429); the chain, pinned to 8453 (400; it is in the body, so it is read after the first two).
+  - **What does NOT gate it:** `BASKET_DCA_ENABLED`, the keeper's capability, `paused` and the DCA freeze flag. They stop baskets from being created; a user can cancel whatever they say.
+  - **The signature** is `CancelBasket { id: string, action: 'cancel' }` under the domain a single order's cancel signs (`getCancelOrderDomain(chainId)`). The signer must be the declared wallet (400 "Signature verification failed") and the basket's. A `CancelOrder` signature over the same id does not pass, and a `CancelBasket` one cancels no order.
+  - **One answer for "not yours":** an unknown id, another wallet's basket and another chain's are the same 404 "Basket not found".
+  - **The write** is ONE database function, `cancel_basket` (migration 20261221120000, applied by hand: `docs/Runbooks/EXECUTOR-OPERATIONS.md` § 11 "Split DCA: the cancel function"), all or none, under the wallet's advisory lock of the two creation functions. The basket goes `active` to `cancelled`; each leg order that is `active` or `executing` goes to `cancelled`; an order already `executed`, `expired`, `failed` or `cancelled` is not touched. While the function is missing the route answers 503 and nothing is written.
+  - **A leg that was `executing`** may already have a transaction in flight. It is cancelled too and the answer says so (`wasExecuting`): the keeper records that fill and the order stays `cancelled` (§6).
+  - **Already cancelled:** 200 with the same shape, nothing written. Only the first answer carries `wasExecuting: true`; a repeated cancel answers `false` for every leg. **`completed` or `expired`:** 409 "Basket is not active" with the status.
+  - **The answer:** `{ basket: { id, status }, legs: [{ index, tokenOut, symbol, orderId, orderHash, status, executed, n, wasExecuting, onChain }], executor }`. `onChain` is the sixteen fields of the order the owner signed, which is all `TeraSwapOrderExecutorV3.cancelOrder` takes (it needs no signature: the sender must be the order's owner), or null when the stored fields do not hash to the order's hash. `executor` is that contract's address. Never a signature.
+  - **On chain** (the interface, a later goal): three transactions, one per leg, sent by the owner; or revoking the USDC approval as the one-transaction alternative, with its side effect on other open orders. A cancel made only on the chain is noticed by the keeper itself (goal 184).
+  - `PATCH /api/orders/[id]` still cancels one leg alone: that leg is stopped and the basket goes on (ADR-027 §8 c).
 
 ## 8. Later (specified, not built in phase 1)
 
