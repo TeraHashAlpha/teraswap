@@ -162,12 +162,15 @@ describe('POST /api/baskets: a valid basket', () => {
 
 // ── A ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 describe('POST /api/baskets: the gates (A)', () => {
-  it.each([['unset', ''], ['"1"', '1'], ['"TRUE"', 'TRUE']])('A.1 the flag %s: 503, nothing counted or read', async (_, value) => {
+  it.each([['unset', undefined], ['empty', ''], ['"false"', 'false'], ['"1"', '1'], ['"TRUE"', 'TRUE']])('A.1 the flag %s: 503, nothing counted or read; the first of the gates', async (_, value) => {
     vi.stubEnv('BASKET_DCA_ENABLED', value)
     const res = await answer((await buildBasket(NOW_S)).body)
     expect(res).toMatchObject({ status: 503, body: { error: 'Split DCA is not available' } })
+    // before the body cap, the next gate
+    expect((await post('x'.repeat(30_001))).status).toBe(503)
     expect(h.rateCalls).toEqual([])
     expect(db.basketCreations).toEqual([])
+    expect(db.calls).toEqual([])
   })
   it('A.4 the body cap: 413 above 30 000 bytes, before the limiter', async () => {
     const res = await post('x'.repeat(30_001))
@@ -758,11 +761,48 @@ describe('GET /api/baskets', () => {
     expect(db.reads.map((r) => r.table)).toEqual(['baskets'])
   })
 
-  it.each([['unset', ''], ['"1"', '1']])('A.1 the flag %s: 503, nothing counted or read', async (_, value) => {
-    vi.stubEnv('BASKET_DCA_ENABLED', value)
-    const res = await read({ wallet: tokenTag(0x1234), chainId: '8453' })
-    expect(res).toEqual({ status: 503, body: { error: BASKET_WORDS.notAvailable }, cache: 'private, no-store' })
-    expect(h.rateCalls).toEqual([])
+  // [goal 193b] EXPECTATION CHANGED: GET WITH THE FLAG OFF ANSWERED 503; THE FLAG NOW GATES CREATION ONLY, SO THE OWNER READS THEIR BASKETS.
+  describe.each([['unset', undefined], ['empty', ''], ['"false"', 'false'], ['"1"', '1'], ['"TRUE"', 'TRUE']])('the flag %s does not gate the read', (_, value) => {
+    it("no proof, another wallet's or an old one: 401, nothing read; the owner's proof: their basket, never another wallet's", async () => {
+      const mine = await created()
+      const theirs = await created({ key: 2, nonceBase: 8000 })
+      vi.stubEnv('BASKET_DCA_ENABLED', value)
+      const mineQuery = { wallet: mine.b.owner, chainId: '8453' }
+      for (const headers of [{}, await readHeaders(2), await readHeaders(1, NOW_S - 25 * 3_600)]) {
+        expect(await read(mineQuery, headers)).toMatchObject({ status: 401, body: { code: 'READ_AUTH_REQUIRED' }, cache: 'private, no-store' })
+      }
+      expect(db.reads).toEqual([])
+      const res = await read(mineQuery, await readHeaders())
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      expect(basketsOf(res).map((x) => x.id)).toEqual([mine.id])
+      expect(JSON.stringify(res.body)).not.toContain(String(theirs.id))
+      expect(basketsOf(await read({ wallet: theirs.b.owner, chainId: '8453' }, await readHeaders(2))).map((x) => x.id)).toEqual([theirs.id])
+    })
+
+    it('every answer is the one the flag on gives: the basket, the empty list, and each refusal', async () => {
+      const { b } = await created()
+      const nobody = privateKeyToAccount(keyOf(3)).address
+      const answers = async () => {
+        h.rateCalls.length = 0
+        const own = { wallet: b.owner, chainId: '8453' }
+        const got = [
+          await read(own, await readHeaders()), await read({ wallet: nobody, chainId: '8453' }, await readHeaders(3)), await read(own),
+          await read({ ...own, chainId: '1' }, await readHeaders()), await read({ ...own, wallet: '0x12' }, await readHeaders()),
+        ]
+        h.rate = false
+        got.push(await read(own, await readHeaders()))
+        h.rate = true
+        db.readError.baskets = { message: 'connection reset' }
+        got.push(await read(own, await readHeaders()))
+        db.readError = {}
+        return { got, counted: h.rateCalls.map((c) => c.limit) }
+      }
+      const on = await answers()
+      expect(on.got.map((r) => r.status)).toEqual([200, 200, 401, 400, 400, 429, 503])
+      expect(on.got[1].body).toEqual({ baskets: [] })
+      vi.stubEnv('BASKET_DCA_ENABLED', value)
+      expect(await answers()).toEqual(on)
+    })
   })
   it.each([[undefined], ['1'], ['8453.0'], [' 8453']])('A.2 the chain %s: 400', async (chainId) => {
     const res = await read({ wallet: tokenTag(0x1234), ...(chainId === undefined ? {} : { chainId }) })

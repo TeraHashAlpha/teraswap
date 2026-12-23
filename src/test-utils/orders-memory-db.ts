@@ -27,6 +27,14 @@
  *   from('baskets' | 'basket_ticks' | 'orders').select(cols)[.eq(c, v)…][.in(c, vs)][.order(c, o)][.limit(n)].abortSignal(s)
  *       GET /api/baskets' reads: the rows, filtered and ordered, with only the named columns. `readError[table]` answers
  *       that table's reads with an error.
+ *
+ * [goal 193] rpc('cancel_basket', { p_id, p_wallet, p_chain_id }).abortSignal(s)
+ *       the function of supabase/migrations/20261221120000_add_cancel_basket.sql, modelled: the basket of that wallet and
+ *       chain or { refused: 'not_found' }; completed / expired → { refused: 'not_active', status }; already cancelled →
+ *       its legs, nothing written; active → the basket and its active / executing orders become 'cancelled'. The property
+ *       test (src/app/api/baskets/[id]/cancel/route.property.test.ts) compares every answer with the SQL's. Recorded in
+ *       `cancels`; `cancelError` answers every call with that error; `cancelVia` answers them instead (the real function).
+ * `calls` names every request sent to the database, in order: `rpc:<function>` and `from:<table>`.
  */
 import { classifyOrderTrust } from '@/lib/order-engine/trust-class'
 
@@ -54,6 +62,12 @@ export const db = {
   readError: {} as Record<string, { message: string }>,
   /** [goal 188] The arguments of every basket call that wrote (replayed on Postgres by the property test). */
   basketArgs: [] as Record<string, unknown>[],
+  /** [goal 193] Every call of cancel_basket: its arguments and its answer; an error or another answerer, when set. */
+  cancels: [] as { args: Row; answer: string }[],
+  cancelError: null as null | { code?: string; message: string },
+  cancelVia: null as null | ((args: Row) => Promise<{ data: unknown; error: unknown }>),
+  /** [goal 193] Every request to the database, by name. */
+  calls: [] as string[],
   /** [goal 188] What check_order_rate_limit answers (the 20-per-hour active-orders limit). */
   activeLimitAllowed: true,
   reset() {
@@ -71,6 +85,10 @@ export const db = {
     this.readError = {}
     this.basketArgs.length = 0
     this.activeLimitAllowed = true
+    this.cancels.length = 0
+    this.cancelError = null
+    this.cancelVia = null
+    this.calls.length = 0
     chainLocks.clear()
   },
 }
@@ -218,6 +236,53 @@ async function createBasketWithinCeilings(args: Record<string, unknown>): Promis
   }
 }
 
+/** [goal 193] cancel_basket, modelled (the SQL is the reference). Nothing is awaited between its read and its writes. */
+async function cancelBasket(args: Row): Promise<{ data: unknown; error: unknown }> {
+  const record = (answer: string) => void db.cancels.push({ args: { ...args }, answer })
+  if (db.cancelVia) {
+    const via = await db.cancelVia(args)
+    record(via.error ? 'error' : 'via')
+    return via
+  }
+  if (db.cancelError) {
+    record(`error:${db.cancelError.code ?? '?'}`)
+    return { data: null, error: db.cancelError }
+  }
+  if (typeof args.p_id !== 'string' || typeof args.p_wallet !== 'string' || typeof args.p_chain_id !== 'number') {
+    record('error:22023')
+    return { data: null, error: { code: '22023', message: 'cancel_basket: p_id, p_wallet and p_chain_id are required' } }
+  }
+  const id = args.p_id.toLowerCase()
+  const wallet = args.p_wallet.toLowerCase()
+  const basket = db.baskets.find((b) => b.id === id && b.wallet === wallet && b.chain_id === args.p_chain_id)
+  if (!basket) {
+    record('not_found')
+    return { data: { refused: 'not_found' }, error: null }
+  }
+  if (basket.status !== 'active' && basket.status !== 'cancelled') {
+    record('not_active')
+    return { data: { refused: 'not_active', status: basket.status }, error: null }
+  }
+  const legs = LEGS.map((i) => db.rows.find((r) => r.order_hash === basket[`leg${i}_order_hash`] && r.basket_id === basket.id) ?? null)
+  const changed = basket.status === 'active'
+  const executing = legs.map((o) => changed && o?.status === 'executing')
+  if (changed) {
+    basket.status = 'cancelled'
+    for (const o of legs) if (o && LIVE.has(String(o.status))) o.status = 'cancelled'
+  }
+  record(changed ? 'cancelled' : 'unchanged')
+  const data = {
+    basket: { id: basket.id, status: 'cancelled' },
+    changed,
+    legs: LEGS.map((i) => ({
+      index: i, token_out: basket[`leg${i}_token_out`], n: basket[`leg${i}_n`], order_hash: basket[`leg${i}_order_hash`],
+      order_id: legs[i]?.id ?? null, symbol: legs[i]?.token_out_symbol ?? null, status: legs[i]?.status ?? null,
+      executed: legs[i]?.dca_executed ?? null, was_executing: executing[i], order_data: legs[i]?.order_data ?? null,
+    })),
+  }
+  return { data: JSON.parse(JSON.stringify(data)), error: null }
+}
+
 /** [goal 188] A read of GET /api/baskets: filter, order, limit, then only the named columns (null for one not set). */
 function readRows(table: string, q: { columns: string; eq: [string, unknown][]; in: [string, unknown[]][]; order: { column: string; ascending: boolean } | null; limit: number | null }) {
   db.reads.push({ table, columns: q.columns, eq: q.eq, in: q.in, order: q.order ? `${q.order.column} ${q.order.ascending ? 'asc' : 'desc'}` : null, limit: q.limit })
@@ -290,12 +355,15 @@ function readBuilder(table: string, columns = '') {
 export function createClient() {
   return {
     rpc: (fn: string, args: Record<string, unknown> = {}) => {
+      db.calls.push(`rpc:${fn}`)
       if (fn === 'check_order_rate_limit') return call(async () => ({ data: db.activeLimitAllowed, error: null }))
       if (fn === 'create_order_within_ceilings') return call(() => createWithinCeilings(args))
       if (fn === 'create_basket_within_ceilings') return call(() => createBasketWithinCeilings(args))
+      if (fn === 'cancel_basket') return call(() => cancelBasket(args))
       throw new Error(`unexpected rpc ${fn}`)
     },
     from: (table: string) => {
+      db.calls.push(`from:${table}`)
       if (table === 'baskets' || table === 'basket_ticks') return readBuilder(table)
       if (table !== 'orders') throw new Error(`unexpected table ${table}`)
       return {

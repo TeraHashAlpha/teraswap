@@ -45,12 +45,12 @@ export function DcaNetworkGate() {
       <p className="mt-2 max-w-[640px] text-v2-muted">{GATE_DESC}</p>
       <div className="mt-8 flex flex-col gap-3 sm:flex-row">
         {ids.map((id, i) => (
-          <Button key={id} variant={i === 0 ? 'primary' : 'text'} disabled={isPending} onClick={() => select(id)}>
+          <Button key={id} variant={i === 0 ? 'primary' : 'text'} disabled={isPending} onClick={() => select(id)} data-gate-secondary={i === 0 ? undefined : ''}>
             Switch to {getChainConfig(id).name}
           </Button>
         ))}
         {/* v1's "Swap Now →": its onSwap is setSwapMode('instant') — the Swap tab, no sound */}
-        <Button variant="text" onClick={() => router.push('/swap')}>
+        <Button variant="text" onClick={() => router.push('/swap')} data-gate-ghost="">
           Swap Now →
         </Button>
       </div>
