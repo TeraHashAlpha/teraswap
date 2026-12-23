@@ -5,6 +5,7 @@ import { UNVERIFIED_SWAP_BLOCK_USD } from '@/lib/constants'
 import { fmtInt, fmtPct } from '@/lib/format'
 import { Notice } from '../QuotePanel'
 import type { SwapGateState } from './use-swap-gates'
+import { PRICE_NOT_CHECKED_TEXT } from '@/lib/swap-stop-texts'
 
 const Sub = ({ children }: { children: string }) => <span className="mt-1 block text-[12px] text-v2-muted">{children}</span>
 
@@ -27,7 +28,10 @@ export function GateNotices({ gates, pairCheck, hasQuote, hasAmount, stale, pric
   const live = hasAmount && hasQuote
   return (
     <div className="flex flex-col gap-3" data-testid="gate-notices">
-      {priceGuard?.blocked && (
+      {priceGuard?.blocked && priceGuard.deviation === 0 && (
+        <Notice tone="red" testId="gate-server-guard">{PRICE_NOT_CHECKED_TEXT}</Notice>
+      )}
+      {priceGuard?.blocked && priceGuard.deviation !== 0 && (
         <Notice tone="red" testId="gate-server-guard">
           <span className="font-semibold">Swap blocked by server-side price protection.</span> The swap output is {priceGuard.deviation != null ? fmtPct(Math.abs(priceGuard.deviation) * 100, 1) : 'significantly'} below the fair market price verified by DefiLlama oracle. This may indicate extreme slippage, low liquidity, or a mispriced token.
           <Sub>Try a smaller amount, a different token pair, or wait for liquidity to stabilize. This protection cannot be overridden.</Sub>

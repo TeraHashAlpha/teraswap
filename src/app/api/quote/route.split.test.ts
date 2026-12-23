@@ -75,6 +75,23 @@ describe('GET /api/quote?split=1', () => {
     expect(fetchMetaQuote).toHaveBeenCalledTimes(12)
   })
 
+  it('[goal 199 R2-4] a source whose breaker is open is in no sub-amount either', async () => {
+    const { circuitKey, getCircuitBreaker, resetAllCircuitBreakers } = await import('@/lib/adapters/circuit-breaker')
+    const both = (amount: string) => [quoteFor(amount), { ...quoteFor(amount), source: 'kyberswap' }]
+    const quoteBoth = async (_s: string, _d: string, amount: string) => ({ best: quoteFor(amount), all: both(amount), fetchedAt: Date.now() })
+    fetchMetaQuote.mockImplementation(quoteBoth)
+    try {
+      const closed = await GET(req())
+      expect(closed.body.split.quotes[SUBS[0]].map((q: { source: string }) => q.source)).toEqual(['velora', 'kyberswap'])
+      for (let i = 0; i < 3; i++) getCircuitBreaker(circuitKey('velora')).onFailure(new Error('Velora tx 400'))
+      const { body } = await GET(req())
+      for (const sub of SUBS) expect(body.split.quotes[sub].map((q: { source: string }) => q.source)).toEqual(['kyberswap'])
+    } finally {
+      resetAllCircuitBreakers()
+      fetchMetaQuote.mockImplementation(async (_s, _d, amount) => ({ best: quoteFor(amount), all: [quoteFor(amount)], fetchedAt: Date.now() }))
+    }
+  })
+
   it('charges 1 unit on quote: for the request and 1 unit per sub-amount on quote-split:', async () => {
     await GET(req())
     expect(h.fake!.units('quote')).toBe(1)

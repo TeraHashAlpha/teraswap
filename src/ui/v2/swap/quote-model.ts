@@ -22,6 +22,7 @@ import { deriveMinimumOutput } from '@/lib/minimum-output'
 import { feeMode, isFeeCollected, type FeeMode } from '@/lib/fee-mode'
 import { feeUsd, swapNotionalUsd } from '@/lib/fee-usd'
 import { isExecutableSource } from '@/lib/executable-sources'
+import { NO_FAILED_SOURCES } from '@/lib/failed-sources'
 import { estimateMevSavings } from '@/lib/mev-savings'
 import { fmtGas, fmtPct, fmtToken, fmtUsd, formatWithSeparator } from '@/lib/format'
 import { safeBigInt } from '@/lib/utils'
@@ -65,6 +66,8 @@ export interface CompareRow {
   isBest: boolean
   direct: boolean
   quoteOnly: boolean
+  /** [goal 199 R2] It just failed for this pair: listed, flagged, never selected. */
+  unavailable: boolean
   /** Uniswap V3 pool fee, `0.05%`. */
   poolFee: string | null
   mev: boolean
@@ -135,6 +138,7 @@ export interface QuoteViewInput {
   /** ETH/USD (Chainlink, useEthGasCost.ethPrice): lets a USD-only gas cost (KyberSwap's `gasUsd`) also show its ETH amount. */
   ethUsdPrice?: number | null
   fiat?: QuoteFiat
+  failedSources?: ReadonlySet<string>
 }
 
 const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
@@ -259,6 +263,7 @@ export function buildQuoteView(i: QuoteViewInput): QuoteView {
         isBest: idx === 0,
         direct: m?.isDirect ?? false,
         quoteOnly: !isExecutableSource(q.source, chainId),
+        unavailable: (i.failedSources ?? NO_FAILED_SOURCES).has(q.source),
         poolFee: q.source === 'uniswapv3' && q.meta?.uniswapV3Fee != null ? fmtPct(q.meta.uniswapV3Fee / 10000) : null,
         mev: m?.mevProtected ?? false,
         time: m?.intentBased && m.estimatedTime ? `~${m.estimatedTime}s` : null,

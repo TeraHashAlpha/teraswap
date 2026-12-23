@@ -1,5 +1,6 @@
 'use client'
 
+import { UNAVAILABLE_LABEL, UNAVAILABLE_TITLE } from '@/lib/failed-sources'
 import { useId, useState, type ReactNode } from 'react'
 import type { MetaQuoteResult } from '@/lib/adapters/types'
 import type { ApprovalPlan } from '@/lib/approvals'
@@ -317,6 +318,11 @@ export function QuotePanel(p: QuotePanelProps) {
                       title="Price shown for comparison: this source can't settle swaps on this network yet, so it is never used for execution."
                     >
                       Quote only
+                    </span>
+                  )}
+                  {q.unavailable && (
+                    <span className="font-v2-mono text-[10px] uppercase tracking-[1.5px] text-v2-amber" title={UNAVAILABLE_TITLE}>
+                      {UNAVAILABLE_LABEL}
                     </span>
                   )}
                   {q.poolFee && (

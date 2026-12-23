@@ -38,6 +38,8 @@ vi.mock('@/lib/swap-simulation', async () => {
 
 import { renderHook, act } from '@testing-library/react'
 import { useSplitSwap } from './useSplitSwap'
+import { failedSources, resetFailedSources } from '@/lib/failed-sources'
+import { SIMULATION_TEXT } from '@/lib/simulation'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { ROUTER_WHITELIST_BY_CHAIN, getRouterWhitelist } from '@/lib/chains/routers'
 import { NATIVE_ETH } from '@/lib/constants'
@@ -92,6 +94,7 @@ async function runSplit(r: SplitRoute) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetFailedSources()
   // 0x is direct (fee-incompatible); every other source here is fee-routed.
   mockUsesFeeCollector.mockImplementation((s: unknown) => s !== '0x')
   mockSimulateSwapTx.mockReset() // drops any answer a test queued and did not use (clearAllMocks keeps them)
@@ -168,5 +171,32 @@ describe('[goal 174] useSplitSwap: a direct leg whose simulation stays inconclus
     expect(calls).toEqual(['1inch', 'velora'])
     expect(result.current.plannedLegs.map((p) => [p.status, p.simulated])).toEqual([['reviewed', false], ['reviewed', true]])
     expect(mockSendTransactionAsync).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('[goal 199 R2] useSplitSwap: a leg that fails marks its source for the pair', () => {
+  const marked = () => [...failedSources({ chainId: 1, tokenIn: ETH.address, tokenOut: USDC.address, amount: '1000000000000000000', slippage: 0.5 })]
+  it('a leg that reverts in simulation is remembered; the leg that works is not', async () => {
+    mockSwapFetch(router)
+    simulateInOrder([['1inch', { success: false, simulated: true, error: 'execution reverted' }], ['velora', PASSED]])
+    await runSplit(route(leg('1inch', 60), leg('velora', 40)))
+    expect(marked()).toEqual(['1inch'])
+  })
+  it('[R2-2] a leg stopped by the slippage is not: more slippage cures it', async () => {
+    mockSwapFetch(router)
+    simulateInOrder([['1inch', { success: false, simulated: true, error: SIMULATION_TEXT.belowMinimum }], ['velora', PASSED]])
+    await runSplit(route(leg('1inch', 60), leg('velora', 40)))
+    expect(marked()).toEqual([])
+  })
+  it('a leg the server could not build is remembered', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'Velora tx 400' }), { status: 502 }))
+    await runSplit(route(leg('velora', 60), leg('1inch', 40)))
+    expect(marked().sort()).toEqual(['1inch', 'velora'])
+  })
+  it('a leg stopped because no simulation could run is not', async () => {
+    mockSwapFetch(router)
+    mockSimulateSwapTx.mockResolvedValue(INCONCLUSIVE)
+    await runSplit(route(leg('0x', 100)))
+    expect(marked()).toEqual([])
   })
 })

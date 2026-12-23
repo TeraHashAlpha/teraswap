@@ -24,6 +24,14 @@ import ChainIcon from './icons/ChainIcon'
 import { useChainlinkPrice } from '@/hooks/useChainlinkPrice'
 import { useSwapPriceTier } from '@/hooks/useSwapPriceTier'
 import SwapUnpricedConsentDialog from './SwapUnpricedConsentDialog'
+import NewRouteDialog from './NewRouteDialog'
+import { useRouteSwitch } from '@/hooks/useRouteSwitch'
+import { PRICE_NOT_CHECKED_TEXT } from '@/lib/swap-stop-texts'
+import { newRoutePairCheck } from '@/lib/new-route-price'
+import { NEW_ROUTE_TITLE, newRouteBody, NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
+import { useFailedSources } from '@/hooks/useFailedSources'
+import { allButCow, cowRouteBody, cowRouteLeft, USE_COW_LABEL } from '@/lib/cow-route'
+import { scopeToAvailable } from '@/lib/failed-sources'
 import { deriveMinimumOutput } from '@/lib/minimum-output'
 import type { SwapPriceLeg } from '@/lib/swap-price-tier'
 import { useDepegCheck } from '@/hooks/useDepegCheck'
@@ -49,7 +57,7 @@ import { estimateSwapUsd } from '@/lib/swap-usd-estimate'
 import { estimateMevSavings } from '@/lib/mev-savings'
 import { selectBestWithMevPreference } from '@/lib/mev-preference'
 import { updateSwapStatus } from '@/lib/analytics'
-import { formatWithSeparator, stripSeparator, fmtToken, fmtUsd, fmtPct, fmtInt } from '@/lib/format'
+import { formatWithSeparator, stripSeparator, fmtToken, fmtTokenDown, fmtUsd, fmtPct, fmtInt } from '@/lib/format'
 import { safeBigInt } from '@/lib/utils'
 import { INTEGRATED_DEX_SOURCE_COUNT } from '@/config/product-claims'
 import { playSwapConfirmMP3, playCancelOrderMP3, playQuoteReceived, startWaitingSound, stopWaitingSound } from '@/lib/sounds'
@@ -178,9 +186,15 @@ export default function SwapBox() {
   // flipped) selected token — raw `toAmount` is only meaningful at its own scale.
   const quoteDecimalsOut = matchedRawMeta?.identity.decimalsOut ?? null
   // The 2nd argument (the retired force toggle) is deprecated and ignored; `false` was its default.
+  // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
+  const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
+  // [goal 199 R2-5] The trade the person chose CoW for on the last screen: CoW is the selected route until they cancel or change the trade.
+  const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
+  const [cowChosenFor, setCowChosenFor] = useState<string | null>(null)
+  const passedOver = useMemo(() => (cowChosenFor === tradeKey ? allButCow(matchedRawMeta, failedSources) : failedSources), [cowChosenFor, tradeKey, matchedRawMeta, failedSources])
   const { meta, smartMevApplied } = useMemo(
-    () => selectBestWithMevPreference(scopeToExecutable(matchedRawMeta, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD),
-    [matchedRawMeta, activeChainId],
+    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
+    [matchedRawMeta, activeChainId, passedOver],
   )
 
   // [SPRINT-9E] Re-resolve the selected tokens to the ACTIVE chain's addresses
@@ -255,8 +269,9 @@ export default function SwapBox() {
     () => Object.fromEntries((meta?.all ?? []).map((q) => [q.source, q.toAmount])),
     [meta],
   )
-  const { status: swapStatus, txHash, txChainId, errorMessage: swapError, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } =
-    useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
+  const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
+  const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted: acceptedAmount, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
+  const swapError = noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swapReason // [goal 199 R4]
 
   // [SPRINT-9S S2] Direction-agnostic execution price. Derive the USD price of the NON-stable
   // side from the stable side (≈$1): tokenOut stable → price of tokenIn (out/in); tokenIn stable
@@ -295,7 +310,7 @@ export default function SwapBox() {
   const { addRecord } = useSwapHistory()
   const { addApproval } = useActiveApprovals()
   const { splitResult, analyzing: splitAnalyzing, useSplit, toggleSplit, fallBackToSingle } =
-    useSplitRoute(meta, tokenIn, tokenOut, amountIn, isChainOkForQuote, activeChainId, splitPoll)
+    useSplitRoute(meta, tokenIn, tokenOut, amountIn, isChainOkForQuote, activeChainId, splitPoll, failedSources)
 
   const {
     status: splitSwapStatus,
@@ -368,8 +383,10 @@ export default function SwapBox() {
       // realised surplus AND the source was CoW; we don't display the
       // estimate alone post-swap to avoid implying we measured what we
       // didn't. Both values are still logged to analytics regardless.
+      // [goal 199 R4] After a switch, what was signed is the new route at its own amount.
+      const signed = routeSwitch ? { source: routeSwitch.to, toAmount: routeSwitch.toAmount } : meta.best
       const mevEstimate = estimateMevSavings(meta)
-      const isCowSuccess = meta.best.source === 'cowswap'
+      const isCowSuccess = signed.source === 'cowswap'
       const realisedSurplusWei = isCowSuccess && mevSurplusActualWei && mevSurplusActualWei > 0n
         ? mevSurplusActualWei
         : null
@@ -386,7 +403,7 @@ export default function SwapBox() {
       }
 
       // [11-L-01] safeBigInt: malformed toAmount → fall back to "—" in toast / "0" in history.
-      const successOutBig = safeBigInt(meta.best.toAmount)
+      const successOutBig = safeBigInt(signed.toAmount)
       const successOutNum = successOutBig !== null
         ? Number(formatUnits(successOutBig, tokenOut.decimals))
         : null
@@ -425,7 +442,7 @@ export default function SwapBox() {
       // Security tracking is handled server-side by /api/log-swap
 
       // Track approval for revoke — only if it leaves a residual allowance
-      const source = meta.best.source
+      const source = signed.source
       const isCow = source === 'cowswap'
 
       if (isCow && tokenIn && !isNativeETH(tokenIn)) {
@@ -456,7 +473,7 @@ export default function SwapBox() {
       stopWaitingSound()
       playCancelOrderMP3()
       if (swapToastId.current) { dismiss(swapToastId.current) }
-      toast({ type: 'error', title: 'Swap failed', description: swapError || 'Transaction was rejected or failed.' })
+      if (!noOtherRoute) toast({ type: 'error', title: 'Swap failed', description: swapError || 'Transaction was rejected or failed.' })
       swapToastId.current = null
     }
   }, [swapStatus])
@@ -652,6 +669,23 @@ export default function SwapBox() {
   const oracleWarnThreshold = oracleUnavailable && estimatedSwapUsd > UNVERIFIED_SWAP_WARN_USD
   const oracleBlocked = oracleUnavailable && estimatedSwapUsd > UNVERIFIED_SWAP_BLOCK_USD
   const anyBlocked = priceGateBlocked || oracleBlocked || depegBlocking
+
+  // [goal 199 R4 / R6] The walk ended on another route: straight to the wallet, or one question first (the same rule as v2).
+  const priceRefuses = (toAmount: string) => {
+    if (!tokenIn || !tokenOut) return true
+    const check = newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })
+    const gate = evaluatePriceGate(check)
+    const accepted = acceptedDeviation != null && check.deviation <= acceptedDeviation + PRICE_IMPACT_CONSENT_TOLERANCE
+    // Every hard block of `anyBlocked`, with the price gate judged at the new amount: a verdict can change while the route is built.
+    return gate.mode === 'block' || (gate.mode === 'consent' && !accepted) || depegBlocking || oracleBlocked
+  }
+  const newRoute = useRouteSwitch(singleSwap, priceRefuses)
+  const cancelNewRoute = useCallback(() => { stopWaitingSound(); setCowChosenFor(null); resetSwap() }, [resetSwap])
+  // [goal 199 R2-5] No route is left to walk to, but CoW still has a quote the price check lets through: the last screen offers it.
+  const noRouteOpen = swapStatus === 'error' && noOtherRoute && !isSplitActive
+  const cowLeft = noRouteOpen && tokenIn ? cowRouteLeft({ meta, failed: failedSources, tokenIn, chainId: activeChainId, accepted: acceptedAmount }) : null
+  const cowRoute = cowLeft && !priceRefuses(cowLeft.toAmount) ? cowLeft : null
+
   const unpricedPair = priceTier?.tier === 'unpriced'
   // [feat/swap-price-tiers D1] The server asked for consent (409) → the dialog is open even when the
   // client believed the pair was priced; the server's tier wins.
@@ -663,11 +697,16 @@ export default function SwapBox() {
   // goes down the single best route, which has its own review, and the toast says so.
   const splitToExecute = useCallback(() => {
     if (!isSplitActive || !splitResult?.bestSplit) return null
+    // [goal 199 R2] A leg's source has just failed for this pair: the single best route, never that split again.
+    if (splitResult.bestSplit.legs.some((l) => failedSources.has(l.source))) {
+      fallBackToSingle()
+      return null
+    }
     if (!isSplitQuoteStale(splitResult)) return splitResult.bestSplit
     fallBackToSingle()
     toast({ type: 'warning', title: 'Split quotes out of date', description: 'Using the single best route for this swap.', duration: 8000, dedupKey: 'split-stale' })
     return null
-  }, [isSplitActive, splitResult, fallBackToSingle, toast])
+  }, [isSplitActive, splitResult, fallBackToSingle, toast, failedSources])
 
   const handleApproveAndSwap = useCallback(async () => {
     if (!chainActive) return // [P223] swaps disabled on coming-soon chains
@@ -699,9 +738,9 @@ export default function SwapBox() {
     } else if (meta?.best.source) {
       // [SPRINT-9O Part B] Pass ranked fallbacks so a best route that reverts
       // pre-swap simulation auto-switches to the next working source.
-      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId))
+      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [approvalReady, approve, meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair])
+  }, [approvalReady, approve, meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
 
   const handleSwap = useCallback(() => {
     if (!chainActive) return // [P223] swaps disabled on coming-soon chains
@@ -729,9 +768,19 @@ export default function SwapBox() {
     } else if (meta?.best.source) {
       // [SPRINT-9O Part B] Pass ranked fallbacks so a best route that reverts
       // pre-swap simulation auto-switches to the next working source.
-      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId))
+      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair])
+  }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
+
+  /**
+   * [goal 199 R2-5] "Use CoW Swap": CoW becomes the selected route and its ordinary review opens, exactly as its Swap press does. When
+   * CoW still needs an approval, or was not the selected route yet, the card shows it with its own button: nothing is asked of the wallet here.
+   */
+  const chooseCow = useCallback(() => {
+    cancelNewRoute()
+    setCowChosenFor(tradeKey)
+    if (meta?.best.source === 'cowswap' && approvalReady) handleSwap()
+  }, [cancelNewRoute, tradeKey, meta, approvalReady, handleSwap])
 
   // [feat/swap-price-tiers D3] Consent given → the same execution path, with the ack.
   // [fix/unpriced-ack-paths] The ack is decided HERE, once, and rides every /api/swap call — the
@@ -743,9 +792,9 @@ export default function SwapBox() {
     if (split) {
       executeSplitSwap(split, { unpricedAck: true })
     } else if (meta?.best.source) {
-      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), { unpricedAck: true })
+      executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), { unpricedAck: true }, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [meta, executeSwap, splitToExecute, executeSplitSwap, activeChainId])
+  }, [meta, executeSwap, splitToExecute, executeSplitSwap, activeChainId, outputDisplay])
   const cancelUnpricedSwap = useCallback(() => {
     setUnpricedConsentRequested(false)
     stopWaitingSound()
@@ -851,7 +900,7 @@ export default function SwapBox() {
                   : '(gasless)'}
               </p>
             )}
-            <QuoteBreakdown meta={meta} chainId={activeChainId} tokenIn={tokenIn} tokenOut={tokenOut} amountIn={amountIn} slippage={slippage} countdown={countdown} priceCheck={pairCheck} priceTier={priceTier} tokenInUsdPrice={priceCheck.chainlinkPrice} tokenOutUsdPrice={tokenOutPriceCheck.chainlinkPrice} approvalPlan={approvalPlan} onEditSlippage={() => setShowSlippage(true)} gasEstimate={gasEstimateFn} smartMevApplied={smartMevApplied} onRefresh={refreshQuote} refreshing={quoteLoading} />
+            <QuoteBreakdown meta={meta} chainId={activeChainId} tokenIn={tokenIn} tokenOut={tokenOut} amountIn={amountIn} slippage={slippage} countdown={countdown} priceCheck={pairCheck} priceTier={priceTier} tokenInUsdPrice={priceCheck.chainlinkPrice} tokenOutUsdPrice={tokenOutPriceCheck.chainlinkPrice} approvalPlan={approvalPlan} onEditSlippage={() => setShowSlippage(true)} gasEstimate={gasEstimateFn} smartMevApplied={smartMevApplied} failedSources={failedSources} onRefresh={refreshQuote} refreshing={quoteLoading} />
           </div>
         )}
         {/* Quote loading skeleton */}
@@ -923,7 +972,10 @@ export default function SwapBox() {
         {/* Errors */}
         {quoteError && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{quoteError}{quoteRetryIn != null && ` Retrying in ${quoteRetryIn}s.`}</div>}
         {/* DefiLlama Price Guard — server-side oracle blocked the swap */}
-        {priceGuardBlocked && (
+        {priceGuardBlocked && priceGuardDeviation === 0 && (
+          <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{PRICE_NOT_CHECKED_TEXT}</div>
+        )}
+        {priceGuardBlocked && priceGuardDeviation !== 0 && (
           <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
             <span className="font-semibold">&#128737; Swap blocked by server-side price protection.</span>{' '}
             The swap output is {priceGuardDeviation != null ? fmtPct(Math.abs(priceGuardDeviation) * 100, 1) : 'significantly'} below the fair market price
@@ -933,7 +985,7 @@ export default function SwapBox() {
             </span>
           </div>
         )}
-        {effectiveError && !isSplitActive && !priceGuardBlocked && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{effectiveError}</div>}
+        {effectiveError && !isSplitActive && !priceGuardBlocked && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{cowRoute ? `${NEW_ROUTE_TITLE}.` : effectiveError}</div>}
         {approvalError && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{approvalError}</div>}
         {/* [SPRINT-9J J1] Oracle-INTEGRITY failure (stale / invalid / incomplete
             round): the oracle itself can't be trusted → HARD block, no override.
@@ -1113,9 +1165,9 @@ export default function SwapBox() {
         )}
         {/* [SPRINT-9O Part B] Best route couldn't execute its pre-swap sim
             (e.g. mainnet Velora) → we auto-switched to a working source. */}
-        {fallbackNotice && (
+        {fallbackNotice && !newRoute.question && (
           <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-warning/90">
-            <span aria-hidden="true">&#8635;</span> {fallbackNotice.from} couldn&apos;t execute this route: switched to {fallbackNotice.to}
+            <span aria-hidden="true">&#8635;</span> Switched to {AGGREGATOR_META[fallbackNotice.to]?.label ?? fallbackNotice.to}
           </div>
         )}
 
@@ -1177,7 +1229,7 @@ export default function SwapBox() {
       <ActiveApprovals />
 
       {/* Transaction preview confirmation modal */}
-      {swapStatus === 'confirming' && pendingSwap && address && (
+      {swapStatus === 'confirming' && pendingSwap && address && !newRoute.pending && (
         <TransactionPreview
           calldata={pendingSwap.routerCalldata}
           routerAddress={pendingSwap.routerAddress}
@@ -1200,6 +1252,32 @@ export default function SwapBox() {
         />
       )}
 
+      {newRoute.question && tokenOut && (
+        <NewRouteDialog
+          title={NEW_ROUTE_TITLE}
+          body={newRouteBody({
+            source: AGGREGATOR_META[newRoute.question.to]?.label ?? newRoute.question.to,
+            amount: (() => { const v = safeBigInt(newRoute.question.toAmount); return v !== null ? fmtTokenDown(v, tokenOut.decimals) : 'n/a' })(),
+            symbol: tokenOut.symbol,
+            lessPercent: newRoute.question.lessPercent,
+          })}
+          onContinue={newRoute.accept}
+          onClose={cancelNewRoute}
+        />
+      )}
+      {cowRoute && tokenOut && (
+        <NewRouteDialog
+          title={NEW_ROUTE_TITLE}
+          body={cowRouteBody({ amount: fmtTokenDown(BigInt(cowRoute.toAmount), tokenOut.decimals), symbol: tokenOut.symbol, lessPercent: cowRoute.lessPercent })}
+          continueLabel={USE_COW_LABEL}
+          onContinue={chooseCow}
+          onClose={cancelNewRoute}
+        />
+      )}
+      {noRouteOpen && !cowRoute && (
+        <NewRouteDialog title={NO_OTHER_ROUTE_MESSAGE.split('. ')[0] + '.'} body={NO_OTHER_ROUTE_MESSAGE.split('. ')[1]} onClose={cancelNewRoute} />
+      )}
+
       {/* [SPRINT-9U U1] CoW order review — the EIP-712 order is frozen and shown here before any
           wallet signature; confirmCowOrder signs exactly this payload. Chain/account switch or a
           re-quote invalidates the frozen order (useSwap reset effects) and re-presents. */}
@@ -1207,7 +1285,7 @@ export default function SwapBox() {
         <CowOrderReviewModal
           order={pendingCowOrder}
           onConfirm={confirmCowOrder}
-          onCancel={resetSwap}
+          onCancel={() => { setCowChosenFor(null); resetSwap() }}
         />
       )}
 

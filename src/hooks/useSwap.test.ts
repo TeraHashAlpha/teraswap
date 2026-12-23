@@ -139,6 +139,7 @@ vi.mock('@/lib/constants', async () => {
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { useAccount } from 'wagmi'
 import { submitCowOrder, pollCowOrderStatus, usesFeeCollector } from '@/lib/api'
+import { resetFailedSources } from '@/lib/failed-sources'
 import { useSwap, type QuoteToAmountBySource } from './useSwap'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { AGGREGATOR_META, type AggregatorName } from '@/lib/constants'
@@ -211,6 +212,7 @@ function mockSwapFetch(body: unknown, status = 200) {
 }
 
 beforeEach(() => {
+  resetFailedSources() // each test is a new tab
   vi.clearAllMocks()
   mockValidateRouterAddress.mockReturnValue({ valid: true })
   mockValidateFeeIntegrity.mockReturnValue({ valid: true })

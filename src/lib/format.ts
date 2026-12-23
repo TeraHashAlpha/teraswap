@@ -166,6 +166,22 @@ export function fmtToken(value: FmtInput, decimals = 18, opts: FmtTokenOpts = {}
   return withSign(body, neg, !!opts.sign)
 }
 
+/**
+ * [goal 199 R2-6] `fmtToken` for an amount the person is asked to accept: the same digits, rounded DOWN, so the screen never says more
+ * than the transaction pays. Base units in, and no float on the way.
+ */
+export function fmtTokenDown(raw: bigint, decimals: number): string {
+  const unit = 10n ** BigInt(decimals)
+  // One whole unit or more: 4 decimals. Less: 4 digits from the first one that is not zero, 8 decimals at most.
+  const shown = raw >= unit ? 4 : Math.min(8, decimals - raw.toString().length + 4)
+  const step = 10n ** BigInt(Math.max(0, decimals - shown))
+  const down = raw - (raw % step)
+  if (down <= 0n) return fmtToken(raw, decimals) // 0, or under the smallest amount we write
+  const [int, frac = ''] = bigintToDecimalString(down, decimals).split('.')
+  if (raw < unit) return trimZeros(`${int}.${frac}`)
+  return groupThin(`${int}.${frac.padEnd(4, '0')}`)
+}
+
 export interface FmtUsdOpts {
   /** Prefix "+" on positive values (P&L). */
   sign?: boolean
