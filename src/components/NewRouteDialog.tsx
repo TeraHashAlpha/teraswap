@@ -3,10 +3,10 @@
 import { useEffect, useRef } from 'react'
 
 /**
- * [goal 199 R4 / R6] v1's dialog for a route that failed: the question before a route that pays less (Cancel + Continue), or the word
- * that no other route is left (OK only). Same structure as SwapUnpricedConsentDialog, without the checkbox. Focus stays inside.
+ * [goal 199 R4 / R6] v1's dialog for a route that failed: the question before a route that pays less (Cancel + Continue), the offer
+ * of CoW (R2-5: Cancel + Use CoW Swap), or the word that no other route is left (OK only). Same structure as SwapUnpricedConsentDialog, without the checkbox. Focus stays inside.
  */
-export default function NewRouteDialog({ title, body, onContinue, onClose }: { title: string; body: string; onContinue?: () => void; onClose: () => void }) {
+export default function NewRouteDialog({ title, body, continueLabel = 'Continue', onContinue, onClose }: { title: string; body: string; continueLabel?: string; onContinue?: () => void; onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
 
@@ -51,7 +51,7 @@ export default function NewRouteDialog({ title, body, onContinue, onClose }: { t
           </button>
           {onContinue && (
             <button onClick={onContinue} className="flex-1 rounded-xl bg-cream-gold py-2.5 text-xs font-bold text-[#080B10] transition hover:bg-gold-light">
-              Continue
+              {continueLabel}
             </button>
           )}
         </div>

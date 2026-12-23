@@ -15,11 +15,13 @@ import { useApproval } from '@/hooks/useApproval'
 import { useSwapPriceTier } from '@/hooks/useSwapPriceTier'
 import { quoteMatchesSelection } from '@/lib/quote-identity'
 import { scopeToExecutable } from '@/lib/executable-sources'
+import { allButCow, cowRouteLeft } from '@/lib/cow-route'
 import { scopeToAvailable } from '@/lib/failed-sources'
+import { NEW_ROUTE_TITLE } from '@/lib/swap-fallback'
 import { useFailedSources } from '@/hooks/useFailedSources'
 import { useRouteSwitch } from '@/hooks/useRouteSwitch'
 import { newRoutePairCheck } from '@/lib/new-route-price'
-import { NewRouteSheet, NoRouteSheet } from '../modals/NewRouteSheet'
+import { CowRouteSheet, NewRouteSheet, NoRouteSheet } from '../modals/NewRouteSheet'
 import { selectBestWithMevPreference } from '@/lib/mev-preference'
 import { shouldShowSourceToggle } from '@/lib/ui/source-toggle-visibility'
 import { evaluatePairOracle } from '@/lib/chainlink'
@@ -166,9 +168,13 @@ export function SwapCard() {
   // The 2nd argument (the retired force toggle) is deprecated and ignored; `false` was its default.
   // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
+  const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
+  // [goal 199 R2-5] The trade the person chose CoW for on the last screen: CoW is the selected route until they cancel or change the trade.
+  const [cowChosenFor, setCowChosenFor] = useState<string | null>(null)
+  const passedOver = useMemo(() => (cowChosenFor === tradeKey ? allButCow(matchedRawMeta, failedSources) : failedSources), [cowChosenFor, tradeKey, matchedRawMeta, failedSources])
   const { meta: pickedMeta, smartMevApplied } = useMemo(
-    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, failedSources),
-    [matchedRawMeta, activeChainId, failedSources],
+    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
+    [matchedRawMeta, activeChainId, passedOver],
   )
   // …and, new in v2, only while it answers the amount that is in the field (see quoteIsForAmount).
   const quoteCurrent = !!pickedMeta && !!tokenIn && quoteIsForAmount(matchedRawMeta?.identity.amountRaw, amountIn, tokenIn.decimals)
@@ -282,15 +288,17 @@ export function SwapCard() {
   })
 
   // [goal 199 R4] The walk ended on another route: straight to the wallet, or one question first.
-  const newRoute = useRouteSwitch(lc.swap, (toAmount) =>
-    !tokenIn || !tokenOut || gates.priceBlockedAt(newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })),
-  )
+  const priceRefuses = (toAmount: string) =>
+    !tokenIn || !tokenOut || gates.priceBlockedAt(newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId }))
+  const newRoute = useRouteSwitch(lc.swap, priceRefuses)
   const noRouteOpen = !lc.isSplitActive && lc.swap.status === 'error' && lc.swap.noOtherRoute
+  // [goal 199 R2-5] …unless CoW still has a quote the price check lets through: then the last screen offers it.
+  const cowLeft = noRouteOpen && tokenIn ? cowRouteLeft({ meta, failed: failedSources, tokenIn, chainId: activeChainId, accepted: lc.swap.accepted }) : null
+  const cowRoute = cowLeft && !priceRefuses(cowLeft.toAmount) ? cowLeft : null
 
   // v1 resets both swap hooks and drops any review whenever the trade changes under them (typed amount, 50% / MAX, ⇅, a token pick), and
   // the hooks reset themselves on a chain / account switch. One key covers all of them, so a sheet opened for one trade can never
   // confirm another: the review closes (v1's behaviour — no notice) and any state a hook holds for the old trade is reset.
-  const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
   const [prevTradeKey, setPrevTradeKey] = useState(tradeKey)
   if (tradeKey !== prevTradeKey) {
     setPrevTradeKey(tradeKey)
@@ -472,6 +480,7 @@ export function SwapCard() {
     )
   }
   function onReviewCancel() {
+    setCowChosenFor(null)
     setReviewRequested(false)
     setConfirmedModel(null)
     lc.cancel()
@@ -485,6 +494,14 @@ export function SwapCard() {
     setReviewRequested(false)
     setConfirmedModel(null)
     lc.resetAll()
+  }
+  /** [goal 199 R2-5] The ordinary press on "Review swap", with CoW as the selected route. */
+  function onUseCow() {
+    playTouchMP3()
+    lc.resetAll()
+    setCowChosenFor(tradeKey)
+    setConfirmedModel(null)
+    setReviewRequested(true)
   }
   function onCta() {
     playTouchMP3() // v1: SwapButton plays the touch sound on every click
@@ -605,7 +622,7 @@ export function SwapCard() {
             shareText={shareText}
             txHash={lc.swap.txHash}
             explorerUrl={explorerUrl}
-            error={lc.error}
+            error={cowRoute ? `${NEW_ROUTE_TITLE}.` : lc.error}
             failureTitle={lc.isSplitActive ? (lc.split.status === 'partial' ? 'Split swap partially complete' : 'Split swap failed') : 'Swap failed'}
             cowPending={lc.swap.status === 'cow_pending'}
             legs={lc.isSplitActive ? { rows: lc.split.legs, completed: lc.split.completedLegs, total: lc.split.totalLegs } : undefined}
@@ -714,7 +731,8 @@ export function SwapCard() {
         />
       )}
       {newRoute.question && tokenOut && <NewRouteSheet route={newRoute.question} tokenOut={tokenOut} onContinue={onNewRouteContinue} onCancel={onReviewCancel} />}
-      {noRouteOpen && <NoRouteSheet onClose={onNoRouteClose} />}
+      {noRouteOpen && !cowRoute && <NoRouteSheet onClose={onNoRouteClose} />}
+      {cowRoute && tokenOut && <CowRouteSheet route={cowRoute} tokenOut={tokenOut} onUse={onUseCow} onCancel={onNoRouteClose} />}
       {splitConsentOpen && meta && tokenIn && tokenOut && (
         <ConsentSheet values={unpricedConsentValues(meta, tokenIn, tokenOut, slippage, quoteDecimalsOut ?? tokenOut.decimals)} onContinue={() => void lc.confirm({ unpricedAck: true })} onCancel={lc.cancel} />
       )}

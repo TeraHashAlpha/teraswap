@@ -245,6 +245,8 @@ interface UseSwapResult {
   routeSwitch: RouteSwitch | null
   /** The route failed and there is no other one left: the UI shows NO_OTHER_ROUTE_MESSAGE. `errorMessage` keeps the reason. */
   noOtherRoute: boolean
+  /** [R2-5] The amount last accepted (see SwapAttempt), for a screen that compares another offer with it. */
+  accepted: bigint | null
   /** Stop before the wallet: the new route's price did not pass the card's own check. */
   refuseNewRoute: () => void
   /** Prepared tx data waiting for user confirmation (non-null when status === 'confirming') */
@@ -323,6 +325,7 @@ export function useSwap(
   const [fallbackNotice, setFallbackNotice] = useState<SwapFallbackNotice | null>(null)
   const [routeSwitch, setRouteSwitch] = useState<RouteSwitch | null>(null)
   const [noOtherRoute, setNoOtherRoute] = useState(false)
+  const [accepted, setAccepted] = useState<bigint | null>(null)
 
   // Q24: Mounted ref to prevent state updates after unmount (polling race condition)
   const mountedRef = useRef(true)
@@ -1296,6 +1299,7 @@ export function useSwap(
       id: ++attemptRef.current, failed: [], approvalMissing: false, personCanFix: null, requested: source,
       accepted: onScreen && shown !== null ? feeAdjustedQuoteBasis(shown, usesFeeCollector(onScreen.source, chainId)) : null,
     }
+    setAccepted(attempt.accepted)
     if (!tokenIn || !tokenOut) return
     // [goal 199 R2] A source that just failed for this trade is not asked again, whatever the caller passed.
     const ranked = [source, ...fallbacks]
@@ -1543,7 +1547,7 @@ export function useSwap(
     resetSend()
   }, [resetSend])
 
-  return { status, txHash, txChainId, errorMessage, cowOrderUid, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
+  return { status, txHash, txChainId, errorMessage, cowOrderUid, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
 }
 
 function parseWagmiError(error: Error): string {

@@ -56,6 +56,12 @@ export async function rigFetch(input: string | URL | Request, init?: RequestInit
 export const ETH = findToken('ETH') as Token
 export const USDC = getChainTokenList(8453).find((t) => t.symbol === 'USDC') as Token
 /** The live quote of the card: ranked sources and what each pays (USDC base units, before our fee), for 1 ETH. */
+/** Selling 1 000 USDC for ETH: the pair CoW can settle, which it cannot for native ETH. */
+export function setQuoteSellingUsdc(...list: Array<readonly [string, bigint | string]>) {
+  setQuote(...list)
+  const { all, best, fetchedAt } = (S().quote as { meta: ReturnType<typeof taggedFixture> }).meta
+  S().quote = { ...S().quote, meta: taggedFixture({ best, all, fetchedAt }, '1000', 8453, USDC, ETH) }
+}
 export function setQuote(...list: Array<readonly [string, bigint | string]>) {
   const m = fixtureMeta()
   const all = list.map(([source, out]) => ({ ...m.all[0], routes: [], meta: undefined, source, toAmount: String(out) })) as typeof m.all
@@ -87,10 +93,13 @@ export function figureOnScreen(): bigint {
   return units(asked ?? inReview ?? card)
 }
 
-export function mount(ui: Ui) {
+export function mount(ui: Ui, sell: 'ETH' | 'USDC' = 'ETH') {
   const Card = ui === 'v2' ? SwapCard : SwapBox
   const v = render(<Card />)
-  fireEvent.change(document.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value: '1' } })
+  if (sell === 'USDC') {
+    fireEvent.click(screen.getByRole('button', { name: ui === 'v2' ? 'Swap sell and receive tokens' : '⇅' }))
+  }
+  fireEvent.change(document.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value: sell === 'USDC' ? '1000' : '1' } })
   return { ...v, again: async () => { v.rerender(<Card />); await settle(5) } }
 }
 const enabled = (b: HTMLElement | null | undefined) => (b && !(b as HTMLButtonElement).disabled ? b : null)

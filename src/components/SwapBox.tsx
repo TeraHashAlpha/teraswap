@@ -30,6 +30,7 @@ import { PRICE_NOT_CHECKED_TEXT } from '@/lib/swap-stop-texts'
 import { newRoutePairCheck } from '@/lib/new-route-price'
 import { NEW_ROUTE_TITLE, newRouteBody, NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { useFailedSources } from '@/hooks/useFailedSources'
+import { allButCow, cowRouteBody, cowRouteLeft, USE_COW_LABEL } from '@/lib/cow-route'
 import { scopeToAvailable } from '@/lib/failed-sources'
 import { deriveMinimumOutput } from '@/lib/minimum-output'
 import type { SwapPriceLeg } from '@/lib/swap-price-tier'
@@ -187,9 +188,13 @@ export default function SwapBox() {
   // The 2nd argument (the retired force toggle) is deprecated and ignored; `false` was its default.
   // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
+  // [goal 199 R2-5] The trade the person chose CoW for on the last screen: CoW is the selected route until they cancel or change the trade.
+  const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
+  const [cowChosenFor, setCowChosenFor] = useState<string | null>(null)
+  const passedOver = useMemo(() => (cowChosenFor === tradeKey ? allButCow(matchedRawMeta, failedSources) : failedSources), [cowChosenFor, tradeKey, matchedRawMeta, failedSources])
   const { meta, smartMevApplied } = useMemo(
-    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), failedSources, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, failedSources),
-    [matchedRawMeta, activeChainId, failedSources],
+    () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
+    [matchedRawMeta, activeChainId, passedOver],
   )
 
   // [SPRINT-9E] Re-resolve the selected tokens to the ACTIVE chain's addresses
@@ -265,7 +270,7 @@ export default function SwapBox() {
     [meta],
   )
   const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
-  const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
+  const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted: acceptedAmount, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
   const swapError = noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swapReason // [goal 199 R4]
 
   // [SPRINT-9S S2] Direction-agnostic execution price. Derive the USD price of the NON-stable
@@ -666,15 +671,20 @@ export default function SwapBox() {
   const anyBlocked = priceGateBlocked || oracleBlocked || depegBlocking
 
   // [goal 199 R4 / R6] The walk ended on another route: straight to the wallet, or one question first (the same rule as v2).
-  const newRoute = useRouteSwitch(singleSwap, (toAmount) => {
+  const priceRefuses = (toAmount: string) => {
     if (!tokenIn || !tokenOut) return true
     const check = newRoutePairCheck({ inCheck: priceCheck, outCheck: tokenOutPriceCheck, tokenIn, tokenOut, amountIn, toAmount, chainId: activeChainId })
     const gate = evaluatePriceGate(check)
     const accepted = acceptedDeviation != null && check.deviation <= acceptedDeviation + PRICE_IMPACT_CONSENT_TOLERANCE
     // Every hard block of `anyBlocked`, with the price gate judged at the new amount: a verdict can change while the route is built.
     return gate.mode === 'block' || (gate.mode === 'consent' && !accepted) || depegBlocking || oracleBlocked
-  })
-  const cancelNewRoute = useCallback(() => { stopWaitingSound(); resetSwap() }, [resetSwap])
+  }
+  const newRoute = useRouteSwitch(singleSwap, priceRefuses)
+  const cancelNewRoute = useCallback(() => { stopWaitingSound(); setCowChosenFor(null); resetSwap() }, [resetSwap])
+  // [goal 199 R2-5] No route is left to walk to, but CoW still has a quote the price check lets through: the last screen offers it.
+  const noRouteOpen = swapStatus === 'error' && noOtherRoute && !isSplitActive
+  const cowLeft = noRouteOpen && tokenIn ? cowRouteLeft({ meta, failed: failedSources, tokenIn, chainId: activeChainId, accepted: acceptedAmount }) : null
+  const cowRoute = cowLeft && !priceRefuses(cowLeft.toAmount) ? cowLeft : null
 
   const unpricedPair = priceTier?.tier === 'unpriced'
   // [feat/swap-price-tiers D1] The server asked for consent (409) → the dialog is open even when the
@@ -761,6 +771,16 @@ export default function SwapBox() {
       executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
   }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
+
+  /**
+   * [goal 199 R2-5] "Use CoW Swap": CoW becomes the selected route and its ordinary review opens, exactly as its Swap press does. When
+   * CoW still needs an approval, or was not the selected route yet, the card shows it with its own button: nothing is asked of the wallet here.
+   */
+  const chooseCow = useCallback(() => {
+    cancelNewRoute()
+    setCowChosenFor(tradeKey)
+    if (meta?.best.source === 'cowswap' && approvalReady) handleSwap()
+  }, [cancelNewRoute, tradeKey, meta, approvalReady, handleSwap])
 
   // [feat/swap-price-tiers D3] Consent given → the same execution path, with the ack.
   // [fix/unpriced-ack-paths] The ack is decided HERE, once, and rides every /api/swap call — the
@@ -965,7 +985,7 @@ export default function SwapBox() {
             </span>
           </div>
         )}
-        {effectiveError && !isSplitActive && !priceGuardBlocked && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{effectiveError}</div>}
+        {effectiveError && !isSplitActive && !priceGuardBlocked && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{cowRoute ? `${NEW_ROUTE_TITLE}.` : effectiveError}</div>}
         {approvalError && <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{approvalError}</div>}
         {/* [SPRINT-9J J1] Oracle-INTEGRITY failure (stale / invalid / incomplete
             round): the oracle itself can't be trusted → HARD block, no override.
@@ -1245,7 +1265,16 @@ export default function SwapBox() {
           onClose={cancelNewRoute}
         />
       )}
-      {swapStatus === 'error' && noOtherRoute && !isSplitActive && (
+      {cowRoute && tokenOut && (
+        <NewRouteDialog
+          title={NEW_ROUTE_TITLE}
+          body={cowRouteBody({ amount: fmtTokenDown(BigInt(cowRoute.toAmount), tokenOut.decimals), symbol: tokenOut.symbol, lessPercent: cowRoute.lessPercent })}
+          continueLabel={USE_COW_LABEL}
+          onContinue={chooseCow}
+          onClose={cancelNewRoute}
+        />
+      )}
+      {noRouteOpen && !cowRoute && (
         <NewRouteDialog title={NO_OTHER_ROUTE_MESSAGE.split('. ')[0] + '.'} body={NO_OTHER_ROUTE_MESSAGE.split('. ')[1]} onClose={cancelNewRoute} />
       )}
 
@@ -1256,7 +1285,7 @@ export default function SwapBox() {
         <CowOrderReviewModal
           order={pendingCowOrder}
           onConfirm={confirmCowOrder}
-          onCancel={resetSwap}
+          onCancel={() => { setCowChosenFor(null); resetSwap() }}
         />
       )}
 
