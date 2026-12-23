@@ -776,11 +776,15 @@ export default function SwapBox() {
     }
   }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
 
+  const cowPressed = useRef(false) // [R3-5] one press per last screen: a second click in the same instant would build the order twice
+  useEffect(() => { if (noRouteOpen) cowPressed.current = false }, [noRouteOpen])
   /**
    * [goal 199 R2-5] "Use CoW Swap": CoW becomes the selected route and its ordinary review opens, exactly as its Swap press does. When
    * CoW still needs an approval, or was not the selected route yet, the card shows it with its own button: nothing is asked of the wallet here.
    */
   const chooseCow = useCallback(() => {
+    if (cowPressed.current) return
+    cowPressed.current = true
     cancelNewRoute()
     chooseCowRoute()
     if (meta?.best.source === 'cowswap' && approvalReady) handleSwap()

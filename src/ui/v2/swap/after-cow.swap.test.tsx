@@ -4,7 +4,7 @@
  * press asks for (R3-1), when the choice of CoW ends (R3-3), and what the audit could remove with every test green (R3-4, R3-5).
  */
 import './swap-cards-mocks'
-import { cleanup, fireEvent } from '@testing-library/react'
+import { act, cleanup, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFailedSources } from '@/lib/failed-sources'
 import { S, bodyText, click, dialog, goButton, inDialog, mount, openReview, question, resetRig, rigFetch, setQuoteSellingUsdc, settle, type Ui } from './swap-cards-rig'
@@ -154,5 +154,32 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     expect(asked()).toEqual(['velora', 'kyberswap'])
     expect(S().sent).toHaveLength(0)
     expect(dialog()).not.toBeNull()
+  })
+
+  it('[R3-5] two clicks on "Use CoW Swap" in the same instant build its order once', async () => {
+    await cowOffered()
+    S().script = { cowswap: { out: COW } }
+    const use = inDialog('Use CoW Swap') as HTMLElement
+    act(() => { use.click(); use.click() })
+    await settle()
+    if (ui === 'v2') await click(goButton('v2') as HTMLElement) // v2 reviews before it builds
+    expect(asked().filter((s) => s === 'cowswap')).toHaveLength(1)
+    expect(title()).toBe('Review CoW Protocol Order')
+  })
+
+  it('[R3-5] a later last screen takes its own press', async () => {
+    const card = await cowOffered()
+    S().script = { cowswap: { out: COW } }
+    for (const orders of [1, 2]) {
+      await click(inDialog('Use CoW Swap') as HTMLElement)
+      if (ui === 'v2') await click(goButton('v2') as HTMLElement)
+      expect(asked().filter((s) => s === 'cowswap')).toHaveLength(orders)
+      await click(inDialog(/^Cancel/) as HTMLElement)
+      if (orders === 1) { // the five minutes have passed, and every route fails again
+        resetFailedSources()
+        await card.again()
+        await press(ui)
+      }
+    }
   })
 })
