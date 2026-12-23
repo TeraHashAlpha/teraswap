@@ -24,6 +24,7 @@ import {
   checkNewOrder, checkActiveOrderLimit, prepareOrder, findOrderBySignature, orderRow, ORDER_ADDRESS_RE as ADDRESS_RE,
   type SignatureLookupDb,
 } from '@/lib/order-engine/order-create-checks'
+import { siteOrderRefusal } from '@/lib/order-engine/site-orders'
 import { withOrderReadColumns } from './order-read-columns'
 import { withOrdersReadCacheControl } from './read-cache'
 import { limitClient } from '@/lib/route-limits'
@@ -88,6 +89,11 @@ export async function POST(req: NextRequest) {
     if (!result.ok) return NextResponse.json(result.body, { status: result.status })
     const checked = result.checked
     const { chainId } = checked
+
+    // [goal 200] Only what the site can submit, read from the panels' own launch gates (site-orders.ts) and keyed on the
+    // verified order; a DCA's signed fields are the ones the DCA panels sign. Before any database call: a refused order writes no row and reaches no keeper.
+    const notOffered = siteOrderRefusal(checked, body.targetPrice)
+    if (notOffered) return NextResponse.json(notOffered.body, { status: notOffered.status })
 
     // Step 23: 20 active orders per wallet.
     const activeLimit = await checkActiveOrderLimit(supabase, body.wallet)

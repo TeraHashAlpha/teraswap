@@ -428,8 +428,8 @@ export async function decideExecution({ row, order }: CountedExecution, price: P
     },
     price,
   )
-  const today = executionVolume(sold ?? '0', symbol, row.amount_in_usd)
-  const after = priced.patch ? executionVolume(sold ?? '0', symbol, priced.patch.amount_in_usd) : today
+  const today = executionVolume(row.amount_in_usd)
+  const after = priced.patch ? executionVolume(priced.patch.amount_in_usd) : today
   return { ...priced, tableUsd: today.usd, proposedUsd: after.usd, basis: after.basis }
 }
 
@@ -488,9 +488,9 @@ export async function runExecutions(options: ExecutionRunOptions): Promise<Execu
   await options.out('order executions (DCA, limit, stop-loss), counted apart from the swaps:')
   const decisions: Decision[] = []
   for (const execution of counted) {
-    const { row, order } = execution
+    const { row } = execution
     if (!isEmpty(row.amount_in_usd)) {
-      const stored = executionVolume(soldByOneFill(order) ?? '0', text(order.token_in_symbol), row.amount_in_usd).usd
+      const stored = executionVolume(row.amount_in_usd).usd
       totals.pageTotalToday += stored
       totals.proposedTotal += stored
       continue

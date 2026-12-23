@@ -23,16 +23,19 @@ route under `src/app/api/**/route.ts`.
 
 ## Auth (v1)
 
-- Wrap protected routes with `verifyApiKey()` from `@/lib/api-auth`.
+- Wrap protected routes with `verifyApiKeyLimited()` from `@/lib/route-limits` (`verifyApiKey()` behind the failed-key gate).
 - Every 401 path must use the unified rejection message (see 11-M-03) — do not leak why auth failed.
 - API key plaintext is **never** logged; hashes only via `hashApiKey()` (SHA-256, see CodeQL annotation in `api-auth.ts`).
 
 ## Rate limiting
 
-- v1 (API-key) routes: `verifyApiKey()` applies the key's tier limit and returns `rateLimitHeaders` — forward them
+- v1 (API-key) routes: `verifyApiKeyLimited()` applies the key's tier limit and returns `rateLimitHeaders` — forward them
   (`src/app/api/v1/quote/route.ts`).
-- Every other new or touched route: `checkRateLimitWithin(key, limit, windowMs, cost?)` from `@/lib/kv-rate-limiter`,
-  keyed by `clientIpKey(req)` — rules and reasons in `src/app/api/CLAUDE.md` ("Rate limiting", "Keys and logs").
+- Every other new route: `limitClient(req, name)` from `@/lib/route-limits`, first in the handler. Its number goes in
+  `ROUTE_LIMITS`, the route's measured peak in `src/app/api/route-limits.budget.test.ts`; `route-limits.sweep.test.ts` fails a
+  handler without a limit. Variants: `limitAdminClient` (before the secret), `limitClientAndWallet` (route reads a wallet).
+- `checkRateLimitWithin` (`@/lib/kv-rate-limiter`, keyed by `clientIpKey(req)`) only where those helpers do not fit — rules,
+  exceptions and reasons in `src/app/api/CLAUDE.md` ("Rate limiting", "Keys and logs").
 - Mock Upstash KV in tests — see `src/lib/kv-rate-limiter.test.ts` for the mocking pattern.
 - Always set rate limit response headers on success and on 429.
 

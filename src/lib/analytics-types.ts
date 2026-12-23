@@ -108,9 +108,10 @@ export interface DashboardData {
   dailyVolume: Array<{ date: string; volumeUsd: number; tradeCount: number }>
   /**
    * [goal 186] The server's own counts of what the ALL-TIME volume is made of (src/app/api/analytics/route.ts): trades that add 0
-   * (no honest price) and trades valued by the typed estimate table. Absent from an older answer. Not per period.
+   * (no stored value). Absent from an older answer. Not per period.
    */
   unpricedTradeCount?: number
+  /** [goal 191] Always 0 from the server: no trade is valued by a typed table any more. Kept so a consumer that reads it still works. */
   estimatedTradeCount?: number
 }
 

@@ -1,4 +1,4 @@
-<!-- claude-md-sha256: ba88c2e21f5478a67213900fbf81d921d2f749c5f573145afdba01368fb760ea -->
+<!-- claude-md-sha256: f60c208a2ec6da48b30112b9a5b4aea829d06f717a5774a4444cc6cdd208a952 -->
 # AGENTS.md — TeraSwap for Grok Build and other non-Claude coding agents
 
 Grok Build reads this file, not `CLAUDE.md`. This file exists so a second coding agent gets the same
@@ -70,7 +70,7 @@ substitute for this rule.
 
 ## What a Grok Build task must never touch
 
-`contracts/**`, `keeper/**`, any path or symbol containing `executor`, `src/lib/chains/**`, any
+`contracts/**` (the keeper is `contracts/order-engine/executor/`), any path or symbol containing `executor`, `src/lib/chains/**`, any
 swap/gate/signer code path, `scripts/token-catalog/**`, or `src/config/generated/token-catalog.*.json` —
 these are fund-flow-adjacent and stay Claude/Opus + Auditor territory unless a specific prompt says
 otherwise. The token-catalog pipeline and its generated JSON are address-hygiene-critical (they are the

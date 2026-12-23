@@ -112,6 +112,13 @@ describe('[goal 186, commit 5] the line on the page', () => {
     expect(within(view.container).getByTestId('analytics-volume-basis').textContent).toBe('69 of 69 trades counted at a real price')
   })
 
+  it('[goal 191] the server never reports an estimate now: the production shape (7 of 144 without a price) reads with no "estimated" word, by itself', async () => {
+    const view = await show({ ...withCounts(0, 7), allTime: { ...DASHBOARD.allTime, tradeCount: 144 } })
+    const text = within(view.container).getByTestId('analytics-volume-basis').textContent
+    expect(text).toBe('137 of 144 trades counted at a real price · 7 without a price (count as a trade, add 0)')
+    expect(text).not.toMatch(/estimated/)
+  })
+
   it('another period has no line (its figure is not described by all-time counts), and All Time brings it back', async () => {
     const view = await show(withCounts(12, 7))
     for (const label of ['24H', '7D', '30D']) {

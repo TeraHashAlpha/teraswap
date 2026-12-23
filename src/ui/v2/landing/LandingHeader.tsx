@@ -60,6 +60,7 @@ export function LandingHeader({ onLaunchApp }: { onLaunchApp: () => void }) {
         <ThemeToggle />
         <Button
           variant="text"
+          data-landing-launch=""
           onClick={() => {
             playTouchMP3()
             onLaunchApp()
