@@ -80,6 +80,35 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     expect(asked().at(-1)).toBe('1inch')
   })
 
+  it('[203 R2] the wallet declines: no sheet still says CoW, and the next press shows the route it takes, at its own figure', async () => {
+    await cowChosenOver1inch()
+    await press(ui)
+    await click(inDialog(/Sign/) as HTMLElement)
+    expect(dialog()).toBeNull()
+    expect(document.body.textContent).toContain('You declined in your wallet')
+    S().script = { '1inch': { out: '401000000000000000' } }
+    await openReview(ui)
+    if (ui === 'v2') {
+      expect(dialog()?.textContent).toContain('1inch')
+      expect(dialog()?.textContent).not.toMatch(/CoW|Gasless/)
+      expect(document.querySelector('[data-testid="review-receive"]')?.textContent).toContain('0.401')
+    }
+    await click(goButton(ui) as HTMLElement)
+    expect(asked().at(-1)).toBe('1inch')
+    expect(S().sent).toHaveLength(0) // its own review comes first
+    expect(dialog()?.textContent).toContain('0.401')
+  })
+
+  it('[203 R2] CoW was the best route and cannot build: no sheet still says CoW', async () => {
+    setQuoteSellingUsdc(['cowswap', COW], ['1inch', '399000000000000000'])
+    mount(ui, 'USDC')
+    await press(ui)
+    expect(asked()).toEqual(['cowswap'])
+    expect(dialog()).toBeNull()
+    await press(ui)
+    expect(asked()).toEqual(['cowswap', '1inch'])
+  })
+
   it('[R3-3] the consent CoW\'s build asks for is cancelled: the best route is selected again', async () => {
     await cowChosenOver1inch()
     S().script = { cowswap: { status: 409, body: { code: 'unpriced_ack_required', error: 'x' } } }

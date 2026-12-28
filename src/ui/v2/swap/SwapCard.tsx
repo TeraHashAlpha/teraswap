@@ -309,6 +309,16 @@ export function SwapCard() {
     setReviewRequested(false)
     setConfirmedModel(null)
   }
+  // [goal 203 R2] The review names one route. When CoW is no longer the one the next press takes (the choice of it ended, or its order
+  // could not be built), the review closes; the card says why, and its button opens a review of the route it will really take.
+  const [cowWasChosen, setCowWasChosen] = useState(cow.chosen)
+  if (cow.chosen !== cowWasChosen) setCowWasChosen(cow.chosen)
+  const cowEnded = cowWasChosen && !cow.chosen
+  const cowReplaced = lc.swap.status === 'error' && confirmedModel?.source === 'cowswap' && !!meta && meta.best.source !== 'cowswap'
+  if ((cowEnded || cowReplaced) && (reviewRequested || confirmedModel)) {
+    setReviewRequested(false)
+    setConfirmedModel(null)
+  }
   const resetAll = lc.resetAll
   useEffect(() => {
     resetAll()
