@@ -29,6 +29,10 @@
  * [GOAL 201 R1] EXPECTATION CHANGED FOR 20 CASES, THE GOLDEN IS NOT RE-RECORDED: the route now stores the chain's decimals.
  * CHAIN_DECIMALS lists each case whose answer differs from main's, with the new one; every other case must still equal
  * main's record, and every listed one must differ in exactly that way.
+ *
+ * [GOAL 204 A] EXPECTATION CHANGED: THE LOGGED LINES ARE COMPARED WITH viem'S VERSION REPLACED BY `x.y.z`, AND THE GOLDEN WAS
+ * RE-RECORDED ON origin/main f689ad6d AS ABOVE. 51 CASES' `calls` DIGEST CHANGED (THE ONES WHOSE LOG HOLDS A viem ERROR);
+ * NO STATUS, BODY DIGEST, ERROR TEXT OR LIMITER CALL DID. What the route logs is unchanged.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -483,8 +487,10 @@ async function buildCases(): Promise<Case[]> {
 interface Answer { status: number; digest: string; error: string | null; calls: string; limiter: string[] }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+/** [goal 204 A] viem ends its error texts with its own version: replaced, so a viem bump alone changes no digest. */
+const unversioned = (line: string) => line.replace(/\bviem@\d+\.\d+\.\d+/g, 'viem@x.y.z')
 const logged = () => [console.warn, console.error].flatMap((f, n) =>
-  vi.mocked(f).mock.calls.map((args) => `${n}:${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`))
+  vi.mocked(f).mock.calls.map((args) => unversioned(`${n}:${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`)))
 
 async function run(c: Case): Promise<Answer> {
   h.deps = c.deps as unknown as Record<string, unknown>
