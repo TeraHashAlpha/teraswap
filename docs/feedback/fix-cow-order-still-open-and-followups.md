@@ -3,7 +3,7 @@
 **Auditor required** (swap path). Base: origin/main 06e6f52f (merged in; branched from c0a67fb5, the merge of PR #815). Node 22.23.5.
 
 - [x] R1 an open CoW order is not sold a second time · [x] R2 the sheet after the CoW choice ends · [x] R3 the route's own shortage
-- [x] R4 tests · [x] R4 code · [x] captures (24) · [x] 380 sequences per interface · [ ] agent-verify --codeql
+- [x] R4 tests · [x] R4 code · [x] captures (24) · [x] 380 sequences per interface · [x] agent-verify --codeql: PASS on 150d3a3e (14737 tests, codeql new 0)
 
 **R1 measured.** The order lives up to 30 min (`validTo`); the poll stopped at 120 s and called that "expired", also for a fill whose
 transaction CoW had not listed yet. No cancel path is reachable, so: the order is followed to CoW's own answer, kept in localStorage
