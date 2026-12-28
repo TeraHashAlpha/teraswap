@@ -769,14 +769,15 @@ const TYPICAL_ERC20_DECIMALS = { min: 1, max: 30 } as const
  * ERC-20 range (1..30) — defends against contracts that revert on
  * decimals() or return garbage. Callers should treat null as "decimals
  * unknown, skip server-side USD computation". `bounds` replaces that range
- * (inclusive) for a caller that needs another one.
+ * (inclusive) for a caller that needs another one. `signal` aborts the request: an aborted read is a failed one.
  */
 export async function fetchErc20Decimals(
   tokenAddress: string,
   chainId: number = DEFAULT_CHAIN_ID,
   bounds: { min: number; max: number } = TYPICAL_ERC20_DECIMALS,
+  signal?: AbortSignal,
 ): Promise<number | null> {
-  const decoded = await readErc20Decimals(tokenAddress, chainId)
+  const decoded = await readErc20Decimals(tokenAddress, chainId, signal)
   if (decoded === null || decoded < bounds.min || decoded > bounds.max) return null
   return decoded
 }
