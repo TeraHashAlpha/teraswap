@@ -34,8 +34,9 @@ export function cowHold(i: { orders: readonly OpenCowOrder[]; sellToken: string 
   if (i.status === 'cow_pending' && !i.split) return { blocked: false, text: `${open} This page updates when it does. For another swap, change the amount or a token.` }
   const sells = `${one ? 'It sells' : 'They sell'} ${fmtToken(covered, decimals)} ${symbol}`
   const left = i.balance === null ? null : i.balance > covered ? i.balance - covered : 0n
-  if (left !== null && i.amount !== null && i.amount > left) {
-    return { blocked: true, text: `${open} ${sells}, so until then you can ${left > 0n ? `swap up to ${fmtTokenDown(left, decimals)} ${symbol}` : 'only swap another token'}.` }
+  const blocked = left !== null && i.amount !== null && i.amount > left
+  if (blocked || left === 0n) {
+    return { blocked, text: `${open} ${sells}, so until then you can ${left > 0n ? `swap up to ${fmtTokenDown(left, decimals)} ${symbol}` : 'only swap another token'}.` }
   }
   return { blocked: false, text: `${open} ${sells}. A new swap sells ${symbol} on top of that.` }
 }

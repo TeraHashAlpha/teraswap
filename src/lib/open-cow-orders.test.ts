@@ -142,3 +142,9 @@ it('the card is on a split while CoW is signed or pending: the split sells nothi
   expect(cowHold({ ...base, status: 'cow_pending', split: true }).blocked).toBe(true)
   expect(cowHold({ ...base, orders: [], status: 'cow_signing', split: true })).toEqual({ blocked: true, text: COW_SIGNING_TEXT })
 })
+
+it('nothing typed yet and the order covers all there is: the notice does not promise a swap on top of it', () => {
+  const hold = cowHold({ orders: [order()], sellToken: USDC, amount: null, balance: 1_000_000_000n, status: 'idle', split: false })
+  expect(hold.blocked).toBe(false)
+  expect(hold.text).toContain('so until then you can only swap another token.')
+})
