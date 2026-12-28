@@ -9,6 +9,7 @@ import { DEFAULT_CHAIN_ID } from '@/lib/chains'
 import { isUsdStablecoin } from '@/lib/chains/stablecoins'
 import { makeQuoteKey, sameQuoteKey, type QuoteKey } from '@/lib/quote-identity'
 import type { PolledSplit, SplitPollChannel } from '@/lib/split-poll'
+import { NO_FAILED_SOURCES } from '@/lib/failed-sources'
 import {
   type SplitBatch,
   type SplitQuoteResult,
@@ -97,6 +98,8 @@ export function useSplitRoute(
   chainId: number = DEFAULT_CHAIN_ID,
   /** useQuote's channel, for a selected split. Without one, every due refresh is asked for on its own on a new quote. */
   splitPoll?: SplitPollChannel,
+  /** [goal 199 R2] Sources that just failed for this pair: never a leg of a new split. */
+  failed: ReadonlySet<string> = NO_FAILED_SOURCES,
 ): UseSplitRouteResult {
   // The trade an analysis belongs to. Null while disabled or while the amount is not a number.
   const tradeKey = useMemo<QuoteKey | null>(() => {
@@ -160,13 +163,13 @@ export function useSplitRoute(
   const runRef = useRef<TradeRun>(newTradeRun())
   const selectedRef = useRef(useSplit)
   // What the poll channel and the click handlers read: the state as last committed.
-  const latestRef = useRef({ tradeKey, tradeId, seed, tradeAboveThreshold, analysis, eligible: false })
+  const latestRef = useRef({ tradeKey, tradeId, seed, tradeAboveThreshold, analysis, eligible: false, failed })
   useEffect(() => {
     selectedRef.current = useSplit
     // `eligible` is only re-judged on a quote: one that drops out for a poll does not change the trade's size.
     const sameTrade = latestRef.current.tradeId === tradeId
     const eligible = seed ? tradeAboveThreshold : sameTrade && latestRef.current.eligible
-    latestRef.current = { tradeKey, tradeId, seed, tradeAboveThreshold, analysis, eligible }
+    latestRef.current = { tradeKey, tradeId, seed, tradeAboveThreshold, analysis, eligible, failed }
   })
 
   useEffect(() => {
@@ -187,16 +190,17 @@ export function useSplitRoute(
       // The router asks per sub-amount; the first ask loads the one batch, the rest read from it.
       let loading: Promise<LoadedBatch | null> | null = null
       const batch = () => (loading ??= load().catch(() => null))
+      const canBeLeg = (q: NormalizedQuote) => isExecutableSource(q.source, chainId) && !latestRef.current.failed.has(q.source)
       try {
         const quoteMap = await fetchSplitQuotes(
           async (subAmount: string): Promise<NormalizedQuote[]> => {
             const loaded = await batch()
             if (loaded?.batch.status !== 'ok') return []
-            return (loaded.batch.quotes[subAmount] ?? []).filter(q => SPLIT_ELIGIBLE_SOURCES.has(q.source) && isExecutableSource(q.source, chainId))
+            return (loaded.batch.quotes[subAmount] ?? []).filter(q => SPLIT_ELIGIBLE_SOURCES.has(q.source) && canBeLeg(q))
           },
           amountRaw,
           // [CHORE-SUSHI-V7] Seed only with legs that can settle on this chain.
-          seedQuote.all.filter(q => isExecutableSource(q.source, chainId)),
+          seedQuote.all.filter(canBeLeg),
         )
         const loaded = loading ? await (loading as Promise<LoadedBatch | null>) : undefined
 

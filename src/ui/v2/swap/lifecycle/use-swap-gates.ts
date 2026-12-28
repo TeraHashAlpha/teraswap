@@ -39,6 +39,8 @@ export interface SwapGateState extends SwapGates {
   setPriceImpactAccepted: (checked: boolean) => void
   /** v1's `setAcceptedDepeg(checked ? depegCheck.divergence : null)` */
   setDepegAccepted: (checked: boolean) => void
+  /** [goal 199 R4] Would the price gate refuse this trade at another route's price, with the consent the user gave (if any)? */
+  priceBlockedAt: (check: PriceCheck) => boolean
 }
 
 /**
@@ -83,5 +85,7 @@ export function useSwapGates(i: UseSwapGatesArgs): SwapGateState {
     [tradeKey, depegCheck.divergence],
   )
 
-  return { ...gates, estimatedSwapUsd, depegCheck, setPriceImpactAccepted, setDepegAccepted }
+  const priceBlockedAt = (check: PriceCheck) => computeGates({ pairCheck: check, depegCheck, acceptedDeviation: live.deviation, acceptedDepeg: live.depeg, estimatedSwapUsd }).anyBlocked
+
+  return { ...gates, estimatedSwapUsd, depegCheck, setPriceImpactAccepted, setDepegAccepted, priceBlockedAt }
 }
