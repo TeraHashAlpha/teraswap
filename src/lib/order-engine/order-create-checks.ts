@@ -194,10 +194,22 @@ function decimalsRefusal(leg: 'tokenIn' | 'tokenOut', claimed: unknown, onChain:
       unpriceable: true,
     })
   }
-  if (claimed !== undefined && claimed !== null && Number(claimed) !== onChain) {
-    return fail('decimals_mismatch', 422, { error: `${leg}Decimals mismatch: client claimed ${claimed}, on-chain reports ${onChain}` })
+  if (claimed === undefined || claimed === null) return null
+  // [goal 204 S-4] Only a number or a non-blank text can agree with the chain; converting an object can throw.
+  const comparable = typeof claimed === 'number' || (typeof claimed === 'string' && claimed.trim() !== '')
+  if (comparable && Number(claimed) === onChain) return null
+  return fail('decimals_mismatch', 422, { error: `${leg}Decimals mismatch: client claimed ${claimWords(claimed, onChain)}, on-chain reports ${onChain}` })
+}
+
+/** The refused claim as the error names it: its text, unless it has none or reads like the chain's own figure ([18]). */
+function claimWords(claimed: unknown, onChain: number): string {
+  const unnamed = 'a value that is not a number'
+  try {
+    const text = `${claimed}`
+    return text === String(onChain) ? unnamed : text
+  } catch {
+    return unnamed
   }
-  return null
 }
 
 /** What the checks established about an order that passed them; the row and the stored order_data come from it. */

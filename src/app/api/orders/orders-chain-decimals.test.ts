@@ -195,6 +195,25 @@ describe('a decimals() read that never answers is a failed read [goal 204 S-1]',
   })
 })
 
+describe('a decimals claim that is not a number or a numeric text is refused [goal 204 S-4]', () => {
+  const NOT_A_NUMBER = 'a value that is not a number'
+  // JSON objects whose own toString/valueOf are not functions: converting one throws (the route answered 500)
+  const HOSTILE = { toString: 1, valueOf: 1 }
+  it.each([
+    ['tokenIn', HOSTILE, 18], ['tokenOut', HOSTILE, 6], ['tokenIn', [HOSTILE], 18], ['tokenOut', [HOSTILE], 6],
+    ['tokenIn', [18], 18], ['tokenOut', [6], 6],
+  ] as const)('%sDecimals %j: 422, nothing stored', async (leg, claimed, onChain) => {
+    const got = await post(await order(8453, { [`${leg}Decimals`]: claimed }))
+    expect(got).toMatchObject({ status: 422, stored: 0, calls: [] })
+    expect(got.json).toEqual({ error: `${leg}Decimals mismatch: client claimed ${NOT_A_NUMBER}, on-chain reports ${onChain}` })
+  })
+
+  it.each(['', '  '])('blank text %j on a 0-decimals token: 422, though Number() reads it as 0', async (claimed) => {
+    const got = await post(await order(42161, { tokenInDecimals: claimed }, { tokenIn: TOKEN_0, amountIn: '1000000' }))
+    expect(got).toMatchObject({ status: 422, stored: 0, calls: [] })
+  })
+})
+
 /** The Arbitrum catalog holds a 0-decimals token (CAW). main sold it (its decimals were not read) and refused to buy it. */
 describe('a token of 0 decimals keeps the answers it had on main [goal 201 R1]', () => {
   const sell = { tokenIn: TOKEN_0, amountIn: '1000000' }
