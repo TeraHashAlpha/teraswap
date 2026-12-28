@@ -759,20 +759,25 @@ export async function readErc20Decimals(
   }
 }
 
+/** The range fetchErc20Decimals accepts unless its caller names another. */
+const TYPICAL_ERC20_DECIMALS = { min: 1, max: 30 } as const
+
 /**
  * Fetch an ERC-20 token's `decimals()` value via direct RPC.
  *
  * Returns null when the call fails or the result is outside the typical
  * ERC-20 range (1..30) — defends against contracts that revert on
  * decimals() or return garbage. Callers should treat null as "decimals
- * unknown, skip server-side USD computation".
+ * unknown, skip server-side USD computation". `bounds` replaces that range
+ * (inclusive) for a caller that needs another one.
  */
 export async function fetchErc20Decimals(
   tokenAddress: string,
   chainId: number = DEFAULT_CHAIN_ID,
+  bounds: { min: number; max: number } = TYPICAL_ERC20_DECIMALS,
 ): Promise<number | null> {
   const decoded = await readErc20Decimals(tokenAddress, chainId)
-  if (decoded === null || decoded < 1 || decoded > 30) return null
+  if (decoded === null || decoded < bounds.min || decoded > bounds.max) return null
   return decoded
 }
 
@@ -787,18 +792,22 @@ export async function fetchErc20Decimals(
  * Uses BigInt arithmetic for the divisor to preserve precision on
  * decimal-heavy tokens (USDC 6, WBTC 8, etc. — Number(rawWei) on 18-dec
  * tokens above ~9007 ETH starts losing integer precision).
+ *
+ * `knownDecimals`: the token's decimals when the caller already read them on
+ * chain in this request, so they are not read a second time.
  */
 export async function computeTokenAmountUsd(
   tokenAddress: string,
   rawAmountWei: string,
   chainId: number = DEFAULT_CHAIN_ID,
+  knownDecimals?: number,
 ): Promise<{ usd: number; price: number; decimals: number } | null> {
   if (!tokenAddress || !rawAmountWei) return null
 
   // Parallelise the two RPC calls — they're independent.
   const [priceResult, decimals] = await Promise.all([
     fetchChainlinkPriceRaw(tokenAddress, chainId).catch(() => null),
-    fetchErc20Decimals(tokenAddress, chainId).catch(() => null),
+    knownDecimals ?? fetchErc20Decimals(tokenAddress, chainId).catch(() => null),
   ])
 
   if (!priceResult) return null

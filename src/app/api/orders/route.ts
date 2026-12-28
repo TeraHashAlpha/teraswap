@@ -21,7 +21,7 @@ import {
 } from '@/lib/order-engine/order-ceilings'
 // [goal 188 D] The checks of a new order, shared with POST /api/baskets (one definition).
 import {
-  checkNewOrder, checkActiveOrderLimit, prepareOrder, findOrderBySignature, orderRow, ORDER_ADDRESS_RE as ADDRESS_RE,
+  checkNewOrder, checkActiveOrderLimit, prepareOrder, findOrderBySignature, orderRow, readOrderDecimals, ORDER_ADDRESS_RE as ADDRESS_RE,
   type SignatureLookupDb,
 } from '@/lib/order-engine/order-create-checks'
 import { siteOrderRefusal } from '@/lib/order-engine/site-orders'
@@ -95,6 +95,15 @@ export async function POST(req: NextRequest) {
     const notOffered = siteOrderRefusal(checked, body.targetPrice)
     if (notOffered) return NextResponse.json(notOffered.body, { status: notOffered.status })
 
+    // [goal 201 R1] The decimals the row stores are the chain's. The checks read them for every v3 order; for any other (none
+    // passes the table above today) they are read here, so no row can be built without them.
+    let decimals = checked.decimals
+    if (!decimals) {
+      const readNow = await readOrderDecimals(body, chainId)
+      if (!readNow.ok) return NextResponse.json(readNow.body, { status: readNow.status })
+      decimals = readNow.decimals
+    }
+
     // Step 23: 20 active orders per wallet.
     const activeLimit = await checkActiveOrderLimit(supabase, body.wallet)
     if (activeLimit) return NextResponse.json(activeLimit.body, { status: activeLimit.status })
@@ -139,7 +148,7 @@ export async function POST(req: NextRequest) {
       )
     }
     // Step 26: the row (order-create-checks.ts orderRow; never a basket_id).
-    const newRow = orderRow(body, checked, prepared)
+    const newRow = orderRow(body, checked, prepared, decimals)
 
     const ordersDb = supabase as unknown as OrdersRpcDb
     let created = await createOrderWithinCeilings(ordersDb, { row: newRow, trust: null })

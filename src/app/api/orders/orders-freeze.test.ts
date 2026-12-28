@@ -29,6 +29,11 @@ const mockGetDcaFreezeState = vi.fn()
 // [goal 200] The accept table (site-orders.ts) is held open here: this suite is about the checks and the write around it, on
 // orders of every kind and version. The table itself, never held open: orders-accept-*.test.ts.
 vi.mock('@/lib/order-engine/site-orders', () => ({ siteOrderRefusal: () => null }))
+// [goal 201] The route reads both tokens' decimals on chain before it stores an order; no test may ask a real RPC.
+vi.mock('@/lib/chainlink', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/chainlink')>()),
+  fetchErc20Decimals: async () => 18,
+}))
 vi.mock('@/lib/dca-freeze', () => ({
   getDcaFreezeState: (...args: unknown[]) => mockGetDcaFreezeState(...args),
 }))
