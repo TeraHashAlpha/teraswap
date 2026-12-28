@@ -39,6 +39,8 @@ export function selectBestWithMevPreference(
   _forceMevProtected: boolean,
   aggregatorMeta: typeof AGGREGATOR_META,
   threshold: number,
+  /** [goal 199 R2] Sources that just failed for this pair: never promoted (failed-sources.ts). */
+  failed: ReadonlySet<string> = new Set(),
 ): MevPreferenceResult {
   if (!rawMeta) {
     return { meta: null, smartMevApplied: false, mevExposedBest: false }
@@ -52,7 +54,7 @@ export function selectBestWithMevPreference(
     return { meta: rawMeta, smartMevApplied: false, mevExposedBest: false }
   }
 
-  const cowQuote = rawMeta.all.find(q => aggregatorMeta[q.source]?.mevProtected)
+  const cowQuote = rawMeta.all.find(q => aggregatorMeta[q.source]?.mevProtected && !failed.has(q.source))
   if (cowQuote) {
     // [11-L-01] safeBigInt: malformed quote amount → skip MEV promotion.
     const bestAmount = safeBigInt(rawMeta.best.toAmount)

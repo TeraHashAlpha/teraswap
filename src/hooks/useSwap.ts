@@ -14,14 +14,19 @@ import { buildFeeCollectorSwapArgs } from '@/lib/simulation'
 import { buildSimulationTx } from '@/lib/swap-simulation'
 import { simulateBeforeWallet, SimulationUnavailableError } from '@/lib/swap-simulation-gate'
 import { getChainConfig } from '@/lib/chains'
-import { deriveMinimumOutput, assertSwapConsistentWithQuote, StaleOrTamperedSwapError } from '@/lib/minimum-output'
+import { deriveMinimumOutput, assertSwapConsistentWithQuote, feeAdjustedQuoteBasis, StaleOrTamperedSwapError } from '@/lib/minimum-output'
 import { isNativeETH, type Token } from '@/lib/tokens'
 import type { CowOrderParams } from '@/lib/adapters/types'
 import { logSwapToSupabase, updateSwapStatus } from '@/lib/analytics'
 import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
-import { shouldFallbackToNextSource } from '@/lib/swap-fallback'
+import { lessPercent, NO_OTHER_ROUTE_MESSAGE, PRICE_GUARD_STOPPED_MESSAGE, shouldFallbackToNextSource } from '@/lib/swap-fallback'
+import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
+import { approvalMissing, blamesSource, personCanFix, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
+import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
+import { safeBigInt } from '@/lib/utils'
+import { approvalNeededText, priceGuardText, WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 
 // ── Price Guard error (DefiLlama server-side block) ──────
@@ -67,6 +72,9 @@ async function fetchSwapViaApi(
   /** [feat/swap-price-tiers D3] The user's informed consent for a pair with no reference
    *  price; sent as the boolean `true` only, never as a default. */
   unpricedAck?: boolean,
+  /** [goal 199 R3] The walk has another source left: the server may then answer "walk now" instead of testing a broken one with
+   *  this swap. Sent as `true` only. */
+  hasAlternative?: boolean,
 ): Promise<NormalizedQuote> {
   const res = await fetch('/api/swap', {
     method: 'POST',
@@ -75,6 +83,7 @@ async function fetchSwapViaApi(
       source, src, dst, amount, from, slippage,
       srcDecimals, dstDecimals, quoteMeta, chainId, recipient,
       ...(unpricedAck === true ? { unpricedAck: true } : {}),
+      ...(hasAlternative === true ? { hasAlternative: true } : {}),
     }),
   })
   const data = await res.json()
@@ -90,9 +99,27 @@ async function fetchSwapViaApi(
     if (res.status === 409 && data.code === 'unpriced_ack_required') {
       throw new UnpricedAckRequiredError(data.error || 'No reference price for this pair: confirmation required.')
     }
-    throw new Error(data.error || `Swap API error ${res.status}`)
+    throw new SwapBuildError(data.error || `Swap API error ${res.status}`, res.status, data.code)
   }
   return data
+}
+
+/**
+ * [goal 199] One press of Swap, across every source it walks to. Its failed sources are marked when it ends, not as it walks: a
+ * mark changes the card's selected route (and its approval spender), which must not move under a review that is still working.
+ */
+interface SwapAttempt {
+  id: number
+  failed: AggregatorName[]
+  /** [R2-2] The first reason in this attempt that the person can cure themselves (slippage, balance, amount), in its own words. */
+  personCanFix: string | null
+  /** The route this press asked for. Its own build is shown on the review again; only another one is a switch. */
+  requested: AggregatorName
+  /** [R2-1] The figure on screen at the press, net of our fee when the route it was shown for pays it (the amount a build answers is
+   *  net too, so the two compare). null when the screen showed none: then any route is shown on the review again, never sent straight. */
+  accepted: bigint | null
+  /** A source reverted only because its own spender was never approved: not its failure, and what to say if nothing else works. */
+  approvalMissing: boolean
 }
 
 export type SwapStatus =
@@ -170,6 +197,16 @@ export interface PendingCowOrder {
 
 /** [SPRINT-9O Part B] Surfaced when the best route couldn't execute and the
  *  flow auto-switched to a working source. */
+/** [goal 199 R4] The transaction in `pendingSwap` is for another route than the one the person accepted. */
+export interface RouteSwitch {
+  from: AggregatorName
+  to: AggregatorName
+  /** What `pendingSwap` was built for (base units of the bought token). */
+  toAmount: string
+  /** How much less than accepted, as "1.23%"; null = the same or more, so nothing to ask. */
+  lessPercent: string | null
+}
+
 interface SwapFallbackNotice {
   from: AggregatorName
   to: AggregatorName
@@ -205,6 +242,13 @@ interface UseSwapResult {
    *  simulation (or otherwise couldn't execute) and the flow auto-switched to
    *  a working source. UI surfaces "switched from X to Y". */
   fallbackNotice: SwapFallbackNotice | null
+  routeSwitch: RouteSwitch | null
+  /** The route failed and there is no other one left: the UI shows NO_OTHER_ROUTE_MESSAGE. `errorMessage` keeps the reason. */
+  noOtherRoute: boolean
+  /** [R2-5] The amount last accepted (see SwapAttempt), for a screen that compares another offer with it. */
+  accepted: bigint | null
+  /** Stop before the wallet: the new route's price did not pass the card's own check. */
+  refuseNewRoute: () => void
   /** Prepared tx data waiting for user confirmation (non-null when status === 'confirming') */
   pendingSwap: PendingSwapData | null
   /** [SPRINT-9U U1] Frozen CoW order awaiting review (non-null when status === 'cow_awaiting_review'). */
@@ -215,7 +259,8 @@ interface UseSwapResult {
    *  improvement). Null on error, on non-CoW swaps, or when the trades
    *  endpoint didn't return an executedBuyAmount. */
   mevSurplusActualWei: bigint | null
-  execute: (source: AggregatorName, fallbacks?: AggregatorName[], opts?: { unpricedAck?: boolean }) => Promise<void>
+  /** `onScreen`: what the person was looking at when they pressed. Without it a switched route is always reviewed again. */
+  execute: (source: AggregatorName, fallbacks?: AggregatorName[], opts?: { unpricedAck?: boolean }, onScreen?: FigureOnScreen) => Promise<void>
   /** Confirm the pending swap after reviewing the transaction preview */
   confirmSwap: () => void
   /** [SPRINT-9U U1] Phase B: sign the frozen CoW order + submit. Only runs from 'cow_awaiting_review'. */
@@ -278,6 +323,9 @@ export function useSwap(
   const [mevSurplusActualWei, setMevSurplusActualWei] = useState<bigint | null>(null)
   // [SPRINT-9O Part B] Set when a best route reverted its pre-swap sim and we auto-fell back.
   const [fallbackNotice, setFallbackNotice] = useState<SwapFallbackNotice | null>(null)
+  const [routeSwitch, setRouteSwitch] = useState<RouteSwitch | null>(null)
+  const [noOtherRoute, setNoOtherRoute] = useState(false)
+  const [accepted, setAccepted] = useState<bigint | null>(null)
 
   // Q24: Mounted ref to prevent state updates after unmount (polling race condition)
   const mountedRef = useRef(true)
@@ -347,14 +395,31 @@ export function useSwap(
   // ── Standard swap flow (1inch, 0x, Velora, Odos, KyberSwap) ──
   // [SPRINT-9O Part B] Ref so the fallback path can re-enter the flow with the
   // next source without listing executeStandardSwap in its own dependency array.
-  const executeStandardSwapRef = useRef<((source: AggregatorName, fallbacks?: AggregatorName[]) => Promise<void>) | null>(null)
-  const executeStandardSwap = useCallback(async (source: AggregatorName, fallbacks: AggregatorName[] = []) => {
+  const executeStandardSwapRef = useRef<((source: AggregatorName, fallbacks: AggregatorName[], attempt: SwapAttempt) => Promise<void>) | null>(null)
+  // [goal 199] The attempt in progress. A reset, a new press, a chain or account switch and an unmount all end it: a build that
+  // answers afterwards is for a trade nobody is looking at, so it changes nothing on screen and never reaches the wallet.
+  const attemptRef = useRef(0)
+  useEffect(() => () => { attemptRef.current++ }, [address, chainId])
+  const executeStandardSwap = useCallback(async (source: AggregatorName, fallbacks: AggregatorName[], attempt: SwapAttempt) => {
     if (!tokenIn || !tokenOut || !address || !amountIn) return
 
     setErrorMessage(null)
     setSimulationSkipped(false) // [P209] reset fail-open warning on each new swap
     setStatus('fetching_swap')
     const swapStartTime = Date.now()
+    const trade = { chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, slippage }
+    /** The attempt is over: from now on its failed sources are not selected for this trade. */
+    const markFailed = () => attempt.failed.forEach((s) => markSourceFailed({ ...trade, amount: parseUnits(amountIn, tokenIn.decimals).toString() }, s))
+    // Nothing before the request is the source's doing (a malformed amount, a chain without a FeeCollector).
+    let asked = false
+    let approvalWasMissing = false
+    let superseded = false
+    /** Called after every wait that would otherwise write to the screen: an attempt that has ended stops there. */
+    const stillWanted = () => {
+      if (attempt.id === attemptRef.current) return
+      superseded = true
+      throw new Error('This attempt has ended.')
+    }
 
     // [Wallet Activity] Track swap initiation
     trackWalletActivity(address, {
@@ -403,6 +468,7 @@ export function useSwap(
       // on the routeViaFeeCollector=true branch, where the throw above already
       // guarantees it's non-null — so no `?? FEE_COLLECTOR_ADDRESS` fallback.
       const apiArgs = buildFeeCollectorSwapArgs(routeViaFeeCollector, address, feeCollectorAddress!)
+      asked = true
       const swapData = await fetchSwapViaApi(
         source,
         tokenIn.address,
@@ -416,6 +482,7 @@ export function useSwap(
         chainId, // [P219 review] thread active chain (CoW path already did this).
         apiArgs.recipient,
         unpricedAckRef.current, // [feat/swap-price-tiers D3] consent given to execute(), if any
+        fallbacks.length > 0,
       )
 
       if (!swapData.tx) {
@@ -623,10 +690,12 @@ export function useSwap(
           chainId, // [P227 review] thread active chain so the sim targets the right FeeCollector + RPC (matches useSplitSwap)
         })
 
+        stillWanted()
         setStatus('simulating' as SwapStatus)
         // [goal 174] A direct route (no FeeCollector in the path) gets one retry on an inconclusive simulation, then stops
         // here, before the wallet prompt; a fee-routed one is simulated once, exactly as before (swap-simulation-gate.ts).
         const sim = await simulateBeforeWallet(simTx, routeViaFeeCollector)
+        stillWanted()
         if (sim.stopped) {
           setSimulationPassed(null) // it was not simulated: neither "passed" nor "caught a revert"
           throw new SimulationUnavailableError()
@@ -647,6 +716,10 @@ export function useSwap(
             token_in: tokenIn!.symbol, token_out: tokenOut!.symbol,
             success: false, error_msg: sim.error?.slice(0, 200),
             duration_ms: Date.now() - swapStartTime,
+          })
+          approvalWasMissing = !isNativeIn && await approvalMissing({
+            chainId, token: tokenIn!.address, owner: address,
+            spender: routeViaFeeCollector ? feeCollectorAddress! : swapData.tx.to, amount: rawAmountBn,
           })
           throw new Error(sim.error || 'Transaction simulation failed: swap would revert on-chain.')
         }
@@ -750,6 +823,17 @@ export function useSwap(
         pendingRouteType = 'direct'
       }
 
+      stillWanted()
+      markFailed()
+
+      // [goal 199 R4] Another route than the accepted one: the UI sends this frozen transaction to the wallet at once when it pays
+      // the same or more, and asks first when it pays less (useRouteSwitch). A UI that knows nothing of it shows the usual review.
+      const { requested, accepted } = attempt
+      const builtAmount = safeBigInt(swapData.toAmount)
+      if (source !== requested && accepted !== null && builtAmount !== null) {
+        setRouteSwitch({ from: requested, to: source, toAmount: swapData.toAmount, lessPercent: lessPercent(accepted, builtAmount) })
+      }
+
       // Store prepared tx and show confirmation modal
       setPendingSwap({
         source,
@@ -773,6 +857,14 @@ export function useSwap(
       setStatus('confirming')
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Unknown error'
+      const sourceFailed = asked && !approvalWasMissing && !superseded && blamesSource(err)
+      if (sourceFailed) attempt.failed = [...attempt.failed, source]
+      if (approvalWasMissing) attempt.approvalMissing = true
+      else if (asked && !superseded && personCanFix(err)) attempt.personCanFix ??= errMsg
+      if (attempt.id !== attemptRef.current) {
+        markFailed()
+        return
+      }
       // [feat/swap-price-tiers D3] Not a failed swap: the server wants informed consent first.
       // Park in idle (no error banner), raise the flag for SwapBox's consent dialog; Continue
       // re-runs execute(…, { unpricedAck: true }). Never walk to another source — every
@@ -796,20 +888,31 @@ export function useSwap(
       // anything is retried (copy: "please review and try again").
       // [goal 174] A direct route stopped for an unavailable simulation is not walked either (owner 2026-12-15): the
       // person sees why the swap stopped and tries again.
+      const [next, ...rest] = fallbacks
       if (
-        fallbacks.length > 0 &&
+        next &&
         !(err instanceof PriceGuardError) &&
         !(err instanceof StaleOrTamperedSwapError) &&
         !(err instanceof SimulationUnavailableError) &&
         shouldFallbackToNextSource(err)
       ) {
-        const [next, ...rest] = fallbacks
         console.warn(`[9O] ${source} can't execute (${errMsg.slice(0, 80)}) — falling back to ${next}`)
         setFallbackNotice({ from: source, to: next, reason: errMsg })
-        return executeStandardSwapRef.current?.(next, rest)
+        return executeStandardSwapRef.current?.(next, rest, attempt)
       }
+      markFailed()
       setStatus('error')
-      setErrorMessage(errMsg)
+      // [goal 199 R5] The text says the next step; the activity log below keeps the reason as it was thrown.
+      const needsApproval = err instanceof SwapBuildError ? false : errMsg.includes('Insufficient allowance')
+      setErrorMessage(
+        err instanceof PriceGuardError ? priceGuardText(err.deviation)
+          : needsApproval || ((sourceFailed || approvalWasMissing) && attempt.approvalMissing) ? approvalNeededText(tokenIn.symbol)
+            : (sourceFailed && attempt.personCanFix) || errMsg, // [R2-2] what they can change beats the last route's own trouble
+      )
+      if (sourceFailed && !attempt.approvalMissing) {
+        setNoOtherRoute(attempt.personCanFix === null)
+        setFallbackNotice(null) // "Switched to…" would be the wrong last word
+      }
       // Detect DefiLlama price guard block
       if (err instanceof PriceGuardError) {
         setPriceGuardBlocked(true)
@@ -1014,6 +1117,8 @@ export function useSwap(
         setUnpricedAckRequired(true)
         return
       }
+      // [goal 199 R2] CoW could not build this order: the next press starts on the next route. The CoW flow itself is unchanged.
+      if (err instanceof SwapBuildError && blamesSource(err)) markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount: parseUnits(amountIn, tokenIn.decimals).toString(), slippage }, 'cowswap')
       setStatus('error')
       // Detect DefiLlama price guard block in CoW flow too
       if (err instanceof PriceGuardError) {
@@ -1025,7 +1130,7 @@ export function useSwap(
       if (err instanceof Error) {
         const msg = err.message.toLowerCase()
         if (msg.includes('user rejected') || msg.includes('user denied')) {
-          cowErrMsg = 'Signature rejected in wallet.'
+          cowErrMsg = WALLET_DECLINED_TEXT
           cowErrCode = 'user_rejected'
         } else if (msg.includes('funds worth at least') || msg.includes('insufficient balance')) {
           cowErrMsg = `Insufficient balance or allowance for this CoW swap. Ensure you have enough ${tokenIn?.symbol ?? 'tokens'} and have approved the CoW VaultRelayer.`
@@ -1038,7 +1143,7 @@ export function useSwap(
           cowErrCode = 'cow_error'
         }
       }
-      setErrorMessage(cowErrMsg)
+      setErrorMessage(err instanceof PriceGuardError ? priceGuardText(err.deviation) : cowErrMsg)
       trackWalletActivity(address!, {
         category: 'swap', action: 'swap_rejected', source: 'cowswap',
         token_in: tokenIn?.symbol, token_out: tokenOut?.symbol,
@@ -1157,7 +1262,7 @@ export function useSwap(
       if (err instanceof Error) {
         const msg = err.message.toLowerCase()
         if (msg.includes('user rejected') || msg.includes('user denied')) {
-          cowErrMsg = 'Signature rejected in wallet.'; cowErrCode = 'user_rejected'
+          cowErrMsg = WALLET_DECLINED_TEXT; cowErrCode = 'user_rejected'
         } else if (msg.includes('funds worth at least') || msg.includes('insufficient balance')) {
           cowErrMsg = `Insufficient balance or allowance for this CoW swap. Ensure you have enough ${p.tokenIn.symbol} and have approved the CoW VaultRelayer.`; cowErrCode = 'insufficient_balance'
         } else if (msg.includes('insufficient') && msg.includes('allowance')) {
@@ -1182,15 +1287,45 @@ export function useSwap(
     fallbacks: AggregatorName[] = [],
     /** [feat/swap-price-tiers D3] `{ unpricedAck: true }` after the consent dialog; per attempt, never remembered. */
     opts?: { unpricedAck?: boolean },
+    onScreen?: FigureOnScreen,
   ) => {
     setFallbackNotice(null) // [SPRINT-9O] fresh swap — clear any prior auto-switch notice
     unpricedAckRef.current = opts?.unpricedAck === true
     setUnpricedAckRequired(false)
-    if (source === 'cowswap') {
+    setRouteSwitch(null)
+    setNoOtherRoute(false)
+    const shown = onScreen && tokenOut ? shownAmount(onScreen.receive, tokenOut.decimals) : null
+    const attempt: SwapAttempt = {
+      id: ++attemptRef.current, failed: [], approvalMissing: false, personCanFix: null, requested: source,
+      accepted: onScreen && shown !== null ? feeAdjustedQuoteBasis(shown, usesFeeCollector(onScreen.source, chainId)) : null,
+    }
+    setAccepted(attempt.accepted)
+    if (!tokenIn || !tokenOut) return
+    // [goal 199 R2] A source that just failed for this trade is not asked again, whatever the caller passed.
+    const ranked = [source, ...fallbacks]
+    let amount: string | null = null
+    try { amount = parseUnits(amountIn, tokenIn.decimals).toString() } catch { /* a malformed amount: the flow below reports it as it always did */ }
+    const [first, ...rest] = amount === null ? ranked : sourcesToAsk({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount, slippage }, ranked)
+    if (!first) {
+      setStatus('error')
+      setErrorMessage(NO_OTHER_ROUTE_MESSAGE)
+      setNoOtherRoute(true)
+      return
+    }
+    if (first !== source) setFallbackNotice({ from: source, to: first, reason: 'It failed a moment ago.' })
+    if (first === 'cowswap') {
       return executeCowSwap()
     }
-    return executeStandardSwap(source, fallbacks)
-  }, [executeCowSwap, executeStandardSwap])
+    return executeStandardSwap(first, rest, attempt)
+  }, [executeCowSwap, executeStandardSwap, chainId, tokenIn, tokenOut, amountIn, slippage])
+
+  /** [goal 199 R4] The card's price check, run on the new route's own amount, refuses it. The card then shows its own notice for it. */
+  const refuseNewRoute = useCallback(() => {
+    setPendingSwap(null)
+    setRouteSwitch(null)
+    setStatus('error')
+    setErrorMessage(PRICE_GUARD_STOPPED_MESSAGE)
+  }, [])
 
   // ── Confirm swap after user reviews transaction preview ──
   const confirmSwap = useCallback(() => {
@@ -1391,6 +1526,7 @@ export function useSwap(
   const txChainId = sentChainId
 
   const reset = useCallback(() => {
+    attemptRef.current++
     setStatus('idle')
     setErrorMessage(null)
     setCowOrderUid(null)
@@ -1406,16 +1542,18 @@ export function useSwap(
     setPendingCowOrder(null) // [SPRINT-9U U1]
     setMevSurplusActualWei(null)
     setFallbackNotice(null)
+    setRouteSwitch(null)
+    setNoOtherRoute(false)
     resetSend()
   }, [resetSend])
 
-  return { status, txHash, txChainId, errorMessage, cowOrderUid, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, confirmCowOrder, reset }
+  return { status, txHash, txChainId, errorMessage, cowOrderUid, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
 }
 
 function parseWagmiError(error: Error): string {
   const msg = error.message.toLowerCase()
   if (msg.includes('user rejected') || msg.includes('user denied'))
-    return 'Transaction rejected in wallet.'
+    return WALLET_DECLINED_TEXT
   if (msg.includes('insufficient funds'))
     return 'Insufficient ETH for gas fees.'
   if (msg.includes('execution reverted'))

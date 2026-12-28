@@ -15,6 +15,27 @@
  */
 import type { AggregatorName } from '@/lib/constants'
 
+/** [goal 199 R4, owner text] The route failed and no other can take its place. */
+export const NO_OTHER_ROUTE_MESSAGE = 'No other route can do this trade right now. Try again in a few minutes or change the amount.'
+
+/** [goal 199] The price check refused this route: the swap stops, it is not taken to another source. */
+export const PRICE_GUARD_STOPPED_MESSAGE = 'The price check stopped this swap. Try a smaller amount, or try again in a few minutes.'
+
+/** [goal 199 R4, owner texts] The question asked when the route that replaces a failed one pays less than what was accepted. */
+export const NEW_ROUTE_TITLE = 'This route is no longer available'
+export const newRouteBody = (i: { source: string; amount: string; symbol: string; lessPercent: string }) =>
+  `New route: ${i.source}. You receive ${i.amount} ${i.symbol} (${i.lessPercent} less).`
+
+/**
+ * How much less `next` pays than `accepted`, as "1.23%", or null when it is not less. Below 0.01% counts as not less, so the
+ * question never says "0.00% less". Both amounts are base units of the bought token, net of the same fees.
+ */
+export function lessPercent(accepted: bigint, next: bigint): string | null {
+  if (accepted <= 0n || (accepted - next) * 10_000n < accepted) return null
+  const hundredths = ((accepted - next) * 10_000n + accepted / 2n) / accepted
+  return `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, '0')}%`
+}
+
 interface RankedMeta {
   /** Quotes ranked best→worst (api.ts sorts before returning). */
   all: ReadonlyArray<{ source: string }>

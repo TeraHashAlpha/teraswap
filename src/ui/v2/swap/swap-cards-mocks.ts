@@ -1,0 +1,57 @@
+/**
+ * [goal 199 round 2] The module edges of BOTH swap cards (v1's SwapBox and v2's SwapCard) mocked in one place, for the tests that press
+ * real buttons over the real useSwap. Import this first. The state behind the mocks is `S` in swap-cards-rig.tsx.
+ */
+import { vi } from 'vitest'
+import type { RigState } from './swap-cards-rig'
+
+process.env.NEXT_PUBLIC_BASE_FEE_COLLECTOR = '0x000000000000000000000000000000000000dEaD'
+const s = () => (globalThis as unknown as { __swapCards: RigState }).__swapCards
+
+vi.mock('wagmi', () => ({
+  useAccount: () => s().account,
+  useBalance: () => ({ data: { value: 10n ** 30n, decimals: 18 } }),
+  useChains: () => [{ id: 8453, name: 'Base' }],
+  useSwitchChain: () => ({ switchChain: () => {} }),
+  useSendTransaction: () => ({ sendTransaction: (tx: RigState['sent'][number]) => { s().sent = [...s().sent, tx] }, data: undefined, error: s().sendError, reset: () => { s().sendError = null } }),
+  useWaitForTransactionReceipt: () => ({ isSuccess: false }),
+  useSignTypedData: () => ({ signTypedDataAsync: async () => { s().signed++; throw new Error('User rejected the request.') } }),
+}))
+vi.mock('@rainbow-me/rainbowkit', () => ({ useConnectModal: () => ({ openConnectModal: () => {} }) }))
+vi.mock('@/hooks/useQuote', () => ({ useQuote: () => s().quote }))
+vi.mock('@/hooks/useChainId', () => ({ useQuoteChainId: () => 8453, useActiveChainId: () => 8453, useResolvedChainId: () => 8453 }))
+vi.mock('@/hooks/useChainlinkPrice', async () => {
+  const { evaluateDeviation } = await import('@/lib/chainlink')
+  const { NO_ORACLE } = await import('./test-fixtures')
+  return {
+    useChainlinkPrice: (_: string, exec: number | null) => {
+      const price = s().oraclePrice
+      if (price === null) return { ...NO_ORACLE }
+      return exec === null ? { ...NO_ORACLE, chainlinkPrice: 1 } : evaluateDeviation(price, exec)
+    },
+  }
+})
+vi.mock('@/hooks/useEthGasCost', () => ({ useEthGasCost: () => ({ ethPrice: 2490, gasPriceGwei: 0.1, estimate: () => ({ eth: 0.000012, usd: 0.03 }) }) }))
+vi.mock('@/hooks/useApproval', () => ({
+  useApproval: () => ({ plan: { method: 'exact', needsOnChainApprove: false, label: 'No approval needed', extraGas: 0 }, status: s().approved ? 'ready' : 'needs-approval', error: null, isReady: s().approved, approve: async () => { s().approvals++ } }),
+}))
+vi.mock('@/hooks/useSwapPriceTier', () => ({ useSwapPriceTier: () => ({ data: null, loading: false }) }))
+vi.mock('@/hooks/useDepegCheck', () => ({ useDepegCheck: () => ({ mode: 'ok', divergence: 0, symbol: '', message: null }) }))
+vi.mock('@/hooks/useSplitRoute', () => ({ useSplitRoute: () => ({ splitResult: null, analyzing: false, useSplit: false, toggleSplit: () => {}, fallBackToSingle: () => {} }) }))
+vi.mock('@/hooks/useSplitSwap', () => {
+  const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => {}, confirmPlan: () => {}, reset: () => {} }
+  return { useSplitSwap: () => split }
+})
+vi.mock('@/hooks/useSwapHistory', () => ({ useSwapHistory: () => ({ addRecord: () => {} }) }))
+vi.mock('@/hooks/useActiveApprovals', () => ({ useActiveApprovals: () => ({ addApproval: () => {} }) }))
+vi.mock('@/components/ActiveApprovals', () => ({ default: () => null }))
+vi.mock('@/components/ParticleNetwork', () => ({ setParticleTurbo: () => {} }))
+vi.mock('@/components/ToastProvider', () => ({ useToast: () => ({ toast: () => 'id', dismiss: () => {} }) }))
+vi.mock('../shell/toasts', () => ({ useV2Toast: () => ({ toast: () => 'id', dismiss: () => {}, update: () => {} }) }))
+vi.mock('@/components/TokenSelector', () => ({ default: () => null }))
+vi.mock('@/lib/analytics', () => ({ updateSwapStatus: () => {}, logQuoteToSupabase: () => {}, logSwapToSupabase: (r: { source: string; amountOut: string }) => { s().requested = [...s().requested, r] } }))
+vi.mock('@/lib/wallet-activity-tracker', () => ({ trackWalletActivity: () => {} }))
+vi.mock('@/lib/sounds', () => ({ playQuoteReceived: () => {}, playTouchMP3: () => {}, playSwapConfirmMP3: () => {}, playCancelOrderMP3: () => {}, startWaitingSound: () => {}, stopWaitingSound: () => {} }))
+vi.mock('@/lib/chains/clients', async (orig) => ({ ...(await orig<object>()), getPublicClientForChain: () => ({ readContract: async () => s().allowance }) }))
+vi.mock('@/lib/calldata-recipient', async (orig) => ({ ...(await orig<object>()), validateCallDataRecipientAsync: async () => ({ valid: true, extracted: null, implicitRecipient: true }) }))
+vi.mock('@/lib/swap-simulation', async (orig) => ({ ...(await orig<object>()), simulateSwapTx: async () => s().sim[s().builds.at(-1)?.source ?? ''] ?? { success: true, simulated: true } }))

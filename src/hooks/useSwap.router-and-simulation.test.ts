@@ -40,6 +40,7 @@ vi.mock('@/lib/analytics', () => ({ logSwapToSupabase: vi.fn(), updateSwapStatus
 vi.mock('@/lib/wallet-activity-tracker', () => ({ trackWalletActivity: vi.fn() }))
 
 import { renderHook, act } from '@testing-library/react'
+import { resetFailedSources } from '@/lib/failed-sources'
 import { useSwap, type QuoteToAmountBySource } from './useSwap'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { ROUTER_WHITELIST_BY_CHAIN, getRouterWhitelist } from '@/lib/chains/routers'
@@ -70,6 +71,7 @@ async function run(source: AggregatorName, fallbacks: AggregatorName[] = []) {
 }
 
 beforeEach(() => {
+  resetFailedSources() // each test is a new tab
   vi.clearAllMocks()
   mockUsesFeeCollector.mockImplementation(() => false)
   mockSimulateSwapTx.mockReset() // drops any answer a test queued and did not use (clearAllMocks keeps them)
@@ -123,6 +125,7 @@ describe('[goal 174] useSwap: a direct route whose simulation stays inconclusive
     await act(async () => { await hook.result.current.execute('0x') })
     expect(hook.result.current.simulationPassed).toBe(false) // the first swap caught a revert
     mockSimulateSwapTx.mockResolvedValue(INCONCLUSIVE)
+    resetFailedSources() // [goal 199 R2] as after its 5 minutes: right after the revert, 0x would not be asked at all
     await act(async () => { await hook.result.current.execute('0x') })
     expect(hook.result.current.errorMessage).toBe(STOPPED)
     expect(hook.result.current.simulationPassed).toBeNull()

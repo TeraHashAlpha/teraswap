@@ -11,6 +11,7 @@ import { getChainStatus } from '@/lib/chains/activation'
 import { isSequencerUp, SequencerDownError } from '@/lib/chains/sequencer-check'
 import { getPublicClientForChain } from '@/lib/chains/clients'
 import { sanitizeUpstreamError } from '@/lib/sanitize-error'
+import { shouldWalkNow, SOURCE_UNAVAILABLE } from '@/lib/open-breaker'
 import { isNoRouteError } from '@/lib/adapters/shared'
 import { clientIpKey } from '@/lib/client-ip-key'
 import { forLog } from '@/lib/log-sanitize'
@@ -83,6 +84,9 @@ export async function POST(req: NextRequest) {
       /** [feat/swap-price-tiers D3] Informed consent for a pair with no reference price on EITHER
        *  leg (DefiLlama or Chainlink): must be the boolean `true`, else the 409 below. */
       unpricedAck,
+      /** [goal 199 R3] The site quoted another source it can take this swap to. Only then is a source with an open breaker
+       *  answered with "walk now" instead of being asked. The keeper sends nothing and keeps today's answers. */
+      hasAlternative,
     } = body
 
     if (!source || !src || !dst || !amount || !from) {
@@ -187,6 +191,10 @@ export async function POST(req: NextRequest) {
         { error: 'Slippage must be between 0 and 15%' },
         { status: 400 },
       )
+    }
+
+    if (hasAlternative === true && await shouldWalkNow(source, chainId ? Number(chainId) : undefined)) {
+      return NextResponse.json(SOURCE_UNAVAILABLE, { status: 503 })
     }
 
     let result

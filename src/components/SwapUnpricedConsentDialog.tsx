@@ -79,13 +79,13 @@ export default function SwapUnpricedConsentDialog({
         aria-labelledby="unpriced-consent-heading"
         aria-describedby="unpriced-consent-body"
         data-testid="unpriced-consent-dialog"
-        className="w-full max-w-md rounded-2xl border border-cream-08 bg-[#0F1318] p-5 shadow-2xl"
+        className="w-full max-w-md rounded-2xl border border-cream-08 bg-surface-secondary p-5 shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
         <h2 id="unpriced-consent-heading" data-testid="unpriced-consent-heading" className="mb-2 text-sm font-semibold text-cream">
           {UNPRICED_CONSENT_HEADING}
         </h2>
-        <p id="unpriced-consent-body" data-testid="unpriced-consent-body" className="mb-4 text-[13px] leading-relaxed text-cream-70">
+        <p id="unpriced-consent-body" data-testid="unpriced-consent-body" className="mb-4 text-[13px] leading-relaxed text-cream-75">
           {unpricedConsentCopy({ symbolIn, symbolOut, quoteSourceCount, quoteSpreadPct, minOut })}
         </p>
         <label className="mb-5 flex cursor-pointer items-center gap-2 text-[13px] text-cream">
@@ -102,7 +102,7 @@ export default function SwapUnpricedConsentDialog({
             ref={cancelRef}
             onClick={onCancel}
             data-testid="unpriced-consent-cancel"
-            className="flex-1 rounded-xl border border-cream-08 py-2.5 text-xs font-semibold text-cream-50 transition hover:bg-cream-08 hover:text-cream"
+            className="flex-1 rounded-xl border border-cream-08 py-2.5 text-xs font-semibold text-cream-65 transition hover:bg-cream-08 hover:text-cream"
           >
             Cancel
           </button>

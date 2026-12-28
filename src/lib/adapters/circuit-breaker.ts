@@ -283,6 +283,15 @@ export async function getOpenBreakerSources(): Promise<string[]> {
     .map(cb => cb.name)
 }
 
+/**
+ * [goal 199 R3] The state of one breaker, after the KV pre-seed. Pure like getOpenBreakerSources: reading it never half-opens the
+ * breaker, so whoever asks does not become the source's test request.
+ */
+export async function getBreakerState(name: string): Promise<CircuitState> {
+  await ensureInitialized()
+  return breakers.get(name)?.getState() ?? 'CLOSED'
+}
+
 /** Reset all circuit breakers (for testing) */
 export function resetAllCircuitBreakers(): void {
   breakers.clear()
