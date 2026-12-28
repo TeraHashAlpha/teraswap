@@ -158,6 +158,15 @@ describe.each([8453, 42161])('POST /api/orders on chain %i stores the decimals t
     }
   })
 
+  // [goal 204 S-2] Selling 6-decimals USDC for an output no source prices: the INPUT is valued, with the chain's decimals.
+  // Read with the request's (omitted, so an assumed 18) the chunk would be worth nothing and refused as dust.
+  it('the input USD value uses the chain decimals, not the request\'s', async () => {
+    h.unpriced = weth(chainId)
+    const sell = { tokenIn: getCanonicalUsdc(chainId)!.address, tokenOut: getWrappedNative(chainId), amountIn: '1000000000', minAmountOut: '1' }
+    const got = await post(await order(chainId, { tokenInDecimals: undefined, tokenOutDecimals: undefined }, sell))
+    expect({ status: got.status, decimals: got.decimals }).toEqual({ status: 201, decimals: [6, 18] })
+  })
+
   it('an order whose signature does not match causes no read', async () => {
     const got = await post({ ...(await order(chainId)), amountIn: '2000000000000000000' })
     expect(got.status).toBe(400)
