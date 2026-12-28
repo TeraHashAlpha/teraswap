@@ -4,6 +4,7 @@ import type { SwapStatus } from './useSwap'
 
 /** What the choice was made for. Any of these changing ends it. */
 export interface CowChoiceTrade {
+  account: string | undefined
   chainId: number
   tokenIn: Token | null
   tokenOut: Token | null
@@ -17,7 +18,7 @@ export interface CowChoiceTrade {
  * ends (useEndCowChoice). After that the card picks the best route. v1 and v2 share this.
  */
 export function useCowChoice(t: CowChoiceTrade) {
-  const key = [t.chainId, t.tokenIn?.address ?? '', t.tokenOut?.address ?? '', t.amountIn, t.slippage].join(':')
+  const key = [t.account?.toLowerCase() ?? '', t.chainId, t.tokenIn?.address ?? '', t.tokenOut?.address ?? '', t.amountIn, t.slippage].join(':')
   const [chosenFor, setChosenFor] = useState<string | null>(null)
   if (chosenFor !== null && chosenFor !== key) setChosenFor(null)
   const choose = useCallback(() => setChosenFor(key), [key])
@@ -26,13 +27,14 @@ export function useCowChoice(t: CowChoiceTrade) {
 }
 
 /**
- * The swap failed or was declined: the choice ends at once. It went through: the choice ends with the success screen, whose "saved"
+ * CoW itself failed or was declined (`cowFailed`, useSwap): the choice ends at once. A limit, a lost connection or a missing approval is
+ * not CoW's failure, and the next press asks it again. It went through: the choice ends with the success screen, whose "saved"
  * figure is computed from the selected route and must stay the one that was signed (the button is disabled until then).
  */
-export function useEndCowChoice(status: SwapStatus, clear: () => void) {
+export function useEndCowChoice(status: SwapStatus, cowFailed: boolean, clear: () => void) {
   const last = useRef(status)
   useEffect(() => {
-    if (status === 'error' || (last.current === 'success' && status !== 'success')) clear()
+    if ((status === 'error' && cowFailed) || (last.current === 'success' && status !== 'success')) clear()
     last.current = status
-  }, [status, clear])
+  }, [status, cowFailed, clear])
 }

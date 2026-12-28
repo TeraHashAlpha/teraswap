@@ -171,7 +171,7 @@ export function SwapCard() {
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
   const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
   // [goal 199 R2-5] CoW, once chosen on the last screen, is the selected route until the trade changes or the swap ends.
-  const cow = useCowChoice({ chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
+  const cow = useCowChoice({ account: address, chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
   const passedOver = useMemo(() => (cow.chosen ? allButCow(matchedRawMeta, failedSources) : failedSources), [cow.chosen, matchedRawMeta, failedSources])
   const { meta: pickedMeta, smartMevApplied } = useMemo(
     () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
@@ -289,7 +289,7 @@ export function SwapCard() {
     },
   })
 
-  useEndCowChoice(lc.swap.status, cow.clear)
+  useEndCowChoice(lc.swap.status, lc.swap.cowFailed, cow.clear)
 
   // [goal 199 R4] The walk ended on another route: straight to the wallet, or one question first.
   const priceRefuses = (toAmount: string) =>

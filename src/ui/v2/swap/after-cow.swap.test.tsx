@@ -7,16 +7,19 @@ import './swap-cards-mocks'
 import { act, cleanup, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFailedSources } from '@/lib/failed-sources'
+import { resetOpenCowOrders } from '@/lib/open-cow-orders'
 import { S, bodyText, click, dialog, goButton, inDialog, mount, openReview, question, resetRig, rigFetch, setQuoteSellingUsdc, settle, slippageToOne, type Ui } from './swap-cards-rig'
 
 beforeEach(() => {
   resetRig()
   resetFailedSources()
+  resetOpenCowOrders()
   vi.stubGlobal('fetch', rigFetch)
   for (const m of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => {})
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -90,6 +93,30 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     expect(S().signed).toBe(1)
     await press(ui)
     expect(asked().at(-1)).toBe('1inch')
+  })
+
+  it.each<[string, { status: number; body: Record<string, unknown> }]>([
+    ['our limit (429)', { status: 429, body: { error: 'Too many requests' } }],
+    ['too little approved', { status: 400, body: { error: 'insufficient allowance' } }],
+  ])('[203 R4] %s is not CoW\'s failure: the next press asks CoW again', async (_, answer) => {
+    await cowChosenOver1inch()
+    S().script = { cowswap: answer }
+    await press(ui)
+    await press(ui)
+    expect(asked().slice(-2)).toEqual(['cowswap', 'cowswap'])
+  })
+
+  it('[203 R4] the slippage changes while the order is at CoW: the record has CoW\'s amount, not another route\'s', async () => {
+    await cowChosenOver1inch()
+    S().wallet = 'sign'
+    await press(ui)
+    vi.useFakeTimers({ now: Date.now() })
+    fireEvent.click(inDialog(/Sign/) as HTMLElement)
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    if (ui === 'v1') slippageToOne(ui) // v2 has no slippage to edit while it waits
+    S().order = 'fulfilled'
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(S().records.map((h) => h.amountOut)).toEqual(['0.4000']) // 1inch would be 0.4010
   })
 
   it('[203 R2] the wallet declines: no sheet still says CoW, and the next press shows the route it takes, at its own figure', async () => {

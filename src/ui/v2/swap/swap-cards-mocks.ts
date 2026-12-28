@@ -46,7 +46,7 @@ vi.mock('@/hooks/useSplitSwap', () => {
   const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => { s().splits++ }, confirmPlan: () => {}, reset: () => {} }
   return { useSplitSwap: () => split }
 })
-vi.mock('@/hooks/useSwapHistory', () => ({ useSwapHistory: () => ({ addRecord: () => {} }) }))
+vi.mock('@/hooks/useSwapHistory', () => ({ useSwapHistory: () => ({ addRecord: (r: { amountOut: string }) => { s().records = [...s().records, r] } }) }))
 vi.mock('@/hooks/useActiveApprovals', () => ({ useActiveApprovals: () => ({ addApproval: () => {} }) }))
 vi.mock('@/components/ActiveApprovals', () => ({ default: () => null }))
 vi.mock('@/components/ParticleNetwork', () => ({ setParticleTurbo: () => {} }))

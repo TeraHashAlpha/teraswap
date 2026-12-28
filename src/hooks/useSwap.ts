@@ -22,7 +22,7 @@ import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { lessPercent, NO_OTHER_ROUTE_MESSAGE, PRICE_GUARD_STOPPED_MESSAGE, shouldFallbackToNextSource } from '@/lib/swap-fallback'
 import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
-import { approvalMissing, blamesSource, personCanFix, revertReason, SwapBuildError } from '@/lib/swap-build-error'
+import { approvalMissing, blamesSource, cowItselfFailed, personCanFix, revertReason, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
 import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
 import { safeBigInt } from '@/lib/utils'
@@ -190,6 +190,8 @@ export interface PendingCowOrder {
   rawAmount: string
   /** Settlement contract the order is bound to (domain.verifyingContract) — shown in the modal. */
   settlement: `0x${string}`
+  /** What CoW quoted for this order, for the toast and the history once it fills. */
+  toAmount: string
   /** Chain + account this order was built/validated for — confirmCowOrder rejects a mismatch. */
   chainId: number
   account: `0x${string}`
@@ -225,6 +227,8 @@ interface UseSwapResult {
   txChainId: number | undefined
   errorMessage: string | null
   cowOrderUid: string | null
+  /** [goal 203 R4] The error on screen is CoW's own failure, or the person's refusal of its order (`cowItselfFailed`). */
+  cowFailed: boolean
   /** True when DefiLlama server-side oracle blocked the swap (output too far below fair value) */
   priceGuardBlocked: boolean
   /** Oracle deviation that triggered the price guard (e.g. -0.12 = 12% below fair value) */
@@ -321,6 +325,8 @@ export function useSwap(
   const [simulationSkipped, setSimulationSkipped] = useState(false) // [P209] inconclusive sim → fail-open warning
   const [pendingSwap, setPendingSwap] = useState<PendingSwapData | null>(null)
   // [SPRINT-9U U1] Frozen CoW order awaiting review before the EIP-712 signature.
+  /** [goal 203 R4] The error on screen is CoW's own failure or the person's refusal of its order: the choice of CoW ends. */
+  const [cowFailed, setCowFailed] = useState(false)
   const [pendingCowOrder, setPendingCowOrder] = useState<PendingCowOrder | null>(null)
   const [mevSurplusActualWei, setMevSurplusActualWei] = useState<bigint | null>(null)
   // [SPRINT-9O Part B] Set when a best route reverted its pre-swap sim and we auto-fell back.
@@ -1104,6 +1110,7 @@ export function useSwap(
         tokenIn,
         tokenOut,
         rawAmount,
+        toAmount: swapData.toAmount,
         settlement: COW_SETTLEMENT as `0x${string}`,
         chainId,
         account: address,
@@ -1122,6 +1129,7 @@ export function useSwap(
       }
       // [goal 199 R2] CoW could not build this order: the next press starts on the next route. The CoW flow itself is unchanged.
       if (err instanceof SwapBuildError && blamesSource(err)) markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount: parseUnits(amountIn, tokenIn.decimals).toString(), slippage }, 'cowswap')
+      setCowFailed(cowItselfFailed(err))
       setStatus('error')
       // Detect DefiLlama price guard block in CoW flow too
       if (err instanceof PriceGuardError) {
@@ -1181,8 +1189,9 @@ export function useSwap(
     // nothing here writes to the screen. (The record, the telemetry and the card's notice do not depend on it.)
     const attempt = attemptRef.current
     const onScreen = () => attemptRef.current === attempt
-    const show = (next: SwapStatus, message: string | null = null) => {
+    const show = (next: SwapStatus, message: string | null = null, byCow = false) => {
       if (!onScreen()) return
+      setCowFailed(byCow)
       setStatus(next)
       setErrorMessage(message)
     }
@@ -1275,14 +1284,14 @@ export function useSwap(
           duration_ms: Date.now() - p.startTime,
         })
       } else if (result.status === 'cancelled') {
-        show('error', 'Order was cancelled by the protocol.')
+        show('error', 'Order was cancelled by the protocol.', true)
         trackWalletActivity(address, { category: 'swap', action: 'cow_cancelled', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: 'cancelled', order_id: orderUid, duration_ms: Date.now() - p.startTime })
       } else if (result.status !== 'expired') {
         // Filled without a transaction to show, or its time passed while CoW could not be read.
         show('error', COW_END_UNKNOWN_TEXT)
         trackWalletActivity(address, { category: 'swap', action: 'cow_unconfirmed', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: result.status, order_id: orderUid, duration_ms: Date.now() - p.startTime })
       } else {
-        show('error', 'Order expired. No solver filled it within the time limit. Try again or increase slippage.')
+        show('error', 'Order expired. No solver filled it within the time limit. Try again or increase slippage.', true)
         trackWalletActivity(address, { category: 'swap', action: 'cow_expired', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: 'expired', order_id: orderUid, duration_ms: Date.now() - p.startTime })
       }
     } catch (err) {
@@ -1304,7 +1313,7 @@ export function useSwap(
           cowErrMsg = err.message.slice(0, 200); cowErrCode = 'cow_error'
         }
       }
-      show('error', cowErrMsg)
+      show('error', cowErrMsg, cowItselfFailed(err))
       trackWalletActivity(address, {
         category: 'swap', action: 'swap_rejected', source: 'cowswap',
         token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol,
@@ -1327,6 +1336,9 @@ export function useSwap(
     setUnpricedAckRequired(false)
     setRouteSwitch(null)
     setNoOtherRoute(false)
+    setCowFailed(false)
+    setPendingCowOrder(null)
+    setCowOrderUid(null)
     const shown = onScreen && tokenOut ? shownAmount(onScreen.receive, tokenOut.decimals) : null
     const attempt: SwapAttempt = {
       id: ++attemptRef.current, failed: [], approvalMissing: false, personCanFix: null, requested: source,
@@ -1577,10 +1589,11 @@ export function useSwap(
     setFallbackNotice(null)
     setRouteSwitch(null)
     setNoOtherRoute(false)
+    setCowFailed(false)
     resetSend()
   }, [resetSend])
 
-  return { status, txHash, txChainId, errorMessage, cowOrderUid, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
+  return { status, txHash, txChainId, errorMessage, cowOrderUid, cowFailed, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
 }
 
 function parseWagmiError(error: Error): string {

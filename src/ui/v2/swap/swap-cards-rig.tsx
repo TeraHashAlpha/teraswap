@@ -35,6 +35,8 @@ export interface RigState {
   splits: number
   /** The sold token's balance as the chain answers it to the hook; the card's own reading is `balance`. */
   held: () => bigint
+  /** The swaps the card writes down for the person. */
+  records: Array<{ amountOut: string }>
   builds: Array<{ source: string; body: Record<string, unknown> }>
   /** A source without an entry answers 502, as a vendor that cannot build. */
   script: Record<string, Build>
@@ -43,7 +45,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()

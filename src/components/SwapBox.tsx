@@ -192,7 +192,7 @@ export default function SwapBox() {
   // [goal 199 R2] A route that just failed for this pair is not selected again for 5 minutes; it stays in the Compare list, flagged.
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
   // [goal 199 R2-5] CoW, once chosen on the last screen, is the selected route until the trade changes or the swap ends.
-  const cow = useCowChoice({ chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
+  const cow = useCowChoice({ account: address, chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
   const passedOver = useMemo(() => (cow.chosen ? allButCow(matchedRawMeta, failedSources) : failedSources), [cow.chosen, matchedRawMeta, failedSources])
   const { meta, smartMevApplied } = useMemo(
     () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
@@ -273,7 +273,7 @@ export default function SwapBox() {
   )
   const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
   const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, cowOrderUid, fallbackNotice, routeSwitch, noOtherRoute, accepted: acceptedAmount, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
-  useEndCowChoice(swapStatus, cow.clear)
+  useEndCowChoice(swapStatus, singleSwap.cowFailed, cow.clear)
   const swapError = noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swapReason // [goal 199 R4]
 
   // [SPRINT-9S S2] Direction-agnostic execution price. Derive the USD price of the NON-stable
@@ -383,6 +383,7 @@ export default function SwapBox() {
 
   // ── Track swap success: history + approvals ──
   useEffect(() => {
+    const signedCow = cowOrderUid && pendingCowOrder ? { source: 'cowswap' as const, toAmount: pendingCowOrder.toAmount } : null
     if (swapStatus === 'success' && txHash && tokenIn && tokenOut && meta?.best) {
       stopWaitingSound()
       playSwapConfirmMP3()
@@ -398,7 +399,8 @@ export default function SwapBox() {
       // estimate alone post-swap to avoid implying we measured what we
       // didn't. Both values are still logged to analytics regardless.
       // [goal 199 R4] After a switch, what was signed is the new route at its own amount.
-      const signed = routeSwitch ? { source: routeSwitch.to, toAmount: routeSwitch.toAmount } : meta.best
+      // [goal 203 R4] An order at CoW is what was signed, whatever route an edited slippage has selected since.
+      const signed = signedCow ? signedCow : routeSwitch ? { source: routeSwitch.to, toAmount: routeSwitch.toAmount } : meta.best
       const mevEstimate = estimateMevSavings(meta)
       const isCowSuccess = signed.source === 'cowswap'
       const realisedSurplusWei = isCowSuccess && mevSurplusActualWei && mevSurplusActualWei > 0n

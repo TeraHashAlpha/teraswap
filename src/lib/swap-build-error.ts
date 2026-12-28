@@ -30,6 +30,8 @@ const NOT_THE_SOURCE: ReadonlySet<string> = new Set([
   'SyntaxError', // an answer that is not JSON: the platform's page, not the route's
 ])
 const UNSAFE_TRANSACTION = /calldata|selector|router/i
+/** The orderbook's and our own words for a wallet that has too little, or has not approved enough. */
+const NOT_COWS_FAILURE = /insufficient ?(funds|balance|allowance)|funds worth at least|approve/i
 const VISITOR_FUNDS = /insufficient (funds|balance)|exceeds balance/i
 
 /**
@@ -50,6 +52,21 @@ export function blamesSource(err: unknown): boolean {
     return err.status === 502 || err.code === 'NO_ROUTE' || (err.status === 400 && err.code === undefined && UNSAFE_TRANSACTION.test(err.message))
   }
   return !NOT_THE_SOURCE.has(err.name) && !personCanFix(err)
+}
+
+/**
+ * [goal 203 R4] Did CoW itself fail, or did the person decline its order? Not for our limits, a lost connection, a missing approval or
+ * balance, or a wallet that broke: the same order can go through at the next press.
+ */
+export function cowItselfFailed(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  if (/user (rejected|denied)/i.test(err.message)) return true
+  if (NOT_COWS_FAILURE.test(err.message)) return false
+  if (err.name === 'PriceGuardError') return true
+  if (err instanceof SwapBuildError) return blamesSource(err) || (err.status >= 400 && err.status < 500 && err.status !== 429)
+  const submit = /^CoW order submit (\d{3})/.exec(err.message)?.[1]
+  if (submit) return submit.startsWith('4') && submit !== '429'
+  return /^CoW (order receiver|Protocol did not return)/.test(err.message)
 }
 
 /**
