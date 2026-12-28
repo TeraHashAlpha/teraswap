@@ -56,9 +56,11 @@ const usdc = (chainId: number) => getCanonicalUsdc(chainId)!.address.toLowerCase
 const TOKEN_0 = `0x${'c0'.repeat(20)}`
 
 /** What the chain answers to decimals(), by token: a number, or a way to fail. */
-type Answer = number | 'revert' | 'empty' | 'http 500' | 'unreachable'
+type Answer = number | 'revert' | 'empty' | 'http 500' | 'unreachable' | 'hang'
 let chain = new Map<string, Answer>()
 let reads: { url: string; token: string }[] = []
+/** Tokens whose hung read had its request aborted by the caller. */
+let aborted: string[] = []
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -75,7 +77,16 @@ beforeEach(() => {
     const token = params[0].to.toLowerCase()
     reads = [...reads, { url: String(url), token }]
     const answer = chain.get(token) ?? 'revert'
-    if (answer === 'unreachable') throw new TypeError('fetch failed')
+    if (answer === 'hang') {
+      // never answers; like fetch, rejects only if the caller aborts the request
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          aborted = [...aborted, token]
+          reject(new DOMException('aborted', 'AbortError'))
+        })
+      })
+    }
+    if (answer === 'unreachable')throw new TypeError('fetch failed')
     if (answer === 'http 500') return new Response('', { status: 500 })
     if (answer === 'revert') return Response.json({ jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted' } })
     return Response.json({ jsonrpc: '2.0', id: 1, result: answer === 'empty' ? '0x' : uint8(answer) })
@@ -151,6 +162,27 @@ describe.each([8453, 42161])('POST /api/orders on chain %i stores the decimals t
     const got = await post({ ...(await order(chainId)), amountIn: '2000000000000000000' })
     expect(got.status).toBe(400)
     expect(reads).toEqual([])
+  })
+})
+
+describe('a decimals() read that never answers is a failed read [goal 204 S-1]', () => {
+  it.each(['tokenIn', 'tokenOut'] as const)('%s: 422 at 2.5 s, the request aborted, nothing stored', async (leg) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(NOW_MS)
+    const body = await order(8453)
+    const hung = leg === 'tokenIn' ? weth(8453) : usdc(8453)
+    chain.set(hung, 'hang')
+    aborted = []
+    let got: Awaited<ReturnType<typeof post>> | undefined
+    void post(body).then((answer) => { got = answer })
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect({ got, aborted }).toEqual({ got: undefined, aborted: [] })
+    await vi.advanceTimersByTimeAsync(500)
+    await vi.waitFor(() => expect(got).toBeDefined())
+    expect(got).toMatchObject({ status: 422, stored: 0, calls: [] })
+    expect(got!.json).toEqual({ error: `Order value cannot be verified: could not read ${leg} decimals on-chain. Unpriceable v3 orders are blocked.`, unpriceable: true })
+    expect(aborted).toEqual([hung])
   })
 })
 
