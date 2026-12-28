@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+/**
+ * [goal 203 R1] A CoW order the person signed can fill until its own `validTo`, on both real cards over the real useSwap and the real
+ * poll: only fetch answers for CoW. The card says the order is open, and does not sell the tokens it covers a second time.
+ */
+import './swap-cards-mocks'
+import { act, cleanup, fireEvent, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetFailedSources } from '@/lib/failed-sources'
+import { openCowOrders, reloadOpenCowOrders, resetOpenCowOrders } from '@/lib/open-cow-orders'
+import { S, click, dialog, inDialog, mount, resetRig, rigFetch, setQuoteSellingUsdc, type Ui } from './swap-cards-rig'
+
+beforeEach(() => {
+  resetRig()
+  resetFailedSources()
+  resetOpenCowOrders()
+  vi.stubGlobal('fetch', rigFetch)
+  for (const m of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => {})
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+const COW = '400000000000000000'
+const MINUTE = 60_000
+const USDC_UNIT = 10n ** 6n
+/** From here on the clock is ours. */
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const typeAmount = async (value: string) => {
+  fireEvent.change(document.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value } })
+  await pass(10)
+}
+const text = () => (document.body.textContent ?? '').replace(/\s/g, ' ')
+const notice = () => document.querySelector('[data-testid="open-cow-order"]')?.textContent?.replace(/\s/g, ' ') ?? null
+/** The card's main button, by what it can say. */
+const main = () => screen.getAllByRole('button').filter((b) => /^(↻)?(Review swap|Swap|Swap complete|Waiting for solver\.\.\.|CoW order still open|Error: retry|Approve & Swap)$/.test((b.textContent ?? '').trim())).at(-1) as HTMLButtonElement
+const label = () => main().textContent?.replace('↻', '')
+const clock = (at: number) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+
+describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
+  let until = ''
+  /** 1 000 USDC sold through CoW, valid for 30 minutes: signed, sent, not filled. */
+  const orderOpen = async () => {
+    S().wallet = 'sign'
+    S().validFor = 1800
+    S().script = { cowswap: { out: COW }, '1inch': { out: COW } }
+    setQuoteSellingUsdc(['cowswap', COW], ['1inch', '399000000000000000'])
+    const card = mount(ui, 'USDC')
+    await click(main())
+    if (ui === 'v2') await click(inDialog(/Confirm/) as HTMLElement)
+    vi.useFakeTimers({ now: Date.now() })
+    until = clock(Date.now() + 1800_000)
+    fireEvent.click(inDialog(/Sign/) as HTMLElement)
+    await pass(10)
+    expect(S().signed).toBe(1)
+    return card
+  }
+  /** The person edits the amount: the card is on a new trade, and the quote follows. */
+  const newTrade = async (card: { again: () => Promise<void> }, amount: string) => {
+    void card
+    await typeAmount(amount)
+    const { meta } = S().quote as { meta: { identity: object } }
+    S().quote = { ...S().quote, meta: { ...meta, identity: { ...meta.identity, amountRaw: String(BigInt(amount) * USDC_UNIT) } } }
+    await typeAmount('')
+    await typeAmount(amount)
+  }
+
+  it('still open after two minutes, and after twenty: the order is pending, never "expired", and nothing can be sold', async () => {
+    await orderOpen()
+    for (const wait of [2.5 * MINUTE, 17 * MINUTE]) {
+      await pass(wait)
+      expect(text()).not.toMatch(/expired/i)
+      expect(notice()).toContain(`Your CoW order is still open. It can fill until ${until}.`)
+      expect([label(), main().disabled]).toEqual(['Waiting for solver...', true])
+    }
+    expect(S().sent).toHaveLength(0)
+  })
+
+  it.each([
+    ['filled', 'fulfilled', 'Swap complete', /./],
+    ['really expired', 'expired', 'Error: retry', /Order expired\. No solver filled it/],
+    ['cancelled', 'cancelled', 'Error: retry', /Order was cancelled by the protocol/],
+  ] as const)('open past two minutes, then %s: the card says so and the order is off the record', async (_, end, button, words) => {
+    await orderOpen()
+    await pass(5 * MINUTE)
+    S().order = end
+    await pass(20_000)
+    expect(label()).toBe(button)
+    expect(text()).toMatch(words)
+    expect(notice()).toBeNull()
+    expect(openCowOrders()).toEqual([])
+  })
+
+  it('its time passes and CoW cannot be read: the card does not claim that it expired', async () => {
+    await orderOpen()
+    S().order = 'unreachable'
+    await pass(29 * MINUTE)
+    expect(label()).toBe('Waiting for solver...')
+    await pass(3 * MINUTE)
+    expect(text()).toContain('We could not confirm how your CoW order ended. Check your balance before you swap again.')
+    expect(text()).not.toMatch(/expired/i)
+  })
+
+  it('filled, but the transaction is not listed yet: it waits for it, and never says "expired"', async () => {
+    await orderOpen()
+    S().tradeListed = false
+    S().order = 'fulfilled'
+    await pass(10_000)
+    expect(text()).not.toMatch(/expired/i)
+    S().tradeListed = true
+    await pass(10_000)
+    expect(label()).toBe('Swap complete')
+  })
+
+  it('the balance covers only the order: the same amount again, or any other, is held back until it ends', async () => {
+    const card = await orderOpen()
+    S().balance = 1000n * USDC_UNIT
+    const asked = S().builds.length
+    for (const amount of ['1000', '1']) {
+      await newTrade(card, amount)
+      expect(notice()).toBe(`Your CoW order is still open. It can fill until ${until}. It sells 1 000.0000 USDC, so until then you can only swap another token.`)
+      expect([label(), main().disabled]).toEqual(['CoW order still open', true])
+      fireEvent.click(main())
+      await pass(10)
+    }
+    expect(S().builds).toHaveLength(asked)
+    S().order = 'expired'
+    await pass(20_000)
+    expect(notice()).toBeNull()
+    expect(main().disabled).toBe(false)
+  })
+
+  it('the balance covers more: only the tokens of the order are held back, and the rest is sold with the order in plain words', async () => {
+    const card = await orderOpen()
+    S().balance = 1500n * USDC_UNIT
+    await newTrade(card, '501')
+    expect(notice()).toContain('so until then you can swap up to 500.0000 USDC.')
+    expect(main().disabled).toBe(true)
+    await newTrade(card, '500')
+    expect(notice()).toBe(`Your CoW order is still open. It can fill until ${until}. It sells 1 000.0000 USDC. A new swap sells USDC on top of that.`)
+    expect(main().disabled).toBe(false)
+  })
+
+  it('a reload: the order is still on the card, is followed again, and leaves it when it fills', async () => {
+    await orderOpen()
+    cleanup()
+    reloadOpenCowOrders()
+    S().balance = 1000n * USDC_UNIT
+    mount(ui, 'USDC')
+    await pass(10)
+    expect(notice()).toContain(`It can fill until ${until}.`)
+    expect(label()).toBe('CoW order still open')
+    S().order = 'fulfilled'
+    await pass(20_000)
+    expect(notice()).toBeNull()
+  })
+
+  it('another wallet, and another sold token, are not told of it nor held back', async () => {
+    const card = await orderOpen()
+    S().balance = 1000n * USDC_UNIT
+    S().account = { ...S().account, address: '0x2222222222222222222222222222222222222222' }
+    await newTrade(card, '1000')
+    expect(notice()).toBeNull()
+    expect(main().disabled).toBe(false)
+    S().account = { ...S().account, address: '0x1111111111111111111111111111111111111111' }
+    await newTrade(card, '1000')
+    expect(notice()).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: ui === 'v2' ? 'Swap sell and receive tokens' : '⇅' }))
+    await pass(10)
+    expect(notice()).toBeNull()
+  })
+
+  it('the order ends while the person is on another trade: that trade\'s screen is not touched', async () => {
+    const card = await orderOpen()
+    await newTrade(card, '500')
+    const before = label()
+    S().order = 'fulfilled'
+    await pass(20_000)
+    expect(notice()).toBeNull()
+    expect(label()).toBe(before)
+    expect(text()).not.toMatch(/Swap complete/)
+    expect(dialog()).toBeNull()
+  })
+
+  it('the submit gets no answer but the order arrived: it is followed as any other', async () => {
+    S().submit = new Response('{}', { status: 504 })
+    await orderOpen()
+    await pass(3 * MINUTE)
+    expect(notice()).toContain('still open')
+    expect(label()).toBe('Waiting for solver...')
+    S().order = 'fulfilled'
+    await pass(20_000)
+    expect(label()).toBe('Swap complete')
+  })
+
+  it('the submit gets no answer and CoW never heard of the order: the swap failed, nothing is held back', async () => {
+    S().submit = new Response('{}', { status: 504 })
+    S().order = 'missing'
+    await orderOpen()
+    await pass(20_000)
+    expect(label()).toBe('Error: retry')
+    expect(openCowOrders()).toEqual([])
+  })
+
+  it('CoW refuses the order: the swap failed at once, nothing is held back', async () => {
+    S().submit = new Response('{"description":"quote not found"}', { status: 400 })
+    await orderOpen()
+    expect(text()).toContain('CoW order submit 400: quote not found')
+    expect(openCowOrders()).toEqual([])
+  })
+})

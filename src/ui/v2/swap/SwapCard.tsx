@@ -277,6 +277,7 @@ export function SwapCard() {
     unpricedPair,
     gates,
     approval,
+    balance: balanceIn?.value ?? null,
     tokenOutUsdPrice: tokenOutPriceCheck.chainlinkPrice,
     splitPoll,
     failedSources,
@@ -351,7 +352,7 @@ export function SwapCard() {
     hasSufficientBalance,
     quoteLoading: quoting,
     hasQuote: !!meta,
-    blockReason: gates.blockReason,
+    blockReason: lc.openCow.blocked ? 'cow-open' : gates.blockReason,
     approvalStatus: approval.status,
     approvalReady: approval.isReady,
     swapStatus: lc.status,
@@ -435,7 +436,7 @@ export function SwapCard() {
   // [A69b S-2] Gated on the CTA's own disabled state, not on three of its kinds: `ctaFor` ranks insufficient-balance (and connect / wrong-network) AHEAD of
   // `blocked`, so a gate block hidden behind one of them left Confirm enabled as "Confirm & Sign" while the press silently did nothing
   // (`lifecycle.confirm` returns on `gates.anyBlocked`). `anyBlocked` is added for the two ranks that stay enabled (connect, wrong-network).
-  const confirmGated = !frozenSwap && !confirmBtn.disabled && ((cta.disabled && cta.kind !== 'in-flight') || gates.anyBlocked)
+  const confirmGated = !frozenSwap && !confirmBtn.disabled && ((cta.disabled && cta.kind !== 'in-flight') || gates.anyBlocked || lc.openCow.blocked)
 
   // The Execution column is up from the first hook step until the visitor starts over (New swap, or any change to the trade).
   const executionActive = lc.status !== 'idle'
@@ -667,6 +668,12 @@ export function SwapCard() {
       <GateNotices gates={gates} pairCheck={pairCheck} hasQuote={!!meta} hasAmount={hasAmount} stale={priceCheckStale} priceGuard={{ blocked: lc.swap.priceGuardBlocked, deviation: lc.swap.priceGuardDeviation }} />
       {lc.splitRoute.splitResult?.bestSplit.isSplit && tokenOut && (
         <SplitRoutePanel splitResult={lc.splitRoute.splitResult} tokenOut={tokenOut} useSplit={lc.splitRoute.useSplit} onToggle={lc.splitRoute.toggleSplit} analyzing={lc.splitRoute.analyzing} />
+      )}
+
+      {lc.openCow.text && (
+        <div role="status">
+          <Notice tone="amber" testId="open-cow-order">{lc.openCow.text}</Notice>
+        </div>
       )}
 
       <div className="ts-swap-cta ts-cta-dock" data-cta-dock="">

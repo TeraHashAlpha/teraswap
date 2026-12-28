@@ -20,6 +20,13 @@ export interface RigState {
   requested: Array<{ source: string; amountOut: string }>
   signed: number
   sendError: Error | null
+  /** The wallet's answer to CoW's order, and CoW's own: to the submit, to a status read, and whether the fill's transaction is listed. */
+  wallet: 'decline' | 'sign'
+  submit: Response | 'accept'
+  order: 'open' | 'fulfilled' | 'cancelled' | 'expired' | 'missing' | 'unreachable'
+  tradeListed: boolean
+  validFor: number
+  balance: bigint
   builds: Array<{ source: string; body: Record<string, unknown> }>
   /** A source without an entry answers 502, as a vendor that cannot build. */
   script: Record<string, Build>
@@ -28,7 +35,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()
@@ -40,7 +47,17 @@ const routerOf = (source: string) => {
   const r = (ROUTER_WHITELIST_BY_CHAIN[8453] as Record<string, string | readonly string[]>)[source]
   return typeof r === 'string' ? r : [...r][0]
 }
+export const COW_UID = `0x${'cd'.repeat(56)}`
+export const COW_TX = `0x${'ab'.repeat(32)}`
 export async function rigFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const path = String(input).split('?')[0]
+  if (path === '/api/cow/orders') return S().submit === 'accept' ? json(COW_UID, 201) : (S().submit as Response).clone()
+  if (path === '/api/cow/trades') return json(S().tradeListed ? [{ txHash: COW_TX, executedBuyAmount: '400000000000000000' }] : [])
+  if (path === '/api/cow/order-status') {
+    const { order } = S()
+    if (order === 'unreachable') throw new TypeError('Failed to fetch')
+    return order === 'missing' ? json({ errorType: 'NotFound' }, 404) : json({ status: order })
+  }
   if (String(input) !== '/api/swap') return json({})
   const body = JSON.parse(String(init?.body)) as Record<string, unknown>
   const source = String(body.source)
@@ -48,7 +65,7 @@ export async function rigFetch(input: string | URL | Request, init?: RequestInit
   const b = S().script[source] ?? { status: 502, body: { error: `${source} build 400` } }
   if (!('out' in b)) return json(b.body, b.status)
   if (source === 'cowswap') {
-    return json({ source, toAmount: b.out, estimatedGas: 0, gasUsd: 0, routes: [], cowOrderParams: { sellToken: body.src, buyToken: body.dst, receiver: body.from, sellAmount: body.amount, buyAmount: b.out, validTo: Math.floor(Date.now() / 1000) + 600, appData: '{}', appDataHash: `0x${'0'.repeat(64)}`, feeAmount: '0', kind: 'sell', partiallyFillable: false, sellTokenBalance: 'erc20', buyTokenBalance: 'erc20' } })
+    return json({ source, toAmount: b.out, estimatedGas: 0, gasUsd: 0, routes: [], cowOrderParams: { sellToken: body.src, buyToken: body.dst, receiver: body.from, sellAmount: body.amount, buyAmount: b.out, validTo: Math.floor(Date.now() / 1000) + S().validFor, appData: '{}', appDataHash: `0x${'0'.repeat(64)}`, feeAmount: '0', kind: 'sell', partiallyFillable: false, sellTokenBalance: 'erc20', buyTokenBalance: 'erc20' } })
   }
   return json({ source, toAmount: b.out, estimatedGas: 200000, gasUsd: 0.01, routes: [], tx: { to: routerOf(source), data: `0xe21fd0e9${'0'.repeat(128)}`, value: '0', gas: 200000 } })
 }

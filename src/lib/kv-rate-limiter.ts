@@ -62,7 +62,7 @@ export const ORDER_CREATE_RATE_LIMIT = { limit: 10, windowMs: 60_000 }
 //  - quote 30/min: the limit-order price read (once per pair change, then once per active order card every
 //    30 s) — the same ceiling as /api/quote.
 //  - orders 10/min: every submit or cancel carries a fresh wallet signature — the same as ORDER_CREATE_RATE_LIMIT.
-//  - order-status 60/min: a CoW swap polls every 3 s (20/min) for up to 2 min, so three concurrent swaps fit.
+//  - order-status 60/min: a CoW swap polls every 3 s (20/min) for up to 2 min, then every 15 s (4/min), so three concurrent swaps fit.
 //  - trades 30/min: read once per filled order.
 // Degraded (KV down or slow) is half of each, per instance — checkRateLimitWithin.
 export const COW_PROXY_RATE_LIMITS = {

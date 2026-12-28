@@ -21,6 +21,9 @@ import { playCancelOrderMP3, playSwapConfirmMP3, startWaitingSound, stopWaitingS
 import { useV2Toast } from '../../shell/toasts'
 import type { SwapGateState } from './use-swap-gates'
 import type { SwapStatus } from '@/hooks/useSwap'
+import { useOpenCowOrders } from '@/hooks/useOpenCowOrders'
+import { cowEndToast, cowHold } from '@/lib/cow-hold'
+import { parseUnits } from 'viem'
 import { NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { buildSuccessSummary, effectiveSwapStatus, TRACKED_STATUSES, type SuccessSummary } from './lifecycle-view'
 
@@ -40,6 +43,8 @@ export interface LifecycleArgs {
   unpricedPair: boolean
   gates: Pick<SwapGateState, 'anyBlocked'>
   approval: { status: ApprovalStatus; error: string | null; approve: () => Promise<void>; isReady: boolean }
+  /** The wallet's balance of the sold token, base units; null = not read. */
+  balance?: bigint | null
   /** Chainlink price of the buy token (v1: `tokenOutPriceCheck.chainlinkPrice`) — only for the CoW "you saved" line. */
   tokenOutUsdPrice: number | null
   /** useQuote's channel: the split refresh rides on the quote poll (v1 SwapBox hands useSplitRoute the same one). */
@@ -77,6 +82,19 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   const error = isSplitActive ? split.errorMessage : swap.noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swap.errorMessage
   // v1: the 409 reopens the consent whichever hook raised it.
   const ackRequired = swap.unpricedAckRequired || split.unpricedAckRequired
+
+  // [goal 203 R1] CoW orders this wallet signed that may still fill, for as long as they may. What they cover is not sold a second time.
+  const openOrders = useOpenCowOrders({
+    account: address, chainId: activeChainId, status: swap.status, shownUid: swap.cowOrderUid,
+    onEnded: (order, end) => toast({ ...cowEndToast(order, end), txHash: end.txHash, chainId: order.chainId, duration: 10000 }),
+  })
+  const openCow = cowHold({
+    orders: openOrders,
+    sellToken: tokenIn?.address,
+    amount: (() => { try { return Number(amountIn) > 0 && tokenIn ? parseUnits(amountIn, tokenIn.decimals) : null } catch { return null } })(),
+    balance: a.balance ?? null,
+    onScreen: swap.status === 'cow_pending',
+  })
 
   // The last in-flight status before a failure — the timeline draws the failure on the step that was running. Adjusting state during
   // render (React's documented derive-from-props pattern), not in an effect.
@@ -129,6 +147,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   const confirm = useCallback(
     async (c: { unpricedAck: boolean } = { unpricedAck: false }, onExecute?: () => void, onScreen?: FigureOnScreen) => {
       if (!a.chainActive) return // [P223]
+      if (openCow.blocked) return // [goal 203 R1]
       if (a.gates.anyBlocked) return // hard block — never execute above the deviation threshold or an unverified large swap
       if (!meta) return // [A69 L-1] nothing to execute: the waiting loop below would start and never get its settle
       startWaitingSound()
@@ -164,7 +183,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
       run(c.unpricedAck, onScreen) // the ack is whatever THIS attempt's consent produced — also after a 409 the client tier did not predict
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `splitRoute` and `a` are fresh each render; the values read from them are listed
-    [a.chainActive, a.gates.anyBlocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, a.failedSources, split.reset, toast],
+    [a.chainActive, a.gates.anyBlocked, openCow.blocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, a.failedSources, split.reset, toast],
   )
 
   /** SwapBox's `cancelUnpricedSwap` + the review modals' `onCancel={resetSwap | resetSplitSwap}`. */
@@ -187,6 +206,11 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   // ── Toast: swap initiated (loading) ──
   const swapToastId = useRef<string | null>(null)
   useEffect(() => {
+    // [goal 203 R1] The person moved on to another trade: the order's notice on the card takes over from the toast.
+    if (swap.status === 'idle' && swapToastId.current) {
+      dismiss(swapToastId.current)
+      swapToastId.current = null
+    }
     if (swap.status === 'swapping' || swap.status === 'cow_signing' || swap.status === 'cow_pending') {
       const msg = swap.status === 'cow_signing' ? 'Signing CoW order...' : swap.status === 'cow_pending' ? 'CoW order submitted: waiting for settlement...' : 'Transaction pending...'
       // v1 overwrites the id when cow_signing → cow_pending, leaving the first loading toast sticky; replace it instead.
@@ -321,6 +345,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
     /** SwapBox's `effectiveSwapStatus`. */
     status,
     error,
+    openCow,
     ackRequired,
     consentRequested,
     /** The summary of the swap that just succeeded (standard path); null otherwise. */

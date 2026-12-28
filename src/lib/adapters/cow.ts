@@ -412,8 +412,21 @@ export async function submitCowOrder(
   return orderUid
 }
 
+/** The first two minutes are asked every 3 s, the rest of the order's life every 15 s (order-status allows 60 a minute). */
+const POLL_FAST_MS = 3_000
+const POLL_FAST_FOR_MS = 120_000
+const POLL_SLOW_MS = 15_000
+/** An order CoW never heard of: this many 404 in a row, when nothing says that it arrived. */
+const NOT_FOUND_ANSWERS = 3
+/** CoW says "fulfilled" but does not list the trade yet: how long to ask for its transaction. */
+const TRADE_WAIT_MS = 60_000
+
 /**
- * Poll CoW order status until filled or expired.
+ * Follow a CoW order until CoW says how it ended.
+ *
+ * [goal 203 R1] `maxWaitMs` is the order's own remaining life, and running out of it is not an answer: `expired` is only ever CoW's word.
+ * While CoW's last word is "open" the poll goes on, even past `maxWaitMs` (this computer's clock may be ahead). `unknown`: the time has
+ * passed and CoW could not be read. `not_found`: only for an order whose submit was not answered (`known: false`).
  *
  * [fix/user-ip-privacy A76 S-1] Browser-side, like submitCowOrder: the status and the settlement are read through
  * /api/cow/order-status and /api/cow/trades on our own origin, never from api.cow.fi.
@@ -422,8 +435,10 @@ export async function pollCowOrderStatus(
   orderUid: string,
   maxWaitMs: number = 120_000,
   chainId: number = CHAIN_ID,
+  opts: { known?: boolean } = {},
 ): Promise<{
-  status: 'fulfilled' | 'expired' | 'cancelled'
+  status: 'fulfilled' | 'expired' | 'cancelled' | 'unknown' | 'not_found'
+  /** Missing on `fulfilled` only when CoW did not list the trade in time. */
   txHash?: string
   /** [LP-05] Raw output amount the solver actually delivered (wei). Lets the
    *  UI compute MEV-savings surplus client-side (executedBuy − quotedBuy)
@@ -431,37 +446,50 @@ export async function pollCowOrderStatus(
   executedBuyAmount?: string
 }> {
   const start = Date.now()
-  const pollInterval = 3000
   // [RQ-2026-06-11] Bound each poll request — a stalled connection used to hang
   // the whole wait indefinitely (well past maxWaitMs).
   const pollFetchTimeoutMs = 10_000
+  let known = opts.known !== false
+  let notFound = 0
+  let filledAt: number | null = null
+  let stillOpen = false
 
-  while (Date.now() - start < maxWaitMs) {
+  do {
+    stillOpen = false
     try {
       const res = await withTimeout(fetch(cowProxyUrl(COW_PROXY_PATHS.orderStatus, chainId, { uid: orderUid })), pollFetchTimeoutMs)
       if (res.ok) {
         const order = await res.json()
+        known = true
         if (order.status === 'fulfilled') {
+          filledAt ??= Date.now()
           const tradesRes = await withTimeout(fetch(cowProxyUrl(COW_PROXY_PATHS.trades, chainId, { orderUid })), pollFetchTimeoutMs)
           const trades = tradesRes.ok ? await tradesRes.json() : []
-          return {
-            status: 'fulfilled',
-            txHash: trades[0]?.txHash,
-            executedBuyAmount: trades[0]?.executedBuyAmount,
+          if (trades[0]?.txHash) {
+            return {
+              status: 'fulfilled',
+              txHash: trades[0].txHash,
+              executedBuyAmount: trades[0].executedBuyAmount,
+            }
           }
         }
         if (order.status === 'cancelled' || order.status === 'expired') {
           return { status: order.status }
         }
+        stillOpen = filledAt === null
+      } else if (res.status === 404 && !known && ++notFound >= NOT_FOUND_ANSWERS) {
+        return { status: 'not_found' }
       }
     } catch {
       // [RQ-2026-06-11] Transient poll failure (timeout / network blip) — keep
       // polling until the deadline instead of aborting the whole wait. The order
       // itself is unaffected (this is a read-only status check).
     }
-    await new Promise(resolve => setTimeout(resolve, pollInterval))
-  }
-  return { status: 'expired' }
+    if (filledAt !== null && Date.now() - filledAt >= TRADE_WAIT_MS) return { status: 'fulfilled' }
+    const waited = Date.now() - start
+    await new Promise(resolve => setTimeout(resolve, waited < POLL_FAST_FOR_MS || filledAt !== null ? POLL_FAST_MS : POLL_SLOW_MS))
+  } while (stillOpen || filledAt !== null || Date.now() - start < maxWaitMs)
+  return { status: 'unknown' }
 }
 
 // Adapter: fetchQuote uses fetchCowSwapQuote, fetchSwapData uses fetchCowSwapOrder

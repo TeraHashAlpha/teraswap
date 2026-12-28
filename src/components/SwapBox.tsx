@@ -31,6 +31,8 @@ import { newRoutePairCheck } from '@/lib/new-route-price'
 import { NEW_ROUTE_TITLE, newRouteBody, NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { useFailedSources } from '@/hooks/useFailedSources'
 import { useCowChoice, useEndCowChoice } from '@/hooks/useCowChoice'
+import { useOpenCowOrders } from '@/hooks/useOpenCowOrders'
+import { cowEndToast, cowHold } from '@/lib/cow-hold'
 import { allButCow, cowRouteBody, cowRouteLeft, USE_COW_LABEL } from '@/lib/cow-route'
 import { scopeToAvailable } from '@/lib/failed-sources'
 import { deriveMinimumOutput } from '@/lib/minimum-output'
@@ -270,7 +272,7 @@ export default function SwapBox() {
     [meta],
   )
   const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
-  const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted: acceptedAmount, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
+  const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, cowOrderUid, fallbackNotice, routeSwitch, noOtherRoute, accepted: acceptedAmount, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
   useEndCowChoice(swapStatus, cow.clear)
   const swapError = noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swapReason // [goal 199 R4]
 
@@ -358,8 +360,19 @@ export default function SwapBox() {
     return () => setParticleTurbo(false)
   }, [effectiveSwapStatus])
 
+  // [goal 203 R1] CoW orders this wallet signed that may still fill, for as long as they may: across a new amount, a reload, a tab change.
+  const openOrders = useOpenCowOrders({
+    account: address, chainId: activeChainId, status: swapStatus, shownUid: cowOrderUid,
+    onEnded: (order, end) => toast({ ...cowEndToast(order, end), txHash: end.txHash, chainId: order.chainId, duration: 10000 }),
+  })
+
   // ── Toast: swap initiated (loading) ──
   useEffect(() => {
+    // [goal 203 R1] The person moved on to another trade: the order's notice on the card takes over from the toast.
+    if (swapStatus === 'idle' && swapToastId.current) {
+      dismiss(swapToastId.current)
+      swapToastId.current = null
+    }
     if (swapStatus === 'swapping' || swapStatus === 'cow_signing' || swapStatus === 'cow_pending') {
       const msg = swapStatus === 'cow_signing' ? 'Signing CoW order...'
         : swapStatus === 'cow_pending' ? 'CoW order submitted: waiting for settlement...'
@@ -535,6 +548,14 @@ export default function SwapBox() {
   const hasSufficientBalance = !hasAmount || !balanceIn || !tokenIn || (() => {
     try { return parseUnits(amountIn, tokenIn.decimals) <= balanceIn.value } catch { return false }
   })()
+  // [goal 203 R1] What an open CoW order covers is not sold a second time; what it does not cover stays free to swap.
+  const openCow = cowHold({
+    orders: openOrders,
+    sellToken: tokenIn?.address,
+    amount: (() => { try { return hasAmount && tokenIn ? parseUnits(amountIn, tokenIn.decimals) : null } catch { return null } })(),
+    balance: balanceIn?.value ?? null,
+    onScreen: swapStatus === 'cow_pending',
+  })
   // [11-L-01] safeBigInt: malformed toAmount → display "—" instead of crashing.
   const outputDisplay = meta?.best && tokenOut && quoteDecimalsOut !== null
     ? (() => {
@@ -713,7 +734,7 @@ export default function SwapBox() {
   }, [isSplitActive, splitResult, fallBackToSingle, toast, failedSources])
 
   const handleApproveAndSwap = useCallback(async () => {
-    if (!chainActive) return // [P223] swaps disabled on coming-soon chains
+    if (!chainActive || openCow.blocked) return // [P223] swaps disabled on coming-soon chains
     if (anyBlocked) {
       // [Wallet Activity] Track security block
       if (address) {
@@ -744,10 +765,10 @@ export default function SwapBox() {
       // pre-swap simulation auto-switches to the next working source.
       executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [approvalReady, approve, meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
+  }, [approvalReady, approve, meta, executeSwap, anyBlocked, openCow.blocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
 
   const handleSwap = useCallback(() => {
-    if (!chainActive) return // [P223] swaps disabled on coming-soon chains
+    if (!chainActive || openCow.blocked) return // [P223] swaps disabled on coming-soon chains
     if (anyBlocked) {
       if (address) {
         trackWalletActivity(address, {
@@ -774,7 +795,7 @@ export default function SwapBox() {
       // pre-swap simulation auto-switches to the next working source.
       executeSwap(meta.best.source, orderExecutableFallbacks(meta, meta.best.source, activeChainId), undefined, { source: meta.best.source, receive: outputDisplay })
     }
-  }, [meta, executeSwap, anyBlocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
+  }, [meta, executeSwap, anyBlocked, openCow.blocked, splitToExecute, executeSplitSwap, chainActive, activeChainId, unpricedPair, outputDisplay])
 
   const cowPressed = useRef(false) // [R3-5] one press per last screen: a second click in the same instant would build the order twice
   useEffect(() => { if (noRouteOpen) cowPressed.current = false }, [noRouteOpen])
@@ -1122,12 +1143,17 @@ export default function SwapBox() {
           </div>
         )}
 
+        {/* [goal 203 R1] */}
+        {openCow.text && (
+          <div role="status" data-testid="open-cow-order" className="mb-3 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">{openCow.text}</div>
+        )}
+
         {/* [P224 review] priceBlocked stays = anyBlocked (no `|| !chainActive`):
             on a coming-soon chain the button's own !isCorrectChain branch shows
             "Switch to Ethereum", and the banner + handler guard cover the rest —
             so mixing !chainActive into priceBlocked only created a blockReason
             mismatch with no observable effect. */}
-        <SwapButton swapStatus={swapStatus} approvalStatus={approvalStatus} approvalReady={approvalReady} hasAmount={hasAmount} hasSufficientBalance={hasSufficientBalance} hasQuote={!!meta} quoteLoading={quoteLoading} priceBlocked={anyBlocked} blockReason={depegHardBlocked ? 'depeg-block' : isExtremeBlock ? 'extreme' : oracleIntegrityBlocked ? 'oracle-stale' : depegUnverified ? 'depeg-unverified' : depegConsentBlocking ? 'depeg-consent' : priceImpactBlocking ? 'price-impact' : oracleBlocked ? 'oracle' : undefined} onApprove={handleApproveAndSwap} onSwap={handleSwap} />
+        <SwapButton swapStatus={swapStatus} approvalStatus={approvalStatus} approvalReady={approvalReady} hasAmount={hasAmount} hasSufficientBalance={hasSufficientBalance} hasQuote={!!meta} quoteLoading={quoteLoading} priceBlocked={anyBlocked || openCow.blocked} blockReason={openCow.blocked ? 'cow-open' : depegHardBlocked ? 'depeg-block' : isExtremeBlock ? 'extreme' : oracleIntegrityBlocked ? 'oracle-stale' : depegUnverified ? 'depeg-unverified' : depegConsentBlocking ? 'depeg-consent' : priceImpactBlocking ? 'price-impact' : oracleBlocked ? 'oracle' : undefined} onApprove={handleApproveAndSwap} onSwap={handleSwap} />
 
         {/* [P95] Subtle gasless nudge — shown below the swap button when a
             non-CoW route is currently selected but the engine has flagged

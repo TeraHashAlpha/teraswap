@@ -35,6 +35,7 @@ const WRITERS: Writer[] = [
   { file: v2('fiat', 'fiat-preference.ts'), store: 'local', keys: ['teraswap:v2:fiat-currency'], words: ['your currency choice'] },
   { file: 'src/hooks/useOrderNotifications.ts', store: 'local', keys: ['teraswap_notifications_enabled', 'teraswap_notif_prompt_dismissed'], words: ['order notifications', 'dismissed the notification prompt'] },
   { file: 'src/hooks/useOrderEngine.ts', store: 'secure-local', keys: ['teraswap_orders_v4', 'teraswap_dismissed_orders'], words: ['encrypted copies of your orders', 'the ids of orders you dismissed'] },
+  { file: 'src/lib/open-cow-orders.ts', store: 'local', keys: ['teraswap:open-cow-orders'], words: ['the CoW orders you signed that can still fill'] },
   { file: 'src/lib/analytics-tracker.ts', store: 'secure-local', keys: ['_v2'], words: ['of your order activity'] },
   { file: 'src/lib/secure-storage.ts', store: 'local', keys: [], words: [], why: 'the encrypted writer itself; its callers above own the keys' },
   { file: v2('landing', 'Intro.tsx'), store: 'session', keys: ['ts_v2_intro_seen'], words: ['whether the intro has played'] },

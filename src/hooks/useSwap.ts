@@ -8,7 +8,7 @@ import {
 import { useActiveChainId } from '@/hooks/useChainId'
 import { parseUnits, formatUnits, encodeFunctionData, erc20Abi } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
-import { validateFeeIntegrity, validateRouterAddress, usesFeeCollector, submitCowOrder, pollCowOrderStatus, type NormalizedQuote, type QuoteMeta } from '@/lib/api'
+import { validateFeeIntegrity, validateRouterAddress, usesFeeCollector, submitCowOrder, type NormalizedQuote, type QuoteMeta } from '@/lib/api'
 import { DEFAULT_SLIPPAGE, AGGREGATOR_META, COW_SETTLEMENT, COW_VAULT_RELAYER, COW_MAX_ORDER_DURATION_SEC, FEE_COLLECTOR_ABI, FEE_BPS, FEE_NATIVE_SOURCES, type AggregatorName } from '@/lib/constants'
 import { buildFeeCollectorSwapArgs } from '@/lib/simulation'
 import { buildSimulationTx } from '@/lib/swap-simulation'
@@ -26,6 +26,8 @@ import { approvalMissing, blamesSource, personCanFix, SwapBuildError } from '@/l
 import { isExecutableSource } from '@/lib/executable-sources'
 import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
 import { safeBigInt } from '@/lib/utils'
+import { dropOpenCowOrder, keepOpenCowOrder, refusedByCow, signedCowOrder, watchCowOrder } from '@/lib/open-cow-orders'
+import { COW_END_UNKNOWN_TEXT } from '@/lib/cow-hold'
 import { approvalNeededText, priceGuardText, WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 
@@ -1174,6 +1176,16 @@ export function useSwap(
       return
     }
 
+    // [goal 203 R1] The order is followed for its whole life, so the person may be on another trade when it ends: from then on
+    // nothing here writes to the screen. (The record, the telemetry and the card's notice do not depend on it.)
+    const attempt = attemptRef.current
+    const onScreen = () => attemptRef.current === attempt
+    const show = (next: SwapStatus, message: string | null = null) => {
+      if (!onScreen()) return
+      setStatus(next)
+      setErrorMessage(message)
+    }
+
     setStatus('cow_signing')
     trackWalletActivity(address, {
       category: 'swap', action: 'cow_signing', source: 'cowswap',
@@ -1191,9 +1203,25 @@ export function useSwap(
       })
 
       // Submit signed order to CoW orderbook
-      setStatus('cow_pending')
-      const orderUid = await submitCowOrder(p.orderParams, signature, p.chainId)
-      setCowOrderUid(orderUid)
+      show('cow_pending')
+      // [goal 203 R1] On record before it is sent: from the signature on, this order can fill.
+      let order = signedCowOrder(p)
+      keepOpenCowOrder(order)
+      let unanswered: unknown = null
+      try {
+        const uid = await submitCowOrder(p.orderParams, signature, p.chainId)
+        const signedUid = order.uid
+        order = { ...order, uid, known: true }
+        keepOpenCowOrder(order, signedUid)
+      } catch (err) {
+        if (refusedByCow(err)) {
+          dropOpenCowOrder(order.uid)
+          throw err
+        }
+        unanswered = err // it may have arrived: CoW is asked for it below
+      }
+      const orderUid = order.uid
+      if (onScreen()) setCowOrderUid(orderUid)
       trackWalletActivity(address, {
         category: 'swap', action: 'cow_submitted', source: 'cowswap',
         token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol,
@@ -1201,7 +1229,7 @@ export function useSwap(
         duration_ms: Date.now() - p.startTime,
       })
 
-      logSwapToSupabase({
+      if (unanswered === null) logSwapToSupabase({
         wallet: address,
         chainId: p.chainId,
         source: 'cowswap',
@@ -1218,21 +1246,24 @@ export function useSwap(
       })
 
       // Poll for order fulfillment
-      const result = await pollCowOrderStatus(orderUid, 120_000, p.chainId)
+      const result = await watchCowOrder(order)
+      if (result.status === 'not_found') throw unanswered
       if (result.status === 'fulfilled' && result.txHash) {
-        setTxHashState(result.txHash as `0x${string}`)
-        setSentChainId(p.chainId) // [fix/tx-links-remaining] the chain this CoW order was signed/submitted on
-        setStatus('success')
+        if (onScreen()) {
+          setTxHashState(result.txHash as `0x${string}`)
+          setSentChainId(p.chainId) // [fix/tx-links-remaining] the chain this CoW order was signed/submitted on
+        }
+        show('success')
         let cowSurplusForPatch: string | undefined
         if (result.executedBuyAmount) {
           try {
             const executed = BigInt(result.executedBuyAmount)
             const quoted = BigInt(p.orderParams.buyAmount)
             const surplus = executed - quoted
-            setMevSurplusActualWei(surplus > 0n ? surplus : 0n)
+            if (onScreen()) setMevSurplusActualWei(surplus > 0n ? surplus : 0n)
             cowSurplusForPatch = surplus > 0n ? surplus.toString() : undefined
           } catch {
-            setMevSurplusActualWei(null)
+            if (onScreen()) setMevSurplusActualWei(null)
           }
         }
         updateSwapStatus({ txHash: result.txHash, status: 'confirmed', wallet: address, chainId: p.chainId, mevSavingsActual: cowSurplusForPatch })
@@ -1243,17 +1274,18 @@ export function useSwap(
           duration_ms: Date.now() - p.startTime,
         })
       } else if (result.status === 'cancelled') {
-        setStatus('error')
-        setErrorMessage('Order was cancelled by the protocol.')
+        show('error', 'Order was cancelled by the protocol.')
         trackWalletActivity(address, { category: 'swap', action: 'cow_cancelled', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: 'cancelled', order_id: orderUid, duration_ms: Date.now() - p.startTime })
+      } else if (result.status !== 'expired') {
+        // Filled without a transaction to show, or its time passed while CoW could not be read.
+        show('error', COW_END_UNKNOWN_TEXT)
+        trackWalletActivity(address, { category: 'swap', action: 'cow_unconfirmed', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: result.status, order_id: orderUid, duration_ms: Date.now() - p.startTime })
       } else {
-        setStatus('error')
-        setErrorMessage('Order expired. No solver filled it within the time limit. Try again or increase slippage.')
+        show('error', 'Order expired. No solver filled it within the time limit. Try again or increase slippage.')
         trackWalletActivity(address, { category: 'swap', action: 'cow_expired', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: 'expired', order_id: orderUid, duration_ms: Date.now() - p.startTime })
       }
     } catch (err) {
-      setStatus('error')
-      if (err instanceof PriceGuardError) {
+      if (err instanceof PriceGuardError && onScreen()) {
         setPriceGuardBlocked(true)
         setPriceGuardDeviation(err.deviation)
       }
@@ -1271,7 +1303,7 @@ export function useSwap(
           cowErrMsg = err.message.slice(0, 200); cowErrCode = 'cow_error'
         }
       }
-      setErrorMessage(cowErrMsg)
+      show('error', cowErrMsg)
       trackWalletActivity(address, {
         category: 'swap', action: 'swap_rejected', source: 'cowswap',
         token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol,

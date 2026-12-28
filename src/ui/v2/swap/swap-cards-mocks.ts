@@ -10,12 +10,12 @@ const s = () => (globalThis as unknown as { __swapCards: RigState }).__swapCards
 
 vi.mock('wagmi', () => ({
   useAccount: () => s().account,
-  useBalance: () => ({ data: { value: 10n ** 30n, decimals: 18 } }),
+  useBalance: () => ({ data: { value: s().balance, decimals: 18 } }),
   useChains: () => [{ id: 8453, name: 'Base' }],
   useSwitchChain: () => ({ switchChain: () => {} }),
   useSendTransaction: () => ({ sendTransaction: (tx: RigState['sent'][number]) => { s().sent = [...s().sent, tx] }, data: undefined, error: s().sendError, reset: () => { s().sendError = null } }),
   useWaitForTransactionReceipt: () => ({ isSuccess: false }),
-  useSignTypedData: () => ({ signTypedDataAsync: async () => { s().signed++; throw new Error('User rejected the request.') } }),
+  useSignTypedData: () => ({ signTypedDataAsync: async () => { s().signed++; if (s().wallet === 'sign') return `0x${'1'.repeat(130)}`; throw new Error('User rejected the request.') } }),
 }))
 vi.mock('@rainbow-me/rainbowkit', () => ({ useConnectModal: () => ({ openConnectModal: () => {} }) }))
 vi.mock('@/hooks/useQuote', () => ({ useQuote: () => s().quote }))

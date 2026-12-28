@@ -1,0 +1,133 @@
+/**
+ * [goal 203 R1] The CoW orders this browser signed that may still fill. A signed order sells its amount until its own `validTo` (up to
+ * 30 minutes) whatever the screen shows, so the swap card says so, and does not sell the amount it covers a second time.
+ *
+ * Kept in localStorage because the order outlives a reload; without storage it lives in memory. A record goes when CoW says how the
+ * order ended, or when its time has passed. Nothing here signs, cancels or changes an order: the site has no cancel signature today.
+ */
+import { hashTypedData } from 'viem'
+import { pollCowOrderStatus } from '@/lib/api'
+import type { PendingCowOrder } from '@/hooks/useSwap'
+
+const STORAGE_KEY = 'teraswap:open-cow-orders'
+/** After `validTo`: the last block that can hold the order, and the time CoW takes to list it. */
+const GRACE_MS = 60_000
+
+export interface OpenCowOrder {
+  uid: string
+  chainId: number
+  account: string
+  sellToken: string
+  symbol: string
+  decimals: number
+  /** What the order takes from the wallet, in base units. */
+  sellAmount: string
+  /** Unix seconds, as signed. */
+  validTo: number
+  /** CoW has answered for this uid. False while the submit has no answer: the order may or may not have arrived. */
+  known: boolean
+}
+
+export type CowOrderEnd = Awaited<ReturnType<typeof pollCowOrderStatus>>
+
+const NONE: readonly OpenCowOrder[] = []
+let cache: readonly OpenCowOrder[] | null = null
+/** The browser refused a write: from then on the memory is the record. */
+let memoryOnly = false
+const listeners = new Set<() => void>()
+
+const valid = (o: OpenCowOrder | null): o is OpenCowOrder =>
+  !!o && [o.uid, o.account, o.sellToken, o.symbol].every((s) => typeof s === 'string') && Number.isInteger(o.chainId) &&
+  Number.isInteger(o.decimals) && typeof o.sellAmount === 'string' && /^\d+$/.test(o.sellAmount) && Number.isInteger(o.validTo)
+
+function load(): readonly OpenCowOrder[] {
+  if (memoryOnly) return cache ?? NONE
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]')
+    const live = (Array.isArray(parsed) ? (parsed as OpenCowOrder[]) : []).filter((o) => valid(o) && o.validTo * 1000 + GRACE_MS > Date.now())
+    return live.length > 0 ? live : NONE
+  } catch {
+    return cache ?? NONE
+  }
+}
+
+function save(next: readonly OpenCowOrder[]): void {
+  cache = next.length > 0 ? next : NONE
+  try {
+    if (next.length > 0) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    else window.localStorage.removeItem(STORAGE_KEY)
+  } catch {
+    memoryOnly = true
+  }
+  listeners.forEach((notify) => notify())
+}
+
+/** The same array until its content changes. */
+export function openCowOrders(): readonly OpenCowOrder[] {
+  cache ??= load()
+  return cache
+}
+
+export function subscribeOpenCowOrders(listener: () => void): () => void {
+  const otherTab = (e: StorageEvent) => {
+    if (e.key !== STORAGE_KEY && e.key !== null) return
+    cache = null
+    listener()
+  }
+  listeners.add(listener)
+  window.addEventListener('storage', otherTab)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener('storage', otherTab)
+  }
+}
+
+/** Adds `order`, or replaces the record `instead` with it. Reads the storage again first: another tab may have written. */
+export function keepOpenCowOrder(order: OpenCowOrder, instead: string = order.uid): void {
+  save([...load().filter((o) => o.uid !== instead && o.uid !== order.uid), order])
+}
+
+export function dropOpenCowOrder(uid: string): void {
+  save(load().filter((o) => o.uid !== uid))
+}
+
+/** The record of an order that has just been signed. Its uid is CoW's own: order digest, owner, validTo. */
+export function signedCowOrder(p: PendingCowOrder): OpenCowOrder {
+  const digest = hashTypedData({ domain: p.domain, types: p.types, primaryType: 'Order', message: p.message })
+  return {
+    uid: `${digest}${p.account.slice(2).toLowerCase()}${p.message.validTo.toString(16).padStart(8, '0')}`,
+    chainId: p.chainId, account: p.account, sellToken: p.message.sellToken, symbol: p.tokenIn.symbol, decimals: p.tokenIn.decimals,
+    sellAmount: (p.message.sellAmount + p.message.feeAmount).toString(), validTo: p.message.validTo, known: false,
+  }
+}
+
+const watches = new Map<string, Promise<CowOrderEnd>>()
+
+/** Follows the order until it has ended, then drops its record. One poll per order in this tab, however many ask. */
+export function watchCowOrder(order: OpenCowOrder): Promise<CowOrderEnd> {
+  const running = watches.get(order.uid)
+  if (running) return running
+  const watch = pollCowOrderStatus(order.uid, order.validTo * 1000 + GRACE_MS - Date.now(), order.chainId, { known: order.known }).finally(() => {
+    watches.delete(order.uid)
+    dropOpenCowOrder(order.uid)
+  })
+  watches.set(order.uid, watch)
+  return watch
+}
+
+/** Did CoW refuse the order it was sent? Any other failure of the submit leaves open that the order arrived. */
+export const refusedByCow = (err: unknown): boolean =>
+  err instanceof Error && /^CoW order submit 4\d\d/.test(err.message) && !/duplicat|already exist/i.test(err.message)
+
+/** Tests only: forget everything, as a new tab with empty storage. */
+export function resetOpenCowOrders(): void {
+  watches.clear()
+  memoryOnly = false
+  save(NONE)
+  cache = null
+}
+/** Tests only: a reload. What was in memory is gone, what is in the storage stays. */
+export function reloadOpenCowOrders(): void {
+  watches.clear()
+  cache = null
+}
