@@ -4,7 +4,7 @@
 - [x] R2 every panel order stored exactly as on main
 - [x] R3 the keeper's fallback to 18: measured, never reached, keeper unchanged
 - [x] R4 read-only report of stored rows that differ
-- [ ] `scripts/agent-verify.sh --codeql`
+- [x] `scripts/agent-verify.sh --codeql`: PASS on 238b57ba, one run, Node 22.23.5 (suite:       PASS 14380 tests passed, 0 failed, 682 files)
 
 ## Proof
 1. `orders-chain-decimals.test.ts`, real route and reader over a stubbed network: 44 of 72 fail on main's four source files, 72 pass here.
