@@ -40,7 +40,11 @@ vi.mock('@/lib/defillama', () => ({
 vi.mock('@/lib/chainlink', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/chainlink')>()),
   computeTokenAmountUsd: async () => null,
-  fetchErc20Decimals: async () => 6,
+  // [goal 201] the two tokens' real decimals (it said 6 for WETH too, which nothing compared until the route read tokenIn)
+  fetchErc20Decimals: async (address: string, chainId: number) => {
+    const { getWrappedNative } = await import('@/lib/chains/registry')
+    return address.toLowerCase() === getWrappedNative(chainId).toLowerCase() ? 18 : 6
+  },
 }))
 
 import { POST } from './route'
