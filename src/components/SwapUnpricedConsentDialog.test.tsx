@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { renderWithProviders, fireEvent, screen } from '@/test-utils/render'
+import { v1Contrast } from '@/test-utils/v1-contrast'
 import SwapUnpricedConsentDialog, {
   UNPRICED_CONSENT_CHECKBOX, UNPRICED_CONSENT_HEADING, unpricedConsentCopy,
 } from './SwapUnpricedConsentDialog'
@@ -68,5 +69,14 @@ describe('SwapUnpricedConsentDialog: owner copy with real values', () => {
     expect(copy(1.5)).toContain('2 sources quoted within 1.5% of each other')
     expect(copy(0.123456)).toContain('within 0.12% of each other')
     expect(copy(2)).toContain('within 2% of each other')
+  })
+})
+
+describe('[goal 199 R2-3] readable in both v1 themes', () => {
+  it.each(['dark', 'light'] as const)('%s: every text at 4.5:1 or more', async (theme) => {
+    renderWithProviders(<SwapUnpricedConsentDialog {...props()} />)
+    const dialog = screen.getByRole('dialog')
+    const contrast = await v1Contrast(dialog)
+    for (const el of dialog.querySelectorAll('h2, p, label, button')) expect(contrast(el, theme), `${theme}: ${el.textContent}`).toBeGreaterThanOrEqual(4.5)
   })
 })

@@ -110,6 +110,20 @@ async function reachReview(page: Page, origin: string) {
   await expect(page.getByTestId('review-confirm')).toBeVisible()
 }
 
+/** [goal 199] The best route (Velora) cannot build. `next` is what the other route's build answers, in USDC base units; null: it fails too. */
+async function routeFails(page: Page, origin: string, next: string | null) {
+  await openState(page, origin, '/swap', CONNECTED)
+  await stubQuote(page, [['velora', 2_489_110], ['uniswapv3', 2_488_000]])
+  await page.route('**/api/swap', (route) => {
+    const body = route.request().postDataJSON() as { source: string; amount: string }
+    if (body.source === 'velora' || next === null) return json(route, { error: `${body.source} tx 400` }, 502)
+    return json(route, { source: 'uniswapv3', toAmount: next, estimatedGas: 210_000, gasUsd: 0.03, routes: [], tx: { to: getSourceRouters('uniswapv3', 1)[0], data: uniswapCalldata(BigInt(body.amount)), value: body.amount } })
+  })
+  await amount(page).fill('0.001')
+  await page.locator('[data-cta="review"]').first().click()
+  await page.getByTestId('review-confirm').click()
+}
+
 async function reachReadyToSign(page: Page, origin: string) {
   await reachReview(page, origin)
   await page.getByTestId('review-confirm').click()
@@ -261,6 +275,52 @@ export const LIGHT_STATES: LightState[] = [
       await expect(page.getByText('Swap failed').first()).toBeVisible()
       await page.getByRole('button', { name: 'Cancel' }).click().catch(() => {})
       await expect(page.locator('[data-sheet-root]')).toHaveCount(0)
+    },
+  },
+  // [goal 199] The chosen route fails: another one that pays less asks, one that pays the same is one line, none left says so.
+  {
+    id: 'swap-new-route-question',
+    mockup: '04-review-modal',
+    phase: 1,
+    run: async (page, origin) => {
+      await routeFails(page, origin, '2460000')
+      await expect(page.getByTestId('new-route-body')).toContainText('less')
+    },
+  },
+  {
+    id: 'swap-new-route-line',
+    mockup: '02-swap-active',
+    phase: 1,
+    run: async (page, origin) => {
+      await routeFails(page, origin, '2487000')
+      await expect(page.getByText(/Switched to/)).toBeVisible()
+      await expect(page.locator('[data-sheet-root]')).toHaveCount(0)
+    },
+  },
+  {
+    id: 'swap-no-other-route',
+    mockup: '04-review-modal',
+    phase: 1,
+    run: async (page, origin) => {
+      await routeFails(page, origin, null)
+      await expect(page.getByTestId('no-route-ok')).toBeVisible()
+    },
+  },
+  {
+    // [R2-5] No route left to walk to, and CoW still quotes: 5 USDC for ETH, as CoW does not settle native ETH.
+    id: 'swap-cow-can-still',
+    mockup: '04-review-modal',
+    phase: 1,
+    run: async (page, origin) => {
+      await openState(page, origin, '/swap', RICH)
+      await stubQuote(page, [['velora', 2_000_000_000_000_000], ['uniswapv3', 1_995_000_000_000_000], ['cowswap', 1_970_000_000_000_000]])
+      await page.route('**/api/swap', (route) => json(route, { error: 'tx 400' }, 502))
+      await page.getByRole('button', { name: 'Swap sell and receive tokens' }).click()
+      await amount(page).fill('5')
+      await page.locator('[data-cta="review"]').first().click()
+      await page.getByTestId('review-confirm').click()
+      await expect(page.getByTestId('cow-route-use')).toBeVisible()
+      await expect(page.getByTestId('new-route-body')).toContainText('less')
     },
   },
   { id: 'swap-warning-unvalidated-token', mockup: '02-swap-active', phase: 1, run: (page, origin) => unverifiedToken(page, origin, '1', 'gate-no-oracle-warn') },

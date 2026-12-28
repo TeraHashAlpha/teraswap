@@ -156,10 +156,10 @@ describe('28a: pending', () => {
     expect(steps()[2]).toEqual(['Waiting for solver...', 'active'])
     expect(execCol().textContent).toContain("Your order is in CoW Protocol's batch auction. Solvers are competing to fill it at the best price.")
   })
-  it('a fallback and an inconclusive simulation are told in v1\'s words', () => {
+  it('a fallback and an inconclusive simulation are told in the same words as v1', () => {
     mount({ status: 'swapping', simulationSkipped: true, fallbackNotice: { from: 'velora', to: 'kyberswap' } })
     expect(execCol().textContent).toContain('Simulation unavailable: proceed with caution')
-    expect(execCol().textContent).toContain('velora couldn\'t execute this route: switched to kyberswap')
+    expect(execCol().textContent).toContain('Switched to KyberSwap')
   })
   it('split: v1\'s per-leg progress, with v1\'s leg words', () => {
     h.route = { splitResult: { bestSplit: { isSplit: true, legs: [] }, bestSingle: {} }, analyzing: false, useSplit: true, toggleSplit: noop }

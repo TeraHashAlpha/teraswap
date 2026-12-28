@@ -1,3 +1,5 @@
+import { markSourceFailed } from '@/lib/failed-sources'
+import { approvalMissing, blamesSource, SwapBuildError } from '@/lib/swap-build-error'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { parseUnits, encodeFunctionData } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
@@ -28,6 +30,7 @@ import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 import { buildSimulationTx } from '@/lib/swap-simulation'
 import { simulateBeforeWallet, SIMULATION_STOPPED_MESSAGE } from '@/lib/swap-simulation-gate'
+import { WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { getChainConfig } from '@/lib/chains'
 import { safeBigInt } from '@/lib/utils'
 // [fix/unpriced-ack-paths L-3] ONE error class for the 409 consent shape — the single path's.
@@ -133,7 +136,7 @@ async function fetchSwapViaApi(
     if (res.status === 409 && data.code === 'unpriced_ack_required') {
       throw new UnpricedAckRequiredError(data.error || 'No reference price for this pair: confirmation required.')
     }
-    throw new Error(data.error || `Swap API error ${res.status}`)
+    throw new SwapBuildError(data.error || `Swap API error ${res.status}`, res.status, data.code)
   }
   return data
 }
@@ -292,6 +295,8 @@ export function useSplitSwap(
       : (tokenOut.address as `0x${string}`)
 
     const planned: PlannedLeg[] = []
+    // [goal 199 R2] A leg that fails to build or simulate is that source's failure for this pair, as on the single route.
+    const markFailed = (source: AggregatorName) => markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount: parseUnits(amountIn, tokenIn.decimals).toString(), slippage }, source)
 
     for (let i = 0; i < splitRoute.legs.length; i++) {
       if (abortRef.current) return
@@ -406,6 +411,9 @@ export function useSplitSwap(
           continue // Skip this leg from the signable plan
         }
         if (!sim.success) {
+          const spender = routeViaFeeCollector ? getChainConfig(chainId).contracts.feeCollector : swapData.tx.to
+          const notApproved = !isNativeIn && !!spender && await approvalMissing({ chainId, token: tokenIn.address, owner: address, spender, amount: legAmount })
+          if (!notApproved && blamesSource(new Error(sim.error || 'Simulation reverted'))) markFailed(source)
           updateLeg(i, { status: 'error', error: sim.error || 'Simulation failed: leg would revert' })
           planned.push({
             source, percent: leg.percent, legAmount, routeViaFeeCollector, isNativeIn,
@@ -506,6 +514,7 @@ export function useSplitSwap(
           setErrorMessage(`Split blocked: ${msg}`)
           return
         }
+        if (blamesSource(err)) markFailed(source)
         updateLeg(i, { status: 'error', error: msg.slice(0, 100) })
         planned.push({
           source, percent: leg.percent, legAmount, routeViaFeeCollector, isNativeIn,
@@ -646,7 +655,7 @@ export function useSplitSwap(
         _errorCount++
         // If the user rejected, abort the remaining legs.
         if (isUserReject) {
-          setErrorMessage('Transaction rejected in wallet.')
+          setErrorMessage(WALLET_DECLINED_TEXT)
           break
         }
       }

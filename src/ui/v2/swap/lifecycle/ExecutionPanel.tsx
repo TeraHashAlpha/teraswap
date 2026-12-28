@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, type ReactNode } from 'react'
-import { AGGREGATOR_META } from '@/lib/constants'
+import { AGGREGATOR_META, type AggregatorName } from '@/lib/constants'
 import { Button } from '../../primitives'
 import { Notice } from '../QuotePanel'
 import type { ShareText } from '../quote-model'
@@ -179,7 +179,7 @@ export function ExecutionPanel(p: ExecutionPanelProps) {
         )}
         {p.fallback && (
           <p className="mt-2 text-[12px] text-v2-amber">
-            <span aria-hidden="true">↻</span> {p.fallback.from} couldn&apos;t execute this route: switched to {p.fallback.to}
+            <span aria-hidden="true">↻</span> Switched to {AGGREGATOR_META[p.fallback.to as AggregatorName]?.label ?? p.fallback.to}
           </p>
         )}
       </div>

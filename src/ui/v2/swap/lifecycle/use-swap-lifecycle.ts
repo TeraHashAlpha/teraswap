@@ -16,10 +16,12 @@ import { estimateMevSavings } from '@/lib/mev-savings'
 import { updateSwapStatus } from '@/lib/analytics'
 import { COW_VAULT_RELAYER } from '@/lib/constants'
 import { isNativeETH, type Token } from '@/lib/tokens'
+import type { FigureOnScreen } from '@/lib/figure-on-screen'
 import { playCancelOrderMP3, playSwapConfirmMP3, startWaitingSound, stopWaitingSound } from '@/lib/sounds'
 import { useV2Toast } from '../../shell/toasts'
 import type { SwapGateState } from './use-swap-gates'
 import type { SwapStatus } from '@/hooks/useSwap'
+import { NO_OTHER_ROUTE_MESSAGE } from '@/lib/swap-fallback'
 import { buildSuccessSummary, effectiveSwapStatus, TRACKED_STATUSES, type SuccessSummary } from './lifecycle-view'
 
 export interface LifecycleArgs {
@@ -42,6 +44,8 @@ export interface LifecycleArgs {
   tokenOutUsdPrice: number | null
   /** useQuote's channel: the split refresh rides on the quote poll (v1 SwapBox hands useSplitRoute the same one). */
   splitPoll?: SplitPollChannel
+  /** [goal 199 R2] Sources that just failed for this pair. */
+  failedSources?: ReadonlySet<string>
   /** A split too old to execute has just fallen back to the single route: the card opens that route's review. */
   onSplitStale?: () => void
 }
@@ -65,12 +69,12 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   const bestNonCowGasUsd = meta?.all.find((q) => q.source !== 'cowswap')?.gasUsd
 
   const swap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
-  const splitRoute = useSplitRoute(meta, tokenIn, tokenOut, amountIn, a.isChainOkForQuote, activeChainId, a.splitPoll)
+  const splitRoute = useSplitRoute(meta, tokenIn, tokenOut, amountIn, a.isChainOkForQuote, activeChainId, a.splitPoll, a.failedSources)
   const split = useSplitSwap(tokenIn, tokenOut, amountIn, slippage)
 
   const isSplitActive = !!(splitRoute.useSplit && splitRoute.splitResult?.bestSplit.isSplit)
   const status = effectiveSwapStatus({ isSplitActive, swapStatus: swap.status, splitStatus: split.status })
-  const error = isSplitActive ? split.errorMessage : swap.errorMessage
+  const error = isSplitActive ? split.errorMessage : swap.noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swap.errorMessage
   // v1: the 409 reopens the consent whichever hook raised it.
   const ackRequired = swap.unpricedAckRequired || split.unpricedAckRequired
 
@@ -88,10 +92,17 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   // success sheet describe what was signed even if a re-quote or a price tick lands while the wallet prompt is open or after it settles
   // (v1 reads the live quote at settle time — identical unless that happens).
   const [confirmed, setConfirmed] = useState<{ quote: MetaQuoteResult | null; tokenOutUsdPrice: number | null } | null>(null)
-  const confirmedQuote = confirmed?.quote ?? null
+  // [goal 199 R4] After a switch, what was signed is the new route at its own amount, not the quote on the review.
+  const switched = swap.routeSwitch
+  const confirmedQuote = useMemo<MetaQuoteResult | null>(() => {
+    const quote = confirmed?.quote ?? null
+    if (!quote || !switched) return quote
+    const its = quote.all.find((q) => q.source === switched.to) ?? quote.best
+    return { ...quote, best: { ...its, source: switched.to, toAmount: switched.toAmount } }
+  }, [confirmed, switched])
 
   const run = useCallback(
-    (unpricedAck: boolean) => {
+    (unpricedAck: boolean, onScreen?: FigureOnScreen) => {
       setConfirmed({ quote: meta, tokenOutUsdPrice: a.tokenOutUsdPrice })
       if (isSplitActive && splitRoute.splitResult?.bestSplit) {
         if (unpricedAck) split.execute(splitRoute.splitResult.bestSplit, { unpricedAck: true })
@@ -99,8 +110,8 @@ export function useSwapLifecycle(a: LifecycleArgs) {
       } else if (meta?.best.source) {
         // [SPRINT-9O Part B] ranked fallbacks so a best route that reverts its pre-swap simulation auto-switches to the next working source.
         const fallbacks = orderExecutableFallbacks(meta, meta.best.source, activeChainId)
-        if (unpricedAck) swap.execute(meta.best.source, fallbacks, { unpricedAck: true })
-        else swap.execute(meta.best.source, fallbacks)
+        if (unpricedAck) swap.execute(meta.best.source, fallbacks, { unpricedAck: true }, onScreen)
+        else swap.execute(meta.best.source, fallbacks, undefined, onScreen)
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- swap/split are fresh objects each render; their `execute` callbacks are what matter
@@ -113,9 +124,10 @@ export function useSwapLifecycle(a: LifecycleArgs) {
    * [A69 M-1] `onExecute` runs synchronously, in the same tick and from the same render's quote, immediately before the hook is called:
    * only the press that actually executes (not the approval press, not the consent-gated one) reaches it — v1 freezes its preview at the
    * same point (`useSwap.execute` → `setPendingSwap`, useSwap.ts:733).
+   * [goal 199 R2-1] `onScreen` is the review's own figure at the press, which may be older than `meta`: the hook compares with it.
    */
   const confirm = useCallback(
-    async (c: { unpricedAck: boolean } = { unpricedAck: false }, onExecute?: () => void) => {
+    async (c: { unpricedAck: boolean } = { unpricedAck: false }, onExecute?: () => void, onScreen?: FigureOnScreen) => {
       if (!a.chainActive) return // [P223]
       if (a.gates.anyBlocked) return // hard block — never execute above the deviation threshold or an unverified large swap
       if (!meta) return // [A69 L-1] nothing to execute: the waiting loop below would start and never get its settle
@@ -140,11 +152,19 @@ export function useSwapLifecycle(a: LifecycleArgs) {
         a.onSplitStale?.()
         return
       }
+      // [goal 199 R2] A leg's source has just failed for this pair: the single route's review, never that split again (as SwapBox).
+      if (isSplitActive && splitRoute.splitResult?.bestSplit?.legs.some((l) => a.failedSources?.has(l.source))) {
+        splitRoute.fallBackToSingle()
+        split.reset()
+        stopWaitingSound()
+        a.onSplitStale?.()
+        return
+      }
       onExecute?.()
-      run(c.unpricedAck) // the ack is whatever THIS attempt's consent produced — also after a 409 the client tier did not predict
+      run(c.unpricedAck, onScreen) // the ack is whatever THIS attempt's consent produced — also after a 409 the client tier did not predict
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `splitRoute` and `a` are fresh each render; the values read from them are listed
-    [a.chainActive, a.gates.anyBlocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, toast],
+    [a.chainActive, a.gates.anyBlocked, a.unpricedPair, approval, run, meta, isSplitActive, splitRoute.splitResult, splitRoute.fallBackToSingle, a.onSplitStale, a.failedSources, split.reset, toast],
   )
 
   /** SwapBox's `cancelUnpricedSwap` + the review modals' `onCancel={resetSwap | resetSplitSwap}`. */
@@ -253,7 +273,8 @@ export function useSwapLifecycle(a: LifecycleArgs) {
       stopWaitingSound()
       playCancelOrderMP3()
       if (swapToastId.current) dismiss(swapToastId.current)
-      toast({ type: 'error', title: 'Swap failed', description: swap.errorMessage || 'Transaction was rejected or failed.' })
+      // [goal 199 R4] With no other route left, the sheet says so and what to do; a toast would say it twice.
+      if (!swap.noOtherRoute) toast({ type: 'error', title: 'Swap failed', description: swap.errorMessage || 'Transaction was rejected or failed.' })
       swapToastId.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- v1 keys this on the status alone

@@ -17,6 +17,7 @@ import { safeBigInt } from '@/lib/utils'
 import { formatUnits, isAddress } from 'viem'
 import { formatWithSeparator, fmtToken, fmtUsd, fmtPct, fmtGas } from '@/lib/format'
 import InfoTooltip from './InfoTooltip'
+import { NO_FAILED_SOURCES, UNAVAILABLE_LABEL, UNAVAILABLE_TITLE } from '@/lib/failed-sources'
 
 interface Props {
   meta: MetaQuoteResult
@@ -53,6 +54,8 @@ interface Props {
   /** [CHORE-SUSHI-V7] Active chain — drives the per-chain "Quote only" label
    *  for sources that cannot settle on this chain (executable-sources.ts). */
   chainId?: number
+  /** [goal 199 R2] Sources that just failed for this pair: listed, flagged, never selected. */
+  failedSources?: ReadonlySet<string>
 }
 
 function sourceLabel(source: AggregatorName): string {
@@ -75,7 +78,7 @@ function estimatedTime(source: AggregatorName): number | undefined {
 export default function QuoteBreakdown({
   meta, tokenIn, tokenOut, amountIn, slippage, countdown, priceCheck, priceTier, tokenInUsdPrice, tokenOutUsdPrice, approvalPlan, onEditSlippage, gasEstimate,
   smartMevApplied = false,
-  onRefresh, refreshing = false, chainId = DEFAULT_CHAIN_ID,
+  onRefresh, refreshing = false, chainId = DEFAULT_CHAIN_ID, failedSources = NO_FAILED_SOURCES,
 }: Props) {
   // [SPRINT-9Q Q2] Rate-direction toggle (display-only). Persisted for the session so the
   // chosen reading direction survives quote refreshes / remounts.
@@ -560,6 +563,11 @@ export default function QuoteBreakdown({
                   {!isExecutableSource(q.source, chainId) && (
                     <span className="inline-flex items-center rounded bg-cream-08 px-1 py-0 text-[9px] font-bold text-cream-35" title="Price shown for comparison: this source can't settle swaps on this network yet, so it is never used for execution.">
                       Quote only
+                    </span>
+                  )}
+                  {failedSources.has(q.source) && (
+                    <span className="inline-flex items-center rounded bg-cream-08 px-1 py-0 text-[9px] font-bold text-warning" title={UNAVAILABLE_TITLE}>
+                      {UNAVAILABLE_LABEL}
                     </span>
                   )}
                   {q.source === 'uniswapv3' && q.meta?.uniswapV3Fee != null && (
