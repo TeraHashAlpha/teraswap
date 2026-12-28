@@ -463,6 +463,21 @@
           "action": "register",
           "source": "chainlink-directory 2026-12-09",
           "batch": "2026-12"
+        },
+        {
+          "symbol": "RLUSD",
+          "token": "0x8d58C0C60B8D6b88Fa98B291a646dB34d0F98258",
+          "feed": "0x900E653c6b25eCf1eF43525fcCC5263E654085cc",
+          "description": "RLUSD / USD",
+          "decimals": 18,
+          "tokenDecimals": 18,
+          "heartbeat": 86400,
+          "maxStaleness": 90000,
+          "tier": "low",
+          "phase": 2,
+          "enabled": false,
+          "action": "none",
+          "source": "chainlink-directory 2026-12-21"
         }
       ]
     },
