@@ -19,7 +19,7 @@ vi.mock('@/hooks/useTokenImport', () => ({
   probeImportedToken: vi.fn(async () => 'ok'),
 }))
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, isInaccessible, render, screen, within } from '@testing-library/react'
 import { installRowGeometry, placeChip, stubReducedMotion } from '@/test-utils/row-geometry'
 import { CATEGORY_DISPLAY_ORDER } from '@/lib/tokens'
 import { GENERATED_TOKEN_CATALOG } from '@/lib/chains/token-catalog.generated'
@@ -42,7 +42,15 @@ afterEach(() => {
 const open = (onSelect = vi.fn()) => render(<TokenSheet onSelect={onSelect} onClose={vi.fn()} />)
 const categoryRow = () => screen.getByRole('group', { name: 'Filter tokens by category' })
 const popularRow = () => document.querySelector('[data-popular]') as HTMLElement
-const arrow = (name: string) => screen.queryByRole('button', { name })
+/**
+ * The arrow with this aria-label anywhere in the document, or `null` when there is none or it is hidden. Not `queryByRole`:
+ * that works out the name and visibility of every button in the sheet, 100 ms or more after each re-render, and a test
+ * asks up to nine times.
+ */
+const arrow = (name: string) => {
+  const found = screen.queryByLabelText(name, { selector: 'button' })
+  return found && !isInaccessible(found) ? found : null
+}
 const chips = () => within(categoryRow()).getAllByRole('button').map((b) => b.textContent)
 const listed = () => Array.from(document.querySelectorAll('[data-token-list] li[data-token]')).map((li) => li.getAttribute('data-token')!)
 
