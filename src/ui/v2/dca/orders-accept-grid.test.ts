@@ -14,6 +14,7 @@
  * NEXT_PUBLIC_ORDER_EXECUTOR_V3_ADDRESS_BASE / _ARBITRUM, NEXT_PUBLIC_BASE_FEE_COLLECTOR, NEXT_PUBLIC_ARBITRUM_FEE_COLLECTOR.
  * "Production" below = DCA on, Limit off, both L2s configured (what the site shows; the values are the owner's to confirm).
  */
+import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
@@ -34,6 +35,7 @@ const h = vi.hoisted(() => ({
   address: '',
   sign: null as null | ((typed: never) => Promise<string>),
   tier: 'onchain-feed',
+  decimals: new Map<string, number>(), // [goal 201 R2] what the chain answers for the sweep's tokens, by `chain:address`
 }))
 
 vi.mock('wagmi', () => ({
@@ -68,6 +70,8 @@ vi.mock('@/lib/chainlink', async (importOriginal) => ({
   // the decimals of the two tokens these orders use: USDC 6, WETH 18
   fetchErc20Decimals: async (address: string, chainId: number) => {
     const { getWrappedNative } = await import('@/lib/chains/registry')
+    const known = h.decimals.get(`${chainId}:${address.toLowerCase()}`)
+    if (known !== undefined) return known
     return address.toLowerCase() === getWrappedNative(chainId).toLowerCase() ? 18 : 6
   },
 }))
@@ -82,8 +86,9 @@ import {
 import { customIntervalSeconds } from '@/lib/order-engine/dca-custom'
 import { dcaScheduleFitsExpiry } from '@/lib/order-engine/dca-creation-guard'
 import { buildDcaDraft, type DraftInput } from '@/ui/v2/dca/dca-model'
-import { getCanonicalUsdc } from '@/lib/chains/tokens'
+import { getCanonicalUsdc, getFullCatalog } from '@/lib/chains/tokens'
 import { getWrappedNative } from '@/lib/chains/registry'
+import { NATIVE_ETH } from '@/lib/constants'
 import {
   CHAINS, KINDS, VERSIONS, NOW_MS, SOME_FEED, account, dec22Orders, memory, orderRequest, resetMemory, signedOrder,
   type Body, type Kind,
@@ -306,4 +311,74 @@ describe('a legitimate order is stored exactly as on main [goal 200 proof 3]', (
     expect(rows.length).toBeGreaterThan(80)
     expect(rows).toEqual(JSON.parse(readFileSync(GOLDEN, 'utf8')))
   }, 120_000)
+})
+
+/**
+ * [goal 201 R2] Every generated legitimate order, over tokens of 6, 8, 18 and (sold on Arbitrum only) 0 decimals: the row stored is,
+ * byte for byte, the one origin/main c4986da6's route stored. ORDERS_DECIMALS_WRITE=1 recorded it with that commit's
+ * order-create-checks.ts, route.ts, create.ts and chainlink.ts in place; never regenerate from a changed route. The tokens
+ * are kept in the golden, so a catalog refresh does not move it. A row is kept as the sha-256 of its JSON.
+ */
+interface SweepToken { address: string; symbol: string; decimals: number }
+interface SweepGolden { base: string; tokens: Record<string, SweepToken[]>; rows: { label: string; decimals: [number, number]; sha256: string }[] }
+const SWEEP_GOLDEN = join(__dirname, 'orders-decimals-rows.golden.json')
+/** The catalog guard's record of each token's on-chain decimals() (scripts/refresh-catalog-guard.ts). */
+const recordedOnChain = () => {
+  const { tokens } = JSON.parse(readFileSync(join(process.cwd(), 'src/lib/chains/catalog-guard.trust.json'), 'utf8')) as {
+    tokens: { chainId: number; address: string; decimals: number | null }[]
+  }
+  return new Map(tokens.map((t) => [`${t.chainId}:${t.address.toLowerCase()}`, t.decimals]))
+}
+
+describe('the decimals the panels send are the chain\'s [goal 201 R2]', () => {
+  it.each([8453, 42161])('chain %i: every token a DCA panel can offer has its recorded on-chain decimals, and the route can take it as input', (chainId) => {
+    const onChain = recordedOnChain()
+    const tokens = getFullCatalog(chainId).filter((t) => t.address.toLowerCase() !== NATIVE_ETH.toLowerCase())
+    expect(tokens.length).toBeGreaterThan(300)
+    expect(tokens.filter((t) => onChain.get(`${chainId}:${t.address.toLowerCase()}`) !== t.decimals).map((t) => t.symbol)).toEqual([])
+    expect(tokens.filter((t) => t.decimals < 0 || t.decimals > 36).map((t) => t.symbol)).toEqual([])
+    // the native pick is signed as the wrapped token (resolveSignableToken): 18 on both sides
+    expect(onChain.get(`${chainId}:${getWrappedNative(chainId).toLowerCase()}`)).toBe(18)
+  })
+
+  it('at least 300 legitimate orders of 0, 6, 8 and 18 decimals are stored exactly as on main', async () => {
+    const write = process.env.ORDERS_DECIMALS_WRITE === '1'
+    const golden = write ? null : (JSON.parse(readFileSync(SWEEP_GOLDEN, 'utf8')) as SweepGolden)
+    const pick = (chainId: number) => [0, 6, 8, 18].flatMap((d) =>
+      getFullCatalog(chainId).filter((t) => t.decimals === d && t.address.toLowerCase() !== NATIVE_ETH.toLowerCase()).slice(0, 5)
+        .map(({ address, symbol, decimals }) => ({ address, symbol, decimals })))
+    const tokens = golden?.tokens ?? { 8453: pick(8453), 42161: pick(42161) }
+    h.decimals = new Map(Object.entries(tokens).flatMap(([c, list]) => list.map((t) => [`${c}:${t.address.toLowerCase()}`, t.decimals] as [string, number])))
+    let rows: SweepGolden['rows'] = []
+    for (const chainId of [8453, 42161]) {
+      for (const tokenIn of tokens[chainId]) {
+        for (const tokenOut of tokens[chainId]) {
+          // a 0-decimals token cannot be bought: main refuses it (its reader takes 1 to 30), and so does this route
+          if (tokenIn === tokenOut || tokenOut.decimals === 0) continue
+          const n = rows.length
+          resetMemory()
+          await submitFromSite(chainId, dcaDraft(chainId, {
+            tokenIn, tokenOut,
+            amountIn: String(BigInt(1_000_000 + n) * 10n ** BigInt(tokenIn.decimals)),
+            minAmountOut: String(BigInt(5_000 + n) * 10n ** BigInt(tokenOut.decimals)),
+            dcaTotal: 2 + (n % 9), dcaInterval: 3600 * (1 + (n % 24)), maxSlippageBps: 50 + (n % 450),
+          }))
+          const label = `${chainId} ${tokenIn.symbol} to ${tokenOut.symbol} #${n}`
+          expect(memory.rows, label).toHaveLength(1)
+          const row = memory.rows[0]
+          rows = [...rows, {
+            label, decimals: [row.token_in_decimals as number, row.token_out_decimals as number],
+            sha256: createHash('sha256').update(JSON.stringify(row)).digest('hex'),
+          }]
+          expect(rows[n].decimals, label).toEqual([tokenIn.decimals, tokenOut.decimals])
+        }
+      }
+    }
+    if (write) writeFileSync(SWEEP_GOLDEN, `${JSON.stringify({ base: 'origin/main c4986da6', tokens, rows } satisfies SweepGolden)}\n`)
+    expect(rows.length).toBeGreaterThanOrEqual(300)
+    const pairs = new Set(rows.map((x) => x.decimals.join(' to ')))
+    for (const from of [6, 8, 18]) for (const to of [6, 8, 18]) expect(pairs).toContain(`${from} to ${to}`)
+    expect(pairs).toContain('0 to 6')
+    if (golden) expect(rows).toEqual(golden.rows)
+  }, 180_000)
 })

@@ -508,7 +508,7 @@ export async function createBasket(body: Record<string, unknown>, chainId: numbe
     }
 
     // E: the rows, then the one write.
-    const orders = legBodies.map((legBody, i) => orderRow(legBody, checked[i], prepared[i]))
+    const orders = legBodies.map((legBody, i) => orderRow(legBody, checked[i], prepared[i], { tokenIn: legBody.tokenInDecimals, tokenOut: legBody.tokenOutDecimals }))
     // Every column written out (scripts/orders/orders-columns.ts reads these keys against production's baskets columns,
     // and refuses a computed one).
     const basket: Record<string, unknown> = {
