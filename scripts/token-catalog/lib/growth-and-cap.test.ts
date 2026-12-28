@@ -230,7 +230,8 @@ describe('the three real cases of 2026-11-18', () => {
         // none of the 1inch-grown tokens got in (1inch was their second vote), only ordinary candidates
         expect(adds.every((r) => r.symbol.startsWith('N1_'))).toBe(true) // group 1 = the CoinGecko + Uniswap candidates
         // the guard (the real auditChain) is green on what would ship
-        const fatal = o.decision.catalog.filter((r) => o.audit(o.decision.catalog).get(lc(r.address))?.status === 'fatal')
+        const outcomes = o.audit(o.decision.catalog) // once: the audit covers the whole catalog
+        const fatal = o.decision.catalog.filter((r) => outcomes.get(lc(r.address))?.status === 'fatal')
         expect(fatal).toEqual([])
       })
 
