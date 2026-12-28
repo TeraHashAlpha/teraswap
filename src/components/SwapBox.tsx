@@ -554,7 +554,8 @@ export default function SwapBox() {
     sellToken: tokenIn?.address,
     amount: (() => { try { return hasAmount && tokenIn ? parseUnits(amountIn, tokenIn.decimals) : null } catch { return null } })(),
     balance: balanceIn?.value ?? null,
-    onScreen: swapStatus === 'cow_pending',
+    status: swapStatus,
+    split: !!isSplitActive,
   })
   // [11-L-01] safeBigInt: malformed toAmount → display "—" instead of crashing.
   const outputDisplay = meta?.best && tokenOut && quoteDecimalsOut !== null

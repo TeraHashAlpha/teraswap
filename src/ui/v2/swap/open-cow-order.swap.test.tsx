@@ -59,8 +59,7 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     return card
   }
   /** The person edits the amount: the card is on a new trade, and the quote follows. */
-  const newTrade = async (card: { again: () => Promise<void> }, amount: string) => {
-    void card
+  const newTrade = async (amount: string) => {
     await typeAmount(amount)
     const { meta } = S().quote as { meta: { identity: object } }
     S().quote = { ...S().quote, meta: { ...meta, identity: { ...meta.identity, amountRaw: String(BigInt(amount) * USDC_UNIT) } } }
@@ -116,11 +115,11 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
   })
 
   it('the balance covers only the order: the same amount again, or any other, is held back until it ends', async () => {
-    const card = await orderOpen()
+    await orderOpen()
     S().balance = 1000n * USDC_UNIT
     const asked = S().builds.length
     for (const amount of ['1000', '1']) {
-      await newTrade(card, amount)
+      await newTrade(amount)
       expect(notice()).toBe(`Your CoW order is still open. It can fill until ${until}. It sells 1 000.0000 USDC, so until then you can only swap another token.`)
       expect([label(), main().disabled]).toEqual(['CoW order still open', true])
       fireEvent.click(main())
@@ -134,14 +133,28 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
   })
 
   it('the balance covers more: only the tokens of the order are held back, and the rest is sold with the order in plain words', async () => {
-    const card = await orderOpen()
+    await orderOpen()
     S().balance = 1500n * USDC_UNIT
-    await newTrade(card, '501')
+    await newTrade('501')
     expect(notice()).toContain('so until then you can swap up to 500.0000 USDC.')
     expect(main().disabled).toBe(true)
-    await newTrade(card, '500')
+    await newTrade('500')
     expect(notice()).toBe(`Your CoW order is still open. It can fill until ${until}. It sells 1 000.0000 USDC. A new swap sells USDC on top of that.`)
     expect(main().disabled).toBe(false)
+  })
+
+  it('the card goes over to a split while the order is open: the split does not sell the same tokens', async () => {
+    const card = await orderOpen()
+    S().balance = 1000n * USDC_UNIT
+    const legs = [['1inch', 60], ['kyberswap', 40]].map(([source, percent]) => ({ source, percent, inputAmount: '500000000', outputAmount: '200000000000000000', gasUsd: 0.02 }))
+    S().split = { bestSplit: { isSplit: true, legs, totalOutput: COW, improvementBps: 12, totalGasUsd: 0.05 }, bestSingle: { source: '1inch', toAmount: COW, gasUsd: 0.03 }, splitRecommended: true, fetchedAt: Date.now() }
+    card.redraw() // not a new trade: CoW's swap is still the pending one
+    await pass(10)
+    const press = () => screen.getAllByRole('button').filter((b) => /split|CoW order still open/i.test(b.textContent ?? '')).at(-1) as HTMLButtonElement
+    expect(press().disabled).toBe(true)
+    fireEvent.click(press())
+    await pass(10)
+    expect([S().splits, notice()?.includes('only swap another token')]).toEqual([0, true])
   })
 
   it('a reload: the order is still on the card, is followed again, and leaves it when it fills', async () => {
@@ -159,14 +172,14 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
   })
 
   it('another wallet, and another sold token, are not told of it nor held back', async () => {
-    const card = await orderOpen()
+    await orderOpen()
     S().balance = 1000n * USDC_UNIT
     S().account = { ...S().account, address: '0x2222222222222222222222222222222222222222' }
-    await newTrade(card, '1000')
+    await newTrade('1000')
     expect(notice()).toBeNull()
     expect(main().disabled).toBe(false)
     S().account = { ...S().account, address: '0x1111111111111111111111111111111111111111' }
-    await newTrade(card, '1000')
+    await newTrade('1000')
     expect(notice()).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: ui === 'v2' ? 'Swap sell and receive tokens' : '⇅' }))
     await pass(10)
@@ -174,8 +187,8 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
   })
 
   it('the order ends while the person is on another trade: that trade\'s screen is not touched', async () => {
-    const card = await orderOpen()
-    await newTrade(card, '500')
+    await orderOpen()
+    await newTrade('500')
     const before = label()
     S().order = 'fulfilled'
     await pass(20_000)
@@ -200,6 +213,8 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     S().submit = new Response('{}', { status: 504 })
     S().order = 'missing'
     await orderOpen()
+    await pass(50_000)
+    expect(label()).toBe('Waiting for solver...')
     await pass(20_000)
     expect(label()).toBe('Error: retry')
     expect(openCowOrders()).toEqual([])

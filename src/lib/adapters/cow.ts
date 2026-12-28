@@ -416,8 +416,8 @@ export async function submitCowOrder(
 const POLL_FAST_MS = 3_000
 const POLL_FAST_FOR_MS = 120_000
 const POLL_SLOW_MS = 15_000
-/** An order CoW never heard of: this many 404 in a row, when nothing says that it arrived. */
-const NOT_FOUND_ANSWERS = 3
+/** An order whose submit had no answer: gone only after 404 and nothing else for this long, well past our relay's 10 s to CoW. */
+const NOT_FOUND_FOR_MS = 60_000
 /** CoW says "fulfilled" but does not list the trade yet: how long to ask for its transaction. */
 const TRADE_WAIT_MS = 60_000
 
@@ -450,7 +450,7 @@ export async function pollCowOrderStatus(
   // the whole wait indefinitely (well past maxWaitMs).
   const pollFetchTimeoutMs = 10_000
   let known = opts.known !== false
-  let notFound = 0
+  let notFoundSince: number | null = null
   let filledAt: number | null = null
   let stillOpen = false
 
@@ -458,6 +458,7 @@ export async function pollCowOrderStatus(
     stillOpen = false
     try {
       const res = await withTimeout(fetch(cowProxyUrl(COW_PROXY_PATHS.orderStatus, chainId, { uid: orderUid })), pollFetchTimeoutMs)
+      if (res.status !== 404) notFoundSince = null
       if (res.ok) {
         const order = await res.json()
         known = true
@@ -477,10 +478,12 @@ export async function pollCowOrderStatus(
           return { status: order.status }
         }
         stillOpen = filledAt === null
-      } else if (res.status === 404 && !known && ++notFound >= NOT_FOUND_ANSWERS) {
-        return { status: 'not_found' }
+      } else if (res.status === 404 && !known) {
+        notFoundSince ??= Date.now()
+        if (Date.now() - notFoundSince >= NOT_FOUND_FOR_MS) return { status: 'not_found' }
       }
     } catch {
+      notFoundSince = null
       // [RQ-2026-06-11] Transient poll failure (timeout / network blip) — keep
       // polling until the deadline instead of aborting the whole wait. The order
       // itself is unaffected (this is a read-only status check).

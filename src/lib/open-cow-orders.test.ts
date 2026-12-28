@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PendingCowOrder } from '@/hooks/useSwap'
 import { pollCowOrderStatus } from '@/lib/adapters/cow'
-import { cowHold } from '@/lib/cow-hold'
+import { COW_SIGNING_TEXT, cowHold } from '@/lib/cow-hold'
 import { dropOpenCowOrder, keepOpenCowOrder, openCowOrders, refusedByCow, reloadOpenCowOrders, resetOpenCowOrders, signedCowOrder, subscribeOpenCowOrders, type OpenCowOrder } from './open-cow-orders'
 
 const NOW = 1_800_000_000_000
@@ -99,13 +99,23 @@ describe('the poll', () => {
     expect(f.mock.calls.length).toBeLessThan(160)
   })
 
-  it('404 three times: gone only when nothing says that the order arrived', async () => {
+  it('404 for a minute: gone only when nothing says that the order arrived', async () => {
     answers(() => new Response('{}', { status: 404 }))
     const lost = run(1800_000, { known: false })
     const known = run(1800_000)
+    await vi.advanceTimersByTimeAsync(55_000) // the submit may still be on its way: our relay waits 10 s for CoW
+    expect(lost()).toBe('running')
     await vi.advanceTimersByTimeAsync(10_000)
     expect(lost()).toEqual({ status: 'not_found' })
     expect(known()).toBe('running')
+  })
+
+  it('any other answer in between starts the minute again', async () => {
+    let n = 0
+    answers(() => new Response('{}', { status: ++n % 15 === 0 ? 504 : 404 }))
+    const lost = run(1800_000, { known: false })
+    await vi.advanceTimersByTimeAsync(110_000)
+    expect(lost()).toBe('running')
   })
 
   it('filled, its transaction never listed: "fulfilled" without one after a minute', async () => {
@@ -119,9 +129,16 @@ describe('the poll', () => {
 })
 
 it('the hold: no balance read says so but does not block; two orders add up', () => {
-  const base = { sellToken: USDC.toLowerCase(), amount: 1n, onScreen: false }
+  const base = { sellToken: USDC.toLowerCase(), amount: 1n, status: 'idle' as const, split: false }
   expect(cowHold({ ...base, orders: [order()], balance: null }).blocked).toBe(false)
   const two = [order(), order({ uid: '0x02', sellAmount: '500000000' })]
   expect(cowHold({ ...base, orders: two, balance: 1_500_000_000n }).blocked).toBe(true)
   expect(cowHold({ ...base, orders: two, balance: 1_500_000_001n })).toMatchObject({ blocked: false, text: expect.stringMatching(/^Your 2 CoW orders are still open\. They can fill until \d\d:\d\d\. They sell/) })
+})
+
+it('the card is on a split while CoW is signed or pending: the split sells nothing that the order covers', () => {
+  const base = { orders: [order()], sellToken: USDC, amount: 1n, balance: 1_000_000_000n }
+  expect(cowHold({ ...base, status: 'cow_pending', split: false }).blocked).toBe(false) // the button itself waits
+  expect(cowHold({ ...base, status: 'cow_pending', split: true }).blocked).toBe(true)
+  expect(cowHold({ ...base, orders: [], status: 'cow_signing', split: true })).toEqual({ blocked: true, text: COW_SIGNING_TEXT })
 })

@@ -22,11 +22,14 @@ export interface RigState {
   sendError: Error | null
   /** The wallet's answer to CoW's order, and CoW's own: to the submit, to a status read, and whether the fill's transaction is listed. */
   wallet: 'decline' | 'sign'
-  submit: Response | 'accept'
+  submit: Response | 'accept' | 'unanswered'
   order: 'open' | 'fulfilled' | 'cancelled' | 'expired' | 'missing' | 'unreachable'
   tradeListed: boolean
   validFor: number
   balance: bigint
+  /** The split the card is on, and how often it was run. */
+  split: Record<string, unknown> | null
+  splits: number
   /** The sold token's balance as the chain answers it to the hook; the card's own reading is `balance`. */
   held: () => bigint
   builds: Array<{ source: string; body: Record<string, unknown> }>
@@ -37,7 +40,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, split: null, splits: 0, held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()
@@ -53,6 +56,7 @@ export const COW_UID = `0x${'cd'.repeat(56)}`
 export const COW_TX = `0x${'ab'.repeat(32)}`
 export async function rigFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const path = String(input).split('?')[0]
+  if (path === '/api/cow/orders' && S().submit === 'unanswered') throw new TypeError('Failed to fetch')
   if (path === '/api/cow/orders') return S().submit === 'accept' ? json(COW_UID, 201) : (S().submit as Response).clone()
   if (path === '/api/cow/trades') return json(S().tradeListed ? [{ txHash: COW_TX, executedBuyAmount: '400000000000000000' }] : [])
   if (path === '/api/cow/order-status') {
@@ -119,7 +123,7 @@ export function mount(ui: Ui, sell: 'ETH' | 'USDC' = 'ETH') {
     fireEvent.click(screen.getByRole('button', { name: ui === 'v2' ? 'Swap sell and receive tokens' : '⇅' }))
   }
   fireEvent.change(document.querySelector('input[inputmode="decimal"]') as HTMLInputElement, { target: { value: sell === 'USDC' ? '1000' : '1' } })
-  return { ...v, again: async () => { v.rerender(<Card />); await settle(5) } }
+  return { ...v, redraw: () => v.rerender(<Card />), again: async () => { v.rerender(<Card />); await settle(5) } }
 }
 const enabled = (b: HTMLElement | null | undefined) => (b && !(b as HTMLButtonElement).disabled ? b : null)
 /** v2: opens the review if it is closed. v1 has none before the build. */

@@ -93,7 +93,8 @@ export function useSwapLifecycle(a: LifecycleArgs) {
     sellToken: tokenIn?.address,
     amount: (() => { try { return Number(amountIn) > 0 && tokenIn ? parseUnits(amountIn, tokenIn.decimals) : null } catch { return null } })(),
     balance: a.balance ?? null,
-    onScreen: swap.status === 'cow_pending',
+    status: swap.status,
+    split: isSplitActive,
   })
 
   // The last in-flight status before a failure — the timeline draws the failure on the step that was running. Adjusting state during

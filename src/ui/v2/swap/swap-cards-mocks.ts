@@ -37,9 +37,9 @@ vi.mock('@/hooks/useApproval', () => ({
 }))
 vi.mock('@/hooks/useSwapPriceTier', () => ({ useSwapPriceTier: () => ({ data: null, loading: false }) }))
 vi.mock('@/hooks/useDepegCheck', () => ({ useDepegCheck: () => ({ mode: 'ok', divergence: 0, symbol: '', message: null }) }))
-vi.mock('@/hooks/useSplitRoute', () => ({ useSplitRoute: () => ({ splitResult: null, analyzing: false, useSplit: false, toggleSplit: () => {}, fallBackToSingle: () => {} }) }))
+vi.mock('@/hooks/useSplitRoute', () => ({ useSplitRoute: () => ({ splitResult: s().split, analyzing: false, useSplit: !!s().split, toggleSplit: () => {}, fallBackToSingle: () => {} }) }))
 vi.mock('@/hooks/useSplitSwap', () => {
-  const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => {}, confirmPlan: () => {}, reset: () => {} }
+  const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => { s().splits++ }, confirmPlan: () => {}, reset: () => {} }
   return { useSplitSwap: () => split }
 })
 vi.mock('@/hooks/useSwapHistory', () => ({ useSwapHistory: () => ({ addRecord: () => {} }) }))
