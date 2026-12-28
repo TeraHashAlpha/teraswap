@@ -25,6 +25,10 @@
  * THAT COMMIT, THIS FILE COPIED IN; its route.ts, kv-rate-limiter.ts, body-limit.ts and client-ip-key.ts are 3db4a653's,
  * no change between the two). EACH CASE NOW ALSO KEEPS `limiter`: THE LIMITER CALLS WITH THEIR ARGUMENTS IN CLEAR, COMPARED
  * ONE BY ONE. Status, body, the calls digest and the logs are recorded and compared as before.
+ *
+ * [GOAL 201 R1] EXPECTATION CHANGED FOR 20 CASES, THE GOLDEN IS NOT RE-RECORDED: the route now stores the chain's decimals.
+ * CHAIN_DECIMALS lists each case whose answer differs from main's, with the new one; every other case must still equal
+ * main's record, and every listed one must differ in exactly that way.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -521,6 +525,20 @@ async function run(c: Case): Promise<Answer> {
 }
 
 const GOLDEN = join(__dirname, 'route.create-differential.golden.json')
+const UNREADABLE = (leg: string) => `422 Order value cannot be verified: could not read ${leg} decimals on-chain. Unpriceable v3 orders are blocked.`
+const MISMATCH = (claimed: unknown, onChain = 18) => `422 tokenOutDecimals mismatch: client claimed ${claimed}, on-chain reports ${onChain}`
+/** [goal 201 R1] Case number: the answer now. */
+const CHAIN_DECIMALS: Record<number, string> = {
+  // v3, tokenIn's decimals unreadable: main refused these four too, later and in other words
+  17: UNREADABLE('tokenIn'), 146: UNREADABLE('tokenIn'), 275: UNREADABLE('tokenIn'), 404: UNREADABLE('tokenIn'),
+  // v2 orders (this suite holds the accept table open; the real one refuses them): their decimals were never read
+  654: UNREADABLE('tokenOut'), 655: MISMATCH(18, 6), 662: UNREADABLE('tokenIn'),
+  783: UNREADABLE('tokenOut'), 784: MISMATCH(18, 6), 791: UNREADABLE('tokenIn'),
+  1901: MISMATCH(0), 1903: MISMATCH(-1), 1906: MISMATCH(''), 1908: MISMATCH('abc'), 1919: MISMATCH(addr(0x5555)), 1924: MISMATCH('9'.repeat(80)),
+  // the claim was the chain's value in another JSON type ([18], "18"): still stored, now as the number
+  1912: '201 ', 1913: '201 ', 1922: '201 ', 1923: '201 ',
+}
+
 const WRITE = process.env.ORDERS_DIFFERENTIAL_WRITE === '1'
 const CHUNK = 250
 /** The test blocks are declared before the cases exist: this bounds them, and the first test checks it holds. */
@@ -558,6 +576,7 @@ describe('POST /api/orders answers as on origin/main (goal 188 D)', () => {
       const golden = WRITE ? null : (JSON.parse(readFileSync(GOLDEN, 'utf8')) as { cases: number; answers: (Answer & { i: number })[] })
       if (golden) expect(golden.cases).toBe(cases.length)
       const differences: string[] = []
+      const changed: number[] = []
       for (let i = start; i < Math.min(start + CHUNK, cases.length); i++) {
         const got = await run(cases[i])
         answers[i] = got
@@ -568,10 +587,15 @@ describe('POST /api/orders answers as on origin/main (goal 188 D)', () => {
             want.status !== got.status && 'status', want.digest !== got.digest && 'body', want.calls !== got.calls && 'calls or logs',
             limiterDiffers && `limiter arguments (main ${JSON.stringify(want.limiter)} / now ${JSON.stringify(got.limiter)})`,
           ].filter(Boolean).join(', ')
+          if (`${got.status} ${got.error ?? ''}` === CHAIN_DECIMALS[i] && !limiterDiffers) {
+            changed.push(i)
+            continue
+          }
           differences.push(`${cases[i].label}: ${what} differ (main ${want.status} ${want.error ?? ''} / now ${got.status} ${got.error ?? ''})`)
         }
       }
       expect(differences).toEqual([])
+      if (golden) expect(changed).toEqual(Object.keys(CHAIN_DECIMALS).map(Number).filter((i) => i >= start && i < start + CHUNK))
     }, 180_000)
   }
 

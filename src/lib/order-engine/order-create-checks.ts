@@ -34,6 +34,7 @@ import { NATIVE_ETH } from '@/lib/constants'
 import { fetchDefiLlamaPrice } from '@/lib/defillama'
 import { computeTokenAmountUsd, fetchErc20Decimals } from '@/lib/chainlink'
 import { getChainConfig } from '@/lib/chains/registry'
+import { DECIMALS_MIN, DECIMALS_MAX } from '@/lib/token-decimals'
 
 /** [A89 R2-3] The pre-insert signature lookup gives up after this long (fail closed: 503). */
 export const SIGNATURE_LOOKUP_TIMEOUT_MS = 3_000
@@ -162,6 +163,40 @@ const MAX_ACTIVE_ORDERS = 20
 // "Signature mismatch". Schema + digest are locked by
 // src/lib/order-engine/types.test.ts.
 
+/** [goal 201 R1] The two tokens' decimals as the chain answered them, read once per request. */
+export interface OrderDecimals { tokenIn: number; tokenOut: number }
+
+/**
+ * [goal 201 R1] Read both tokens' decimals on the order's chain. The request's own figures are only compared: one that
+ * differs is refused, an omitted one is fine, and a token whose decimals cannot be read refuses the order.
+ *
+ * tokenOut keeps fetchErc20Decimals' own range, 1 to 30 (what a v3 order's output was already held to). tokenIn takes
+ * 0 to 36, token-decimals.ts's range: its decimals were never a reason to refuse, and the Arbitrum catalog the panels
+ * sell from holds a 0-decimals token (CAW).
+ */
+export async function readOrderDecimals(body: Record<string, any>, chainId: number): Promise<OrderCheckFailure | { ok: true; decimals: OrderDecimals }> {
+  const [tokenIn, tokenOut] = await Promise.all([
+    fetchErc20Decimals(body.tokenIn, chainId, { min: DECIMALS_MIN, max: DECIMALS_MAX }).catch(() => null),
+    fetchErc20Decimals(body.tokenOut, chainId).catch(() => null),
+  ])
+  const refusal = decimalsRefusal('tokenOut', body.tokenOutDecimals, tokenOut) ?? decimalsRefusal('tokenIn', body.tokenInDecimals, tokenIn)
+  if (refusal) return refusal
+  return { ok: true, decimals: { tokenIn: tokenIn!, tokenOut: tokenOut! } }
+}
+
+function decimalsRefusal(leg: 'tokenIn' | 'tokenOut', claimed: unknown, onChain: number | null): OrderCheckFailure | null {
+  if (onChain === null) {
+    return fail('decimals_unreadable', 422, {
+      error: `Order value cannot be verified: could not read ${leg} decimals on-chain. Unpriceable v3 orders are blocked.`,
+      unpriceable: true,
+    })
+  }
+  if (claimed !== undefined && claimed !== null && Number(claimed) !== onChain) {
+    return fail('decimals_mismatch', 422, { error: `${leg}Decimals mismatch: client claimed ${claimed}, on-chain reports ${onChain}` })
+  }
+  return null
+}
+
 /** What the checks established about an order that passed them; the row and the stored order_data come from it. */
 export interface CheckedOrder {
   chainId: number
@@ -183,6 +218,11 @@ export interface CheckedOrder {
    * prices). POST /api/orders never reads it; POST /api/baskets caps a leg's floor with it (owner answer 2026-12-20).
    */
   minOutUsd: number | null
+  /**
+   * [goal 201 R1] Both tokens' on-chain decimals. Null when these checks did not read them: a v2 order (the accept table
+   * refuses it before anything is stored) and a basket leg (its decimals are the server's token table's, create.ts).
+   */
+  decimals: OrderDecimals | null
 }
 
 export interface OrderCheckOptions {
@@ -634,28 +674,33 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
 
   // [goal 188b S-1] The value the dust check gives the signed floor, handed back to the caller (no answer depends on it).
   let signedFloorUsd: number | null = null
+  let decimals: OrderDecimals | null = null
   if (isV3Order) {
     const dustFloorUsd = getDcaMinChunkUsd()
     const llamaChain = (() => {
       try { return getChainConfig(chainId).slug } catch { return 'ethereum' }
     })()
 
-    const onChainDecimals = await fetchErc20Decimals(body.tokenOut, chainId).catch(() => null)
-    if (onChainDecimals === null) {
-      return fail('decimals_unreadable', 422, {
-        error: 'Order value cannot be verified: could not read tokenOut decimals on-chain. Unpriceable v3 orders are blocked.',
-        unpriceable: true,
-      })
-    }
-    if (body.tokenOutDecimals !== undefined && body.tokenOutDecimals !== null && Number(body.tokenOutDecimals) !== onChainDecimals) {
-      return fail('decimals_mismatch', 422, { error: `tokenOutDecimals mismatch: client claimed ${body.tokenOutDecimals}, on-chain reports ${onChainDecimals}` })
+    // [goal 201 R1] One read of both tokens, used by every figure below and stored. A basket leg keeps its own path: the
+    // tokenOut read only (its stored decimals are the server's token table's, and create.ts checked the claims against it).
+    let onChainDecimals: number
+    if (opts.basketLeg) {
+      const outDecimals = await fetchErc20Decimals(body.tokenOut, chainId).catch(() => null)
+      const refusal = decimalsRefusal('tokenOut', body.tokenOutDecimals, outDecimals)
+      if (refusal) return refusal
+      onChainDecimals = outDecimals!
+    } else {
+      const read = await readOrderDecimals(body, chainId)
+      if (!read.ok) return read
+      decimals = read.decimals
+      onChainDecimals = decimals.tokenOut
     }
 
     let minOutUsd: number | null = null
     try {
       const [llama, link] = await Promise.all([
         fetchDefiLlamaPrice(body.tokenOut, llamaChain).catch(() => null),
-        computeTokenAmountUsd(body.tokenOut, String(body.minAmountOut), chainId).catch(() => null),
+        computeTokenAmountUsd(body.tokenOut, String(body.minAmountOut), chainId, decimals?.tokenOut).catch(() => null),
       ])
       // [M-01] onChainDecimals — the RPC-verified value — not the client-supplied figure.
       const minOutFloat = Number(body.minAmountOut) / 10 ** onChainDecimals
@@ -694,7 +739,10 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
       const dcaTotalForChunk = Number(body.dcaTotal) > 0 ? BigInt(body.dcaTotal) : 1n
       const perChunkInputRaw = BigInt(body.amountIn) / dcaTotalForChunk
 
-      const onChainInputDecimals = await fetchErc20Decimals(body.tokenIn, chainId).catch(() => null)
+      // [goal 201 R1] The value read above. Outside 1 to 30 it still refuses here, as it did when it was read here.
+      const onChainInputDecimals = decimals
+        ? (decimals.tokenIn >= 1 && decimals.tokenIn <= 30 ? decimals.tokenIn : null)
+        : await fetchErc20Decimals(body.tokenIn, chainId).catch(() => null)
       if (onChainInputDecimals === null) {
         return fail('unpriceable_input_decimals', 422, {
           error: 'Order value cannot be verified: could not read tokenIn decimals on-chain, and the output token has no price coverage. Unpriceable v3 orders are blocked.',
@@ -706,7 +754,7 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
       try {
         const [llamaIn, linkIn] = await Promise.all([
           fetchDefiLlamaPrice(body.tokenIn, llamaChain).catch(() => null),
-          computeTokenAmountUsd(body.tokenIn, perChunkInputRaw.toString(), chainId).catch(() => null),
+          computeTokenAmountUsd(body.tokenIn, perChunkInputRaw.toString(), chainId, decimals?.tokenIn).catch(() => null),
         ])
         const perChunkInputFloat = Number(perChunkInputRaw) / 10 ** onChainInputDecimals
         const inputCandidates = [
@@ -757,6 +805,7 @@ export async function checkNewOrder(body: Record<string, any>, opts: OrderCheckO
     checked: {
       chainId, isV3Order, orderTypeLabel, priceConditionLabel, serverOrderHash: serverOrderHash!, signedData: signedData!,
       storedRouterData, routerDataMatchesSigned, floorTier, floorAckAt, minOutUsd: signedFloorUsd,
+      decimals,
     },
   }
 }
@@ -912,9 +961,10 @@ export async function findOrderBySignature(db: SignatureLookupDb, wallet: string
 /**
  * Step 26: the row of a new order (no basket_id: POST /api/orders never writes one; POST /api/baskets adds it). Every
  * column but status is written by create_order_within_ceilings from this row (and by create_basket_within_ceilings for a
- * leg).
+ * leg). [goal 201 R1] `decimals` is the server's, never the request's: the chain's for POST /api/orders, the token table's for a
+ * leg. The keeper's price floor and dollar cap read them.
  */
-export function orderRow(body: Record<string, any>, checked: CheckedOrder, prepared: PreparedOrder): Record<string, unknown> {
+export function orderRow(body: Record<string, any>, checked: CheckedOrder, prepared: PreparedOrder, decimals: OrderDecimals): Record<string, unknown> {
   const { chainId, orderTypeLabel, priceConditionLabel, serverOrderHash, floorTier, floorAckAt } = checked
   return {
       wallet: body.wallet.toLowerCase(),
@@ -940,8 +990,8 @@ export function orderRow(body: Record<string, any>, checked: CheckedOrder, prepa
       router: body.router.toLowerCase(),
       // [A86 S-4/S-5] Built above from the verified message, never the caller's copy.
       order_data: prepared.orderData,
-      token_in_decimals: body.tokenInDecimals ?? 18,
-      token_out_decimals: body.tokenOutDecimals ?? 18,
+      token_in_decimals: decimals.tokenIn,
+      token_out_decimals: decimals.tokenOut,
       // [CHORE-ORDER-API-CHAIN-AWARE] Persist the VERIFIED signed chainId (not process.env.CHAIN_ID)
       // so a Base order stores chain_id=8453 and mainnet stores chain_id=1 (= today's DEFAULT,
       // byte-identical). The keeper scopes its active-orders query by this column per chain.
