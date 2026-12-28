@@ -7,7 +7,7 @@ import './swap-cards-mocks'
 import { act, cleanup, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFailedSources } from '@/lib/failed-sources'
-import { S, bodyText, click, dialog, goButton, inDialog, mount, openReview, question, resetRig, rigFetch, setQuoteSellingUsdc, settle, type Ui } from './swap-cards-rig'
+import { S, bodyText, click, dialog, goButton, inDialog, mount, openReview, question, resetRig, rigFetch, setQuoteSellingUsdc, settle, slippageToOne, type Ui } from './swap-cards-rig'
 
 beforeEach(() => {
   resetRig()
@@ -68,6 +68,18 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     await typeAmount('1000')
     await press(ui)
     expect(asked().at(-1)).toBe('1inch')
+  })
+
+  it('[203 R4] the choice of CoW is for the slippage and the chain on the card, not for fixed ones', async () => {
+    const card = await cowChosenOver1inch()
+    expect(S().choiceFor).toMatchObject({ chainId: 8453, amountIn: '1000' })
+    const before = S().choiceFor?.slippage
+    slippageToOne(ui)
+    await settle(5)
+    expect([before === 1, S().choiceFor?.slippage]).toEqual([false, 1])
+    S().account = { ...S().account, chain: { id: 42161 } }
+    await card.again()
+    expect(S().choiceFor?.chainId).toBe(42161)
   })
 
   it('[R3-3] the wallet declines CoW\'s order: the swap has ended, the next press takes the best route', async () => {

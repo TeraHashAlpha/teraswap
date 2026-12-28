@@ -19,7 +19,7 @@ vi.mock('wagmi', () => ({
 }))
 vi.mock('@rainbow-me/rainbowkit', () => ({ useConnectModal: () => ({ openConnectModal: () => {} }) }))
 vi.mock('@/hooks/useQuote', () => ({ useQuote: () => s().quote }))
-vi.mock('@/hooks/useChainId', () => ({ useQuoteChainId: () => 8453, useActiveChainId: () => 8453, useResolvedChainId: () => 8453 }))
+vi.mock('@/hooks/useChainId', () => ({ useQuoteChainId: () => s().account.chain.id, useActiveChainId: () => s().account.chain.id, useResolvedChainId: () => s().account.chain.id }))
 vi.mock('@/hooks/useChainlinkPrice', async () => {
   const { evaluateDeviation } = await import('@/lib/chainlink')
   const { NO_ORACLE } = await import('./test-fixtures')
@@ -38,6 +38,10 @@ vi.mock('@/hooks/useApproval', () => ({
 vi.mock('@/hooks/useSwapPriceTier', () => ({ useSwapPriceTier: () => ({ data: null, loading: false }) }))
 vi.mock('@/hooks/useDepegCheck', () => ({ useDepegCheck: () => ({ mode: 'ok', divergence: 0, symbol: '', message: null }) }))
 vi.mock('@/hooks/useSplitRoute', () => ({ useSplitRoute: () => ({ splitResult: s().split, analyzing: false, useSplit: !!s().split, toggleSplit: () => {}, fallBackToSingle: () => {} }) }))
+vi.mock('@/hooks/useCowChoice', async (orig) => {
+  const real = await orig<typeof import('@/hooks/useCowChoice')>()
+  return { ...real, useCowChoice: (t: Parameters<typeof real.useCowChoice>[0]) => { s().choiceFor = t; return real.useCowChoice(t) } }
+})
 vi.mock('@/hooks/useSplitSwap', () => {
   const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => { s().splits++ }, confirmPlan: () => {}, reset: () => {} }
   return { useSplitSwap: () => split }

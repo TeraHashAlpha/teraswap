@@ -67,6 +67,7 @@ it.each<[string, Hex | undefined, string?]>([
 it.each<[string, Hex]>([
   ['the same words inside the router: a balance that is not the person\'s', failed(why('ERC20: transfer amount exceeds balance'))],
   ['the same error inside the router', failed(tooLittle)],
+  ['a contract\'s own words around the token\'s', why('Router: ERC20: transfer amount exceeds balance')],
   ['words we have no source for', why('BEP20: transfer amount exceeds balance')],
 ])('[R3-2] still the route\'s failure: %s', async (_, data) => {
   const result = parseSimulationError(await thrown(data))

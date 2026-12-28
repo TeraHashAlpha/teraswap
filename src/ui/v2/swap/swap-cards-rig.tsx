@@ -1,6 +1,7 @@
 /** [goal 199 round 2] Both swap cards over the REAL useSwap; only POST /api/swap's answers are scripted, per source. See swap-cards-mocks.ts. */
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import SwapBox from '@/components/SwapBox'
+import type { CowChoiceTrade } from '@/hooks/useCowChoice'
 import { getChainTokenList } from '@/lib/chains/tokens'
 import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 import { findToken, type Token } from '@/lib/tokens'
@@ -29,6 +30,8 @@ export interface RigState {
   balance: bigint
   /** The split the card is on, and how often it was run. */
   split: Record<string, unknown> | null
+  /** The trade the card last gave to useCowChoice (the real one runs). */
+  choiceFor: CowChoiceTrade | null
   splits: number
   /** The sold token's balance as the chain answers it to the hook; the card's own reading is `balance`. */
   held: () => bigint
@@ -40,7 +43,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, split: null, splits: 0, held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()
@@ -105,6 +108,11 @@ export const units = (shown: string) => {
   return BigInt(int + frac.padEnd(6, '0').slice(0, 6))
 }
 export type Ui = 'v1' | 'v2'
+/** Sets the slippage to 1% the way the person does. */
+export const slippageToOne = (ui: Ui) => {
+  fireEvent.click(ui === 'v2' ? (document.querySelector('[data-edit-slippage]') as HTMLElement) : (screen.getAllByRole('button').find((b) => /^[\d.]+% ✎/.test(flat(b.textContent).trim())) as HTMLElement))
+  fireEvent.click(screen.getAllByRole('button').find((b) => /^1(\.0)?%$/.test(flat(b.textContent).trim())) as HTMLElement)
+}
 /**
  * The amount of USDC the person is looking at, read off the page: the question's, else the review's (v2's sheet, v1's preview), else the
  * card's own Receive figure.
