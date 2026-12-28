@@ -22,7 +22,7 @@ import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { lessPercent, NO_OTHER_ROUTE_MESSAGE, PRICE_GUARD_STOPPED_MESSAGE, shouldFallbackToNextSource } from '@/lib/swap-fallback'
 import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
-import { approvalMissing, blamesSource, personCanFix, SwapBuildError } from '@/lib/swap-build-error'
+import { approvalMissing, blamesSource, personCanFix, revertReason, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
 import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
 import { safeBigInt } from '@/lib/utils'
@@ -723,7 +723,8 @@ export function useSwap(
             chainId, token: tokenIn!.address, owner: address,
             spender: routeViaFeeCollector ? feeCollectorAddress! : swapData.tx.to, amount: rawAmountBn,
           })
-          throw new Error(sim.error || 'Transaction simulation failed: swap would revert on-chain.')
+          const reason = approvalWasMissing ? sim.error : await revertReason({ error: sim.error, direct: !routeViaFeeCollector, native: !!isNativeIn, chainId, token: tokenIn!.address, owner: address, amount: rawAmountBn })
+          throw new Error(reason || 'Transaction simulation failed: swap would revert on-chain.')
         }
       }
 

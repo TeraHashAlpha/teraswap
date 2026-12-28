@@ -6,7 +6,7 @@
  */
 import { erc20Abi } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
-import { PERSON_CAN_FIX } from '@/lib/simulation'
+import { PERSON_CAN_FIX, SIMULATION_TEXT } from '@/lib/simulation'
 import { shouldFallbackToNextSource } from '@/lib/swap-fallback'
 
 /** /api/swap refused or failed. The message is the server's own text; `status` and `code` are for the client's decisions. */
@@ -67,5 +67,26 @@ export async function approvalMissing(i: { chainId: number; token: string; owner
     return allowance < i.amount
   } catch {
     return false
+  }
+}
+
+/**
+ * [goal 203 R3] The words for a simulated revert, once it is known whose tokens ran short. On a direct route the token's own "more than
+ * the balance" can be about the route's contract as well as about the person. It is the person's only when the chain says that they hold
+ * less than they sell; otherwise, an unreadable balance included, it is the route that failed. Selling native ETH, it never is theirs.
+ */
+export async function revertReason(i: { error: string | undefined; direct: boolean; native: boolean; chainId: number; token: string; owner: string; amount: bigint }): Promise<string | undefined> {
+  if (!i.direct || i.error !== SIMULATION_TEXT.tokenTransfer) return i.error
+  if (i.native) return SIMULATION_TEXT.reverted
+  try {
+    const held = await getPublicClientForChain(i.chainId).readContract({
+      address: i.token as `0x${string}`,
+      abi: erc20Abi,
+      functionName: 'balanceOf',
+      args: [i.owner as `0x${string}`],
+    })
+    return held < i.amount ? i.error : SIMULATION_TEXT.reverted
+  } catch {
+    return SIMULATION_TEXT.reverted
   }
 }

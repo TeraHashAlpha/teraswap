@@ -57,6 +57,37 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     expect([S().signed, S().sent.length, S().approvals]).toEqual([0, 0, 0])
   })
 
+  describe('[203 R3] every route fails, the last one 0x, a direct route, whose simulation says "more than the balance"', () => {
+    const lastIs0x = async (held: () => bigint, route: 'direct' | 'fee' = 'direct') => {
+      const last = route === 'direct' ? '0x' : 'kyberswap'
+      S().held = held
+      S().script = { [last]: { out: '401500000000000000' } }
+      S().sim = { [last]: { success: false, error: 'Token transfer would fail: check approval or balance.' } }
+      setQuoteSellingUsdc(['velora', '402000000000000000'], [last, '401500000000000000'], ['cowswap', '400000000000000000'])
+      mount(ui, 'USDC')
+      await press(ui)
+      expect(S().builds.map((b) => b.source)).toEqual(['velora', last])
+      return S().sent.length
+    }
+    it.each<[string, () => bigint]>([
+      ['the person holds what they sell', () => 1_000_000_000n],
+      ['the balance cannot be read', () => { throw new Error('no answer') }],
+    ])('%s: the shortage is the route\'s, and CoW is offered', async (_, held) => {
+      await lastIs0x(held)
+      expect(inDialog('Use CoW Swap')).not.toBeNull()
+    })
+    it('the person holds one unit less: it is theirs, the words say so, and no source is blamed', async () => {
+      await lastIs0x(() => 999_999_999n)
+      expect(inDialog('Use CoW Swap')).toBeNull()
+      expect(text()).toContain('check approval or balance')
+    })
+    it('through our FeeCollector the token\'s words are about the person, as before', async () => {
+      await lastIs0x(() => 1_000_000_000n, 'fee')
+      expect(inDialog('Use CoW Swap')).toBeNull()
+      expect(text()).toContain('check approval or balance')
+    })
+  })
+
   it('[R2-5] CoW pays as much: no percent', async () => {
     await everyRouteFails('401598000000000000')
     expect(bodyText()).toBe('CoW Swap can still do this trade. You receive 0.4015 ETH.')

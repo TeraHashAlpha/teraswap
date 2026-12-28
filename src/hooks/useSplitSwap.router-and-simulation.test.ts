@@ -188,6 +188,13 @@ describe('[goal 199 R2] useSplitSwap: a leg that fails marks its source for the 
     await runSplit(route(leg('1inch', 60), leg('velora', 40)))
     expect(marked()).toEqual([])
   })
+  it('[goal 203 R3] a direct leg that is short of the token, selling ETH: never the person\'s balance, so the source is remembered', async () => {
+    mockSwapFetch(router)
+    simulateInOrder([['0x', { success: false, simulated: true, error: SIMULATION_TEXT.tokenTransfer }], ['1inch', PASSED]])
+    const { result } = await runSplit(route(leg('0x', 60), leg('1inch', 40)))
+    expect(marked()).toEqual(['0x'])
+    expect(result.current.plannedLegs[0].error).toBe(SIMULATION_TEXT.reverted)
+  })
   it('a leg the server could not build is remembered', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'Velora tx 400' }), { status: 502 }))
     await runSplit(route(leg('velora', 60), leg('1inch', 40)))
