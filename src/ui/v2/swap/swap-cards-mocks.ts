@@ -52,7 +52,16 @@ vi.mock('@/components/ActiveApprovals', () => ({ default: () => null }))
 vi.mock('@/components/ParticleNetwork', () => ({ setParticleTurbo: () => {} }))
 vi.mock('@/components/ToastProvider', () => ({ useToast: () => ({ toast: () => 'id', dismiss: () => {} }) }))
 vi.mock('../shell/toasts', () => ({ useV2Toast: () => ({ toast: () => 'id', dismiss: () => {}, update: () => {} }) }))
-vi.mock('@/components/TokenSelector', () => ({ default: () => null }))
+// Both token pickers draw nothing and hand their `onSelect` to the rig (`sellToken` there): v1's selector, v2's sheet once it is opened.
+type Pickable = HTMLElement & { __pick?: (token: unknown) => void }
+vi.mock('@/components/TokenSelector', async () => {
+  const { createElement } = await import('react')
+  return { default: (p: { onSelect: (t: unknown) => void; selected: { symbol: string } | null }) => createElement('span', { 'data-tok': p.selected?.symbol ?? '', ref: (e: Pickable | null) => { if (e) e.__pick = p.onSelect } }) }
+})
+vi.mock('../modals/TokenSheet', async () => {
+  const { createElement } = await import('react')
+  return { TokenSheet: (p: { onSelect: (t: unknown) => void; onClose: () => void }) => createElement('span', { 'data-tok-sheet': '', ref: (e: Pickable | null) => { if (e) e.__pick = (t) => { p.onSelect(t); p.onClose() } } }) }
+})
 vi.mock('@/lib/analytics', () => ({ updateSwapStatus: () => {}, logQuoteToSupabase: () => {}, logSwapToSupabase: (r: { source: string; amountOut: string }) => { s().requested = [...s().requested, r] } }))
 vi.mock('@/lib/wallet-activity-tracker', () => ({ trackWalletActivity: () => {} }))
 vi.mock('@/lib/sounds', () => ({ playQuoteReceived: () => {}, playTouchMP3: () => {}, playSwapConfirmMP3: () => {}, playCancelOrderMP3: () => {}, startWaitingSound: () => {}, stopWaitingSound: () => {} }))

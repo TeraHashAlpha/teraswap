@@ -8,7 +8,9 @@ import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFailedSources } from '@/lib/failed-sources'
 import { openCowOrders, reloadOpenCowOrders, resetOpenCowOrders } from '@/lib/open-cow-orders'
-import { COW_UID, S, click, dialog, inDialog, mount, resetRig, rigFetch, setQuoteSellingUsdc, type Ui } from './swap-cards-rig'
+import { getChainTokenList } from '@/lib/chains/tokens'
+import type { Token } from '@/lib/tokens'
+import { COW_UID, S, click, dialog, inDialog, mount, resetRig, rigFetch, sellToken, setQuoteFor, setQuoteSellingUsdc, type Ui } from './swap-cards-rig'
 
 beforeEach(() => {
   resetRig()
@@ -206,6 +208,30 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     await pass(20_000)
     expect(notice()).toBeNull()
     expect(main().disabled).toBe(false)
+  })
+
+  it('[203b R3] an order selling cbBTC on Base, the card on Mainnet with the same wallet: not held, no notice (the token has one address on both)', async () => {
+    const cbBtc = (chainId: number) => getChainTokenList(chainId).find((t) => t.symbol === 'cbBTC') as Token
+    expect(cbBtc(1).address.toLowerCase()).toBe(cbBtc(8453).address.toLowerCase()) // the premise
+    const ONE = 10n ** 8n
+    vi.useFakeTimers({ now: Date.now() })
+    window.localStorage.setItem(STORE, JSON.stringify([{ uid: COW_UID, chainId: 8453, account: S().account.address, sellToken: cbBtc(8453).address, symbol: 'cbBTC', decimals: 8, sellAmount: ONE.toString(), validTo: Math.floor(Date.now() / 1000) + 1800, known: true }]))
+    reloadOpenCowOrders()
+    S().balance = ONE // the wallet owns 1 cbBTC, and wants to swap 1
+    const cardOn = async (chainId: number) => {
+      S().account = { ...S().account, chain: { id: chainId } }
+      setQuoteFor(chainId, cbBtc(chainId), getChainTokenList(chainId).find((t) => t.symbol === 'USDC') as Token, '1', ['1inch', '60000000000'])
+      mount(ui)
+      await sellToken(ui, cbBtc(chainId))
+      await pass(10)
+    }
+    await cardOn(1)
+    expect(notice()).toBeNull()
+    expect([label(), main().disabled]).toEqual([ui === 'v2' ? 'Review swap' : 'Swap', false])
+    cleanup()
+    await cardOn(8453) // control: on the order's own chain the same wallet is held
+    expect(notice()).toContain('so until then you can only swap another token.')
+    expect([label(), main().disabled]).toEqual(['CoW order still open', true])
   })
 
   it('another wallet, and another sold token, are not told of it nor held back', async () => {

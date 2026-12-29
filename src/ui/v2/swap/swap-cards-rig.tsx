@@ -90,9 +90,19 @@ export const USDC = getChainTokenList(8453).find((t) => t.symbol === 'USDC') as 
 /** The live quote of the card: ranked sources and what each pays (USDC base units, before our fee), for 1 ETH. */
 /** Selling 1 000 USDC for ETH: the pair CoW can settle, which it cannot for native ETH. */
 export function setQuoteSellingUsdc(...list: Array<readonly [string, bigint | string]>) {
+  setQuoteFor(8453, USDC, ETH, '1000', ...list)
+}
+/** The live quote for any pair on any chain. */
+export function setQuoteFor(chainId: number, tokenIn: Token, tokenOut: Token, amount: string, ...list: Array<readonly [string, bigint | string]>) {
   setQuote(...list)
   const { all, best, fetchedAt } = (S().quote as { meta: ReturnType<typeof taggedFixture> }).meta
-  S().quote = { ...S().quote, meta: taggedFixture({ best, all, fetchedAt }, '1000', 8453, USDC, ETH) }
+  S().quote = { ...S().quote, meta: taggedFixture({ best, all, fetchedAt }, amount, chainId, tokenIn, tokenOut) }
+}
+/** The person picks the token to sell: v1's selector, or v2's sheet behind its token button (both are the mocks' pickers). */
+export async function sellToken(ui: Ui, token: Token) {
+  if (ui === 'v2') fireEvent.click(screen.getByRole('button', { name: /^Sell token: / }))
+  const picker = document.querySelector(ui === 'v2' ? '[data-tok-sheet]' : '[data-tok]') as unknown as { __pick: (t: Token) => void }
+  await act(async () => { picker.__pick(token) })
 }
 export function setQuote(...list: Array<readonly [string, bigint | string]>) {
   const m = fixtureMeta()
