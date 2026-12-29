@@ -55,8 +55,9 @@ vi.mock('@/hooks/useSwapHistory', () => ({ useSwapHistory: () => ({ addRecord: (
 vi.mock('@/hooks/useActiveApprovals', () => ({ useActiveApprovals: () => ({ addApproval: () => {} }) }))
 vi.mock('@/components/ActiveApprovals', () => ({ default: () => null }))
 vi.mock('@/components/ParticleNetwork', () => ({ setParticleTurbo: () => {} }))
-vi.mock('@/components/ToastProvider', () => ({ useToast: () => ({ toast: () => 'id', dismiss: () => {} }) }))
-vi.mock('../shell/toasts', () => ({ useV2Toast: () => ({ toast: () => 'id', dismiss: () => {}, update: () => {} }) }))
+const toast = (t: { title?: string; description?: string }) => { s().toasts = [...s().toasts, t]; return 'id' }
+vi.mock('@/components/ToastProvider', () => ({ useToast: () => ({ toast, dismiss: () => {} }) }))
+vi.mock('../shell/toasts', () => ({ useV2Toast: () => ({ toast, dismiss: () => {}, update: () => {} }) }))
 // Both token pickers draw nothing and hand their `onSelect` to the rig (`sellToken` there): v1's selector, v2's sheet once it is opened.
 type Pickable = HTMLElement & { __pick?: (token: unknown) => void }
 vi.mock('@/components/TokenSelector', async () => {

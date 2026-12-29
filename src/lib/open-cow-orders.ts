@@ -44,9 +44,19 @@ let cache: readonly OpenCowOrder[] | null = null
 let memoryOnly = false
 const listeners = new Set<() => void>()
 
+/** No token has more decimals than this (the formatter throws far above it), and no CoW order of ours lives longer than 30 minutes. */
+const MAX_DECIMALS = 36
+const MAX_AHEAD_MS = 24 * 3600_000
+/**
+ * Is this stored entry an order of ours? [203b R6] With bounds: the storage can be written by anything that runs on this origin, and
+ * an entry with a billion decimals made the card throw, and one with a `validTo` years ahead held the token for years. The amount is
+ * a positive integer no longer than a uint256, and `validTo` lies no further than a day ahead (by our server's clock when it is known).
+ */
 const valid = (o: OpenCowOrder | null): o is OpenCowOrder =>
   !!o && [o.uid, o.account, o.sellToken, o.symbol].every((s) => typeof s === 'string') && Number.isInteger(o.chainId) &&
-  Number.isInteger(o.decimals) && typeof o.sellAmount === 'string' && /^\d+$/.test(o.sellAmount) && Number.isInteger(o.validTo)
+  Number.isInteger(o.decimals) && o.decimals >= 0 && o.decimals <= MAX_DECIMALS &&
+  typeof o.sellAmount === 'string' && /^\d{1,78}$/.test(o.sellAmount) && BigInt(o.sellAmount) > 0n &&
+  Number.isInteger(o.validTo) && o.validTo * 1000 <= (serverNow() ?? Date.now()) + MAX_AHEAD_MS
 
 /**
  * [203b R2] Has the order's time passed, so that CoW can no longer fill it? `validTo` is judged by CoW's clock, so this asks our
@@ -112,6 +122,15 @@ function save(next: readonly OpenCowOrder[]): void {
 export function openCowOrders(): readonly OpenCowOrder[] {
   cache ??= load()
   return cache
+}
+
+/**
+ * [203b R6] The other orders of the same wallet, on the same chain, selling the same token, that may still fill: what is still held
+ * when `order` has ended.
+ */
+export function otherOpenCowOrders(order: OpenCowOrder): readonly OpenCowOrder[] {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+  return openCowOrders().filter((o) => o.uid !== order.uid && o.chainId === order.chainId && same(o.account, order.account) && same(o.sellToken, order.sellToken) && !over(o))
 }
 
 export function subscribeOpenCowOrders(listener: () => void): () => void {

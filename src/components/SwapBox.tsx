@@ -365,7 +365,7 @@ export default function SwapBox() {
   // [goal 203 R1] CoW orders this wallet signed that may still fill, for as long as they may: across a new amount, a reload, a tab change.
   const openOrders = useOpenCowOrders({
     account: address, chainId: activeChainId, status: swapStatus, shownUid: cowOrderUid,
-    onEnded: (order, end) => toast({ ...cowEndToast(order, end), txHash: end.txHash, chainId: order.chainId, duration: 10000 }),
+    onEnded: (order, end, others) => toast({ ...cowEndToast(order, end, others), txHash: end.txHash, chainId: order.chainId, duration: 10000 }),
   })
 
   // ── Toast: swap initiated (loading) ──

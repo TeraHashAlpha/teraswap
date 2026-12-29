@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { openCowOrders, subscribeOpenCowOrders, watchCowOrder, type CowOrderEnd, type OpenCowOrder } from '@/lib/open-cow-orders'
+import { openCowOrders, otherOpenCowOrders, subscribeOpenCowOrders, watchCowOrder, type CowOrderEnd, type OpenCowOrder } from '@/lib/open-cow-orders'
 import { subscribeServerClock } from '@/lib/server-clock'
 import { stopWaitingSound } from '@/lib/sounds'
 import type { SwapStatus } from './useSwap'
@@ -10,14 +10,15 @@ const SOUND_MS = 120_000
 
 /**
  * [goal 203 R1] The wallet's CoW orders on this chain that may still fill. Orders left by a reload are followed again. `onEnded` is
- * called for an order the card is not showing (`shownUid`): the one it shows ends on the card itself.
+ * called for an order the card is not showing (`shownUid`): the one it shows ends on the card itself. [203b R6] It is told which
+ * other orders of that wallet, chain and token are still open at that moment (the ended one has left the record by then).
  */
 export function useOpenCowOrders(i: {
   account: string | undefined
   chainId: number
   status: SwapStatus
   shownUid: string | null
-  onEnded: (order: OpenCowOrder, end: CowOrderEnd) => void
+  onEnded: (order: OpenCowOrder, end: CowOrderEnd, others: readonly OpenCowOrder[]) => void
 }): readonly OpenCowOrder[] {
   // Not useSyncExternalStore: React 18 forgets the value it rendered when the same render also sets state (v2's lifecycle does), and
   // then misses the change back to it, so the notice outlived its order.
@@ -45,7 +46,7 @@ export function useOpenCowOrders(i: {
       if (followed.current.has(order.uid)) continue
       followed.current.add(order.uid)
       void watchCowOrder(order).then((end) => {
-        if (mounted.current && latest.current.shownUid !== order.uid) latest.current.onEnded(order, end)
+        if (mounted.current && latest.current.shownUid !== order.uid) latest.current.onEnded(order, end, otherOpenCowOrders(order))
       })
     }
   }, [mine])

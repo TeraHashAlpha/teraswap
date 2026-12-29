@@ -302,6 +302,27 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     expect(S().builds).toHaveLength(1) // the press went through to the build
   })
 
+  it('[203b R6] one of two open orders of the same token ends: the toast says what the other still holds, and "You can swap again." only after the last', async () => {
+    await orderOpen() // 1 000 USDC, open
+    const OTHER = `0x${'ef'.repeat(56)}`
+    const [first] = JSON.parse(window.localStorage.getItem(STORE) ?? '[]') as Array<Record<string, unknown>>
+    window.localStorage.setItem(STORE, JSON.stringify([first, { ...first, uid: OTHER, sellAmount: String(500n * USDC_UNIT), known: true }])) // a second one, of 500 USDC
+    cleanup()
+    reloadOpenCowOrders() // a reload: the card shows neither order as its own, and follows both
+    mount(ui, 'USDC')
+    await pass(10)
+    expect(notice()).toContain('Your 2 CoW orders are still open.')
+    const said = () => S().toasts.filter((t) => /^CoW order (ended|filled|not received)$/.test(t.title ?? '')).map((t) => t.description?.replace(/\s/g, ' '))
+    S().orderOf = { [OTHER]: 'expired' }
+    await pass(20_000)
+    expect(said()).toEqual(['Your order to sell 500.0000 USDC did not fill. Your other CoW order is still open and sells 1 000.0000 USDC: that amount stays held until it ends.'])
+    expect(notice()).toContain('Your CoW order is still open.')
+    S().order = 'expired'
+    await pass(20_000)
+    expect(said().at(-1)).toBe('Your order to sell 1 000.0000 USDC did not fill. You can swap again.')
+    expect(notice()).toBeNull()
+  })
+
   it('[203b R3] an order selling cbBTC on Base, the card on Mainnet with the same wallet: not held, no notice (the token has one address on both)', async () => {
     const cbBtc = (chainId: number) => getChainTokenList(chainId).find((t) => t.symbol === 'cbBTC') as Token
     expect(cbBtc(1).address.toLowerCase()).toBe(cbBtc(8453).address.toLowerCase()) // the premise

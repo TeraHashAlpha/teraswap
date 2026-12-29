@@ -26,6 +26,10 @@ export interface RigState {
   wallet: 'decline' | 'sign'
   submit: Response | 'accept' | 'unanswered'
   order: 'open' | 'fulfilled' | 'cancelled' | 'expired' | 'missing' | 'unreachable'
+  /** CoW's answer for one uid, where it differs from `order`. */
+  orderOf: Record<string, RigState['order']>
+  /** What the card told the person in a toast. */
+  toasts: Array<{ title?: string; description?: string }>
   tradeListed: boolean
   validFor: number
   /** How far this device's clock is ahead of our server's and CoW's (ms). Every answer carries the server's time; null: none does. */
@@ -52,7 +56,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, balanceUnread: false, split: null, splits: 0, choiceFor: null, swapHook: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', orderOf: {}, toasts: [], tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, balanceUnread: false, split: null, splits: 0, choiceFor: null, swapHook: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()
@@ -74,7 +78,7 @@ export async function rigFetch(input: string | URL | Request, init?: RequestInit
   if (path === '/api/cow/orders') return S().submit === 'accept' ? json(COW_UID, 201) : (S().submit as Response).clone()
   if (path === '/api/cow/trades') return json(S().tradeListed ? [{ txHash: COW_TX, executedBuyAmount: '400000000000000000' }] : [])
   if (path === '/api/cow/order-status') {
-    const { order } = S()
+    const order = S().orderOf[new URL(String(input), 'http://rig').searchParams.get('uid') ?? ''] ?? S().order
     if (order === 'unreachable') throw new TypeError('Failed to fetch')
     return order === 'missing' ? json({ errorType: 'NotFound' }, 404) : json({ status: order })
   }

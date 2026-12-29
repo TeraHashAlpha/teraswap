@@ -88,7 +88,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   // [goal 203 R1] CoW orders this wallet signed that may still fill, for as long as they may. What they cover is not sold a second time.
   const openOrders = useOpenCowOrders({
     account: address, chainId: activeChainId, status: swap.status, shownUid: swap.cowOrderUid,
-    onEnded: (order, end) => toast({ ...cowEndToast(order, end), txHash: end.txHash, chainId: order.chainId, duration: 10000 }),
+    onEnded: (order, end, others) => toast({ ...cowEndToast(order, end, others), txHash: end.txHash, chainId: order.chainId, duration: 10000 }),
   })
   const openCow = cowHold({
     orders: openOrders,

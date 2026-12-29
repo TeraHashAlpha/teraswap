@@ -54,11 +54,20 @@ export function cowHold(i: { orders: readonly OpenCowOrder[]; sellToken: string 
   return { blocked: false, text: `${open} ${sells}. A new swap sells ${symbol} on top of that.` }
 }
 
-/** The toast when an order ends that the card no longer shows. */
-export function cowEndToast(order: OpenCowOrder, end: CowOrderEnd): { type: 'success' | 'warning'; title: string; description: string } {
+/**
+ * The toast when an order ends that the card no longer shows. `others` are the orders of the same wallet, chain and token that are
+ * still open (`otherOpenCowOrders`). [203b R6] "You can swap again." is said only when there is none: otherwise the token is still
+ * held, and the toast says by how much.
+ */
+export function cowEndToast(order: OpenCowOrder, end: CowOrderEnd, others: readonly OpenCowOrder[]): { type: 'success' | 'warning'; title: string; description: string } {
   const what = `${fmtToken(BigInt(order.sellAmount), order.decimals)} ${order.symbol}`
   if (end.status === 'fulfilled') return { type: 'success', title: 'CoW order filled', description: `Your order sold ${what}.` }
   if (end.status === 'unknown') return { type: 'warning', title: 'CoW order ended', description: COW_END_UNKNOWN_TEXT }
-  if (end.status === 'not_found') return { type: 'warning', title: 'CoW order not received', description: `CoW did not receive your order to sell ${what}. You can swap again.` }
-  return { type: 'warning', title: 'CoW order ended', description: `Your order to sell ${what} did not fill. You can swap again.` }
+  const held = `${fmtToken(others.reduce((sum, o) => sum + BigInt(o.sellAmount), 0n), order.decimals)} ${order.symbol}`
+  const next =
+    others.length === 0 ? 'You can swap again.'
+    : others.length === 1 ? `Your other CoW order is still open and sells ${held}: that amount stays held until it ends.`
+    : `Your ${others.length} other CoW orders are still open and sell ${held}: that amount stays held until they end.`
+  if (end.status === 'not_found') return { type: 'warning', title: 'CoW order not received', description: `CoW did not receive your order to sell ${what}. ${next}` }
+  return { type: 'warning', title: 'CoW order ended', description: `Your order to sell ${what} did not fill. ${next}` }
 }

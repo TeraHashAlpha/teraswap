@@ -3,8 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PendingCowOrder } from '@/hooks/useSwap'
 import { pollCowOrderStatus } from '@/lib/adapters/cow'
-import { COW_SIGNING_TEXT, cowHold } from '@/lib/cow-hold'
-import { dropOpenCowOrder, keepOpenCowOrder, openCowOrders, refusedByCow, reloadOpenCowOrders, resetOpenCowOrders, signedCowOrder, subscribeOpenCowOrders, watchCowOrder, type OpenCowOrder } from './open-cow-orders'
+import { COW_END_UNKNOWN_TEXT, COW_SIGNING_TEXT, cowEndToast, cowHold } from '@/lib/cow-hold'
+import { dropOpenCowOrder, keepOpenCowOrder, openCowOrders, otherOpenCowOrders, refusedByCow, reloadOpenCowOrders, resetOpenCowOrders, signedCowOrder, subscribeOpenCowOrders, watchCowOrder, type OpenCowOrder } from './open-cow-orders'
 
 const NOW = 1_800_000_000_000
 const KEY = 'teraswap:open-cow-orders'
@@ -100,11 +100,70 @@ describe('the record', () => {
     expect(openCowOrders()).toEqual([])
   })
 
+  it.each([
+    ['decimals 1e9', { decimals: 1e9 }],
+    ['decimals -1', { decimals: -1 }],
+    ['decimals 37', { decimals: 37 }],
+    ['an amount of 0', { sellAmount: '0' }],
+    ['an amount longer than a uint256', { sellAmount: '9'.repeat(79) }],
+    ['validTo a year ahead', { validTo: NOW / 1000 + 365 * 86_400 }],
+    ['validTo a day and a second ahead', { validTo: NOW / 1000 + 86_401 }],
+  ] as const)('[203b R6] a planted entry (%s) is no order: it throws nothing, holds nothing and leaves the storage', (_, planted) => {
+    window.localStorage.setItem(KEY, JSON.stringify([order(planted)]))
+    reloadOpenCowOrders()
+    expect(() => cowHold({ orders: openCowOrders(), sellToken: USDC, amount: 1n, balance: 10n, status: 'idle', split: false })).not.toThrow()
+    expect(openCowOrders()).toEqual([])
+    expect(window.localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('[203b R6] the bounds let every real order through: decimals 0 and 36, one base unit, a uint256, validTo a day ahead', () => {
+    const real = [order({ decimals: 0 }), order({ uid: '0x02', decimals: 36 }), order({ uid: '0x03', sellAmount: '1' }), order({ uid: '0x04', sellAmount: (2n ** 256n - 1n).toString() }), order({ uid: '0x05', validTo: NOW / 1000 + 86_400 })]
+    window.localStorage.setItem(KEY, JSON.stringify(real))
+    reloadOpenCowOrders()
+    expect(openCowOrders()).toEqual(real)
+  })
+
   it('the browser refuses the write: the order is kept in memory', () => {
     vi.stubGlobal('localStorage', { getItem: () => null, removeItem: () => {}, setItem: () => { throw new Error('quota') } })
     keepOpenCowOrder(order())
     keepOpenCowOrder(order({ uid: '0x02' }))
     expect(openCowOrders().map((o) => o.uid)).toEqual(['0x01', '0x02'])
+  })
+})
+
+describe('[203b R6] the toast when an order ends that the card does not show', () => {
+  const plain = (s: string) => s.replace(/\s/g, ' ')
+  const ended = order({ uid: '0x0e', sellAmount: '500000000' })
+  const said = (status: 'expired' | 'cancelled' | 'not_found') => plain(cowEndToast(ended, { status }, otherOpenCowOrders(ended)).description)
+
+  it('no other open order of that wallet, chain and token: "You can swap again."', () => {
+    keepOpenCowOrder(ended) // itself, were it still on the record
+    keepOpenCowOrder(order({ uid: '0x02', sellToken: `0x${'ee'.repeat(20)}`, symbol: 'DAI' })) // another token
+    keepOpenCowOrder(order({ uid: '0x03', chainId: 1 })) // the same token address on another chain
+    keepOpenCowOrder(order({ uid: '0x04', account: `0x${'b2'.repeat(20)}` })) // another wallet
+    expect(otherOpenCowOrders(ended)).toEqual([])
+    expect(said('expired')).toBe('Your order to sell 500.0000 USDC did not fill. You can swap again.')
+    expect(said('cancelled')).toBe('Your order to sell 500.0000 USDC did not fill. You can swap again.')
+    expect(said('not_found')).toBe('CoW did not receive your order to sell 500.0000 USDC. You can swap again.')
+  })
+
+  it('another open order still sells that token: it says what is still held, and not that you can swap again', async () => {
+    keepOpenCowOrder(order({ sellToken: USDC.toLowerCase(), account: A.toUpperCase().replace('0X', '0x') })) // 1 000 USDC, the address written another way
+    expect(said('expired')).toBe('Your order to sell 500.0000 USDC did not fill. Your other CoW order is still open and sells 1 000.0000 USDC: that amount stays held until it ends.')
+    expect(said('not_found')).toBe('CoW did not receive your order to sell 500.0000 USDC. Your other CoW order is still open and sells 1 000.0000 USDC: that amount stays held until it ends.')
+    keepOpenCowOrder(order({ uid: '0x02', sellAmount: '250000000' }))
+    expect(said('cancelled')).toBe('Your order to sell 500.0000 USDC did not fill. Your 2 other CoW orders are still open and sell 1 250.0000 USDC: that amount stays held until they end.')
+    // an order whose time has passed holds nothing any more, whether or not its record has gone yet
+    vi.setSystemTime(NOW + 1800_000 + 62_000)
+    await hearServer(NOW + 1800_000 + 62_000)
+    expect(said('expired')).toBe('Your order to sell 500.0000 USDC did not fill. You can swap again.')
+  })
+
+  it('filled, and an end we could not read, say what they said', () => {
+    keepOpenCowOrder(order())
+    expect(cowEndToast(ended, { status: 'fulfilled' }, otherOpenCowOrders(ended))).toMatchObject({ type: 'success', title: 'CoW order filled' })
+    expect(plain(cowEndToast(ended, { status: 'fulfilled' }, otherOpenCowOrders(ended)).description)).toBe('Your order sold 500.0000 USDC.')
+    expect(cowEndToast(ended, { status: 'unknown' }, otherOpenCowOrders(ended))).toEqual({ type: 'warning', title: 'CoW order ended', description: COW_END_UNKNOWN_TEXT })
   })
 })
 
