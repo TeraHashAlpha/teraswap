@@ -21,7 +21,8 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '
 /**
  * `status` is the CoW swap's own, `split` says that the card is on a split, whose button knows nothing of it: only without a split is
  * the button already waiting for the order. Otherwise only the tokens the orders cover are
- * held back: a person who owns more can sell the rest, and reads that it comes on top of the order.
+ * held back: a person who owns more can sell the rest, and reads that it comes on top of the order. `balance` null means not read
+ * yet: then the whole token is held ([203b R5]).
  */
 export function cowHold(i: { orders: readonly OpenCowOrder[]; sellToken: string | undefined; amount: bigint | null; balance: bigint | null; status: SwapStatus; split: boolean }): CowHold {
   if (i.split && i.status === 'cow_signing') return { blocked: true, text: COW_SIGNING_TEXT }
@@ -42,8 +43,11 @@ export function cowHold(i: { orders: readonly OpenCowOrder[]; sellToken: string 
     : `${yours} ${one ? 'is' : 'are'} still open. ${one ? 'It' : 'They'} can fill until ${clock(end + (ahead !== null && Math.abs(ahead) >= 60_000 ? ahead : 0))}.`
   if (i.status === 'cow_pending' && !i.split) return { blocked: false, text: `${open}${unchecked ? '' : ' This page updates when it does.'} For another swap, change the amount or a token.` }
   const sells = `${one ? 'It sells' : 'They sell'} ${fmtToken(covered, decimals)} ${symbol}`
-  const left = i.balance === null ? null : i.balance > covered ? i.balance - covered : 0n
-  const blocked = left !== null && i.amount !== null && i.amount > left
+  // [203b R5, owner decision] No balance read yet: what the order leaves free is not known, so the token is held until it is. The
+  // card reads the balance by itself and the hold lets go when it arrives. Reached only with an open order selling this token.
+  if (i.balance === null) return { blocked: true, text: `${open} ${sells}. We are still reading your ${symbol} balance: a new swap of ${symbol} is held until we have it.` }
+  const left = i.balance > covered ? i.balance - covered : 0n
+  const blocked = i.amount !== null && i.amount > left
   if (blocked || left === 0n) {
     return { blocked, text: `${open} ${sells}, so until then you can ${left > 0n ? `swap up to ${fmtTokenDown(left, decimals)} ${symbol}` : 'only swap another token'}.` }
   }

@@ -31,6 +31,8 @@ export interface RigState {
   /** How far this device's clock is ahead of our server's and CoW's (ms). Every answer carries the server's time; null: none does. */
   deviceAheadMs: number | null
   balance: bigint
+  /** The card has no reading of the balance yet (wagmi's `data` is undefined). */
+  balanceUnread: boolean
   /** The split the card is on, and how often it was run. */
   split: Record<string, unknown> | null
   /** The trade the card last gave to useCowChoice (the real one runs). */
@@ -50,7 +52,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, swapHook: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, balanceUnread: false, split: null, splits: 0, choiceFor: null, swapHook: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()

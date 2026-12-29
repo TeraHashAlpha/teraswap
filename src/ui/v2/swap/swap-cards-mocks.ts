@@ -10,7 +10,7 @@ const s = () => (globalThis as unknown as { __swapCards: RigState }).__swapCards
 
 vi.mock('wagmi', () => ({
   useAccount: () => s().account,
-  useBalance: () => ({ data: { value: s().balance, decimals: 18 } }),
+  useBalance: () => (s().balanceUnread ? { data: undefined } : { data: { value: s().balance, decimals: 18 } }),
   useChains: () => [{ id: 8453, name: 'Base' }],
   useSwitchChain: () => ({ switchChain: () => {} }),
   useSendTransaction: () => ({ sendTransaction: (tx: RigState['sent'][number]) => { s().sent = [...s().sent, tx] }, data: undefined, error: s().sendError, reset: () => { s().sendError = null } }),

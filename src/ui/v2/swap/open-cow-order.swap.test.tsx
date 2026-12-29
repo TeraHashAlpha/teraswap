@@ -273,6 +273,35 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     expect(S().sent).toHaveLength(1)
   })
 
+  it('[203b R5] the balance is not read yet: the token an open order sells is held, the notice says why, and it lets go when the balance arrives', async () => {
+    const card = await orderOpen()
+    S().balanceUnread = true
+    await newTrade('500')
+    expect(notice()).toBe(`Your CoW order is still open. It can fill until ${until}. It sells 1 000.0000 USDC. We are still reading your USDC balance: a new swap of USDC is held until we have it.`)
+    expect([label(), main().disabled]).toEqual(['CoW order still open', true])
+    const asked = S().builds.length
+    fireEvent.click(main())
+    await pass(10)
+    expect(S().builds).toHaveLength(asked)
+    S().balanceUnread = false
+    S().balance = 1500n * USDC_UNIT // it arrives, and covers the order and the new trade
+    card.redraw()
+    await pass(10)
+    expect(notice()).toBe(`Your CoW order is still open. It can fill until ${until}. It sells 1 000.0000 USDC. A new swap sells USDC on top of that.`)
+    expect(main().disabled).toBe(false)
+  })
+
+  it('[203b R5] no open order: a balance that is not read yet holds nothing', async () => {
+    S().balanceUnread = true
+    S().script = { '1inch': { out: COW } }
+    setQuoteSellingUsdc(['1inch', COW])
+    mount(ui, 'USDC')
+    await click(main())
+    expect(notice()).toBeNull()
+    if (ui === 'v2') await click(inDialog(/Confirm/) as HTMLElement)
+    expect(S().builds).toHaveLength(1) // the press went through to the build
+  })
+
   it('[203b R3] an order selling cbBTC on Base, the card on Mainnet with the same wallet: not held, no notice (the token has one address on both)', async () => {
     const cbBtc = (chainId: number) => getChainTokenList(chainId).find((t) => t.symbol === 'cbBTC') as Token
     expect(cbBtc(1).address.toLowerCase()).toBe(cbBtc(8453).address.toLowerCase()) // the premise

@@ -291,9 +291,16 @@ describe('[203b R2] the device clock is wrong', () => {
   })
 })
 
-it('the hold: no balance read says so but does not block; two orders add up', () => {
+// [203b R5] changed: this test pinned "no balance read: does not block" (finding S-5 of audit A136). Owner decision: held while unknown.
+it('the hold: [203b R5] with no balance read the token an open order sells is held, with or without an amount; two orders add up', () => {
   const base = { sellToken: USDC.toLowerCase(), amount: 1n, status: 'idle' as const, split: false }
-  expect(cowHold({ ...base, orders: [order()], balance: null }).blocked).toBe(false)
+  const unread = cowHold({ ...base, orders: [order()], balance: null })
+  expect(unread.blocked).toBe(true)
+  expect(unread.text?.replace(/\s/g, ' ')).toMatch(/^Your CoW order is still open\. It can fill until \d\d:\d\d\. It sells 1 000\.0000 USDC\. We are still reading your USDC balance: a new swap of USDC is held until we have it\.$/)
+  expect(cowHold({ ...base, amount: null, orders: [order()], balance: null }).blocked).toBe(true)
+  expect(cowHold({ ...base, orders: [order()], balance: null, split: true, status: 'cow_pending' }).blocked).toBe(true)
+  expect(cowHold({ ...base, orders: [], balance: null })).toEqual({ blocked: false, text: null }) // no open order: nobody is held
+  expect(cowHold({ ...base, sellToken: `0x${'ee'.repeat(20)}`, orders: [order()], balance: null })).toEqual({ blocked: false, text: null }) // another token
   const two = [order(), order({ uid: '0x02', sellAmount: '500000000' })]
   expect(cowHold({ ...base, orders: two, balance: 1_500_000_000n }).blocked).toBe(true)
   expect(cowHold({ ...base, orders: two, balance: 1_500_000_001n })).toMatchObject({ blocked: false, text: expect.stringMatching(/^Your 2 CoW orders are still open\. They can fill until \d\d:\d\d\. They sell/) })
