@@ -142,6 +142,11 @@ const LANDING_ENTRIES = [
   ...files.filter((f) => f.startsWith(`src/ui/${V2}/landing/`)),
 ]
 
+// Parsing is the slow part: scan every file once, and walk the landing closure once, here, outside any test's time limit.
+const USES = new Map(files.map((f) => [f, loggingUses(f, read(f))]))
+const usesOf = (f: string) => USES.get(f) ?? loggingUses(f, read(f))
+const LANDING_REACH = closure(LANDING_ENTRIES, read, USE_QUOTE)
+
 describe('S-11: only the swap screen may record a quote', () => {
   it('the scan sees the code it is about (guard against an empty scan)', () => {
     expect(files.length).toBeGreaterThan(500)
@@ -156,22 +161,22 @@ describe('S-11: only the swap screen may record a quote', () => {
   it('no file other than the swap screen and the two implementing modules passes logQuote, builds an options object, imports the sink, or names the route', () => {
     const offenders = files
       .filter((f) => !SWAP_SCREEN.includes(f) && !IMPLEMENTS.includes(f))
-      .flatMap((f) => loggingUses(f, read(f)))
+      .flatMap(usesOf)
     expect(offenders).toEqual([])
   })
 
   it('useQuote.ts is the only module that calls the sink, and the route is named only in analytics.ts', () => {
-    const importers = files.filter((f) => loggingUses(f, read(f)).some((x) => x.what === 'imports logQuoteToSupabase'))
+    const importers = files.filter((f) => usesOf(f).some((x) => x.what === 'imports logQuoteToSupabase'))
     expect(importers).toEqual([USE_QUOTE])
-    const routeNamers = files.filter((f) => loggingUses(f, read(f)).some((x) => x.what === 'names /api/log-quote'))
+    const routeNamers = files.filter((f) => usesOf(f).some((x) => x.what === 'names /api/log-quote'))
     expect(routeNamers).toEqual(['src/lib/analytics.ts'])
   })
 
   it('the landing preview (v1 and v2) cannot reach the swap screen or a module that logs a quote, through any import', () => {
-    const reach = closure(LANDING_ENTRIES, read, USE_QUOTE)
+    const reach = LANDING_REACH
     expect(reach.has(USE_QUOTE), 'the landing preview uses useQuote, so the boundary must be reached').toBe(true)
     const sinks = [...reach].filter(
-      (f) => SWAP_SCREEN.includes(f) || (f !== USE_QUOTE && loggingUses(f, read(f)).length > 0),
+      (f) => SWAP_SCREEN.includes(f) || (f !== USE_QUOTE && usesOf(f).length > 0),
     )
     expect(sinks).toEqual([])
   })
