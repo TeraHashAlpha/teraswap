@@ -1,6 +1,6 @@
 /** [goal 203 R1] What open CoW orders mean for a new swap of the same token, and the words for it (v1 and v2). */
 import { fmtToken, fmtTokenDown } from '@/lib/format'
-import type { SwapStatus } from '@/hooks/useSwap'
+import type { SwapStatus } from '@/lib/swap-types'
 import type { CowOrderEnd, OpenCowOrder } from '@/lib/open-cow-orders'
 
 export interface CowHold {

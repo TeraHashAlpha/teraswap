@@ -7,7 +7,7 @@
  */
 import { hashTypedData } from 'viem'
 import { pollCowOrderStatus } from '@/lib/api'
-import type { PendingCowOrder } from '@/hooks/useSwap'
+import type { PendingCowOrder } from '@/lib/swap-types'
 
 const STORAGE_KEY = 'teraswap:open-cow-orders'
 /** After `validTo`: the last block that can hold the order, and the time CoW takes to list it. */

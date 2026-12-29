@@ -16,7 +16,7 @@ import { simulateBeforeWallet, SimulationUnavailableError } from '@/lib/swap-sim
 import { getChainConfig } from '@/lib/chains'
 import { deriveMinimumOutput, assertSwapConsistentWithQuote, feeAdjustedQuoteBasis, StaleOrTamperedSwapError } from '@/lib/minimum-output'
 import { isNativeETH, type Token } from '@/lib/tokens'
-import type { CowOrderParams } from '@/lib/adapters/types'
+import type { PendingCowOrder, SwapStatus } from '@/lib/swap-types'
 import { logSwapToSupabase, updateSwapStatus } from '@/lib/analytics'
 import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
@@ -124,17 +124,8 @@ interface SwapAttempt {
   approvalMissing: boolean
 }
 
-export type SwapStatus =
-  | 'idle'
-  | 'fetching_swap'
-  | 'simulating'
-  | 'confirming'        // Waiting for user to review transaction preview
-  | 'swapping'
-  | 'cow_awaiting_review' // [SPRINT-9U U1] CoW order frozen, awaiting the user's review before EIP-712 signing
-  | 'cow_signing'       // CoW: waiting for user to sign the order
-  | 'cow_pending'       // CoW: order submitted, waiting for solver to fill
-  | 'success'
-  | 'error'
+// [203b R8] SwapStatus and PendingCowOrder are defined in src/lib/swap-types.ts: lib modules read them, and must not import this hook.
+export type { PendingCowOrder, SwapStatus }
 
 /** Prepared transaction data waiting for user confirmation in the preview modal. */
 export interface PendingSwapData {
@@ -162,41 +153,6 @@ export interface PendingSwapData {
   minimumOutput: bigint
   /** Timestamp when swap flow started */
   swapStartTime: number
-}
-
-/**
- * [SPRINT-9U U1] A frozen CoW order awaiting the user's review before the EIP-712 signature.
- * Phase A (executeCowSwap) builds + validates + FREEZES the EXACT typed-data payload (domain/types/
- * message) plus the orderParams needed to submit; Phase B (confirmCowOrder) signs THIS frozen payload
- * 1:1 — so the review modal renders exactly what the wallet will sign. chainId/account are captured for
- * a synchronous re-check at confirm time (alongside the chain/account-switch reset effects).
- */
-export interface PendingCowOrder {
-  /** The EXACT EIP-712 payload that will be signed (frozen). */
-  domain: { name: string; version: string; chainId: number; verifyingContract: `0x${string}` }
-  types: Record<string, ReadonlyArray<{ name: string; type: string }>>
-  message: {
-    sellToken: `0x${string}`; buyToken: `0x${string}`; receiver: `0x${string}`
-    sellAmount: bigint; buyAmount: bigint; validTo: number; appData: `0x${string}`
-    feeAmount: bigint; kind: string; partiallyFillable: boolean
-    sellTokenBalance: string; buyTokenBalance: string
-  }
-  /** For submitCowOrder after signing (no re-fetch). */
-  orderParams: CowOrderParams
-  /** Frozen pair snapshot for faithful display + logging (immune to live token-selector changes). */
-  tokenIn: Token
-  tokenOut: Token
-  /** Raw input amount (wei string) for logging. */
-  rawAmount: string
-  /** Settlement contract the order is bound to (domain.verifyingContract) — shown in the modal. */
-  settlement: `0x${string}`
-  /** What CoW quoted for this order, for the toast and the history once it fills. */
-  toAmount: string
-  /** Chain + account this order was built/validated for — confirmCowOrder rejects a mismatch. */
-  chainId: number
-  account: `0x${string}`
-  /** Flow start time for duration analytics. */
-  startTime: number
 }
 
 /** [SPRINT-9O Part B] Surfaced when the best route couldn't execute and the

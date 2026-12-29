@@ -26,3 +26,11 @@ Controls: without the hold 11 sold twice in 40 sequences per interface. 1 flag p
 - DCA and limit panels do not know of an open CoW order. A review already open in one tab is not held by an order signed in another.
 - v1 leaves "Signing CoW order..." on screen after the signature (main too). After a reload the order's `swaps` row stays pending.
 - A second exact approval for the same token replaces the allowance an open order needs.
+
+## Feedback — goal 203b (fix/cow-order-still-open-and-followups, PR #824, after audit A136: blocked 0C/3H)
+
+**Auditor required** (re-check scoped to this round's diff). origin/main 7fab27c7 (PR #823) merged in as cddc177d. Node 22.23.5.
+
+- [ ] R8 import cycle · [ ] R1 ended records leave the storage · [ ] R2 the hold and the device clock · [ ] R3 chain filter test
+- [ ] R4 hold checked at every button · [ ] R5 hold while the balance is unread · [ ] R6 toast and `valid()` bounds · [ ] R7 tests
+- [ ] sequences (300+ per interface, balance read and unread) · [ ] clock table · [ ] captures · [ ] check:circular · [ ] agent-verify --codeql
