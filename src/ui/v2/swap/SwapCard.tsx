@@ -499,9 +499,21 @@ export function SwapCard() {
     setConfirmedModel(null)
     lc.cancel()
   }
+  // [203b R4] The hold is asked again at every press that leads to a wallet request or a CoW signature: the first press asked, and
+  // the balance can arrive or drop while a question or a review is open. Held: the sheet closes on the card, whose notice (the same
+  // one) says which order holds the tokens and until when.
   function onNewRouteContinue() {
     playTouchMP3()
-    newRoute.accept()
+    if (lc.openCow.blocked) onReviewCancel()
+    else newRoute.accept()
+  }
+  function onCowSign() {
+    if (lc.openCow.blocked) onReviewCancel()
+    else void lc.swap.confirmCowOrder()
+  }
+  function onSplitConfirm() {
+    if (lc.openCow.blocked) lc.cancel()
+    else void lc.split.confirmPlan()
   }
   /** Back to the Swap card with the trade as it was typed. */
   function onNoRouteClose() {
@@ -757,10 +769,10 @@ export function SwapCard() {
         <ConsentSheet values={unpricedConsentValues(meta, tokenIn, tokenOut, slippage, quoteDecimalsOut ?? tokenOut.decimals)} onContinue={() => void lc.confirm({ unpricedAck: true })} onCancel={lc.cancel} />
       )}
       {splitReviewOpen && address && (
-        <SplitReviewSheet plannedLegs={lc.split.plannedLegs} tokenIn={tokenIn} tokenOut={tokenOut} userAddress={address} onConfirm={() => void lc.split.confirmPlan()} onCancel={lc.cancel} />
+        <SplitReviewSheet plannedLegs={lc.split.plannedLegs} tokenIn={tokenIn} tokenOut={tokenOut} userAddress={address} onConfirm={onSplitConfirm} onCancel={lc.cancel} />
       )}
       {cowReviewOpen && lc.swap.pendingCowOrder && (
-        <CowOrderReviewSheet order={lc.swap.pendingCowOrder} onConfirm={() => void lc.swap.confirmCowOrder()} onCancel={onReviewCancel} />
+        <CowOrderReviewSheet order={lc.swap.pendingCowOrder} onConfirm={onCowSign} onCancel={onReviewCancel} />
       )}
       {tokenPicker && (
         <TokenSheet

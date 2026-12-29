@@ -73,7 +73,9 @@ export function useSwapLifecycle(a: LifecycleArgs) {
   // [P104] raw adapter gasUsd of the best non-CoW quote; the server clamps and persists it.
   const bestNonCowGasUsd = meta?.all.find((q) => q.source !== 'cowswap')?.gasUsd
 
-  const swap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
+  // [203b R4] The hold of an open CoW order (computed below, from this hook's own status) as the hook reads it at its last step.
+  const cowHeldRef = useRef(false)
+  const swap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd, () => cowHeldRef.current)
   const splitRoute = useSplitRoute(meta, tokenIn, tokenOut, amountIn, a.isChainOkForQuote, activeChainId, a.splitPoll, a.failedSources)
   const split = useSplitSwap(tokenIn, tokenOut, amountIn, slippage)
 
@@ -96,6 +98,7 @@ export function useSwapLifecycle(a: LifecycleArgs) {
     status: swap.status,
     split: isSplitActive,
   })
+  useEffect(() => { cowHeldRef.current = openCow.blocked })
 
   // The last in-flight status before a failure — the timeline draws the failure on the step that was running. Adjusting state during
   // render (React's documented derive-from-props pattern), not in an effect.

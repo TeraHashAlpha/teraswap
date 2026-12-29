@@ -42,6 +42,11 @@ vi.mock('@/hooks/useCowChoice', async (orig) => {
   const real = await orig<typeof import('@/hooks/useCowChoice')>()
   return { ...real, useCowChoice: (t: Parameters<typeof real.useCowChoice>[0]) => { s().choiceFor = t; return real.useCowChoice(t) } }
 })
+// The real hook runs; the rig keeps what it returned, to call a step of it without the button in front (`S().swapHook`).
+vi.mock('@/hooks/useSwap', async (orig) => {
+  const real = await orig<typeof import('@/hooks/useSwap')>()
+  return { ...real, useSwap: (...args: Parameters<typeof real.useSwap>) => { const hook = real.useSwap(...args); s().swapHook = hook; return hook } }
+})
 vi.mock('@/hooks/useSplitSwap', () => {
   const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => { s().splits++ }, confirmPlan: () => {}, reset: () => {} }
   return { useSplitSwap: () => split }

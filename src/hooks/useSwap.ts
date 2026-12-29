@@ -253,7 +253,13 @@ export function useSwap(
    *  the same pair. The server clamps + persists this as gas_savings_usd
    *  on CoW swaps; we never trust a client-derived "savings" figure. */
   bestNonCowGasUsd?: number,
+  /** [203b R4] Is the trade on the card held back by an open CoW order right now? The card asks at the first press; this is asked
+   *  again at the last step before a wallet request (confirmSwap) and before a CoW signature (confirmCowOrder), because a balance
+   *  can arrive or drop while a review or a question is open. */
+  isHeldByOpenCowOrder?: () => boolean,
 ): UseSwapResult {
+  const heldRef = useRef(isHeldByOpenCowOrder)
+  useEffect(() => { heldRef.current = isHeldByOpenCowOrder })
   const { address } = useAccount()
   // [SPRINT-9G G6] Single chain-id source of truth — useActiveChainId() (the
   // wallet/active chain, same as the quote pipeline), NOT wagmi useChainId(),
@@ -1140,6 +1146,13 @@ export function useSwap(
       setErrorMessage('This CoW Protocol order expired before you signed: please re-quote.')
       return
     }
+    // [203b R4] An open CoW order may still take these tokens: the balance moved while the review was open. No signature; the
+    // review closes, and the card's notice says which order and until when.
+    if (heldRef.current?.()) {
+      setPendingCowOrder(null)
+      setStatus('idle')
+      return
+    }
 
     // [goal 203 R1] The order is followed for its whole life, so the person may be on another trade when it ends: from then on
     // nothing here writes to the screen. (The record, the telemetry and the card's notice do not depend on it.)
@@ -1332,6 +1345,14 @@ export function useSwap(
   const confirmSwap = useCallback(() => {
     const data = pendingSwap
     if (!data || !tokenIn || !tokenOut || !address) return
+    // [203b R4] As in confirmCowOrder: held by an open CoW order since the review or the question opened. No wallet request, and
+    // nothing is written to `swaps`; the review closes on the card's notice.
+    if (heldRef.current?.()) {
+      setPendingSwap(null)
+      setRouteSwitch(null)
+      setStatus('idle')
+      return
+    }
 
     // Log swap to Supabase (fire-and-forget)
     logSwapToSupabase({

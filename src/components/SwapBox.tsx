@@ -271,7 +271,9 @@ export default function SwapBox() {
     () => Object.fromEntries((meta?.all ?? []).map((q) => [q.source, q.toAmount])),
     [meta],
   )
-  const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd)
+  // [203b R4] The hold of an open CoW order (computed below, from this hook's own status) as the hook reads it at its last step.
+  const cowHeldRef = useRef(false)
+  const singleSwap = useSwap(tokenIn, tokenOut, amountIn, slippage, quoteToAmountBySource, bestNonCowGasUsd, () => cowHeldRef.current)
   const { status: swapStatus, txHash, txChainId, errorMessage: swapReason, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, cowOrderUid, fallbackNotice, routeSwitch, noOtherRoute, accepted: acceptedAmount, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute: executeSwap, confirmSwap, confirmCowOrder, reset: resetSwap } = singleSwap
   useEndCowChoice(swapStatus, singleSwap.cowFailed, cow.clear)
   const swapError = noOtherRoute ? NO_OTHER_ROUTE_MESSAGE : swapReason // [goal 199 R4]
@@ -559,6 +561,7 @@ export default function SwapBox() {
     status: swapStatus,
     split: !!isSplitActive,
   })
+  useEffect(() => { cowHeldRef.current = openCow.blocked })
   // [11-L-01] safeBigInt: malformed toAmount → display "—" instead of crashing.
   const outputDisplay = meta?.best && tokenOut && quoteDecimalsOut !== null
     ? (() => {
@@ -709,6 +712,13 @@ export default function SwapBox() {
   const { clear: clearCow, choose: chooseCowRoute } = cow
   const cancelReview = useCallback(() => { clearCow(); resetSwap() }, [clearCow, resetSwap])
   const cancelNewRoute = useCallback(() => { stopWaitingSound(); cancelReview() }, [cancelReview])
+  // [203b R4] The hold is asked again at every press that leads to a wallet request or a CoW signature: the first press asked, and
+  // the balance can arrive or drop while a question or a review is open. Held: the dialog closes, and the notice above the button
+  // (the same one) says which order holds the tokens and until when.
+  const continueNewRoute = () => { if (openCow.blocked) cancelNewRoute(); else newRoute.accept() }
+  const signCowOrder = () => { if (openCow.blocked) cancelReview(); else void confirmCowOrder() }
+  const confirmPreview = () => { if (openCow.blocked) cancelReview(); else confirmSwap() }
+  const confirmSplit = () => { if (openCow.blocked) resetSplitSwap(); else void confirmSplitPlan() }
   // [goal 199 R2-5] No route is left to walk to, but CoW still has a quote the price check lets through: the last screen offers it.
   const noRouteOpen = swapStatus === 'error' && noOtherRoute && !isSplitActive
   const cowLeft = noRouteOpen && tokenIn ? cowRouteLeft({ meta, failed: failedSources, tokenIn, chainId: activeChainId, accepted: acceptedAmount }) : null
@@ -1285,7 +1295,7 @@ export default function SwapBox() {
           })()}
           routeViaFeeCollector={pendingSwap.routeViaFeeCollector}
           minimumOutput={pendingSwap.minimumOutput}
-          onConfirm={confirmSwap}
+          onConfirm={confirmPreview}
           onCancel={cancelReview}
         />
       )}
@@ -1299,7 +1309,7 @@ export default function SwapBox() {
             symbol: tokenOut.symbol,
             lessPercent: newRoute.question.lessPercent,
           })}
-          onContinue={newRoute.accept}
+          onContinue={continueNewRoute}
           onClose={cancelNewRoute}
         />
       )}
@@ -1322,7 +1332,7 @@ export default function SwapBox() {
       {swapStatus === 'cow_awaiting_review' && pendingCowOrder && address && (
         <CowOrderReviewModal
           order={pendingCowOrder}
-          onConfirm={confirmCowOrder}
+          onConfirm={signCowOrder}
           onCancel={cancelReview}
         />
       )}
@@ -1336,7 +1346,7 @@ export default function SwapBox() {
           tokenIn={tokenIn}
           tokenOut={tokenOut}
           userAddress={address}
-          onConfirm={confirmSplitPlan}
+          onConfirm={confirmSplit}
           onCancel={resetSplitSwap}
         />
       )}

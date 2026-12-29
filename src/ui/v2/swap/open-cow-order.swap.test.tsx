@@ -10,7 +10,9 @@ import { resetFailedSources } from '@/lib/failed-sources'
 import { openCowOrders, reloadOpenCowOrders, resetOpenCowOrders } from '@/lib/open-cow-orders'
 import { getChainTokenList } from '@/lib/chains/tokens'
 import type { Token } from '@/lib/tokens'
-import { COW_UID, S, click, dialog, inDialog, mount, resetRig, rigFetch, sellToken, setQuoteFor, setQuoteSellingUsdc, type Ui } from './swap-cards-rig'
+import { COW_UID, ETH, S, USDC, click, dialog, inDialog, mount, resetRig, rigFetch, sellToken, setQuoteFor, setQuoteSellingUsdc, type RigState, type Ui } from './swap-cards-rig'
+
+type RigScript = RigState['script']
 
 beforeEach(() => {
   resetRig()
@@ -208,6 +210,67 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     await pass(20_000)
     expect(notice()).toBeNull()
     expect(main().disabled).toBe(false)
+  })
+
+  /** A press under our own clock, and what follows it. */
+  const press = async (el: HTMLElement) => { fireEvent.click(el); await pass(50) }
+  /** An earlier order of 1 000 USDC is open; the person is on a new trade of 500 USDC, with a balance that covers both. */
+  const secondTrade = async (script: RigScript, ...quote: Array<readonly [string, string]>) => {
+    const card = await orderOpen()
+    S().balance = 1500n * USDC_UNIT
+    S().script = script
+    setQuoteFor(8453, USDC, ETH, '500', ...quote)
+    await typeAmount('')
+    await typeAmount('500')
+    await press(main())
+    if (ui === 'v2') await press(inDialog(/Confirm/) as HTMLElement)
+    return card
+  }
+  /** The balance now covers the open order and no more: the new trade's 500 USDC are held. */
+  const balanceDrops = async (card: { redraw: () => void }) => {
+    S().balance = 1000n * USDC_UNIT
+    card.redraw()
+    await pass(10)
+  }
+  const HALF = '200000000000000000'
+
+  it.each([['the button', false], ['confirmCowOrder itself, the button bypassed', true]] as const)('[203b R4] the balance drops while the CoW review is open, then "Sign Order" (%s): nothing is signed, and the notice says why', async (_, bypass) => {
+    const card = await secondTrade({ cowswap: { out: HALF } }, ['cowswap', HALF], ['1inch', '199000000000000000'])
+    expect(inDialog(/Sign Order/)).not.toBeNull()
+    await balanceDrops(card)
+    if (bypass) act(() => { void S().swapHook?.confirmCowOrder() }) // not awaited: unheld, it follows the order to its end
+    else await press(inDialog(/Sign Order/) as HTMLElement)
+    await pass(50)
+    expect(S().signed).toBe(1) // the open order's signature, and no second one
+    expect(text()).not.toMatch(/Sign order in wallet/)
+    expect(notice()).toContain('It sells 1 000.0000 USDC, so until then you can only swap another token.')
+    if (!bypass) expect([dialog(), label(), main().disabled]).toEqual([null, 'CoW order still open', true])
+  })
+
+  it.each([['the button', false], ['confirmSwap itself, the button bypassed', true]] as const)('[203b R4] the balance drops while the route question is open, then "Continue" (%s): nothing is sent, and the notice says why', async (_, bypass) => {
+    // KyberSwap cannot build, so the walk goes to 1inch, which pays 0.5% less: the question
+    const card = await secondTrade({ '1inch': { out: HALF } }, ['kyberswap', '201000000000000000'], ['1inch', HALF])
+    expect(inDialog('Continue')).not.toBeNull()
+    await balanceDrops(card)
+    if (bypass) act(() => { S().swapHook?.confirmSwap() })
+    else await press(inDialog('Continue') as HTMLElement)
+    await pass(50)
+    expect(S().sent).toHaveLength(0)
+    expect(notice()).toContain('It sells 1 000.0000 USDC, so until then you can only swap another token.')
+    if (!bypass) expect([dialog(), label(), main().disabled]).toEqual([null, 'CoW order still open', true])
+  })
+
+  it('[203b R4] control: the balance still covers both, so "Sign Order" signs and "Continue" sends', async () => {
+    await secondTrade({ cowswap: { out: HALF } }, ['cowswap', HALF], ['1inch', '199000000000000000'])
+    await press(inDialog(/Sign Order/) as HTMLElement)
+    expect(S().signed).toBe(2)
+    cleanup()
+    vi.useRealTimers()
+    resetRig()
+    resetOpenCowOrders()
+    await secondTrade({ '1inch': { out: HALF } }, ['kyberswap', '201000000000000000'], ['1inch', HALF])
+    await press(inDialog('Continue') as HTMLElement)
+    expect(S().sent).toHaveLength(1)
   })
 
   it('[203b R3] an order selling cbBTC on Base, the card on Mainnet with the same wallet: not held, no notice (the token has one address on both)', async () => {

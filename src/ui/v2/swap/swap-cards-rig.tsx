@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import SwapBox from '@/components/SwapBox'
 import type { CowChoiceTrade } from '@/hooks/useCowChoice'
+import type { useSwap } from '@/hooks/useSwap'
 import { getChainTokenList } from '@/lib/chains/tokens'
 import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 import { findToken, type Token } from '@/lib/tokens'
@@ -34,6 +35,8 @@ export interface RigState {
   split: Record<string, unknown> | null
   /** The trade the card last gave to useCowChoice (the real one runs). */
   choiceFor: CowChoiceTrade | null
+  /** What the card's useSwap last returned (the real one runs). */
+  swapHook: ReturnType<typeof useSwap> | null
   splits: number
   /** The sold token's balance as the chain answers it to the hook; the card's own reading is `balance`. */
   held: () => bigint
@@ -47,7 +50,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, swapHook: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()
