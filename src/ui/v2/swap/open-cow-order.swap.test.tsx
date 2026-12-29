@@ -375,6 +375,25 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     })
   }
 
+  it('[203b R6] the wallet on the card changes, and the first wallet\'s order ends: the toast does not say "You can swap again." while the wallet now on the card has an open order of that token', async () => {
+    const card = await orderOpen() // the first wallet's: 1 000 USDC
+    await pass(5_000) // CoW has answered for it: it is followed whatever the card shows
+    const OTHER = `0x${'ef'.repeat(56)}`
+    const second = `0x${'22'.repeat(20)}`
+    const [first] = JSON.parse(window.localStorage.getItem(STORE) ?? '[]') as Array<Record<string, unknown>>
+    S().orderOf = { [OTHER]: 'open' }
+    window.localStorage.setItem(STORE, JSON.stringify([first, { ...first, uid: OTHER, account: second, sellAmount: String(500n * USDC_UNIT), known: true }]))
+    window.dispatchEvent(new StorageEvent('storage', { key: STORE }))
+    S().account = { ...S().account, address: second }
+    card.redraw()
+    await pass(10)
+    expect(notice()).toContain('It sells 500.0000 USDC')
+    S().orderOf = { [OTHER]: 'open', [COW_UID]: 'expired' }
+    await pass(20_000)
+    const said = S().toasts.filter((t) => t.title === 'CoW order ended').map((t) => t.description?.replace(/\s/g, ' '))
+    expect(said).toEqual(['Your order to sell 1 000.0000 USDC did not fill. Your other CoW order is still open and sells 500.0000 USDC: that amount stays held until it ends.'])
+  })
+
   it('[203b R3] an order selling cbBTC on Base, the card on Mainnet with the same wallet: not held, no notice (the token has one address on both)', async () => {
     const cbBtc = (chainId: number) => getChainTokenList(chainId).find((t) => t.symbol === 'cbBTC') as Token
     expect(cbBtc(1).address.toLowerCase()).toBe(cbBtc(8453).address.toLowerCase()) // the premise

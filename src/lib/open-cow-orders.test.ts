@@ -159,6 +159,15 @@ describe('[203b R6] the toast when an order ends that the card does not show', (
     expect(said('expired')).toBe('Your order to sell 500.0000 USDC did not fill. You can swap again.')
   })
 
+  it('the card has gone over to another wallet, which has an open order of that token on that chain: that one counts too', () => {
+    const B = `0x${'b2'.repeat(20)}`
+    keepOpenCowOrder(order({ uid: '0x04', account: B, sellAmount: '250000000' }))
+    keepOpenCowOrder(order({ uid: '0x05', account: B, chainId: 1 })) // its order on another chain holds nothing here
+    expect(otherOpenCowOrders(ended)).toEqual([])
+    expect(otherOpenCowOrders(ended, B).map((o) => o.uid)).toEqual(['0x04'])
+    expect(plain(cowEndToast(ended, { status: 'expired' }, otherOpenCowOrders(ended, B)).description)).toBe('Your order to sell 500.0000 USDC did not fill. Your other CoW order is still open and sells 250.0000 USDC: that amount stays held until it ends.')
+  })
+
   it('filled, and an end we could not read, say what they said', () => {
     keepOpenCowOrder(order())
     expect(cowEndToast(ended, { status: 'fulfilled' }, otherOpenCowOrders(ended))).toMatchObject({ type: 'success', title: 'CoW order filled' })

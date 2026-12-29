@@ -125,12 +125,13 @@ export function openCowOrders(): readonly OpenCowOrder[] {
 }
 
 /**
- * [203b R6] The other orders of the same wallet, on the same chain, selling the same token, that may still fill: what is still held
- * when `order` has ended.
+ * [203b R6] The other orders on the same chain, selling the same token, that may still fill: what is still held when `order` has
+ * ended. Of the order's own wallet, and of the wallet now on the card (`onCard`) when the person has gone over to another one: an
+ * order followed for the first wallet ends on a card that shows the second, and the card's hold is the second wallet's.
  */
-export function otherOpenCowOrders(order: OpenCowOrder): readonly OpenCowOrder[] {
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-  return openCowOrders().filter((o) => o.uid !== order.uid && o.chainId === order.chainId && same(o.account, order.account) && same(o.sellToken, order.sellToken) && !over(o))
+export function otherOpenCowOrders(order: OpenCowOrder, onCard?: string): readonly OpenCowOrder[] {
+  const same = (a: string, b: string | undefined) => a.toLowerCase() === b?.toLowerCase()
+  return openCowOrders().filter((o) => o.uid !== order.uid && o.chainId === order.chainId && same(o.sellToken, order.sellToken) && (same(o.account, order.account) || same(o.account, onCard)) && !over(o))
 }
 
 export function subscribeOpenCowOrders(listener: () => void): () => void {
