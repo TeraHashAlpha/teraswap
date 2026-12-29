@@ -51,6 +51,12 @@ export default function Providers({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // [203b R1] The record of a CoW order that has ended leaves this browser's storage on whichever page is opened next, with or
+  // without a swap card on it. Loaded on its own: the store reads the swap API module, which the other pages do not need.
+  useEffect(() => {
+    void import('@/lib/open-cow-orders').then((m) => m.forgetEndedCowOrders()).catch(() => {})
+  }, [])
+
   return (
     <ThemeProvider>
       <WagmiProvider config={config}>

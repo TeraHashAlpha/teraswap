@@ -28,6 +28,34 @@ describe('the record', () => {
     expect(openCowOrders()).toEqual([])
   })
 
+  it('[203b R1] the tab was closed and the order ended: the next load takes its record out of the storage, and the last one takes the key', () => {
+    const later = order({ uid: '0x02', account: `0x${'b2'.repeat(20)}`, validTo: NOW / 1000 + 6 * 3600 }) // another wallet's, nobody follows it
+    keepOpenCowOrder(order())
+    keepOpenCowOrder(later)
+    reloadOpenCowOrders()
+    vi.setSystemTime(NOW + 3600_000) // an hour on: the first order's 30 minutes are long over
+    expect(openCowOrders()).toEqual([later])
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? 'null')).toEqual([later])
+    for (const after of [24 * 3600_000, 30 * 24 * 3600_000]) {
+      window.localStorage.setItem(KEY, JSON.stringify([order(), later]))
+      reloadOpenCowOrders()
+      vi.setSystemTime(NOW + after)
+      expect(openCowOrders()).toEqual([])
+      expect(window.localStorage.getItem(KEY)).toBeNull()
+    }
+  })
+
+  it('[203b R1] what is no order leaves the storage too, and an order beside it stays', () => {
+    window.localStorage.setItem(KEY, JSON.stringify([null, { uid: 1 }, order()]))
+    reloadOpenCowOrders()
+    expect(openCowOrders()).toEqual([order()])
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? 'null')).toEqual([order()])
+    window.localStorage.setItem(KEY, 'not json')
+    reloadOpenCowOrders()
+    expect(openCowOrders()).toEqual([])
+    expect(window.localStorage.getItem(KEY)).toBeNull()
+  })
+
   it('another tab adds and ends an order: this one hears of it, and does not write over it', () => {
     keepOpenCowOrder(order())
     const heard = vi.fn()

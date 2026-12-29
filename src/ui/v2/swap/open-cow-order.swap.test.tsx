@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFailedSources } from '@/lib/failed-sources'
 import { openCowOrders, reloadOpenCowOrders, resetOpenCowOrders } from '@/lib/open-cow-orders'
-import { S, click, dialog, inDialog, mount, resetRig, rigFetch, setQuoteSellingUsdc, type Ui } from './swap-cards-rig'
+import { COW_UID, S, click, dialog, inDialog, mount, resetRig, rigFetch, setQuoteSellingUsdc, type Ui } from './swap-cards-rig'
 
 beforeEach(() => {
   resetRig()
@@ -25,6 +25,7 @@ afterEach(() => {
 })
 
 const COW = '400000000000000000'
+const STORE = 'teraswap:open-cow-orders'
 const MINUTE = 60_000
 const USDC_UNIT = 10n ** 6n
 /** From here on the clock is ours. */
@@ -169,6 +170,19 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     S().order = 'fulfilled'
     await pass(20_000)
     expect(notice()).toBeNull()
+  })
+
+  it('[203b R1] the tab is closed, the order ends, the site is opened again: its record has left the storage', async () => {
+    await orderOpen()
+    expect(window.localStorage.getItem(STORE)).toContain(COW_UID)
+    cleanup()
+    vi.clearAllTimers() // the tab is closed: nothing of it runs any more
+    reloadOpenCowOrders()
+    vi.setSystemTime(Date.now() + 90 * MINUTE)
+    mount(ui, 'USDC')
+    await pass(10)
+    expect(notice()).toBeNull()
+    expect(window.localStorage.getItem(STORE)).toBeNull()
   })
 
   it('another wallet, and another sold token, are not told of it nor held back', async () => {

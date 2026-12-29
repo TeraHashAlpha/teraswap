@@ -40,15 +40,42 @@ const valid = (o: OpenCowOrder | null): o is OpenCowOrder =>
   !!o && [o.uid, o.account, o.sellToken, o.symbol].every((s) => typeof s === 'string') && Number.isInteger(o.chainId) &&
   Number.isInteger(o.decimals) && typeof o.sellAmount === 'string' && /^\d+$/.test(o.sellAmount) && Number.isInteger(o.validTo)
 
+/**
+ * [203b R1] Reading is also where a record leaves the storage: what has ended, and what is no order at all, is written out of it at
+ * once, and the last one takes the key with it. Before, such a record was only left out of this tab's memory and stayed in the
+ * browser (wallet address, uid, token, amount) until the next order was signed.
+ */
 function load(): readonly OpenCowOrder[] {
   if (memoryOnly) return cache ?? NONE
+  let raw: string | null
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]')
-    const live = (Array.isArray(parsed) ? (parsed as OpenCowOrder[]) : []).filter((o) => valid(o) && o.validTo * 1000 + GRACE_MS > Date.now())
-    return live.length > 0 ? live : NONE
+    raw = window.localStorage.getItem(STORAGE_KEY)
   } catch {
     return cache ?? NONE
   }
+  if (raw === null) return NONE
+  let stored: unknown[] = []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (Array.isArray(parsed)) stored = parsed
+  } catch {
+    // not ours or broken: no order, and nothing to keep
+  }
+  const live = (stored as OpenCowOrder[]).filter((o) => valid(o) && o.validTo * 1000 + GRACE_MS > Date.now())
+  if (live.length !== stored.length || stored.length === 0) {
+    try {
+      if (live.length > 0) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(live))
+      else window.localStorage.removeItem(STORAGE_KEY)
+    } catch {
+      // the browser refused: the list in memory is right all the same
+    }
+  }
+  return live.length > 0 ? live : NONE
+}
+
+/** [203b R1] For a page that shows no swap card (app/providers.tsx calls it on every page): ended records leave the storage there too. */
+export function forgetEndedCowOrders(): void {
+  load()
 }
 
 function save(next: readonly OpenCowOrder[]): void {
