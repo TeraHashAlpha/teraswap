@@ -34,7 +34,7 @@ import { NATIVE_ETH } from '@/lib/constants'
 import { fetchDefiLlamaPrice } from '@/lib/defillama'
 import { computeTokenAmountUsd, fetchErc20Decimals } from '@/lib/chainlink'
 import { getChainConfig } from '@/lib/chains/registry'
-import { DECIMALS_MIN, DECIMALS_MAX } from '@/lib/token-decimals'
+import { DECIMALS_MIN, DECIMALS_MAX, DECIMALS_READ_TIMEOUT_MS, withAbortingDeadline } from '@/lib/token-decimals'
 
 /** [A89 R2-3] The pre-insert signature lookup gives up after this long (fail closed: 503). */
 export const SIGNATURE_LOOKUP_TIMEOUT_MS = 3_000
@@ -175,9 +175,12 @@ export interface OrderDecimals { tokenIn: number; tokenOut: number }
  * sell from holds a 0-decimals token (CAW).
  */
 export async function readOrderDecimals(body: Record<string, any>, chainId: number): Promise<OrderCheckFailure | { ok: true; decimals: OrderDecimals }> {
+  // [goal 204 S-1] Each read is aborted at token-decimals.ts's deadline: a hung one is a failed one, not a held request.
+  const read = (token: string, bounds?: { min: number; max: number }) =>
+    withAbortingDeadline((signal) => fetchErc20Decimals(token, chainId, bounds, signal), DECIMALS_READ_TIMEOUT_MS)
   const [tokenIn, tokenOut] = await Promise.all([
-    fetchErc20Decimals(body.tokenIn, chainId, { min: DECIMALS_MIN, max: DECIMALS_MAX }).catch(() => null),
-    fetchErc20Decimals(body.tokenOut, chainId).catch(() => null),
+    read(body.tokenIn, { min: DECIMALS_MIN, max: DECIMALS_MAX }),
+    read(body.tokenOut),
   ])
   const refusal = decimalsRefusal('tokenOut', body.tokenOutDecimals, tokenOut) ?? decimalsRefusal('tokenIn', body.tokenInDecimals, tokenIn)
   if (refusal) return refusal
@@ -191,10 +194,22 @@ function decimalsRefusal(leg: 'tokenIn' | 'tokenOut', claimed: unknown, onChain:
       unpriceable: true,
     })
   }
-  if (claimed !== undefined && claimed !== null && Number(claimed) !== onChain) {
-    return fail('decimals_mismatch', 422, { error: `${leg}Decimals mismatch: client claimed ${claimed}, on-chain reports ${onChain}` })
+  if (claimed === undefined || claimed === null) return null
+  // [goal 204 S-4] Only a number or a non-blank text can agree with the chain; converting an object can throw.
+  const comparable = typeof claimed === 'number' || (typeof claimed === 'string' && claimed.trim() !== '')
+  if (comparable && Number(claimed) === onChain) return null
+  return fail('decimals_mismatch', 422, { error: `${leg}Decimals mismatch: client claimed ${claimWords(claimed, onChain)}, on-chain reports ${onChain}` })
+}
+
+/** The refused claim as the error names it: its text, unless it has none or reads like the chain's own figure ([18]). */
+function claimWords(claimed: unknown, onChain: number): string {
+  const unnamed = 'a value that is not a number'
+  try {
+    const text = `${claimed}`
+    return text === String(onChain) ? unnamed : text
+  } catch {
+    return unnamed
   }
-  return null
 }
 
 /** What the checks established about an order that passed them; the row and the stored order_data come from it. */

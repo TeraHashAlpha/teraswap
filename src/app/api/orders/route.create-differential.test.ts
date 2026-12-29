@@ -29,6 +29,13 @@
  * [GOAL 201 R1] EXPECTATION CHANGED FOR 20 CASES, THE GOLDEN IS NOT RE-RECORDED: the route now stores the chain's decimals.
  * CHAIN_DECIMALS lists each case whose answer differs from main's, with the new one; every other case must still equal
  * main's record, and every listed one must differ in exactly that way.
+ *
+ * [GOAL 204 A] EXPECTATION CHANGED: THE LOGGED LINES ARE COMPARED WITH viem'S VERSION REPLACED BY `x.y.z`, AND THE GOLDEN WAS
+ * RE-RECORDED ON origin/main f689ad6d AS ABOVE. 51 CASES' `calls` DIGEST CHANGED (THE ONES WHOSE LOG HOLDS A viem ERROR);
+ * NO STATUS, BODY DIGEST, ERROR TEXT OR LIMITER CALL DID. What the route logs is unchanged.
+ *
+ * [GOAL 204 S-4] EXPECTATION CHANGED FOR CASES 1912 AND 1913 (tokenOutDecimals [18]), THE GOLDEN IS NOT RE-RECORDED: A CLAIM
+ * THAT IS NOT A NUMBER OR A NUMERIC TEXT IS NOW 422 (BOTH WERE 201 UNDER goal 201 R1).
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -483,8 +490,10 @@ async function buildCases(): Promise<Case[]> {
 interface Answer { status: number; digest: string; error: string | null; calls: string; limiter: string[] }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+/** [goal 204 A] viem ends its error texts with its own version: replaced, so a viem bump alone changes no digest. */
+const unversioned = (line: string) => line.replace(/\bviem@\d+\.\d+\.\d+/g, 'viem@x.y.z')
 const logged = () => [console.warn, console.error].flatMap((f, n) =>
-  vi.mocked(f).mock.calls.map((args) => `${n}:${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`))
+  vi.mocked(f).mock.calls.map((args) => unversioned(`${n}:${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`)))
 
 async function run(c: Case): Promise<Answer> {
   h.deps = c.deps as unknown as Record<string, unknown>
@@ -535,8 +544,10 @@ const CHAIN_DECIMALS: Record<number, string> = {
   654: UNREADABLE('tokenOut'), 655: MISMATCH(18, 6), 662: UNREADABLE('tokenIn'),
   783: UNREADABLE('tokenOut'), 784: MISMATCH(18, 6), 791: UNREADABLE('tokenIn'),
   1901: MISMATCH(0), 1903: MISMATCH(-1), 1906: MISMATCH(''), 1908: MISMATCH('abc'), 1919: MISMATCH(addr(0x5555)), 1924: MISMATCH('9'.repeat(80)),
-  // the claim was the chain's value in another JSON type ([18], "18"): still stored, now as the number
-  1912: '201 ', 1913: '201 ', 1922: '201 ', 1923: '201 ',
+  // [goal 204 S-4] the claim was [18]: not a number or a numeric text, refused
+  1912: MISMATCH('a value that is not a number'), 1913: MISMATCH('a value that is not a number'),
+  // the claim was the chain's value as text ("18"): still stored, now as the number
+  1922: '201 ', 1923: '201 ',
 }
 
 const WRITE = process.env.ORDERS_DIFFERENTIAL_WRITE === '1'
