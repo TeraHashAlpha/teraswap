@@ -171,7 +171,7 @@ export function SwapCard() {
   const failedSources = useFailedSources(activeChainId, tokenIn, tokenOut, amountIn, slippage)
   const tradeKey = `${activeChainId}:${tokenIn?.address ?? ''}:${tokenOut?.address ?? ''}:${amountIn}`
   // [goal 199 R2-5] CoW, once chosen on the last screen, is the selected route until the trade changes or the swap ends.
-  const cow = useCowChoice({ chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
+  const cow = useCowChoice({ account: address, chainId: activeChainId, tokenIn, tokenOut, amountIn, slippage })
   const passedOver = useMemo(() => (cow.chosen ? allButCow(matchedRawMeta, failedSources) : failedSources), [cow.chosen, matchedRawMeta, failedSources])
   const { meta: pickedMeta, smartMevApplied } = useMemo(
     () => selectBestWithMevPreference(scopeToAvailable(scopeToExecutable(matchedRawMeta, activeChainId), passedOver, activeChainId), false, AGGREGATOR_META, MEV_PREFERENCE_THRESHOLD, passedOver),
@@ -277,6 +277,7 @@ export function SwapCard() {
     unpricedPair,
     gates,
     approval,
+    balance: balanceIn?.value ?? null,
     tokenOutUsdPrice: tokenOutPriceCheck.chainlinkPrice,
     splitPoll,
     failedSources,
@@ -288,7 +289,7 @@ export function SwapCard() {
     },
   })
 
-  useEndCowChoice(lc.swap.status, cow.clear)
+  useEndCowChoice(lc.swap.status, lc.swap.cowFailed, cow.clear)
 
   // [goal 199 R4] The walk ended on another route: straight to the wallet, or one question first.
   const priceRefuses = (toAmount: string) =>
@@ -305,6 +306,16 @@ export function SwapCard() {
   const [prevTradeKey, setPrevTradeKey] = useState(tradeKey)
   if (tradeKey !== prevTradeKey) {
     setPrevTradeKey(tradeKey)
+    setReviewRequested(false)
+    setConfirmedModel(null)
+  }
+  // [goal 203 R2] The review names one route. When CoW is no longer the one the next press takes (the choice of it ended, or its order
+  // could not be built), the review closes; the card says why, and its button opens a review of the route it will really take.
+  const [cowWasChosen, setCowWasChosen] = useState(cow.chosen)
+  if (cow.chosen !== cowWasChosen) setCowWasChosen(cow.chosen)
+  const cowEnded = cowWasChosen && !cow.chosen
+  const cowReplaced = lc.swap.status === 'error' && confirmedModel?.source === 'cowswap' && !!meta && meta.best.source !== 'cowswap'
+  if ((cowEnded || cowReplaced) && (reviewRequested || confirmedModel)) {
     setReviewRequested(false)
     setConfirmedModel(null)
   }
@@ -351,7 +362,7 @@ export function SwapCard() {
     hasSufficientBalance,
     quoteLoading: quoting,
     hasQuote: !!meta,
-    blockReason: gates.blockReason,
+    blockReason: lc.openCow.blocked ? 'cow-open' : gates.blockReason,
     approvalStatus: approval.status,
     approvalReady: approval.isReady,
     swapStatus: lc.status,
@@ -435,7 +446,7 @@ export function SwapCard() {
   // [A69b S-2] Gated on the CTA's own disabled state, not on three of its kinds: `ctaFor` ranks insufficient-balance (and connect / wrong-network) AHEAD of
   // `blocked`, so a gate block hidden behind one of them left Confirm enabled as "Confirm & Sign" while the press silently did nothing
   // (`lifecycle.confirm` returns on `gates.anyBlocked`). `anyBlocked` is added for the two ranks that stay enabled (connect, wrong-network).
-  const confirmGated = !frozenSwap && !confirmBtn.disabled && ((cta.disabled && cta.kind !== 'in-flight') || gates.anyBlocked)
+  const confirmGated = !frozenSwap && !confirmBtn.disabled && ((cta.disabled && cta.kind !== 'in-flight') || gates.anyBlocked || lc.openCow.blocked)
 
   // The Execution column is up from the first hook step until the visitor starts over (New swap, or any change to the trade).
   const executionActive = lc.status !== 'idle'
@@ -488,9 +499,21 @@ export function SwapCard() {
     setConfirmedModel(null)
     lc.cancel()
   }
+  // [203b R4] The hold is asked again at every press that leads to a wallet request or a CoW signature: the first press asked, and
+  // the balance can arrive or drop while a question or a review is open. Held: the sheet closes on the card, whose notice (the same
+  // one) says which order holds the tokens and until when.
   function onNewRouteContinue() {
     playTouchMP3()
-    newRoute.accept()
+    if (lc.openCow.blocked) onReviewCancel()
+    else newRoute.accept()
+  }
+  function onCowSign() {
+    if (lc.openCow.blocked) onReviewCancel()
+    else void lc.swap.confirmCowOrder()
+  }
+  function onSplitConfirm() {
+    if (lc.openCow.blocked) lc.cancel()
+    else void lc.split.confirmPlan()
   }
   /** Back to the Swap card with the trade as it was typed. */
   function onNoRouteClose() {
@@ -669,6 +692,12 @@ export function SwapCard() {
         <SplitRoutePanel splitResult={lc.splitRoute.splitResult} tokenOut={tokenOut} useSplit={lc.splitRoute.useSplit} onToggle={lc.splitRoute.toggleSplit} analyzing={lc.splitRoute.analyzing} />
       )}
 
+      {lc.openCow.text && (
+        <div role="status">
+          <Notice tone="amber" testId="open-cow-order">{lc.openCow.text}</Notice>
+        </div>
+      )}
+
       <div className="ts-swap-cta ts-cta-dock" data-cta-dock="">
         <CtaButton cta={cta} onClick={cta.kind === 'wrong-network' ? onWrongNetwork : onCta} />
         {meta?.gasless?.recommended && meta.best.source !== 'cowswap' && (
@@ -740,10 +769,10 @@ export function SwapCard() {
         <ConsentSheet values={unpricedConsentValues(meta, tokenIn, tokenOut, slippage, quoteDecimalsOut ?? tokenOut.decimals)} onContinue={() => void lc.confirm({ unpricedAck: true })} onCancel={lc.cancel} />
       )}
       {splitReviewOpen && address && (
-        <SplitReviewSheet plannedLegs={lc.split.plannedLegs} tokenIn={tokenIn} tokenOut={tokenOut} userAddress={address} onConfirm={() => void lc.split.confirmPlan()} onCancel={lc.cancel} />
+        <SplitReviewSheet plannedLegs={lc.split.plannedLegs} tokenIn={tokenIn} tokenOut={tokenOut} userAddress={address} onConfirm={onSplitConfirm} onCancel={lc.cancel} />
       )}
       {cowReviewOpen && lc.swap.pendingCowOrder && (
-        <CowOrderReviewSheet order={lc.swap.pendingCowOrder} onConfirm={() => void lc.swap.confirmCowOrder()} onCancel={onReviewCancel} />
+        <CowOrderReviewSheet order={lc.swap.pendingCowOrder} onConfirm={onCowSign} onCancel={onReviewCancel} />
       )}
       {tokenPicker && (
         <TokenSheet

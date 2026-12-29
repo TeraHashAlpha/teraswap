@@ -226,7 +226,7 @@ describe('cow adapter — chain-aware wrapped-native [SPRINT-9W]', () => {
 })
 
 describe('pollCowOrderStatus — poll fetches are time-bounded [RQ-2026-06-11]', () => {
-  it('a hanging status fetch cannot stall the poll: resolves expired by the deadline', async () => {
+  it('a hanging status fetch cannot stall the poll: resolves by the deadline, and does not call it expired', async () => {
     vi.useFakeTimers()
     try {
       // Upstream hangs forever (stalled connection) — the per-poll timeout must
@@ -241,7 +241,7 @@ describe('pollCowOrderStatus — poll fetches are time-bounded [RQ-2026-06-11]',
         poll,
         Promise.resolve('STILL_HANGING' as const),
       ])
-      expect(result).toEqual({ status: 'expired' })
+      expect(result).toEqual({ status: 'unknown' })
     } finally {
       vi.useRealTimers()
       vi.unstubAllGlobals()

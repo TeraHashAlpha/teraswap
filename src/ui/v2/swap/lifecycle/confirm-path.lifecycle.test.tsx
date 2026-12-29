@@ -131,7 +131,9 @@ const unpricedTier = { data: { tier: 'unpriced', legs: { in: { tier: 'unpriced',
 
 /** The arguments each hook was last called with — the render the user is looking at. Every hook is called on every render, so empty means the mock dropped them. */
 function hookArgs() {
-  const last = Object.fromEntries(Object.entries(h.rec).map(([k, v]) => [k, v[v.length - 1]]))
+  // [203b R4] useSwap's last argument is a callback (is the trade held by an open CoW order?): each card passes its own function, so
+  // the two are compared by position and kind, not by identity.
+  const last = Object.fromEntries(Object.entries(h.rec).map(([k, v]) => [k, (v[v.length - 1] as unknown[] | undefined)?.map((a) => (typeof a === 'function' ? 'a function' : a))]))
   expect(Object.values(last).every((a) => Array.isArray(a) && a.length > 0)).toBe(true)
   return last
 }

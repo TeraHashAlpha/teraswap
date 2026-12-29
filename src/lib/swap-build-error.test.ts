@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 const readContract = vi.fn()
 vi.mock('@/lib/chains/clients', () => ({ getPublicClientForChain: () => ({ readContract }) }))
 
-import { approvalMissing, blamesSource, personCanFix, SwapBuildError } from './swap-build-error'
+import { approvalMissing, blamesSource, personCanFix, SwapBuildError, cowItselfFailed } from './swap-build-error'
 import { PERSON_CAN_FIX, SIMULATION_TEXT } from './simulation'
 import { StaleOrTamperedSwapError } from './minimum-output'
 import { SimulationUnavailableError } from './swap-simulation-gate'
@@ -61,4 +61,26 @@ describe('[goal 199 R2] a revert that is only a missing approval', () => {
     readContract.mockRejectedValueOnce(new Error('rpc'))
     expect(await ask()).toBe(false)
   })
+})
+
+it.each<[string, boolean, unknown]>([
+  ['the wallet declines', true, new Error('User rejected the request.')],
+  ['the wallet declines, in other words', true, new Error('MetaMask Tx Signature: User denied message signature.')],
+  ['CoW cannot build', true, new SwapBuildError('CoW 502', 502)],
+  ['CoW has no route', true, new SwapBuildError('x', 422, 'NO_ROUTE')],
+  ['the server refuses its price', true, new SwapBuildError('x', 422)],
+  ['CoW refuses the order', true, new Error('CoW order submit 400: quote not found')],
+  ['a build without an order', true, new Error('CoW Protocol did not return order parameters')],
+  ['our limit', false, new SwapBuildError('Too many requests', 429)],
+  ['our pause', false, new SwapBuildError('Swaps are paused', 503)],
+  ['CoW\'s limit on the submit', false, new Error('CoW order submit 429: failed')],
+  ['the submit has no answer', false, new Error('CoW order submit 504: failed')],
+  ['no connection', false, new TypeError('Failed to fetch')],
+  ['approve again', false, new Error('Insufficient USDC allowance. Approve again.')],
+  ['CoW: too little approved', false, new Error('CoW order submit 400: insufficient allowance')],
+  ['CoW: too little approved, its code', false, new Error('CoW order submit 400: InsufficientAllowance')],
+  ['too little balance', false, new SwapBuildError('insufficient balance', 400)],
+  ['the wallet breaks', false, new Error('Internal JSON-RPC error.')],
+])('[goal 203 R4] %s: ends the choice of CoW: %s', (_, ends, err) => {
+  expect(cowItselfFailed(err)).toBe(ends)
 })

@@ -39,6 +39,7 @@ function makeOrder(over: Partial<PendingCowOrder['message']> = {}): PendingCowOr
     tokenIn: WETH,
     tokenOut: USDC,
     rawAmount: '1000000000000000000',
+    toAmount: '1',
     settlement: SETTLEMENT as `0x${string}`,
     chainId: 1,
     account: ACCOUNT as `0x${string}`,

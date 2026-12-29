@@ -9,10 +9,11 @@
 import { evaluatePriceGate, type PriceGateResult } from '@/lib/price-gate'
 import type { PriceCheck } from '@/lib/chainlink'
 import type { DepegCheck } from '@/lib/depeg-gate'
+import { COW_HOLD_LABEL } from '@/lib/cow-hold'
 import { DEPEG_CONSENT_TOLERANCE, PRICE_IMPACT_CONSENT_TOLERANCE, UNVERIFIED_SWAP_BLOCK_USD, UNVERIFIED_SWAP_WARN_USD } from '@/lib/constants'
 
 /** SwapButton's `blockReason`, same union. */
-export type BlockReason = 'price-impact' | 'oracle-stale' | 'extreme' | 'oracle' | 'depeg-consent' | 'depeg-block' | 'depeg-unverified'
+export type BlockReason = 'price-impact' | 'oracle-stale' | 'extreme' | 'oracle' | 'depeg-consent' | 'depeg-block' | 'depeg-unverified' | 'cow-open'
 
 export interface GateInput {
   /** `evaluatePairOracle(...)` — the direction-agnostic verdict over both legs' feeds. */
@@ -116,12 +117,13 @@ export function computeGates(i: GateInput): SwapGates {
  */
 export function blockCopy(reason: BlockReason): { text: string; recoverable: boolean } {
   const text =
-    reason === 'price-impact' ? 'Confirm price impact to swap'
+    reason === 'cow-open' ? COW_HOLD_LABEL
+    : reason === 'price-impact' ? 'Confirm price impact to swap'
     : reason === 'depeg-consent' ? 'Confirm depeg risk to swap'
     : reason === 'depeg-block' ? 'Asset depegged: swap blocked'
     : reason === 'depeg-unverified' ? 'Verifying price: try again shortly'
     : reason === 'oracle' ? 'No oracle: swap blocked'
     : reason === 'extreme' ? 'Price deviation too high: blocked'
     : 'Oracle data unsafe: swap blocked'
-  return { text, recoverable: reason === 'price-impact' || reason === 'depeg-consent' }
+  return { text, recoverable: reason === 'cow-open' || reason === 'price-impact' || reason === 'depeg-consent' }
 }

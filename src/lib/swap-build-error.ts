@@ -6,7 +6,7 @@
  */
 import { erc20Abi } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
-import { PERSON_CAN_FIX } from '@/lib/simulation'
+import { PERSON_CAN_FIX, SIMULATION_TEXT } from '@/lib/simulation'
 import { shouldFallbackToNextSource } from '@/lib/swap-fallback'
 
 /** /api/swap refused or failed. The message is the server's own text; `status` and `code` are for the client's decisions. */
@@ -30,6 +30,8 @@ const NOT_THE_SOURCE: ReadonlySet<string> = new Set([
   'SyntaxError', // an answer that is not JSON: the platform's page, not the route's
 ])
 const UNSAFE_TRANSACTION = /calldata|selector|router/i
+/** The orderbook's and our own words for a wallet that has too little, or has not approved enough. */
+const NOT_COWS_FAILURE = /insufficient ?(funds|balance|allowance)|funds worth at least|approve/i
 const VISITOR_FUNDS = /insufficient (funds|balance)|exceeds balance/i
 
 /**
@@ -53,6 +55,21 @@ export function blamesSource(err: unknown): boolean {
 }
 
 /**
+ * [goal 203 R4] Did CoW itself fail, or did the person decline its order? Not for our limits, a lost connection, a missing approval or
+ * balance, or a wallet that broke: the same order can go through at the next press.
+ */
+export function cowItselfFailed(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  if (/user (rejected|denied)/i.test(err.message)) return true
+  if (NOT_COWS_FAILURE.test(err.message)) return false
+  if (err.name === 'PriceGuardError') return true
+  if (err instanceof SwapBuildError) return blamesSource(err) || (err.status >= 400 && err.status < 500 && err.status !== 429)
+  const submit = /^CoW order submit (\d{3})/.exec(err.message)?.[1]
+  if (submit) return submit.startsWith('4') && submit !== '429'
+  return /^CoW (order receiver|Protocol did not return)/.test(err.message)
+}
+
+/**
  * After a simulated revert: is it only that this route's spender was never approved? (A walk can reach a source with another
  * spender than the one approved, 0x above all.) An unreadable allowance answers false: the simulation did read the chain.
  */
@@ -67,5 +84,26 @@ export async function approvalMissing(i: { chainId: number; token: string; owner
     return allowance < i.amount
   } catch {
     return false
+  }
+}
+
+/**
+ * [goal 203 R3] The words for a simulated revert, once it is known whose tokens ran short. On a direct route the token's own "more than
+ * the balance" can be about the route's contract as well as about the person. It is the person's only when the chain says that they hold
+ * less than they sell; otherwise, an unreadable balance included, it is the route that failed. Selling native ETH, it never is theirs.
+ */
+export async function revertReason(i: { error: string | undefined; direct: boolean; native: boolean; chainId: number; token: string; owner: string; amount: bigint }): Promise<string | undefined> {
+  if (!i.direct || i.error !== SIMULATION_TEXT.tokenTransfer) return i.error
+  if (i.native) return SIMULATION_TEXT.reverted
+  try {
+    const held = await getPublicClientForChain(i.chainId).readContract({
+      address: i.token as `0x${string}`,
+      abi: erc20Abi,
+      functionName: 'balanceOf',
+      args: [i.owner as `0x${string}`],
+    })
+    return held < i.amount ? i.error : SIMULATION_TEXT.reverted
+  } catch {
+    return SIMULATION_TEXT.reverted
   }
 }

@@ -1,5 +1,5 @@
 import { markSourceFailed } from '@/lib/failed-sources'
-import { approvalMissing, blamesSource, SwapBuildError } from '@/lib/swap-build-error'
+import { approvalMissing, blamesSource, revertReason, SwapBuildError } from '@/lib/swap-build-error'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { parseUnits, encodeFunctionData } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
@@ -413,13 +413,14 @@ export function useSplitSwap(
         if (!sim.success) {
           const spender = routeViaFeeCollector ? getChainConfig(chainId).contracts.feeCollector : swapData.tx.to
           const notApproved = !isNativeIn && !!spender && await approvalMissing({ chainId, token: tokenIn.address, owner: address, spender, amount: legAmount })
-          if (!notApproved && blamesSource(new Error(sim.error || 'Simulation reverted'))) markFailed(source)
-          updateLeg(i, { status: 'error', error: sim.error || 'Simulation failed: leg would revert' })
+          const reason = notApproved ? sim.error : await revertReason({ error: sim.error, direct: !routeViaFeeCollector, native: isNativeIn, chainId, token: tokenIn.address, owner: address, amount: legAmount })
+          if (!notApproved && blamesSource(new Error(reason || 'Simulation reverted'))) markFailed(source)
+          updateLeg(i, { status: 'error', error: reason || 'Simulation failed: leg would revert' })
           planned.push({
             source, percent: leg.percent, legAmount, routeViaFeeCollector, isNativeIn,
             routerAddress: swapData.tx.to, routerCalldata: calldataHex,
             legMinOutput: 0n, expectedOut: swapData.toAmount, outputAmount: leg.outputAmount,
-            simulated: true, status: 'skipped', error: sim.error || 'Simulation reverted',
+            simulated: true, status: 'skipped', error: reason || 'Simulation reverted',
           })
           continue // Skip this leg from the signable plan
         }

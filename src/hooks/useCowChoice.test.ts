@@ -8,16 +8,16 @@ import { useCowChoice, useEndCowChoice, type CowChoiceTrade } from './useCowChoi
 import type { SwapStatus } from './useSwap'
 
 const token = (symbol: string) => getChainTokenList(8453).find((t) => t.symbol === symbol) as Token
-const TRADE: CowChoiceTrade = { chainId: 8453, tokenIn: token('USDC'), tokenOut: token('WETH'), amountIn: '1000', slippage: 0.5 }
+const TRADE: CowChoiceTrade = { account: '0xA1', chainId: 8453, tokenIn: token('USDC'), tokenOut: token('WETH'), amountIn: '1000', slippage: 0.5 }
 
 const chosen = () => {
-  const r = renderHook((p: { trade: CowChoiceTrade; status: SwapStatus }) => {
+  const r = renderHook((p: { trade: CowChoiceTrade; status: SwapStatus; cowFailed?: boolean }) => {
     const cow = useCowChoice(p.trade)
-    useEndCowChoice(p.status, cow.clear)
+    useEndCowChoice(p.status, p.cowFailed ?? false, cow.clear)
     return cow
-  }, { initialProps: { trade: TRADE, status: 'error' as SwapStatus } }) // the last screen is an error
+  }, { initialProps: { trade: TRADE, status: 'error' as SwapStatus } as { trade: CowChoiceTrade; status: SwapStatus; cowFailed?: boolean } }) // the last screen is an error
   act(() => r.result.current.choose())
-  const go = (status: SwapStatus, trade = TRADE) => { r.rerender({ trade, status }); return r.result.current.chosen }
+  const go = (status: SwapStatus, trade = TRADE, cowFailed = false) => { r.rerender({ trade, status, cowFailed }); return r.result.current.chosen }
   expect(go('idle')).toBe(true)
   return { go }
 }
@@ -28,6 +28,7 @@ it.each<[string, Partial<CowChoiceTrade>]>([
   ['the amount', { amountIn: '2000' }],
   ['the chain', { chainId: 1 }],
   ['the slippage', { slippage: 1 }],
+  ['the account', { account: '0xB2' }],
 ])('%s changes and comes back: no longer chosen', (_, change) => {
   const { go } = chosen()
   expect(go('idle', { ...TRADE, ...change })).toBe(false)
@@ -42,9 +43,17 @@ it('the same trade in new objects, through CoW\'s whole flow, is still the choic
   expect(go('idle')).toBe(false)
 })
 
-it('the swap fails: no longer chosen', () => {
+it('CoW itself fails, or its order is declined: no longer chosen', () => {
   const { go } = chosen()
   expect(go('fetching_swap')).toBe(true)
-  expect(go('error')).toBe(false)
+  expect(go('error', TRADE, true)).toBe(false)
   expect(go('idle')).toBe(false)
+})
+
+it('[goal 203 R4] another error (a limit, no connection, approve again) is not CoW\'s: still chosen', () => {
+  const { go } = chosen()
+  expect(go('fetching_swap')).toBe(true)
+  expect(go('error')).toBe(true)
+  expect(go('fetching_swap')).toBe(true)
+  expect(go('fetching_swap', { ...TRADE, account: '0xa1' })).toBe(true) // the same address, written differently
 })

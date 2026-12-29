@@ -4,6 +4,7 @@ import { useAccount, useChains, useSwitchChain } from 'wagmi'
 import { useConnectModal } from '@rainbow-me/rainbowkit'
 import { CHAIN_ID } from '@/lib/constants'
 import { isChainActive } from '@/lib/chains'
+import { COW_HOLD_LABEL } from '@/lib/cow-hold'
 import { playTouchMP3 } from '@/lib/sounds'
 import type { SwapStatus } from '@/hooks/useSwap'
 import type { ApprovalStatus } from '@/hooks/useApproval'
@@ -32,8 +33,9 @@ interface Props {
    *  [FIX-ORACLE-FAIL-CLOSED]:
    *  - 'depeg-unverified' → the depeg check applies but could not be run (feed read error/revert,
    *    stale round, unresolved chain). Blocks, but must NOT be worded as a depeg — we could not
-   *    check, which is a different claim. Clears itself on the next successful read. */
-  blockReason?: 'price-impact' | 'oracle-stale' | 'extreme' | 'oracle' | 'depeg-consent' | 'depeg-block' | 'depeg-unverified'
+   *    check, which is a different claim. Clears itself on the next successful read.
+   *  - 'cow-open' → [goal 203 R1] an open CoW order may still sell these tokens; the notice above says until when. */
+  blockReason?: 'price-impact' | 'oracle-stale' | 'extreme' | 'oracle' | 'depeg-consent' | 'depeg-block' | 'depeg-unverified' | 'cow-open'
   onApprove: () => void
   onSwap: () => void
 }
@@ -74,7 +76,8 @@ export default function SwapButton({
       // surface that instead of an indefinite "waiting" block. Integrity / no-oracle
       // blocks stay hard errors.
       const msg =
-        blockReason === 'price-impact' ? 'Confirm price impact to swap'
+        blockReason === 'cow-open' ? COW_HOLD_LABEL
+        : blockReason === 'price-impact' ? 'Confirm price impact to swap'
         : blockReason === 'depeg-consent' ? 'Confirm depeg risk to swap'
         : blockReason === 'depeg-block' ? 'Asset depegged: swap blocked'
         // [FIX-ORACLE-FAIL-CLOSED] Transient and self-clearing, so the copy points at a retry —
@@ -86,7 +89,7 @@ export default function SwapButton({
       // 'price-impact' & 'depeg-consent' are recoverable (checkbox) → warning; the rest are hard.
       // 'depeg-unverified' is NOT click-through-able (nothing for the user to accept — the feeds
       // simply have to answer), so it stays a hard block despite being temporary.
-      const recoverable = blockReason === 'price-impact' || blockReason === 'depeg-consent'
+      const recoverable = blockReason === 'cow-open' || blockReason === 'price-impact' || blockReason === 'depeg-consent'
       return { text: msg, disabled: true, onClick: () => {}, variant: recoverable ? 'warning' : 'error' }
     }
     if (approvalStatus === 'approving')

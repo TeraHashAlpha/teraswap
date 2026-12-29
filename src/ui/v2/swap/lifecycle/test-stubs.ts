@@ -27,6 +27,7 @@ export function idleLifecycle() {
     isSplitActive: false,
     status: 'idle' as const,
     error: null,
+    openCow: { blocked: false, text: null },
     ackRequired: false,
     consentRequested: false,
     success: null,

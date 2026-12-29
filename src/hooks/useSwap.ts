@@ -8,7 +8,7 @@ import {
 import { useActiveChainId } from '@/hooks/useChainId'
 import { parseUnits, formatUnits, encodeFunctionData, erc20Abi } from 'viem'
 import { getPublicClientForChain } from '@/lib/chains/clients'
-import { validateFeeIntegrity, validateRouterAddress, usesFeeCollector, submitCowOrder, pollCowOrderStatus, type NormalizedQuote, type QuoteMeta } from '@/lib/api'
+import { validateFeeIntegrity, validateRouterAddress, usesFeeCollector, submitCowOrder, type NormalizedQuote, type QuoteMeta } from '@/lib/api'
 import { DEFAULT_SLIPPAGE, AGGREGATOR_META, COW_SETTLEMENT, COW_VAULT_RELAYER, COW_MAX_ORDER_DURATION_SEC, FEE_COLLECTOR_ABI, FEE_BPS, FEE_NATIVE_SOURCES, type AggregatorName } from '@/lib/constants'
 import { buildFeeCollectorSwapArgs } from '@/lib/simulation'
 import { buildSimulationTx } from '@/lib/swap-simulation'
@@ -16,16 +16,18 @@ import { simulateBeforeWallet, SimulationUnavailableError } from '@/lib/swap-sim
 import { getChainConfig } from '@/lib/chains'
 import { deriveMinimumOutput, assertSwapConsistentWithQuote, feeAdjustedQuoteBasis, StaleOrTamperedSwapError } from '@/lib/minimum-output'
 import { isNativeETH, type Token } from '@/lib/tokens'
-import type { CowOrderParams } from '@/lib/adapters/types'
+import type { PendingCowOrder, SwapStatus } from '@/lib/swap-types'
 import { logSwapToSupabase, updateSwapStatus } from '@/lib/analytics'
 import { trackWalletActivity } from '@/lib/wallet-activity-tracker'
 import { KNOWN_SWAP_SELECTORS } from '@/lib/swap-selectors'
 import { lessPercent, NO_OTHER_ROUTE_MESSAGE, PRICE_GUARD_STOPPED_MESSAGE, shouldFallbackToNextSource } from '@/lib/swap-fallback'
 import { markSourceFailed, sourcesToAsk } from '@/lib/failed-sources'
-import { approvalMissing, blamesSource, personCanFix, SwapBuildError } from '@/lib/swap-build-error'
+import { approvalMissing, blamesSource, cowItselfFailed, personCanFix, revertReason, SwapBuildError } from '@/lib/swap-build-error'
 import { isExecutableSource } from '@/lib/executable-sources'
 import { shownAmount, type FigureOnScreen } from '@/lib/figure-on-screen'
 import { safeBigInt } from '@/lib/utils'
+import { dropOpenCowOrder, keepOpenCowOrder, refusedByCow, signedCowOrder, watchCowOrder } from '@/lib/open-cow-orders'
+import { COW_END_UNKNOWN_TEXT } from '@/lib/cow-hold'
 import { approvalNeededText, priceGuardText, WALLET_DECLINED_TEXT } from '@/lib/swap-stop-texts'
 import { validateCallDataRecipientAsync } from '@/lib/calldata-recipient'
 
@@ -122,17 +124,8 @@ interface SwapAttempt {
   approvalMissing: boolean
 }
 
-export type SwapStatus =
-  | 'idle'
-  | 'fetching_swap'
-  | 'simulating'
-  | 'confirming'        // Waiting for user to review transaction preview
-  | 'swapping'
-  | 'cow_awaiting_review' // [SPRINT-9U U1] CoW order frozen, awaiting the user's review before EIP-712 signing
-  | 'cow_signing'       // CoW: waiting for user to sign the order
-  | 'cow_pending'       // CoW: order submitted, waiting for solver to fill
-  | 'success'
-  | 'error'
+// [203b R8] SwapStatus and PendingCowOrder are defined in src/lib/swap-types.ts: lib modules read them, and must not import this hook.
+export type { PendingCowOrder, SwapStatus }
 
 /** Prepared transaction data waiting for user confirmation in the preview modal. */
 export interface PendingSwapData {
@@ -160,39 +153,6 @@ export interface PendingSwapData {
   minimumOutput: bigint
   /** Timestamp when swap flow started */
   swapStartTime: number
-}
-
-/**
- * [SPRINT-9U U1] A frozen CoW order awaiting the user's review before the EIP-712 signature.
- * Phase A (executeCowSwap) builds + validates + FREEZES the EXACT typed-data payload (domain/types/
- * message) plus the orderParams needed to submit; Phase B (confirmCowOrder) signs THIS frozen payload
- * 1:1 — so the review modal renders exactly what the wallet will sign. chainId/account are captured for
- * a synchronous re-check at confirm time (alongside the chain/account-switch reset effects).
- */
-export interface PendingCowOrder {
-  /** The EXACT EIP-712 payload that will be signed (frozen). */
-  domain: { name: string; version: string; chainId: number; verifyingContract: `0x${string}` }
-  types: Record<string, ReadonlyArray<{ name: string; type: string }>>
-  message: {
-    sellToken: `0x${string}`; buyToken: `0x${string}`; receiver: `0x${string}`
-    sellAmount: bigint; buyAmount: bigint; validTo: number; appData: `0x${string}`
-    feeAmount: bigint; kind: string; partiallyFillable: boolean
-    sellTokenBalance: string; buyTokenBalance: string
-  }
-  /** For submitCowOrder after signing (no re-fetch). */
-  orderParams: CowOrderParams
-  /** Frozen pair snapshot for faithful display + logging (immune to live token-selector changes). */
-  tokenIn: Token
-  tokenOut: Token
-  /** Raw input amount (wei string) for logging. */
-  rawAmount: string
-  /** Settlement contract the order is bound to (domain.verifyingContract) — shown in the modal. */
-  settlement: `0x${string}`
-  /** Chain + account this order was built/validated for — confirmCowOrder rejects a mismatch. */
-  chainId: number
-  account: `0x${string}`
-  /** Flow start time for duration analytics. */
-  startTime: number
 }
 
 /** [SPRINT-9O Part B] Surfaced when the best route couldn't execute and the
@@ -223,6 +183,8 @@ interface UseSwapResult {
   txChainId: number | undefined
   errorMessage: string | null
   cowOrderUid: string | null
+  /** [goal 203 R4] The error on screen is CoW's own failure, or the person's refusal of its order (`cowItselfFailed`). */
+  cowFailed: boolean
   /** True when DefiLlama server-side oracle blocked the swap (output too far below fair value) */
   priceGuardBlocked: boolean
   /** Oracle deviation that triggered the price guard (e.g. -0.12 = 12% below fair value) */
@@ -291,7 +253,13 @@ export function useSwap(
    *  the same pair. The server clamps + persists this as gas_savings_usd
    *  on CoW swaps; we never trust a client-derived "savings" figure. */
   bestNonCowGasUsd?: number,
+  /** [203b R4] Is the trade on the card held back by an open CoW order right now? The card asks at the first press; this is asked
+   *  again at the last step before a wallet request (confirmSwap) and before a CoW signature (confirmCowOrder), because a balance
+   *  can arrive or drop while a review or a question is open. */
+  isHeldByOpenCowOrder?: () => boolean,
 ): UseSwapResult {
+  const heldRef = useRef(isHeldByOpenCowOrder)
+  useEffect(() => { heldRef.current = isHeldByOpenCowOrder })
   const { address } = useAccount()
   // [SPRINT-9G G6] Single chain-id source of truth — useActiveChainId() (the
   // wallet/active chain, same as the quote pipeline), NOT wagmi useChainId(),
@@ -319,6 +287,8 @@ export function useSwap(
   const [simulationSkipped, setSimulationSkipped] = useState(false) // [P209] inconclusive sim → fail-open warning
   const [pendingSwap, setPendingSwap] = useState<PendingSwapData | null>(null)
   // [SPRINT-9U U1] Frozen CoW order awaiting review before the EIP-712 signature.
+  /** [goal 203 R4] The error on screen is CoW's own failure or the person's refusal of its order: the choice of CoW ends. */
+  const [cowFailed, setCowFailed] = useState(false)
   const [pendingCowOrder, setPendingCowOrder] = useState<PendingCowOrder | null>(null)
   const [mevSurplusActualWei, setMevSurplusActualWei] = useState<bigint | null>(null)
   // [SPRINT-9O Part B] Set when a best route reverted its pre-swap sim and we auto-fell back.
@@ -721,7 +691,8 @@ export function useSwap(
             chainId, token: tokenIn!.address, owner: address,
             spender: routeViaFeeCollector ? feeCollectorAddress! : swapData.tx.to, amount: rawAmountBn,
           })
-          throw new Error(sim.error || 'Transaction simulation failed: swap would revert on-chain.')
+          const reason = approvalWasMissing ? sim.error : await revertReason({ error: sim.error, direct: !routeViaFeeCollector, native: !!isNativeIn, chainId, token: tokenIn!.address, owner: address, amount: rawAmountBn })
+          throw new Error(reason || 'Transaction simulation failed: swap would revert on-chain.')
         }
       }
 
@@ -1101,6 +1072,7 @@ export function useSwap(
         tokenIn,
         tokenOut,
         rawAmount,
+        toAmount: swapData.toAmount,
         settlement: COW_SETTLEMENT as `0x${string}`,
         chainId,
         account: address,
@@ -1119,6 +1091,7 @@ export function useSwap(
       }
       // [goal 199 R2] CoW could not build this order: the next press starts on the next route. The CoW flow itself is unchanged.
       if (err instanceof SwapBuildError && blamesSource(err)) markSourceFailed({ chainId, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amount: parseUnits(amountIn, tokenIn.decimals).toString(), slippage }, 'cowswap')
+      setCowFailed(cowItselfFailed(err))
       setStatus('error')
       // Detect DefiLlama price guard block in CoW flow too
       if (err instanceof PriceGuardError) {
@@ -1173,6 +1146,24 @@ export function useSwap(
       setErrorMessage('This CoW Protocol order expired before you signed: please re-quote.')
       return
     }
+    // [203b R4] An open CoW order may still take these tokens: the balance moved while the review was open. No signature; the
+    // review closes, and the card's notice says which order and until when.
+    if (heldRef.current?.()) {
+      setPendingCowOrder(null)
+      setStatus('idle')
+      return
+    }
+
+    // [goal 203 R1] The order is followed for its whole life, so the person may be on another trade when it ends: from then on
+    // nothing here writes to the screen. (The record, the telemetry and the card's notice do not depend on it.)
+    const attempt = attemptRef.current
+    const onScreen = () => attemptRef.current === attempt
+    const show = (next: SwapStatus, message: string | null = null, byCow = false) => {
+      if (!onScreen()) return
+      setCowFailed(byCow)
+      setStatus(next)
+      setErrorMessage(message)
+    }
 
     setStatus('cow_signing')
     trackWalletActivity(address, {
@@ -1191,9 +1182,25 @@ export function useSwap(
       })
 
       // Submit signed order to CoW orderbook
-      setStatus('cow_pending')
-      const orderUid = await submitCowOrder(p.orderParams, signature, p.chainId)
-      setCowOrderUid(orderUid)
+      show('cow_pending')
+      // [goal 203 R1] On record before it is sent: from the signature on, this order can fill.
+      let order = signedCowOrder(p)
+      keepOpenCowOrder(order)
+      let unanswered: unknown = null
+      try {
+        const uid = await submitCowOrder(p.orderParams, signature, p.chainId)
+        const signedUid = order.uid
+        order = { ...order, uid, known: true }
+        keepOpenCowOrder(order, signedUid)
+      } catch (err) {
+        if (refusedByCow(err)) {
+          dropOpenCowOrder(order.uid)
+          throw err
+        }
+        unanswered = err // it may have arrived: CoW is asked for it below
+      }
+      const orderUid = order.uid
+      if (onScreen()) setCowOrderUid(orderUid)
       trackWalletActivity(address, {
         category: 'swap', action: 'cow_submitted', source: 'cowswap',
         token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol,
@@ -1201,7 +1208,7 @@ export function useSwap(
         duration_ms: Date.now() - p.startTime,
       })
 
-      logSwapToSupabase({
+      if (unanswered === null) logSwapToSupabase({
         wallet: address,
         chainId: p.chainId,
         source: 'cowswap',
@@ -1218,21 +1225,24 @@ export function useSwap(
       })
 
       // Poll for order fulfillment
-      const result = await pollCowOrderStatus(orderUid, 120_000, p.chainId)
+      const result = await watchCowOrder(order)
+      if (result.status === 'not_found') throw unanswered
       if (result.status === 'fulfilled' && result.txHash) {
-        setTxHashState(result.txHash as `0x${string}`)
-        setSentChainId(p.chainId) // [fix/tx-links-remaining] the chain this CoW order was signed/submitted on
-        setStatus('success')
+        if (onScreen()) {
+          setTxHashState(result.txHash as `0x${string}`)
+          setSentChainId(p.chainId) // [fix/tx-links-remaining] the chain this CoW order was signed/submitted on
+        }
+        show('success')
         let cowSurplusForPatch: string | undefined
         if (result.executedBuyAmount) {
           try {
             const executed = BigInt(result.executedBuyAmount)
             const quoted = BigInt(p.orderParams.buyAmount)
             const surplus = executed - quoted
-            setMevSurplusActualWei(surplus > 0n ? surplus : 0n)
+            if (onScreen()) setMevSurplusActualWei(surplus > 0n ? surplus : 0n)
             cowSurplusForPatch = surplus > 0n ? surplus.toString() : undefined
           } catch {
-            setMevSurplusActualWei(null)
+            if (onScreen()) setMevSurplusActualWei(null)
           }
         }
         updateSwapStatus({ txHash: result.txHash, status: 'confirmed', wallet: address, chainId: p.chainId, mevSavingsActual: cowSurplusForPatch })
@@ -1243,17 +1253,18 @@ export function useSwap(
           duration_ms: Date.now() - p.startTime,
         })
       } else if (result.status === 'cancelled') {
-        setStatus('error')
-        setErrorMessage('Order was cancelled by the protocol.')
+        show('error', 'Order was cancelled by the protocol.', true)
         trackWalletActivity(address, { category: 'swap', action: 'cow_cancelled', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: 'cancelled', order_id: orderUid, duration_ms: Date.now() - p.startTime })
+      } else if (result.status !== 'expired') {
+        // Filled without a transaction to show, or its time passed while CoW could not be read.
+        show('error', COW_END_UNKNOWN_TEXT)
+        trackWalletActivity(address, { category: 'swap', action: 'cow_unconfirmed', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: result.status, order_id: orderUid, duration_ms: Date.now() - p.startTime })
       } else {
-        setStatus('error')
-        setErrorMessage('Order expired. No solver filled it within the time limit. Try again or increase slippage.')
+        show('error', 'Order expired. No solver filled it within the time limit. Try again or increase slippage.', true)
         trackWalletActivity(address, { category: 'swap', action: 'cow_expired', source: 'cowswap', token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol, success: false, error_code: 'expired', order_id: orderUid, duration_ms: Date.now() - p.startTime })
       }
     } catch (err) {
-      setStatus('error')
-      if (err instanceof PriceGuardError) {
+      if (err instanceof PriceGuardError && onScreen()) {
         setPriceGuardBlocked(true)
         setPriceGuardDeviation(err.deviation)
       }
@@ -1271,7 +1282,7 @@ export function useSwap(
           cowErrMsg = err.message.slice(0, 200); cowErrCode = 'cow_error'
         }
       }
-      setErrorMessage(cowErrMsg)
+      show('error', cowErrMsg, cowItselfFailed(err))
       trackWalletActivity(address, {
         category: 'swap', action: 'swap_rejected', source: 'cowswap',
         token_in: p.tokenIn.symbol, token_out: p.tokenOut.symbol,
@@ -1294,6 +1305,9 @@ export function useSwap(
     setUnpricedAckRequired(false)
     setRouteSwitch(null)
     setNoOtherRoute(false)
+    setCowFailed(false)
+    setPendingCowOrder(null)
+    setCowOrderUid(null)
     const shown = onScreen && tokenOut ? shownAmount(onScreen.receive, tokenOut.decimals) : null
     const attempt: SwapAttempt = {
       id: ++attemptRef.current, failed: [], approvalMissing: false, personCanFix: null, requested: source,
@@ -1331,6 +1345,14 @@ export function useSwap(
   const confirmSwap = useCallback(() => {
     const data = pendingSwap
     if (!data || !tokenIn || !tokenOut || !address) return
+    // [203b R4] As in confirmCowOrder: held by an open CoW order since the review or the question opened. No wallet request, and
+    // nothing is written to `swaps`; the review closes on the card's notice.
+    if (heldRef.current?.()) {
+      setPendingSwap(null)
+      setRouteSwitch(null)
+      setStatus('idle')
+      return
+    }
 
     // Log swap to Supabase (fire-and-forget)
     logSwapToSupabase({
@@ -1544,10 +1566,11 @@ export function useSwap(
     setFallbackNotice(null)
     setRouteSwitch(null)
     setNoOtherRoute(false)
+    setCowFailed(false)
     resetSend()
   }, [resetSend])
 
-  return { status, txHash, txChainId, errorMessage, cowOrderUid, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
+  return { status, txHash, txChainId, errorMessage, cowOrderUid, cowFailed, priceGuardBlocked, priceGuardDeviation, unpricedAckRequired, simulationPassed, simulationSkipped, fallbackNotice, routeSwitch, noOtherRoute, accepted, pendingSwap, pendingCowOrder, mevSurplusActualWei, execute, confirmSwap, refuseNewRoute, confirmCowOrder, reset }
 }
 
 function parseWagmiError(error: Error): string {
