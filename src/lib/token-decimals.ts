@@ -61,7 +61,7 @@ export function _clearTokenDecimalsCache(): void {
  * fetch, so the request itself stops) and the answer is null. A read that settles first clears the deadline; a rejection, or a
  * read that throws before returning its promise, is null.
  */
-function withAbortingDeadline<T>(read: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T | null> {
+export function withAbortingDeadline<T>(read: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T | null> {
   const controller = new AbortController()
   return new Promise((resolve) => {
     const timer = setTimeout(() => { controller.abort(); resolve(null) }, ms)
