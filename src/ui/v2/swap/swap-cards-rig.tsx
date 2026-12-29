@@ -7,6 +7,7 @@ import { getChainTokenList } from '@/lib/chains/tokens'
 import { ROUTER_WHITELIST_BY_CHAIN } from '@/lib/chains/routers'
 import { findToken, type Token } from '@/lib/tokens'
 import { SwapCard } from './SwapCard'
+import type { SwapLifecycle } from './lifecycle/use-swap-lifecycle'
 import { fixtureMeta, taggedFixture } from './test-fixtures'
 
 export type Build = { out: string } | { status: number; body: Record<string, unknown> }
@@ -43,6 +44,11 @@ export interface RigState {
   choiceFor: CowChoiceTrade | null
   /** What the card's useSwap last returned (the real one runs). */
   swapHook: ReturnType<typeof useSwap> | null
+  /** v1: the handlers its Swap button was last given. v2: what its lifecycle hook last returned. The real ones run. */
+  v1Button: { onSwap: () => void; onApprove: () => void } | null
+  lifecycle: SwapLifecycle | null
+  /** The network the wallet is on, when it is not the one the site is on. */
+  walletChainId: number | null
   splits: number
   /** The sold token's balance as the chain answers it to the hook; the card's own reading is `balance`. */
   held: () => bigint
@@ -56,7 +62,7 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', orderOf: {}, toasts: [], tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, balanceUnread: false, split: null, splits: 0, choiceFor: null, swapHook: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', orderOf: {}, toasts: [], tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, balanceUnread: false, split: null, splits: 0, choiceFor: null, swapHook: null, v1Button: null, lifecycle: null, walletChainId: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()

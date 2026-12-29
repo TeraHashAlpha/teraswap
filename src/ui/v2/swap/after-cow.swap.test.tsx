@@ -85,6 +85,30 @@ describe.each(['v2', 'v1'] as const)('%s', (ui) => {
     expect(S().choiceFor?.chainId).toBe(42161)
   })
 
+  it('[203b R7] the choice of CoW is for the wallet on the card: another account is another choice, and the best route is selected again', async () => {
+    const card = await cowChosenOver1inch()
+    expect(S().choiceFor?.account).toBe(S().account.address)
+    const other = `0x${'22'.repeat(20)}`
+    S().account = { ...S().account, address: other }
+    await card.again()
+    expect(S().choiceFor?.account).toBe(other)
+    S().script = { '1inch': { out: '401000000000000000' }, cowswap: { out: COW } }
+    await press(ui)
+    expect(asked().at(-1)).toBe('1inch')
+  })
+
+  it('[203b R7] no other route is left, CoW is chosen and the wallet declines: the choice has ended, and no sheet still shows the order', async () => {
+    await cowOffered()
+    S().script = { cowswap: { out: COW } }
+    await click(inDialog('Use CoW Swap') as HTMLElement)
+    if (ui === 'v2') await click(goButton('v2') as HTMLElement)
+    expect(title()).toBe('Review CoW Protocol Order')
+    await click(inDialog(/Sign/) as HTMLElement)
+    expect(S().signed).toBe(1)
+    expect(dialog()).toBeNull()
+    expect(document.body.textContent).toContain('You declined in your wallet')
+  })
+
   it('[R3-3] the wallet declines CoW\'s order: the swap has ended, the next press takes the best route', async () => {
     await cowChosenOver1inch()
     await press(ui)

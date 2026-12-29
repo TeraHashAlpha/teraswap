@@ -2,6 +2,7 @@
  * [goal 199 round 2] The module edges of BOTH swap cards (v1's SwapBox and v2's SwapCard) mocked in one place, for the tests that press
  * real buttons over the real useSwap. Import this first. The state behind the mocks is `S` in swap-cards-rig.tsx.
  */
+import { createElement } from 'react'
 import { vi } from 'vitest'
 import type { RigState } from './swap-cards-rig'
 
@@ -9,7 +10,8 @@ process.env.NEXT_PUBLIC_BASE_FEE_COLLECTOR = '0x00000000000000000000000000000000
 const s = () => (globalThis as unknown as { __swapCards: RigState }).__swapCards
 
 vi.mock('wagmi', () => ({
-  useAccount: () => s().account,
+  // `walletChainId`: the wallet sits on another network than the one the site is on (the cards' "Switch to ..." state)
+  useAccount: () => (s().walletChainId === null ? s().account : { ...s().account, chain: { id: s().walletChainId } }),
   useBalance: () => (s().balanceUnread ? { data: undefined } : { data: { value: s().balance, decimals: 18 } }),
   useChains: () => [{ id: 8453, name: 'Base' }],
   useSwitchChain: () => ({ switchChain: () => {} }),
@@ -46,6 +48,17 @@ vi.mock('@/hooks/useCowChoice', async (orig) => {
 vi.mock('@/hooks/useSwap', async (orig) => {
   const real = await orig<typeof import('@/hooks/useSwap')>()
   return { ...real, useSwap: (...args: Parameters<typeof real.useSwap>) => { const hook = real.useSwap(...args); s().swapHook = hook; return hook } }
+})
+// The real v1 button and the real v2 lifecycle run; the rig keeps the handlers behind them, to call one with the button's own
+// disabling out of the way (`S().v1Button`, `S().lifecycle`).
+vi.mock('@/components/SwapButton', async (orig) => {
+  const real = await orig<typeof import('@/components/SwapButton')>()
+  type Props = Parameters<typeof real.default>[0]
+  return { ...real, default: (props: Props) => { s().v1Button = props; return createElement(real.default, props) } }
+})
+vi.mock('./lifecycle/use-swap-lifecycle', async (orig) => {
+  const real = await orig<typeof import('./lifecycle/use-swap-lifecycle')>()
+  return { ...real, useSwapLifecycle: (...args: Parameters<typeof real.useSwapLifecycle>) => { const lc = real.useSwapLifecycle(...args); s().lifecycle = lc; return lc } }
 })
 vi.mock('@/hooks/useSplitSwap', () => {
   const split = { status: 'idle', legs: [], completedLegs: 0, totalLegs: 0, errorMessage: null, plannedLegs: [], unpricedAckRequired: false, execute: () => { s().splits++ }, confirmPlan: () => {}, reset: () => {} }

@@ -44,6 +44,8 @@ const notice = () => document.querySelector('[data-testid="open-cow-order"]')?.t
 const main = () => screen.getAllByRole('button').filter((b) => /^(↻)?(Review swap|Swap|Swap complete|Waiting for solver\.\.\.|CoW order still open|Error: retry|Approve & Swap)$/.test((b.textContent ?? '').trim())).at(-1) as HTMLButtonElement
 const label = () => main().textContent?.replace('↻', '')
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+/** v2's card button while the wallet is on another network. */
+const label2 = () => screen.getAllByRole('button').find((b) => /^Switch to /.test((b.textContent ?? '').trim()))?.textContent?.trim()
 
 describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
   let until = ''
@@ -322,6 +324,56 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
     expect(said().at(-1)).toBe('Your order to sell 1 000.0000 USDC did not fill. You can swap again.')
     expect(notice()).toBeNull()
   })
+
+  it.each([['approval ready', true], ['approval still needed', false]] as const)('[203b R7] held, %s: the handler behind the button stops too, with the button\'s own disabling out of the way', async (_, approved) => {
+    await orderOpen()
+    S().balance = 1000n * USDC_UNIT
+    S().approved = approved
+    await newTrade('1000')
+    expect([label(), main().disabled]).toEqual(['CoW order still open', true])
+    const asked = S().builds.length
+    await act(async () => {
+      if (ui === 'v1') {
+        S().v1Button?.onSwap()
+        await S().v1Button?.onApprove()
+      } else {
+        await S().lifecycle?.confirm()
+      }
+    })
+    await pass(50)
+    expect([S().builds.length - asked, S().approvals, S().sent.length, S().signed]).toEqual([0, 0, 0, 1])
+  })
+
+  it('[203b R7] control: not held, the same handler asks for the build', async () => {
+    await orderOpen()
+    S().balance = 2000n * USDC_UNIT
+    await newTrade('1000')
+    const asked = S().builds.length
+    await act(async () => {
+      if (ui === 'v1') S().v1Button?.onSwap()
+      else await S().lifecycle?.confirm()
+    })
+    await pass(50)
+    expect(S().builds.length - asked).toBe(1)
+  })
+
+  if (ui === 'v2') {
+    it('[203b R7] the wallet goes to another network with the review open, beside an open order: Confirm says what the card\'s button says and cannot be pressed', async () => {
+      const card = await orderOpen()
+      S().balance = 1500n * USDC_UNIT
+      await newTrade('500')
+      await press(main())
+      expect(inDialog(/Confirm/)).not.toBeNull()
+      S().walletChainId = 137 // not one of ours: the card asks to switch, and reads no balance there
+      S().balanceUnread = true
+      card.redraw()
+      await pass(10)
+      const buttons = Array.from(dialog()?.querySelectorAll('button') ?? []).map((b) => [b.textContent?.trim(), b.disabled])
+      expect(buttons).toContainEqual([label2(), true]) // the sheet's main button, with the card's words
+      expect(buttons.filter(([, disabled]) => !disabled).map(([words]) => words).filter((words) => /Confirm|Sign|Swap|Approve/i.test(String(words)))).toEqual([])
+      expect(notice()).toContain('We are still reading your USDC balance')
+    })
+  }
 
   it('[203b R3] an order selling cbBTC on Base, the card on Mainnet with the same wallet: not held, no notice (the token has one address on both)', async () => {
     const cbBtc = (chainId: number) => getChainTokenList(chainId).find((t) => t.symbol === 'cbBTC') as Token

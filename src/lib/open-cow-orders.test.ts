@@ -246,6 +246,28 @@ describe('the poll', () => {
     await vi.advanceTimersByTimeAsync(20_000)
     expect(end()).toEqual({ status: 'fulfilled' })
   })
+
+  it('[203b R7] the same order asked for three times in one tab (two cards, an effect run twice) is one poll, and one end for all', async () => {
+    let now = 'open'
+    const f = answers(() => status(now))
+    keepOpenCowOrder(order())
+    const ends: unknown[] = []
+    const asked = [watchCowOrder(order()), watchCowOrder(order()), watchCowOrder(order())]
+    expect(new Set(asked).size).toBe(1)
+    for (const watch of asked) void watch.then((end) => ends.push(end))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(f.mock.calls.length).toBe(11) // one poll: at once, then every 3 s
+    now = 'cancelled'
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(ends).toEqual([{ status: 'cancelled' }, { status: 'cancelled' }, { status: 'cancelled' }])
+    expect(openCowOrders()).toEqual([])
+    // it has ended: asking again is a new poll, not the old answer kept for ever
+    const reads = f.mock.calls.length
+    keepOpenCowOrder(order())
+    expect(watchCowOrder(order())).not.toBe(asked[0])
+    await vi.advanceTimersByTimeAsync(10)
+    expect(f.mock.calls.length).toBe(reads + 1)
+  })
 })
 
 /**
