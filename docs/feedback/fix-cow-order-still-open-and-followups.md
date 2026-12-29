@@ -29,33 +29,23 @@ Controls: without the hold 11 sold twice in 40 sequences per interface. 1 flag p
 
 ## Feedback — goal 203b (fix/cow-order-still-open-and-followups, PR #824, after audit A136: blocked 0C/3H)
 
-**Auditor required** (re-check scoped to this round's diff). origin/main 7fab27c7 (PR #823) merged in as cddc177d. Node 22.23.5.
+**Auditor required** (re-check scoped to this round's diff). origin/main 97d2d800 (PR #822, PR #819) merged in. Node 22.23.5.
 
-- [x] R8 import cycle 63b31fb1 · [x] R1 ended records leave the storage f7c910fe · [x] R2 the hold and the device clock b75dcb2c
-- [x] R3 chain filter test f4fc49bd · [x] R4 hold checked at every button 43f75ce7 · [x] R5 hold while the balance is unread 0804e150
-- [x] R6 toast and `valid()` bounds b08fb0ad + 31319227 · [x] R7 tests 609fb516 (8 of 8 mutants killed)
-- [x] sequences: hold 450 + rule 350 per interface with our server's clock, hold 300 per interface with no clock reading at all:
-  0 requests beyond the balance beside an open order (balance read and unread), 0 without the notice, 0 under PR #815's rule,
-  0 notices stuck, 0 records left, 0 "You can swap again." beside an open order of that chain and token
-- [x] clock table (device -25 to +25 min): the hold ends 15 s after CoW's `validTo` when CoW answers, 75 s when only our server
-  answers, and at `validTo` + 31 min on the device's clock when nothing answers (375 s to 3 375 s after the real `validTo`)
-- [x] red on bf17244c's code (this round's tests, the nine changed source files put back): 42 of 143 red; R3 red under its mutant only
-- [x] captures (32, `followup-r2/`) · [x] check:circular: no new (4 baselined); it found 2 on cddc177d
-- [ ] agent-verify --codeql: runs on this commit, the head; its result is in the chat report, so that the verified commit stays the head
+- [x] R8 cycle 63b31fb1 · [x] R1 storage f7c910fe · [x] R2 clock b75dcb2c · [x] R3 chain test f4fc49bd · [x] R4 every button 43f75ce7
+- [x] R5 unread balance 0804e150 · [x] R6 toast and bounds b08fb0ad + 31319227 · [x] R7 tests 609fb516 (8 of 8 mutants killed)
+- [x] red on bf17244c's code: 42 of the 143 tests in this round's four test files (R3 under its mutant only) · [x] captures (32)
+- [x] sequences, 450 hold + 350 rule per interface with our server's clock, 300 hold with no clock reading: 0 requests beyond the
+  balance beside an open order (balance read and unread), 0 without the notice, 0 under PR #815's rule, 0 stuck, 0 records left
+- [x] clock table, device -25 to +25 min: the hold ends 15 s after `validTo` (CoW answers), 75 s (our server only), 375 to 3 375 s (nothing)
+- [x] check:circular: no new, 4 baselined (2 new on cddc177d) · [x] agent-verify --codeql: PASS on 3c87f02f; after it only this file changed
 
 ### Edge case
-- R6 has two commits: the sequence re-run found "You can swap again." in 2 of 150 v1 toasts after the card had gone over to another
-  wallet with an open order of that token. Fixed test first in 31319227; not amended, R7 sits on top and the branch is never rewritten.
-- R4 also guards v1's transaction preview, both split reviews and `confirmSwap` (before anything is written to `swaps`).
-  `confirm-path.lifecycle.test.tsx` compared the two interfaces' hook arguments by identity: a function now compares as "a function".
-- R5 changed one test of goal 203 that pinned the old answer (unread balance: not held). R7's wrong-network test goes through R5:
-  on bf17244c "Confirm & Sign" stayed pressable there.
-- R2: a stored `validTo` is judged by our server's clock once one answer of `/api/cow/order-status` was read, by the device's before.
+- R6 has two commits: the sequence re-run found the toast wrong after the card went over to another wallet (2 of 150); not amended.
+- R4 also guards v1's transaction preview, both split reviews and `confirmSwap`, before anything is written to `swaps`.
+- R5 changed one goal 203 test that pinned the old answer. One R7 test goes through R5 and is red on bf17244c.
 
 ### Concern (not changed)
-- `scripts/agent-verify.sh` does not run `npm run check:circular` (CI does): R8's cycle reached PR #824 that way. Script not edited.
-- The end of another wallet's order is toasted on the card of the wallet now connected (as in goal 203).
-- An open order of the same symbol on another chain is not named in the toast (chain rule, R3): 4 of 289 toasts in 900 sequences.
-- `valid()` does not bound the length of `symbol`. The split review's confirm has no test at card level (the rig mocks the split hook).
-- Accepted, still open: S-7 (storage refused: after a reload the hold is gone, as on main) and S-9 (each tab polls on its own).
-- Done in this session, not by the `implementer` agent.
+- `scripts/agent-verify.sh` does not run `npm run check:circular` (CI does): R8's cycle reached PR #824 that way.
+- An open order of the same symbol on another chain is not named in the toast (4 of 289). `valid()` does not bound `symbol`'s length.
+- The split review's confirm has no card-level test. Another wallet's order ending is toasted on the card of the wallet now connected.
+- Accepted, still open: S-7 (storage refused: the hold is gone after a reload) and S-9 (each tab polls on its own).
