@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { openCowOrders, subscribeOpenCowOrders, watchCowOrder, type CowOrderEnd, type OpenCowOrder } from '@/lib/open-cow-orders'
+import { subscribeServerClock } from '@/lib/server-clock'
 import { stopWaitingSound } from '@/lib/sounds'
 import type { SwapStatus } from './useSwap'
 
@@ -26,6 +27,9 @@ export function useOpenCowOrders(i: {
     read()
     return subscribeOpenCowOrders(read)
   }, [])
+  // [203b R2] The notice names the order's time on this device's clock, which needs our server's: drawn again when that is first read.
+  const [, redraw] = useState(0)
+  useEffect(() => subscribeServerClock(() => redraw((n) => n + 1)), [])
   const mine = useMemo(() => all.filter((o) => o.account.toLowerCase() === i.account?.toLowerCase()), [all, i.account])
   const latest = useRef(i)
   useEffect(() => { latest.current = i })

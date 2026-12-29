@@ -175,14 +175,37 @@ describe.each(['v2', 'v1'] as const)('%s', (ui: Ui) => {
   it('[203b R1] the tab is closed, the order ends, the site is opened again: its record has left the storage', async () => {
     await orderOpen()
     expect(window.localStorage.getItem(STORE)).toContain(COW_UID)
+    const at = Date.now()
     cleanup()
-    vi.clearAllTimers() // the tab is closed: nothing of it runs any more
+    vi.clearAllTimers() // the tab is closed: nothing of it runs any more (this also puts the clock back to its start)
     reloadOpenCowOrders()
-    vi.setSystemTime(Date.now() + 90 * MINUTE)
+    vi.setSystemTime(at + 90 * MINUTE)
     mount(ui, 'USDC')
     await pass(10)
     expect(notice()).toBeNull()
     expect(window.localStorage.getItem(STORE)).toBeNull()
+  })
+
+  it('[203b R2] this device\'s clock runs 10 minutes fast: a reload after its own deadline keeps the hold, and CoW\'s word ends it', async () => {
+    S().deviceAheadMs = 10 * MINUTE
+    await orderOpen() // 30 minutes by CoW's clock, which this device reads as 20
+    S().balance = 1000n * USDC_UNIT
+    await pass(21 * MINUTE + 5_000) // validTo + 65 s on this device: CoW can fill the order for 9 more minutes
+    const at = Date.now()
+    cleanup()
+    vi.clearAllTimers() // the tab is closed (this also puts the clock back to its start)
+    vi.setSystemTime(at)
+    reloadOpenCowOrders()
+    mount(ui, 'USDC')
+    await pass(3_100)
+    expect(notice()).toContain(`Your CoW order is still open. It can fill until ${until}.`) // the time on this device's clock
+    expect([label(), main().disabled]).toEqual(['CoW order still open', true])
+    await pass(8 * MINUTE)
+    expect([label(), main().disabled]).toEqual(['CoW order still open', true])
+    S().order = 'expired'
+    await pass(20_000)
+    expect(notice()).toBeNull()
+    expect(main().disabled).toBe(false)
   })
 
   it('another wallet, and another sold token, are not told of it nor held back', async () => {

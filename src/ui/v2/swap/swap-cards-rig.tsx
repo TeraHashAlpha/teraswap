@@ -27,6 +27,8 @@ export interface RigState {
   order: 'open' | 'fulfilled' | 'cancelled' | 'expired' | 'missing' | 'unreachable'
   tradeListed: boolean
   validFor: number
+  /** How far this device's clock is ahead of our server's and CoW's (ms). Every answer carries the server's time; null: none does. */
+  deviceAheadMs: number | null
   balance: bigint
   /** The split the card is on, and how often it was run. */
   split: Record<string, unknown> | null
@@ -45,14 +47,16 @@ export interface RigState {
 const fresh = (): RigState => ({
   account: { address: '0x1111111111111111111111111111111111111111', isConnected: true, chain: { id: 8453 } },
   quote: {}, oraclePrice: null, approved: true, approvals: 0, allowance: 2n ** 200n,
-  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
+  sent: [], requested: [], signed: 0, sendError: null, wallet: 'decline', submit: 'accept', order: 'open', tradeListed: true, validFor: 600, deviceAheadMs: 0, balance: 10n ** 30n, split: null, splits: 0, choiceFor: null, records: [], held: () => S().balance, builds: [], script: {}, sim: {},
 })
 const g = globalThis as unknown as { __swapCards: RigState }
 g.__swapCards = fresh()
 export const S = () => g.__swapCards
 export const resetRig = () => { g.__swapCards = fresh() }
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+/** Our server's time, which is CoW's too: this device's minus what it is ahead. */
+const serverTime = () => Date.now() - (S().deviceAheadMs ?? 0)
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...(S().deviceAheadMs === null ? {} : { Date: new Date(serverTime()).toUTCString() }) } })
 const routerOf = (source: string) => {
   const r = (ROUTER_WHITELIST_BY_CHAIN[8453] as Record<string, string | readonly string[]>)[source]
   return typeof r === 'string' ? r : [...r][0]
@@ -76,7 +80,7 @@ export async function rigFetch(input: string | URL | Request, init?: RequestInit
   const b = S().script[source] ?? { status: 502, body: { error: `${source} build 400` } }
   if (!('out' in b)) return json(b.body, b.status)
   if (source === 'cowswap') {
-    return json({ source, toAmount: b.out, estimatedGas: 0, gasUsd: 0, routes: [], cowOrderParams: { sellToken: body.src, buyToken: body.dst, receiver: body.from, sellAmount: body.amount, buyAmount: b.out, validTo: Math.floor(Date.now() / 1000) + S().validFor, appData: '{}', appDataHash: `0x${'0'.repeat(64)}`, feeAmount: '0', kind: 'sell', partiallyFillable: false, sellTokenBalance: 'erc20', buyTokenBalance: 'erc20' } })
+    return json({ source, toAmount: b.out, estimatedGas: 0, gasUsd: 0, routes: [], cowOrderParams: { sellToken: body.src, buyToken: body.dst, receiver: body.from, sellAmount: body.amount, buyAmount: b.out, validTo: Math.floor(serverTime() / 1000) + S().validFor, appData: '{}', appDataHash: `0x${'0'.repeat(64)}`, feeAmount: '0', kind: 'sell', partiallyFillable: false, sellTokenBalance: 'erc20', buyTokenBalance: 'erc20' } })
   }
   return json({ source, toAmount: b.out, estimatedGas: 200000, gasUsd: 0.01, routes: [], tx: { to: routerOf(source), data: `0xe21fd0e9${'0'.repeat(128)}`, value: '0', gas: 200000 } })
 }

@@ -1,7 +1,8 @@
 /** [goal 203 R1] What open CoW orders mean for a new swap of the same token, and the words for it (v1 and v2). */
 import { fmtToken, fmtTokenDown } from '@/lib/format'
 import type { SwapStatus } from '@/lib/swap-types'
-import type { CowOrderEnd, OpenCowOrder } from '@/lib/open-cow-orders'
+import { CLOCK_DOUBT_MS, COW_GRACE_MS, type CowOrderEnd, type OpenCowOrder } from '@/lib/open-cow-orders'
+import { deviceAheadMs } from '@/lib/server-clock'
 
 export interface CowHold {
   /** The new swap needs tokens an open order may still take. */
@@ -15,7 +16,7 @@ export const COW_HOLD_LABEL = 'CoW order still open'
 export const COW_SIGNING_TEXT = 'Your wallet is asking you to sign a CoW order. Sign it or decline it before you start another swap.'
 export const COW_END_UNKNOWN_TEXT = 'We could not confirm how your CoW order ended. Check your balance before you swap again.'
 
-const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 
 /**
  * `status` is the CoW swap's own, `split` says that the card is on a split, whose button knows nothing of it: only without a split is
@@ -28,10 +29,18 @@ export function cowHold(i: { orders: readonly OpenCowOrder[]; sellToken: string 
   if (orders.length === 0) return NO_HOLD
   const { symbol, decimals } = orders[0]
   const covered = orders.reduce((sum, o) => sum + BigInt(o.sellAmount), 0n)
-  const until = clock(Math.max(...orders.map((o) => o.validTo)))
+  const end = Math.max(...orders.map((o) => o.validTo)) * 1000
   const one = orders.length === 1
-  const open = one ? `Your CoW order is still open. It can fill until ${until}.` : `Your ${orders.length} CoW orders are still open. They can fill until ${until}.`
-  if (i.status === 'cow_pending' && !i.split) return { blocked: false, text: `${open} This page updates when it does. For another swap, change the amount or a token.` }
+  // [203b R2] `validTo` is CoW's time, and the hold now follows our server's clock, not this device's. So the notice names the time on
+  // this device's clock (one a minute or more off would otherwise name a time that has passed, or that is further off than it says).
+  // And when that time has passed here and nothing could be asked, it says so, with the latest time the page lets go by itself.
+  const ahead = deviceAheadMs()
+  const unchecked = ahead === null && Date.now() > end + COW_GRACE_MS
+  const yours = one ? 'Your CoW order' : `Your ${orders.length} CoW orders`
+  const open = unchecked
+    ? `${yours} may still be open: we could not check ${one ? 'it' : 'them'}. This page updates when we can, at ${clock(end + COW_GRACE_MS + CLOCK_DOUBT_MS)} at the latest.`
+    : `${yours} ${one ? 'is' : 'are'} still open. ${one ? 'It' : 'They'} can fill until ${clock(end + (ahead !== null && Math.abs(ahead) >= 60_000 ? ahead : 0))}.`
+  if (i.status === 'cow_pending' && !i.split) return { blocked: false, text: `${open}${unchecked ? '' : ' This page updates when it does.'} For another swap, change the amount or a token.` }
   const sells = `${one ? 'It sells' : 'They sell'} ${fmtToken(covered, decimals)} ${symbol}`
   const left = i.balance === null ? null : i.balance > covered ? i.balance - covered : 0n
   const blocked = left !== null && i.amount !== null && i.amount > left

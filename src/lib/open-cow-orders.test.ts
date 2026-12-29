@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PendingCowOrder } from '@/hooks/useSwap'
 import { pollCowOrderStatus } from '@/lib/adapters/cow'
 import { COW_SIGNING_TEXT, cowHold } from '@/lib/cow-hold'
-import { dropOpenCowOrder, keepOpenCowOrder, openCowOrders, refusedByCow, reloadOpenCowOrders, resetOpenCowOrders, signedCowOrder, subscribeOpenCowOrders, type OpenCowOrder } from './open-cow-orders'
+import { dropOpenCowOrder, keepOpenCowOrder, openCowOrders, refusedByCow, reloadOpenCowOrders, resetOpenCowOrders, signedCowOrder, subscribeOpenCowOrders, watchCowOrder, type OpenCowOrder } from './open-cow-orders'
 
 const NOW = 1_800_000_000_000
 const KEY = 'teraswap:open-cow-orders'
@@ -15,17 +15,41 @@ const order = (over: Partial<OpenCowOrder> = {}): OpenCowOrder => ({ uid: '0x01'
 beforeEach(() => { vi.useFakeTimers({ now: NOW }); resetOpenCowOrders() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+const MIN = 60_000
+const stored = () => JSON.parse(window.localStorage.getItem(KEY) ?? '[]') as OpenCowOrder[]
+/** One answer of our own API, stamped with our server's time: the page now knows it. */
+const hearServer = async (at: number) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"status":"cancelled"}', { headers: { date: new Date(at).toUTCString() } })))
+  await pollCowOrderStatus('0x09', 0)
+}
+
 describe('the record', () => {
-  it('survives a reload until the order can no longer fill', () => {
+  // [203b R2] changed: this test pinned the end at validTo + 61 s on THIS DEVICE's clock, which is finding S-2 of audit A136.
+  it('survives a reload until the order can no longer fill: by our server\'s clock, or 30 minutes late by this device\'s alone', async () => {
     keepOpenCowOrder(order())
     reloadOpenCowOrders()
     expect(openCowOrders()).toEqual([order()])
-    vi.setSystemTime(NOW + 1800_000 + 59_000)
-    reloadOpenCowOrders()
-    expect(openCowOrders()).toHaveLength(1)
     vi.setSystemTime(NOW + 1800_000 + 61_000)
     reloadOpenCowOrders()
-    expect(openCowOrders()).toEqual([])
+    expect(openCowOrders()).toHaveLength(1) // nothing but this device's clock says it is over
+    vi.setSystemTime(NOW + 1800_000 + 60_000 + 30 * MIN)
+    reloadOpenCowOrders()
+    expect(openCowOrders()).toHaveLength(1)
+    vi.setSystemTime(NOW + 1800_000 + 60_000 + 30 * MIN + 1000)
+    reloadOpenCowOrders()
+    expect(openCowOrders()).toEqual([]) // the bound: never for ever
+    expect(window.localStorage.getItem(KEY)).toBeNull()
+
+    vi.setSystemTime(NOW)
+    keepOpenCowOrder(order())
+    vi.setSystemTime(NOW + 1800_000 + 59_000)
+    reloadOpenCowOrders()
+    await hearServer(NOW + 1800_000 + 59_000)
+    expect(openCowOrders()).toHaveLength(1)
+    vi.setSystemTime(NOW + 1800_000 + 62_000)
+    reloadOpenCowOrders()
+    await hearServer(NOW + 1800_000 + 62_000)
+    expect(openCowOrders()).toEqual([]) // our server's clock says so: a minute after validTo
   })
 
   it('[203b R1] the tab was closed and the order ended: the next load takes its record out of the storage, and the last one takes the key', () => {
@@ -33,7 +57,7 @@ describe('the record', () => {
     keepOpenCowOrder(order())
     keepOpenCowOrder(later)
     reloadOpenCowOrders()
-    vi.setSystemTime(NOW + 3600_000) // an hour on: the first order's 30 minutes are long over
+    vi.setSystemTime(NOW + 2 * 3600_000) // two hours on: the first order's 30 minutes are long over
     expect(openCowOrders()).toEqual([later])
     expect(JSON.parse(window.localStorage.getItem(KEY) ?? 'null')).toEqual([later])
     for (const after of [24 * 3600_000, 30 * 24 * 3600_000]) {
@@ -119,6 +143,15 @@ describe('the poll', () => {
     expect(end()).toEqual({ status: 'expired' })
   })
 
+  it('[203b R2] a 200 with a status we do not know is not "open": the poll ends at its deadline (it never ended)', async () => {
+    answers(() => status('somethingNew'))
+    const end = run(60_000)
+    await vi.advanceTimersByTimeAsync(55_000)
+    expect(end()).toBe('running')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(end()).toEqual({ status: 'unknown' })
+  })
+
   it('30 minutes ask about 150 times, far under the 60 a minute the route allows', async () => {
     const f = answers(() => status('open'))
     run(1800_000)
@@ -153,6 +186,108 @@ describe('the poll', () => {
     expect(end()).toBe('running')
     await vi.advanceTimersByTimeAsync(20_000)
     expect(end()).toEqual({ status: 'fulfilled' })
+  })
+})
+
+/**
+ * [203b R2] CoW's clock is the true one and this device's runs `skew` minutes ahead of it (negative: behind). The order is valid for
+ * 30 minutes by CoW's clock. Every answer of our own API carries our server's time, which is the true time, in its `Date` header.
+ */
+describe('[203b R2] the device clock is wrong', () => {
+  const world = (skewMin: number) => {
+    const trueNow = () => Date.now() - skewMin * MIN
+    const validTo = Math.floor((NOW - skewMin * MIN + 1800_000) / 1000)
+    const date = () => ({ headers: { date: new Date(trueNow()).toUTCString() } })
+    const answers = {
+      /** CoW answers: open until its own clock passes validTo, then expired. */
+      cow: () => new Response(JSON.stringify({ status: trueNow() <= validTo * 1000 ? 'open' : 'expired' }), date()),
+      /** CoW cannot be read, our server answers for it. */
+      relay: () => new Response('{}', { status: 502, ...date() }),
+      /** A 200 with a status we do not know (A136 S-10). */
+      strange: () => new Response('{"status":"presignaturePending"}', date()),
+      /** Nothing answers: no reading of any clock but this device's. */
+      down: (): never => { throw new TypeError('Failed to fetch') },
+    }
+    return { trueNow, validTo, answers, o: order({ validTo }) }
+  }
+  type Mode = keyof ReturnType<typeof world>['answers']
+  /** Follows one order; the seconds after CoW's validTo at which its record left the storage. */
+  const releasedAfter = async (skewMin: number, mode: Mode) => {
+    vi.clearAllTimers()
+    vi.setSystemTime(NOW)
+    resetOpenCowOrders()
+    const w = world(skewMin)
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => (String(u).includes('/trades') ? new Response('[]') : w.answers[mode]())))
+    keepOpenCowOrder(w.o)
+    void watchCowOrder(w.o)
+    for (let i = 0; i < 480; i++) {
+      await vi.advanceTimersByTimeAsync(15_000)
+      if (window.localStorage.getItem(KEY) === null) return Math.round((w.trueNow() - w.validTo * 1000) / 1000)
+    }
+    return null
+  }
+
+  it('the clock table: seconds after CoW\'s validTo at which the hold ends (CoW answers / only our server answers / nothing answers)', async () => {
+    const table: Array<[number, ...Array<number | null>]> = []
+    for (const skew of [-25, -10, 0, 5, 10, 25]) table.push([skew, await releasedAfter(skew, 'cow'), await releasedAfter(skew, 'relay'), await releasedAfter(skew, 'down')])
+    // never before validTo; 75 s after it when only our server's clock can be read; with nothing to read, 30 min past this device's deadline
+    expect(table).toEqual([
+      [-25, 15, 75, 31 * 60 + 15 + 25 * 60],
+      [-10, 15, 75, 31 * 60 + 15 + 10 * 60],
+      [0, 15, 75, 31 * 60 + 15],
+      [5, 15, 75, 31 * 60 + 15 - 5 * 60],
+      [10, 15, 75, 31 * 60 + 15 - 10 * 60],
+      [25, 15, 75, 31 * 60 + 15 - 25 * 60],
+    ])
+  }, 60_000)
+
+  it('a 200 with a status we do not know holds no longer than an unreadable CoW (it held for ever)', async () => {
+    expect(await releasedAfter(0, 'strange')).toBe(75)
+    expect(await releasedAfter(10, 'strange')).toBe(75)
+  })
+
+  it.each([5, 10, 25])('%i minutes fast: a failed read, a second order and a reload after the device\'s deadline do not end the hold', async (skewMin) => {
+    const w = world(skewMin)
+    let fail = false
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => {
+      if (String(u).includes('/trades')) return new Response('[]')
+      if (fail) { fail = false; throw new TypeError('Failed to fetch') }
+      return w.answers.cow()
+    }))
+    keepOpenCowOrder(w.o)
+    void watchCowOrder(w.o)
+    await vi.advanceTimersByTimeAsync(w.validTo * 1000 + 61_000 - Date.now()) // validTo + 61 s on this device's clock
+    expect(w.validTo * 1000 - w.trueNow()).toBe(skewMin * MIN - 61_000) // control: CoW can still fill it for that long
+    fail = true
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(stored().map((o) => o.uid)).toEqual(['0x01'])
+    keepOpenCowOrder(order({ uid: '0x02', validTo: Math.floor(w.trueNow() / 1000) + 1800 }))
+    expect(stored().map((o) => o.uid)).toEqual(['0x01', '0x02'])
+    reloadOpenCowOrders()
+    expect(openCowOrders().map((o) => o.uid)).toEqual(['0x01', '0x02'])
+    void watchCowOrder(w.o) // the card follows it again
+    while (w.trueNow() <= w.validTo * 1000) {
+      expect(stored().map((o) => o.uid)).toContain('0x01')
+      await vi.advanceTimersByTimeAsync(15_000)
+    }
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(stored().map((o) => o.uid)).toEqual(['0x02']) // CoW said expired
+  })
+
+  it('the notice names the time on this device\'s clock, and says so when the order could not be checked', async () => {
+    const at = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    const plain = (s: string | null) => s?.replace(/\s/g, ' ')
+    const hold = () => plain(cowHold({ orders: [order()], sellToken: USDC, amount: 1n, balance: 10n ** 12n, status: 'idle', split: false }).text)
+    expect(hold()).toContain(`Your CoW order is still open. It can fill until ${at(NOW + 1800_000)}.`) // nothing read yet: as before
+    await hearServer(NOW - 10 * MIN) // this device is 10 minutes fast
+    expect(hold()).toContain(`It can fill until ${at(NOW + 1800_000 + 10 * MIN)}.`)
+    await hearServer(NOW - 20_000) // under a minute off: the time is not moved
+    expect(hold()).toContain(`It can fill until ${at(NOW + 1800_000)}.`)
+    reloadOpenCowOrders()
+    vi.setSystemTime(NOW + 1800_000 + 5 * MIN) // past the time on this device, and nothing could be asked
+    expect(hold()).toBe(`Your CoW order may still be open: we could not check it. This page updates when we can, at ${at(NOW + 1800_000 + 31 * MIN)} at the latest. It sells 1 000.0000 USDC. A new swap sells USDC on top of that.`)
+    expect(plain(cowHold({ orders: [order(), order({ uid: '0x02' })], sellToken: USDC, amount: 1n, balance: 10n ** 12n, status: 'cow_pending', split: false }).text))
+      .toBe(`Your 2 CoW orders may still be open: we could not check them. This page updates when we can, at ${at(NOW + 1800_000 + 31 * MIN)} at the latest. For another swap, change the amount or a token.`)
   })
 })
 

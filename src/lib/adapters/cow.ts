@@ -7,6 +7,7 @@ import {
 } from '@/lib/constants'
 import { getWrappedNative } from '@/lib/chains/registry'
 import { COW_PROXY_PATHS, cowProxyUrl } from '@/lib/cow-proxy-paths'
+import { noteServerDate } from '@/lib/server-clock'
 import { clampSlippage, withTimeout } from './shared'
 import { safeBigInt } from '@/lib/utils'
 import type {
@@ -428,6 +429,11 @@ const TRADE_WAIT_MS = 60_000
  * While CoW's last word is "open" the poll goes on, even past `maxWaitMs` (this computer's clock may be ahead). `unknown`: the time has
  * passed and CoW could not be read. `not_found`: only for an order whose submit was not answered (`known: false`).
  *
+ * [203b R2] `opts.over` replaces `maxWaitMs` and this device's clock: the caller says when the order's time has passed (the open-order
+ * store asks our server's clock, read off the `Date` header of these very answers). Then the poll ends on CoW's word or on `over()`,
+ * whichever comes first, and on nothing else. "Open" is CoW's status `open` and no other: a 200 with a status we do not know is no
+ * word at all (it kept the poll going for ever, A136 S-10).
+ *
  * [fix/user-ip-privacy A76 S-1] Browser-side, like submitCowOrder: the status and the settlement are read through
  * /api/cow/order-status and /api/cow/trades on our own origin, never from api.cow.fi.
  */
@@ -435,7 +441,7 @@ export async function pollCowOrderStatus(
   orderUid: string,
   maxWaitMs: number = 120_000,
   chainId: number = CHAIN_ID,
-  opts: { known?: boolean } = {},
+  opts: { known?: boolean; over?: () => boolean } = {},
 ): Promise<{
   status: 'fulfilled' | 'expired' | 'cancelled' | 'unknown' | 'not_found'
   /** Missing on `fulfilled` only when CoW did not list the trade in time. */
@@ -458,6 +464,7 @@ export async function pollCowOrderStatus(
     stillOpen = false
     try {
       const res = await withTimeout(fetch(cowProxyUrl(COW_PROXY_PATHS.orderStatus, chainId, { uid: orderUid })), pollFetchTimeoutMs)
+      noteServerDate(res)
       if (res.status !== 404) notFoundSince = null
       if (res.ok) {
         const order = await res.json()
@@ -477,7 +484,7 @@ export async function pollCowOrderStatus(
         if (order.status === 'cancelled' || order.status === 'expired') {
           return { status: order.status }
         }
-        stillOpen = filledAt === null
+        stillOpen = filledAt === null && order.status === 'open'
       } else if (res.status === 404 && !known) {
         notFoundSince ??= Date.now()
         if (Date.now() - notFoundSince >= NOT_FOUND_FOR_MS) return { status: 'not_found' }
@@ -491,7 +498,7 @@ export async function pollCowOrderStatus(
     if (filledAt !== null && Date.now() - filledAt >= TRADE_WAIT_MS) return { status: 'fulfilled' }
     const waited = Date.now() - start
     await new Promise(resolve => setTimeout(resolve, waited < POLL_FAST_FOR_MS || filledAt !== null ? POLL_FAST_MS : POLL_SLOW_MS))
-  } while (stillOpen || filledAt !== null || Date.now() - start < maxWaitMs)
+  } while (filledAt !== null || (opts.over ? !opts.over() : stillOpen || Date.now() - start < maxWaitMs))
   return { status: 'unknown' }
 }
 

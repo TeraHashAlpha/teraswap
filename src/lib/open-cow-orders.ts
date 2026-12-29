@@ -7,11 +7,19 @@
  */
 import { hashTypedData } from 'viem'
 import { pollCowOrderStatus } from '@/lib/api'
+import { forgetServerClock, serverNow } from '@/lib/server-clock'
 import type { PendingCowOrder } from '@/lib/swap-types'
 
 const STORAGE_KEY = 'teraswap:open-cow-orders'
 /** After `validTo`: the last block that can hold the order, and the time CoW takes to list it. */
-const GRACE_MS = 60_000
+export const COW_GRACE_MS = 60_000
+const GRACE_MS = COW_GRACE_MS
+/**
+ * [203b R2] The bound. With no reading of our server's clock, a record is kept this long past the deadline on this device's clock
+ * (`validTo` + the grace): a device up to 30 minutes fast then never lets go of an order CoW can still fill, and a record never stays
+ * for ever. On a correct clock that is 31 minutes after `validTo`, on one 30 minutes slow 61 minutes.
+ */
+export const CLOCK_DOUBT_MS = 30 * 60_000
 
 export interface OpenCowOrder {
   uid: string
@@ -41,6 +49,17 @@ const valid = (o: OpenCowOrder | null): o is OpenCowOrder =>
   Number.isInteger(o.decimals) && typeof o.sellAmount === 'string' && /^\d+$/.test(o.sellAmount) && Number.isInteger(o.validTo)
 
 /**
+ * [203b R2] Has the order's time passed, so that CoW can no longer fill it? `validTo` is judged by CoW's clock, so this asks our
+ * server's (read off its own answers, server-clock.ts) and not this device's. Without such a reading the device's clock is all there
+ * is, and it is believed only `CLOCK_DOUBT_MS` late. A record also goes, earlier, when CoW itself says how the order ended.
+ */
+function over(o: Pick<OpenCowOrder, 'validTo'>): boolean {
+  const end = o.validTo * 1000 + GRACE_MS
+  const server = serverNow()
+  return server !== null ? server > end : Date.now() > end + CLOCK_DOUBT_MS
+}
+
+/**
  * [203b R1] Reading is also where a record leaves the storage: what has ended, and what is no order at all, is written out of it at
  * once, and the last one takes the key with it. Before, such a record was only left out of this tab's memory and stayed in the
  * browser (wallet address, uid, token, amount) until the next order was signed.
@@ -61,7 +80,7 @@ function load(): readonly OpenCowOrder[] {
   } catch {
     // not ours or broken: no order, and nothing to keep
   }
-  const live = (stored as OpenCowOrder[]).filter((o) => valid(o) && o.validTo * 1000 + GRACE_MS > Date.now())
+  const live = (stored as OpenCowOrder[]).filter((o) => valid(o) && !over(o))
   if (live.length !== stored.length || stored.length === 0) {
     try {
       if (live.length > 0) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(live))
@@ -130,11 +149,14 @@ export function signedCowOrder(p: PendingCowOrder): OpenCowOrder {
 
 const watches = new Map<string, Promise<CowOrderEnd>>()
 
-/** Follows the order until it has ended, then drops its record. One poll per order in this tab, however many ask. */
+/**
+ * Follows the order until it has ended, then drops its record. One poll per order in this tab, however many ask.
+ * [203b R2] It ends on CoW's word, or when the order's time has passed by `over` above: never by this device's clock alone.
+ */
 export function watchCowOrder(order: OpenCowOrder): Promise<CowOrderEnd> {
   const running = watches.get(order.uid)
   if (running) return running
-  const watch = pollCowOrderStatus(order.uid, order.validTo * 1000 + GRACE_MS - Date.now(), order.chainId, { known: order.known }).finally(() => {
+  const watch = pollCowOrderStatus(order.uid, 0, order.chainId, { known: order.known, over: () => over(order) }).finally(() => {
     watches.delete(order.uid)
     dropOpenCowOrder(order.uid)
   })
@@ -150,11 +172,13 @@ export const refusedByCow = (err: unknown): boolean =>
 export function resetOpenCowOrders(): void {
   watches.clear()
   memoryOnly = false
+  forgetServerClock()
   save(NONE)
   cache = null
 }
-/** Tests only: a reload. What was in memory is gone, what is in the storage stays. */
+/** Tests only: a reload. What was in memory is gone (our server's time too), what is in the storage stays. */
 export function reloadOpenCowOrders(): void {
   watches.clear()
+  forgetServerClock()
   cache = null
 }
